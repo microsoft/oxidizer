@@ -3,7 +3,7 @@
 
 [package]
 name = "routerama"
-version = "0.3.1"
+version = "0.3.2"
 description = "Blazingly fast HTTP route resolution and query string processing"
 readme = "README.md"
 keywords = ["http", "router", "routing", "path", "url"]
@@ -78,6 +78,14 @@ required-features = ["query"]
 
 [[test]]
 name = "query_allocations"
+required-features = ["query"]
+
+[[test]]
+name = "query_error_offsets"
+required-features = ["query"]
+
+[[test]]
+name = "query_contracts"
 required-features = ["query"]
 
 # >>> anvil-managed: anvil-lints

@@ -3,7 +3,7 @@
 
 [package]
 name = "internity"
-version = "0.3.1"
+version = "0.3.2"
 description = "Blazingly fast string interning with compact handles, compact storage, and concurrent fill support"
 readme = "README.md"
 keywords = ["intern", "interner", "string", "symbol", "concurrent"]
@@ -56,10 +56,10 @@ metabench = { path = "../metabench" }
 parking_lot = { workspace = true }
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["std"] }
+static_assertions = { workspace = true }
 string-interner = { workspace = true, features = ["backends", "inline-more", "std"] }
 string_cache = { workspace = true }
 symbol_table = { workspace = true, features = ["global"] }
-trybuild = { workspace = true }
 ustr = { workspace = true }
 
 [target.'cfg(loom)'.dev-dependencies]
@@ -92,15 +92,15 @@ required-features = ["loom"]
 
 [[test]]
 name = "basic"
-required-features = ["std"]
+required-features = ["std", "serde"]
 
 [[test]]
 name = "serde_in"
-required-features = ["serde"]
+required-features = ["serde", "std"]
 
 [[test]]
 name = "serialize_in"
-required-features = ["serde"]
+required-features = ["serde", "std"]
 
 [[test]]
 name = "serde_attr_parity"
@@ -108,10 +108,6 @@ required-features = ["serde"]
 
 [[test]]
 name = "derive_regressions"
-required-features = ["serde"]
-
-[[test]]
-name = "compile_fail"
 required-features = ["serde"]
 
 [[test]]
@@ -124,6 +120,10 @@ name = "no_std_api"
 [[test]]
 name = "bolero_internity"
 required-features = ["std"]
+
+[[test]]
+name = "symbol_contracts"
+required-features = ["std", "serde"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

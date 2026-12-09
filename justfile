@@ -24,13 +24,13 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'compressors' {
             $testArgs += @('--features', 'deflate', '--test', 'public_api')
             $requiredTests = @(
-                'afternoon_raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+                'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
             )
         }
         'fetch' {
-            $testArgs += @('--features', 'tokio,native-tls', '--test', 'gamma_round2_native_default', '--test', 'november4_native_default')
+            $testArgs += @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
             $requiredTests = @(
-                'gamma_round2_native_only_client_has_a_selected_backend: test',
+                'native_only_client_has_a_selected_backend: test',
                 'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
             )
         }
@@ -121,23 +121,6 @@ _test-http-headers-simd-no-std target: anvil-tool-rustc-validate-prereqs
     }
     & cargo {{_anvil_stable_toolchain_args}} test @testArgs
     exit $LASTEXITCODE
-
-# Run compile-fail tests while iterating on macro diagnostics.
-[arg("package", long)]
-[arg("filter", long)]
-[script("pwsh", "-NoProfile")]
-trybuild package filter="": anvil-tool-rustc-validate-prereqs
-    $ErrorActionPreference = "Stop"
-    cargo {{_anvil_stable_toolchain_args}} test --package "{{ package }}" --all-features --locked --tests -- "{{ filter }}"
-
-# Rewrite compile-fail diagnostic snapshots after an intentional change.
-[arg("package", long)]
-[arg("filter", long)]
-[script("pwsh", "-NoProfile")]
-trybuild-overwrite package filter="": anvil-tool-rustc-validate-prereqs
-    $ErrorActionPreference = "Stop"
-    $env:TRYBUILD = "overwrite"
-    cargo {{_anvil_stable_toolchain_args}} test --package "{{ package }}" --all-features --locked --tests -- "{{ filter }}"
 
 # Install the Linux-only Callgrind benchmark runner.
 [script("pwsh", "-NoProfile")]

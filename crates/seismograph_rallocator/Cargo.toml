@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph_rallocator"
-version = "0.5.0"
+version = "0.6.0"
 description = "Rallocator snapshot source for seismograph."
 readme = "README.md"
 keywords = ["allocator", "memory", "telemetry", "diagnostics"]
@@ -21,7 +21,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 allowed_external_types = ["seismograph::*"]
 
 [dependencies]
-seismograph.workspace = true
+seismograph = { workspace = true }
 
 # >>> anvil-managed: anvil-lints
 [lints]

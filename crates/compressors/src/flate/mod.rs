@@ -137,14 +137,14 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_gzip_decoder_requests_the_full_deflate_window() {
+    fn gzip_decoder_requests_the_full_deflate_window() {
         LAST_GZIP_WINDOW_BITS.set(None);
         let _decoder = super::Wrapper::Gzip.decompressor();
         assert_eq!(LAST_GZIP_WINDOW_BITS.get(), Some(15));
     }
 
     #[test]
-    fn nov6_gzip_decoder_retains_long_distance_history_across_small_output_chunks() {
+    fn gzip_decoder_retains_long_distance_history_across_small_output_chunks() {
         let mut state = 0x1234_5678_u32;
         let block: Vec<u8> = (0..20_000)
             .map(|_| {
@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_only_zlib_requests_a_header_when_resetting_a_decoder() {
+    fn only_zlib_requests_a_header_when_resetting_a_decoder() {
         assert!(!Wrapper::Raw.expects_zlib_header());
         assert!(Wrapper::Zlib.expects_zlib_header());
         assert!(!Wrapper::Gzip.expects_zlib_header());

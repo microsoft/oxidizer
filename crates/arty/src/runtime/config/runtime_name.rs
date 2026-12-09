@@ -14,7 +14,6 @@ impl RuntimeName {
         Self(Arc::from(name.as_ref()))
     }
 
-    #[cfg(any(test, feature = "monitor"))]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -23,11 +22,8 @@ impl RuntimeName {
         format!("{}-async-{index}", self.0)
     }
 
-    pub(crate) fn blocking_worker(&self, async_worker_index: Option<usize>, thread_index: usize) -> String {
-        async_worker_index.map_or_else(
-            || format!("{}-blocking-{thread_index}", self.0),
-            |worker_index| format!("{}-blocking-{worker_index}-{thread_index}", self.0),
-        )
+    pub(crate) fn blocking_worker(&self, thread_index: usize) -> String {
+        format!("{}-blocking-{thread_index}", self.0)
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {

@@ -4,21 +4,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::mem;
-use std::ops::ControlFlow;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Waker;
 use std::thread::ThreadId;
 
 use performables::sync::channel;
-use plurality::{Arc as PoolArc, MultiPool};
+use plurality::MultiPool;
 
+use crate::monitoring::{Monitored, Unmonitored};
 use crate::wake::RemoteWake;
-use crate::{
-    PanicPolicy, Shutdown, TaskCompletion, TaskHandle, TaskInstrumentation, TypeErasedTask, WakeShared, WakeSignal, allocate_task,
-    discard_task_panic_payload,
-};
+use crate::{PanicPolicy, Shutdown, TaskCompletion, TaskHandle, TaskIdentity, TaskObserver, WakeShared, WakeSignal, allocate_task};
 
 /// Cloneable handle to state used by reentrant task submissions.
 #[derive(Clone, Debug)]
@@ -31,25 +26,22 @@ struct ExecutorSharedInner {
     new_tasks: RefCell<VecDeque<TaskHandle>>,
     task_storage: MultiPool,
     task_count: Cell<usize>,
+    current: Cell<Option<TaskIdentity>>,
     shutdown: Shutdown,
     wake: WakeShared,
     // Owner-only reception breaks the wake queue -> task -> shared wake state ownership cycle.
     remote_wakes: channel::Receiver<RemoteWake>,
     panic_policy: PanicPolicy,
+    monitoring: Option<seismograph_runtime::Runtime>,
 }
 
 impl ExecutorShared {
-    pub(crate) fn inspect_new_tasks(&self, mut visit: impl FnMut(&TaskHandle) -> ControlFlow<()>) -> Result<(), crate::InspectionError> {
-        let tasks = self.inner.new_tasks.try_borrow().map_err(|_borrow| crate::InspectionError::Busy)?;
-        for task in tasks.iter() {
-            if visit(task).is_break() {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn new(owner_waker: Waker, thread_id: ThreadId, panic_policy: PanicPolicy) -> Self {
+    pub(crate) fn new_with_monitoring(
+        owner_waker: Waker,
+        thread_id: ThreadId,
+        panic_policy: PanicPolicy,
+        monitoring: Option<seismograph_runtime::Runtime>,
+    ) -> Self {
         let shutdown = Shutdown::new(owner_waker.clone());
         let (wake, remote_wakes) = WakeShared::new(owner_waker, thread_id);
         Self {
@@ -57,16 +49,30 @@ impl ExecutorShared {
                 new_tasks: RefCell::new(VecDeque::new()),
                 task_storage: MultiPool::new(),
                 task_count: Cell::new(0),
+                current: Cell::new(None),
                 shutdown,
                 wake,
                 remote_wakes,
                 panic_policy,
+                monitoring,
             }),
         }
     }
 
     pub(crate) fn wake(&self) -> &WakeShared {
         &self.inner.wake
+    }
+
+    pub(crate) fn current(&self) -> Option<TaskIdentity> {
+        self.inner.current.get()
+    }
+
+    pub(crate) fn with_current<R>(&self, identity: TaskIdentity, body: impl FnOnce() -> R) -> R {
+        let _current = CurrentTask {
+            slot: &self.inner.current,
+            previous: self.inner.current.replace(Some(identity)),
+        };
+        body()
     }
 
     pub(crate) fn drain_remote_wakes(&self) {
@@ -79,6 +85,10 @@ impl ExecutorShared {
 
     pub(crate) fn shutdown(&self) -> &Shutdown {
         &self.inner.shutdown
+    }
+
+    pub(crate) fn monitoring(&self) -> Option<&seismograph_runtime::Runtime> {
+        self.inner.monitoring.as_ref()
     }
 
     pub(crate) fn accept_new_tasks(&self, active: &mut VecDeque<TaskHandle>) -> usize {
@@ -110,49 +120,79 @@ impl ExecutorShared {
         );
     }
 
-    pub(crate) fn shutdown_complete(&self) -> bool {
-        debug_assert!(self.inner.new_tasks.borrow().is_empty());
-        self.shutdown().is_triggered() && self.inner.task_count.get() == 0
+    pub(crate) fn task_count(&self) -> usize {
+        self.inner.task_count.get()
     }
 
-    pub(crate) fn add_task<F, T, I>(&self, future: F, instrumentation: I, completion: T)
-    where
+    pub(crate) fn queued_task_count(&self) -> usize {
+        self.inner.new_tasks.borrow().len()
+    }
+
+    pub(crate) fn shutdown_complete(&self) -> bool {
+        let shutdown_requested = self.shutdown().is_triggered();
+        debug_assert!(!shutdown_requested || self.inner.new_tasks.borrow().is_empty());
+        shutdown_requested && self.inner.task_count.get() == 0
+    }
+
+    pub(crate) fn add_task<F, T, I>(
+        &self,
+        identity: TaskIdentity,
+        future: F,
+        observer: I,
+        monitoring: Option<seismograph_runtime::asynchronous::Task>,
+        completion: T,
+    ) where
         F: IntoFuture + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
-        I: TaskInstrumentation,
+        I: TaskObserver,
     {
+        let mut monitoring = monitoring;
         if self.shutdown().is_triggered() {
-            Self::reject_task::<F::IntoFuture, _, _>(instrumentation, completion, self.shutdown().cause());
+            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
             return;
         }
         let future = future.into_future();
         if self.shutdown().is_triggered() {
-            Self::reject_task::<F::IntoFuture, _, _>(instrumentation, completion, self.shutdown().cause());
+            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
             return;
         }
-        self.register_task(allocate_task(&self.inner.task_storage, future, instrumentation, completion));
+        if let Some(monitoring) = monitoring {
+            self.register_task(identity, future, observer, Monitored::new(monitoring), completion);
+        } else {
+            self.register_task(identity, future, observer, Unmonitored, completion);
+        }
     }
 
-    fn reject_task<F, T, I>(mut instrumentation: I, completion: T, cause: crate::ShutdownCause)
+    fn reject_task<R, T, I>(
+        observer: I,
+        monitoring: Option<seismograph_runtime::asynchronous::Task>,
+        completion: T,
+        cause: crate::ShutdownCause,
+    ) where
+        R: 'static,
+        T: TaskCompletion<R>,
+        I: TaskObserver,
+    {
+        // TaskObserver requires non-panicking cleanup. Do not add containment
+        // for an observer that violates that contract.
+        drop(observer);
+        if let Some(mut task) = monitoring {
+            task.complete(seismograph_runtime::TaskOutcome::Cancelled);
+        }
+        completion.cancelled(cause);
+    }
+
+    #[inline]
+    fn register_task<F, T, I, M>(&self, identity: TaskIdentity, future: F, observer: I, monitoring: M, completion: T)
     where
         F: Future + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
-        I: TaskInstrumentation,
+        I: TaskObserver,
+        M: crate::monitoring::MonitoringState,
     {
-        let callback_panic = catch_unwind(AssertUnwindSafe(|| instrumentation.cancelled())).err();
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(instrumentation))) {
-            discard_task_panic_payload(panic);
-        }
-        completion.cancelled(cause);
-        if let Some(panic) = callback_panic {
-            resume_unwind(panic);
-        }
-    }
-
-    #[inline]
-    fn register_task<T: TypeErasedTask + 'static>(&self, task: Pin<PoolArc<T>>) {
+        let task = allocate_task(&self.inner.task_storage, identity, future, observer, monitoring, completion);
         // Keep the concrete type at this boundary so task setup can use direct calls.
         let task_handle = TaskHandle::new(task);
         let wake_signal = WakeSignal::new(self.inner.wake.clone(), task_handle.as_ptr());
@@ -175,106 +215,26 @@ impl ExecutorShared {
     }
 }
 
+struct CurrentTask<'a> {
+    slot: &'a Cell<Option<TaskIdentity>>,
+    previous: Option<TaskIdentity>,
+}
+
+impl Drop for CurrentTask<'_> {
+    fn drop(&mut self) {
+        self.slot.set(self.previous);
+    }
+}
+
 #[cfg(test)]
-// Public submission does not expose a mutable borrow of the pending-task queue.
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use super::*;
 
-    #[derive(Debug)]
-    struct Cancelled(Rc<Cell<bool>>);
-
-    impl crate::TaskCompletion<()> for Cancelled {
-        fn completed(self, (): ()) {}
-
-        fn panicked(self, panic: crate::TaskPanicPayload, _cause: Option<crate::ShutdownCause>) {
-            crate::discard_task_panic_payload(panic);
-        }
-
-        fn cancelled(self, _cause: crate::ShutdownCause) {
-            self.0.set(true);
-        }
-    }
-
-    struct CountCancellation(Rc<Cell<usize>>);
-
-    impl crate::TaskInstrumentation for CountCancellation {
-        fn cancelled(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    struct PanickingCancellation;
-
-    impl crate::TaskInstrumentation for PanickingCancellation {
-        fn cancelled(&mut self) {
-            panic!("rejected instrumentation cancellation");
-        }
-    }
-
-    struct StopOnConvert(Shutdown);
-
-    impl IntoFuture for StopOnConvert {
-        type Output = ();
-        type IntoFuture = std::future::Pending<()>;
-
-        fn into_future(self) -> Self::IntoFuture {
-            self.0.trigger(crate::ShutdownCause::default());
-            std::future::pending()
-        }
-    }
-
     #[test]
-    fn borrowed_submission_storage_reports_busy_and_recovers_after_release() {
-        let shared = ExecutorShared::new(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::default());
-        let borrowed = shared.inner.new_tasks.borrow_mut();
-
-        let busy = shared.inspect_new_tasks(|_| ControlFlow::Continue(()));
-        drop(borrowed);
-        let released = shared.inspect_new_tasks(|_| ControlFlow::Continue(()));
-
-        assert_eq!((busy, released), (Err(crate::InspectionError::Busy), Ok(())));
-    }
-
-    #[test]
-    fn rejected_tasks_notify_instrumentation_before_and_during_conversion() {
-        for stop_before_conversion in [true, false] {
-            let shared = ExecutorShared::new(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::default());
-            if stop_before_conversion {
-                shared.shutdown().trigger(crate::ShutdownCause::default());
-            }
-            let cancellations = Rc::new(Cell::new(0));
-            let cancelled = Rc::new(Cell::new(false));
-            shared.add_task(
-                StopOnConvert(shared.shutdown().clone()),
-                CountCancellation(Rc::clone(&cancellations)),
-                Cancelled(Rc::clone(&cancelled)),
-            );
-
-            assert_eq!(cancellations.get(), 1);
-            assert!(cancelled.get());
-        }
-    }
-
-    #[test]
-    fn rejected_instrumentation_panics_after_cancellation_delivery() {
-        for stop_before_conversion in [true, false] {
-            let shared = ExecutorShared::new(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::default());
-            if stop_before_conversion {
-                shared.shutdown().trigger(crate::ShutdownCause::default());
-            }
-            let cancelled = Rc::new(Cell::new(false));
-
-            let panic = catch_unwind(AssertUnwindSafe(|| {
-                shared.add_task(
-                    StopOnConvert(shared.shutdown().clone()),
-                    PanickingCancellation,
-                    Cancelled(Rc::clone(&cancelled)),
-                );
-            }))
-            .unwrap_err();
-
-            assert_eq!(*panic.downcast::<&str>().unwrap(), "rejected instrumentation cancellation");
-            assert!(cancelled.get());
-        }
+    fn decrement_rejects_more_completions_than_live_tasks() {
+        let shared = ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::IGNORE, None);
+        assert!(catch_unwind(AssertUnwindSafe(|| shared.decrement_task_count(1))).is_err());
     }
 }

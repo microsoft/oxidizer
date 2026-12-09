@@ -6,13 +6,13 @@ use seismograph_protocol::io::{IoOperation, MonitorIoControl};
 use super::*;
 
 #[test]
-fn gamma_round2_listener_join_diagnostic_distinguishes_success_from_panic() {
+fn listener_join_diagnostic_distinguishes_success_from_panic() {
     assert!(!listener_join_failed(&Ok(())));
     assert!(listener_join_failed(&Err(Box::new("round2 synthetic panic"))));
 }
 
 #[test]
-fn gamma_round2_timeout_setup_and_response_writer_store_the_exact_frozen_timeout() {
+fn timeout_setup_and_response_writer_store_the_exact_frozen_timeout() {
     let (io, control) = MonitorIo::new_mocked();
     let (mut server, _peer) = control.connected_pair();
     configure_client_stream(&server).unwrap();
@@ -24,7 +24,7 @@ fn gamma_round2_timeout_setup_and_response_writer_store_the_exact_frozen_timeout
 }
 
 #[test]
-fn gamma_round2_stop_response_holds_snapshot_exclusion_until_response_drop() {
+fn stop_response_holds_snapshot_exclusion_until_response_drop() {
     let _test = crate::recorder::TEST_LOCK.lock().unwrap();
     let response = connected_response_with_guard(&Request::CaptureSnapshotAndStop);
     assert!(SNAPSHOT_IN_PROGRESS.load(Ordering::Acquire));
@@ -33,7 +33,7 @@ fn gamma_round2_stop_response_holds_snapshot_exclusion_until_response_drop() {
     assert!(SnapshotRequestGuard::acquire().is_ok());
 }
 
-fn round2_descriptor(io: &MonitorIo) -> MonitorDescriptor {
+fn test_descriptor(io: &MonitorIo) -> MonitorDescriptor {
     let directory = Directory::current(io).unwrap();
     let owner = io.current_owner().unwrap();
     let instance_id = io.instance_id().unwrap();
@@ -48,7 +48,7 @@ fn round2_descriptor(io: &MonitorIo) -> MonitorDescriptor {
 }
 
 #[test]
-fn gamma_round2_client_thread_name_is_observed_at_its_injected_failure() {
+fn client_thread_name_is_observed_at_its_injected_failure() {
     use std::cell::RefCell;
     use std::sync::mpsc;
 
@@ -76,7 +76,7 @@ fn gamma_round2_client_thread_name_is_observed_at_its_injected_failure() {
     impl std::error::Error for NamedFailure {}
 
     let (io, control) = MonitorIo::new_mocked();
-    let descriptor = round2_descriptor(&io);
+    let descriptor = test_descriptor(&io);
     let (_peer, server) = control.connected_pair();
     let clients = Arc::new(ActiveClients::new());
     let registration = clients.register(&server).unwrap().unwrap();
@@ -99,7 +99,7 @@ fn gamma_round2_client_thread_name_is_observed_at_its_injected_failure() {
 }
 
 #[test]
-fn gamma_round2_listener_retains_permission_denied_before_the_next_accept() {
+fn listener_retains_permission_denied_before_the_next_accept() {
     #[derive(Debug)]
     struct StopOnDisplay(Arc<AtomicBool>);
 
@@ -113,7 +113,7 @@ fn gamma_round2_listener_retains_permission_denied_before_the_next_accept() {
     impl std::error::Error for StopOnDisplay {}
 
     let (io, control) = MonitorIo::new_mocked();
-    let descriptor = round2_descriptor(&io);
+    let descriptor = test_descriptor(&io);
     let listener = Listener::bind(&io, &descriptor).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let error = Arc::new(Mutex::new(None));
@@ -135,7 +135,7 @@ fn gamma_round2_listener_retains_permission_denied_before_the_next_accept() {
 }
 
 #[test]
-fn gamma_round2_listener_continues_after_rejected_or_untrackable_clients() {
+fn listener_continues_after_rejected_or_untrackable_clients() {
     #[derive(Debug)]
     struct NextAcceptFailure(MonitorIoControl);
 
@@ -155,7 +155,7 @@ fn gamma_round2_listener_continues_after_rejected_or_untrackable_clients() {
 
     for rejected in [false, true] {
         let (io, control) = MonitorIo::new_mocked();
-        let descriptor = round2_descriptor(&io);
+        let descriptor = test_descriptor(&io);
         let listener = Listener::bind(&io, &descriptor).unwrap();
         let _peer = Connection::connect(&io, &descriptor, Duration::from_secs(5)).unwrap();
         let clients = Arc::new(ActiveClients::new());
@@ -180,9 +180,9 @@ fn gamma_round2_listener_continues_after_rejected_or_untrackable_clients() {
 }
 
 #[test]
-fn gamma_round2_listener_retries_transient_accepts_without_advancing_the_frozen_clock() {
+fn listener_retries_transient_accepts_without_advancing_the_frozen_clock() {
     let (io, control) = MonitorIo::new_mocked();
-    let descriptor = round2_descriptor(&io);
+    let descriptor = test_descriptor(&io);
     let listener = Listener::bind(&io, &descriptor).unwrap();
     let instant = io.instant();
     for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted, io::ErrorKind::InvalidInput] {
@@ -208,7 +208,7 @@ fn gamma_round2_listener_retries_transient_accepts_without_advancing_the_frozen_
 }
 
 #[test]
-fn gamma_round2_listener_thread_keeps_its_name_and_startup_keeps_the_join_handle() {
+fn listener_thread_keeps_its_name_and_startup_keeps_the_join_handle() {
     let (io, _) = MonitorIo::new_mocked();
     let monitor = Monitor::builder()
         .io(io)
@@ -224,7 +224,7 @@ fn gamma_round2_listener_thread_keeps_its_name_and_startup_keeps_the_join_handle
 }
 
 #[test]
-fn gamma_round2_stopped_client_does_not_read_a_prequeued_invalid_second_frame() {
+fn stopped_client_does_not_read_a_prequeued_invalid_second_frame() {
     use std::io::{Read as _, Write as _};
 
     let (io, control) = MonitorIo::new_mocked();
@@ -267,7 +267,7 @@ fn gamma_round2_stopped_client_does_not_read_a_prequeued_invalid_second_frame() 
 }
 
 #[test]
-fn gamma_round2_startup_preserves_current_directory_failure() {
+fn startup_preserves_current_directory_failure() {
     let (io, control) = MonitorIo::new_mocked();
     control.fail_next(IoOperation::CreateDirectory, io::Error::other("round2 directory refused"));
     let error = Monitor::builder()
@@ -280,7 +280,7 @@ fn gamma_round2_startup_preserves_current_directory_failure() {
 }
 
 #[test]
-fn gamma_round2_client_returns_timeout_setup_and_handshake_write_failures() {
+fn client_returns_timeout_setup_and_handshake_write_failures() {
     for operation in [IoOperation::WriteTimeout, IoOperation::Write] {
         let (io, control) = MonitorIo::new_mocked();
         let directory = Directory::current(&io).unwrap();
@@ -315,7 +315,7 @@ fn gamma_round2_client_returns_timeout_setup_and_handshake_write_failures() {
 }
 
 #[test]
-fn gamma_round2_connected_response_write_failure_is_returned() {
+fn connected_response_write_failure_is_returned() {
     let (io, control) = MonitorIo::new_mocked();
     let directory = Directory::current(&io).unwrap();
     let owner = io.current_owner().unwrap();
@@ -352,37 +352,7 @@ fn gamma_round2_connected_response_write_failure_is_returned() {
 }
 
 #[test]
-fn gamma_survivor_monitor_debug_names_descriptor_fields_exactly() {
-    let (io, _) = MonitorIo::new_mocked();
-    let directory = Directory::current(&io).unwrap();
-    let owner = io.current_owner().unwrap();
-    let instance_id = io.instance_id().unwrap();
-    let descriptor = MonitorDescriptor {
-        name: "gamma-worker".into(),
-        instance: Some("gamma-instance".into()),
-        process_id: io.process_id(),
-        endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, io.process_id(), instance_id),
-        owner,
-        instance_id,
-    };
-    let path = directory.path().join(descriptor.file_name());
-    let expected = format!("Monitor {{ descriptor: {descriptor:?}, descriptor_path: {path:?}, .. }}");
-    let monitor = Monitor {
-        descriptor,
-        descriptor_path: path,
-        io,
-        stop: Arc::new(AtomicBool::new(false)),
-        active_clients: Arc::new(ActiveClients::new()),
-        last_error: Arc::new(Mutex::new(None)),
-        thread: None,
-        _directory: directory,
-        _fixture: None,
-    };
-    assert_eq!(format!("{monitor:?}"), expected);
-}
-
-#[test]
-fn gamma_survivor_monitor_client_ids_increment_and_reject_exhaustion() {
+fn monitor_client_ids_increment_and_reject_exhaustion() {
     let (_, control) = MonitorIo::new_mocked();
     let (_peer, server) = control.connected_pair();
     let clients = Arc::new(ActiveClients::new());
@@ -399,7 +369,7 @@ fn gamma_survivor_monitor_client_ids_increment_and_reject_exhaustion() {
 }
 
 #[test]
-fn gamma_survivor_monitor_deadlines_share_frozen_clock_and_exact_errors() {
+fn monitor_deadlines_share_frozen_clock_and_exact_errors() {
     use std::io::{Read as _, Write as _};
     let (io, control) = MonitorIo::new_mocked();
     let (mut peer, mut server) = control.connected_pair();
@@ -429,7 +399,7 @@ fn gamma_survivor_monitor_deadlines_share_frozen_clock_and_exact_errors() {
 }
 
 #[test]
-fn gamma_survivor_monitor_reader_propagates_mock_deadline_configuration_error() {
+fn monitor_reader_propagates_mock_deadline_configuration_error() {
     use std::io::Read as _;
     let (io, control) = MonitorIo::new_mocked();
     let (_peer, mut server) = control.connected_pair();

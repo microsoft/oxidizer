@@ -11,6 +11,9 @@ use windows_sys::Win32::Foundation::ERROR_TIMEOUT;
 use windows_sys::Win32::System::Threading::WaitOnAddress;
 use windows_sys::Win32::System::Threading::{INFINITE, WakeByAddressAll, WakeByAddressSingle};
 
+#[cfg(test)]
+use crate::sync::effects::record_wake_dispatch;
+
 pub(super) type AtomicLockWord = AtomicU8;
 pub(super) type LockWord = u8;
 
@@ -33,6 +36,8 @@ fn native_lock_wait(state: &AtomicLockWord, expected: LockWord) -> i32 {
 }
 
 pub(super) fn wake_lock(state: &AtomicLockWord) {
+    #[cfg(test)]
+    record_wake_dispatch();
     // SAFETY: the byte remains alive for this wake operation.
     unsafe { WakeByAddressSingle(state.as_ptr().cast()) };
 }
@@ -160,6 +165,8 @@ pub(super) fn wake_condition_one(state: &AtomicU32) {
 }
 
 pub(super) fn wake_condition_all(state: &AtomicU32) {
+    #[cfg(test)]
+    record_wake_dispatch();
     // SAFETY: the four-byte word remains alive for the call.
     unsafe { WakeByAddressAll(state.as_ptr().cast()) };
 }
@@ -187,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_address_wait_adapter_forwards_the_exact_state_expected_value_and_infinite_timeout() {
+    fn address_wait_adapter_forwards_the_exact_state_expected_value_and_infinite_timeout() {
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&calls);
         injection::with_waits(
@@ -206,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_byte_mutex_adapter_dispatches_once_and_does_not_swallow_native_failure() {
+    fn byte_mutex_adapter_dispatches_once_and_does_not_swallow_native_failure() {
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&calls);
         injection::with_waits(

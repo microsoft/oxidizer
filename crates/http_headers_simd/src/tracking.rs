@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_failed_reallocation_forwards_the_exact_size_and_preserves_live_accounting() {
+    fn failed_reallocation_forwards_the_exact_size_and_preserves_live_accounting() {
         struct RejectGrowth;
         // SAFETY: allocation and deallocation use System unchanged. Reallocation reports failure
         // without touching the live allocation, as permitted by GlobalAlloc.
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_counter_guard_releases_its_lock() {
+    fn counter_guard_releases_its_lock() {
         use std::sync::atomic::Ordering;
         let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut observed_success = false;
@@ -373,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_counter_null_growth_shrink_and_peak_reset() {
+    fn counter_null_growth_shrink_and_peak_reset() {
         let _serial = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let before = allocation_stats();
         let mut byte = 0_u8;

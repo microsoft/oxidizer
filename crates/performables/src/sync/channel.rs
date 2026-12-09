@@ -28,23 +28,63 @@ const ERROR_TIMEOUT: ErrorKind = ErrorKind::Timeout;
 
 /// Creates a bounded multi-producer, multi-consumer queue channel.
 ///
+/// The channel allocates room for `capacity` values when you create it, so
+/// putting a value in the buffer never allocates. A send that has to wait for
+/// room still allocates the record of its wait. To allocate room only as
+/// values queue up, use [`bounded_lazy`].
+///
 /// # Panics
 ///
 /// Panics if `capacity` is zero.
 #[must_use]
 pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     assert!(capacity > 0, "bounded channel capacity must be nonzero");
-    queue(Some(capacity))
+    queue(Some(capacity), VecDeque::with_capacity(capacity))
+}
+
+/// Creates a bounded queue channel that allocates its buffer on demand.
+///
+/// The channel has many producers and many consumers. It starts with no
+/// buffer. When a send finds the buffer full, the
+/// buffer doubles in size, but it never grows past `capacity`. The buffer does
+/// not shrink. So after the channel has held as many values as it ever will,
+/// putting a value in the buffer does not allocate, as with [`bounded`].
+///
+/// Use it when you create many channels that usually hold few values, for
+/// example the mailboxes of many actors. In every other way it works like
+/// [`bounded`].
+///
+/// # Panics
+///
+/// Panics if `capacity` is zero.
+///
+/// # Examples
+///
+/// ```
+/// use performables::sync::channel;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let (sender, receiver) = channel::bounded_lazy::<u64>(1024);
+///
+/// // The channel has no buffer yet. This send allocates room for one value.
+/// sender.try_send(7)?;
+/// assert_eq!(receiver.try_recv()?, 7);
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub fn bounded_lazy<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    assert!(capacity > 0, "bounded channel capacity must be nonzero");
+    queue(Some(capacity), VecDeque::new())
 }
 
 /// Creates an unbounded multi-producer, multi-consumer queue channel.
 #[must_use]
 pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-    queue(None)
+    queue(None, VecDeque::new())
 }
 
-fn queue<T>(capacity: Option<usize>) -> (Sender<T>, Receiver<T>) {
-    let values = capacity.map_or_else(VecDeque::new, VecDeque::with_capacity);
+fn queue<T>(capacity: Option<usize>, values: VecDeque<T>) -> (Sender<T>, Receiver<T>) {
     let shared = Arc::new(QueueShared {
         state: StateMutex::new(QueueState {
             values,
@@ -61,7 +101,7 @@ fn queue<T>(capacity: Option<usize>) -> (Sender<T>, Receiver<T>) {
         Sender {
             shared: Arc::clone(&shared),
         },
-        Receiver { shared },
+        Receiver { shared, waiter: None },
     )
 }
 
@@ -88,6 +128,17 @@ impl<T> QueueState<T> {
     fn has_send_capacity(&self) -> bool {
         self.capacity.is_none_or(|capacity| self.values.len() < capacity)
     }
+
+    /// Makes room for one more value. A full bounded buffer doubles, but it
+    /// never grows past the capacity of the channel.
+    fn reserve_one(&mut self) {
+        let len = self.values.len();
+        if let Some(capacity) = self.capacity
+            && len == self.values.capacity()
+        {
+            self.values.reserve_exact(len.max(1).min(capacity.saturating_sub(len)));
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -102,11 +153,20 @@ impl<T> QueueShared<T> {
         self.state.lock()
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, std::ptr::from_ref(self).cast::<()>());
     }
 
-    fn try_send(&self, value: T) -> Result<(), (ErrorKind, T)> {
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
+    }
+
+    fn record_without_location(&self, kind: EventKind) {
+        telemetry::record_without_location(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
+    fn try_send(&self, value: T, location: &'static std::panic::Location<'static>) -> Result<(), (ErrorKind, T)> {
         let mut state = self.state();
         if state.send_is_closed() {
             return Err((ERROR_CLOSED, value));
@@ -114,6 +174,7 @@ impl<T> QueueShared<T> {
         if !state.has_send_capacity() {
             return Err((ERROR_FULL, value));
         }
+        state.reserve_one();
         state.values.push_back(value);
         let len = state.values.len();
         let new_high_watermark = (len > state.high_watermark).then(|| {
@@ -121,19 +182,19 @@ impl<T> QueueShared<T> {
             len
         });
         drop(state);
-        self.record(EventKind::ChannelSend);
+        self.record_at(EventKind::ChannelSend, location);
         if let Some(high_watermark) = new_high_watermark {
-            telemetry::record_channel_high_watermark(std::ptr::from_ref(self).cast::<()>(), high_watermark);
+            telemetry::record_channel_high_watermark_at(std::ptr::from_ref(self).cast::<()>(), high_watermark, location);
         }
         self.receive_waiters.wake_one();
         Ok(())
     }
 
-    fn try_receive(&self) -> Result<T, Error> {
+    fn try_receive(&self, location: &'static std::panic::Location<'static>) -> Result<T, Error> {
         let mut state = self.state();
         if let Some(value) = state.values.pop_front() {
             drop(state);
-            self.record(EventKind::ChannelReceive);
+            self.record_at(EventKind::ChannelReceive, location);
             self.send_waiters.wake_one();
             return Ok(value);
         }
@@ -154,6 +215,15 @@ impl<T> QueueShared<T> {
         !state.values.is_empty() || state.receive_is_closed()
     }
 
+    /// Takes `waiter` out of the receive queue. If a send already woke it,
+    /// and values remain, the wake-up passes to the next waiting receiver.
+    fn cancel_receive_wait(&self, waiter: &Arc<Waiter>) {
+        if !self.receive_waiters.cancel(waiter) && self.receive_wait_complete() {
+            self.receive_waiters.wake_one();
+        }
+    }
+
+    #[track_caller]
     fn close(&self) -> bool {
         let closed = {
             let mut state = self.state();
@@ -195,24 +265,31 @@ impl<T> Sender<T> {
     ///
     /// Returns [`Error`] with `value` if all receivers are gone or the
     /// channel was closed.
-    pub async fn send_async(&self, value: T) -> Result<(), Error<T>> {
-        self.send_with_recording_async(value, ContentionRecording::Pending).await
+    #[track_caller]
+    pub fn send_async(&self, value: T) -> impl Future<Output = Result<(), Error<T>>> {
+        let location = std::panic::Location::caller();
+        async move { self.send_with_recording_async(value, ContentionRecording::Pending, location).await }
     }
 
-    async fn send_with_recording_async(&self, value: T, mut contention_recording: ContentionRecording) -> Result<(), Error<T>> {
+    async fn send_with_recording_async(
+        &self,
+        value: T,
+        mut contention_recording: ContentionRecording,
+        location: &'static std::panic::Location<'static>,
+    ) -> Result<(), Error<T>> {
         let mut value = value;
         #[cfg(test)]
         let deadline = test_channel_deadline();
         loop {
             #[cfg(test)]
             assert_test_channel_progress(deadline, "queue send must make progress");
-            match self.shared.try_send(value) {
+            match self.shared.try_send(value, location) {
                 Ok(()) => return Ok(()),
                 Err((ERROR_CLOSED, value)) => return Err(Error::with_value(ERROR_CLOSED, value)),
                 Err((_code, returned)) => {
                     value = returned;
                     if matches!(contention_recording, ContentionRecording::Pending) {
-                        self.shared.record(EventKind::ChannelSendContention);
+                        self.shared.record_at(EventKind::ChannelSendContention, location);
                         contention_recording = ContentionRecording::Recorded;
                     }
                     QueueWait::send(&self.shared).await;
@@ -230,14 +307,26 @@ impl<T> Sender<T> {
     ///
     /// Returns [`Error`] with `value` if all receivers are gone or the
     /// channel was closed.
+    #[track_caller]
     pub fn send(&self, value: T) -> Result<(), Error<T>> {
-        match self.shared.try_send(value) {
+        let location = std::panic::Location::caller();
+        self.send_with(value, |value| {
+            block_on(self.send_with_recording_async(value, ContentionRecording::Recorded, location))
+        })
+    }
+
+    // Records contention before waiting on a full channel. The callback must not
+    // record that same event again if it retries the send asynchronously.
+    #[track_caller]
+    fn send_with(&self, value: T, wait: impl FnOnce(T) -> Result<(), Error<T>>) -> Result<(), Error<T>> {
+        let location = std::panic::Location::caller();
+        match self.shared.try_send(value, location) {
             Ok(()) => Ok(()),
             Err((ERROR_CLOSED, value)) => Err(Error::with_value(ERROR_CLOSED, value)),
             Err((code, value)) => {
                 debug_assert_eq!(code, ERROR_FULL, "queue send reports only full or closed");
-                self.shared.record(EventKind::ChannelSendContention);
-                block_on(self.send_with_recording_async(value, ContentionRecording::Recorded))
+                self.shared.record_at(EventKind::ChannelSendContention, location);
+                wait(value)
             }
         }
     }
@@ -248,10 +337,15 @@ impl<T> Sender<T> {
     ///
     /// Returns an error when a bounded channel has no capacity or receivers no
     /// longer accept values.
+    #[track_caller]
     pub fn try_send(&self, value: T) -> Result<(), Error<T>> {
-        let result = self.shared.try_send(value).map_err(|(code, value)| Error::with_value(code, value));
+        let location = std::panic::Location::caller();
+        let result = self
+            .shared
+            .try_send(value, location)
+            .map_err(|(code, value)| Error::with_value(code, value));
         if result.as_ref().is_err_and(Error::is_full) {
-            self.shared.record(EventKind::ChannelSendContention);
+            self.shared.record_at(EventKind::ChannelSendContention, location);
         }
         result
     }
@@ -261,6 +355,7 @@ impl<T> Sender<T> {
     /// Values already buffered remain available to receivers. Returns `true`
     /// when this call closes the channel.
     #[must_use]
+    #[track_caller]
     pub fn close(&self) -> bool {
         self.shared.close()
     }
@@ -307,7 +402,7 @@ impl<T> Drop for Sender<T> {
             state.senders == 0
         };
         if final_sender {
-            self.shared.record(EventKind::ChannelClose);
+            self.shared.record_without_location(EventKind::ChannelClose);
             self.shared.receive_waiters.wake_all();
         }
     }
@@ -327,6 +422,9 @@ impl<T> fmt::Debug for Sender<T> {
 /// Receiving endpoint of a queue channel.
 pub struct Receiver<T> {
     shared: Arc<QueueShared<T>>,
+    /// The registration of [`Self::poll_recv`]. It stays between calls, so
+    /// that a receiver that waits again does not allocate.
+    waiter: Option<Arc<Waiter>>,
 }
 
 impl<T> Receiver<T> {
@@ -339,17 +437,23 @@ impl<T> Receiver<T> {
     ///
     /// Returns [`Error`] after the channel closes and all buffered values
     /// have been received.
-    pub async fn recv_async(&self) -> Result<T, Error> {
-        self.recv_with_recording_async(ContentionRecording::Pending).await
+    #[track_caller]
+    pub fn recv_async(&self) -> impl Future<Output = Result<T, Error>> {
+        let location = std::panic::Location::caller();
+        async move { self.recv_with_recording_async(ContentionRecording::Pending, location).await }
     }
 
-    async fn recv_with_recording_async(&self, mut contention_recording: ContentionRecording) -> Result<T, Error> {
+    async fn recv_with_recording_async(
+        &self,
+        mut contention_recording: ContentionRecording,
+        location: &'static std::panic::Location<'static>,
+    ) -> Result<T, Error> {
         #[cfg(test)]
         let deadline = test_channel_deadline();
         loop {
             #[cfg(test)]
             assert_test_channel_progress(deadline, "queue receive must make progress");
-            match self.shared.try_receive() {
+            match self.shared.try_receive(location) {
                 Ok(value) => return Ok(value),
                 Err(error) => {
                     if error.is_closed() {
@@ -357,12 +461,102 @@ impl<T> Receiver<T> {
                     }
                     debug_assert!(error.is_empty(), "queue receive reports only empty or closed");
                     if matches!(contention_recording, ContentionRecording::Pending) {
-                        self.shared.record(EventKind::ChannelReceiveContention);
+                        self.shared.record_at(EventKind::ChannelReceiveContention, location);
                         contention_recording = ContentionRecording::Recorded;
                     }
                     QueueWait::receive(&self.shared).await;
                 }
             }
+        }
+    }
+
+    /// Polls for the next value. While the channel is empty, the task of `cx`
+    /// gets a wake-up when a value arrives or the channel closes.
+    ///
+    /// Use it in your own `poll` function, for example to check this channel
+    /// and other sources in a fixed order. The receiver keeps its registration
+    /// between calls, so repeated polls of an empty channel do not allocate.
+    /// When a value arrives during a wait without waking this receiver, for
+    /// example while it registers or while another receiver has the wake-up,
+    /// the receiver gives up its registration, and its next wait allocates a
+    /// new one. Only the waker from the most recent call gets the wake-up.
+    ///
+    /// With more than one receiver, a receiver that returned
+    /// [`Poll::Pending`] can take the wake-up for the next value. Poll it
+    /// again or drop it, so that the value can reach another receiver. Until
+    /// then, do not let another task wait on this receiver with
+    /// [`recv_async`](Self::recv_async) or [`recv`](Self::recv): the next
+    /// wake-up goes to the waker of the last `poll_recv` call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] after the channel closes and all buffered values
+    /// have been received.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::task::{Context, Poll, Waker};
+    ///
+    /// use performables::sync::channel;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let (sender, mut receiver) = channel::bounded::<u32>(4);
+    /// let mut cx = Context::from_waker(Waker::noop());
+    ///
+    /// assert!(receiver.poll_recv(&mut cx).is_pending());
+    /// sender.try_send(7)?;
+    /// assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(7)));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "poll functions take `&mut Context` like `Future::poll`, so a caller passes on the context it got"
+    )]
+    #[track_caller]
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Error>> {
+        let location = std::panic::Location::caller();
+        loop {
+            match self.shared.try_receive(location) {
+                Ok(value) => {
+                    self.cancel_wait();
+                    return Poll::Ready(Ok(value));
+                }
+                // A close wakes every queued receiver, so no registration is
+                // left to take back.
+                // #[gamma::skip(match_guard.always_false, tag = "timeout", reason = "A closed channel then looks empty. Its registration is retired at once, so poll_recv retries forever.")]
+                Err(error) if error.is_closed() => return Poll::Ready(Err(error)),
+                Err(_empty) => {}
+            }
+            let waiter = self.waiter.get_or_insert_with(|| Arc::new(Waiter::new()));
+            waiter.register(cx.waker());
+            // A queued waiter still gets the next wake-up, now with the new waker.
+            if waiter.is_queued() {
+                return Poll::Pending;
+            }
+            self.shared.record_at(EventKind::ChannelReceiveContention, location);
+            // #[gamma::skip(cond.always_false, tag = "timeout", reason = "A queued waiter then never returns Pending. poll_recv drops it and queues a new one on every turn of the loop, without end.")]
+            // #[gamma::skip(cond.negate, unary.remove_not, tag = "outofmem", reason = "A queued waiter then never returns Pending. poll_recv drops it and queues a new one on every turn of the loop, without end.")]
+            if !self
+                .shared
+                .receive_waiters
+                .enqueue_if_needed(waiter, || self.shared.receive_wait_complete())
+            {
+                return Poll::Pending;
+            }
+            // A value or a close arrived during the registration, so the queue
+            // retired the waiter. Read the channel again, and use a new waiter
+            // for the next wait.
+            self.waiter = None;
+        }
+    }
+
+    /// Takes back a registration that a value made unneeded, so that it cannot
+    /// take the wake-up for a value that another receiver waits for.
+    fn cancel_wait(&mut self) {
+        if let Some(waiter) = self.waiter.take_if(|waiter| waiter.is_queued()) {
+            self.shared.cancel_receive_wait(&waiter);
         }
     }
 
@@ -375,9 +569,11 @@ impl<T> Receiver<T> {
     ///
     /// Returns [`Error`] after the channel closes and all buffered values
     /// have been received.
+    #[track_caller]
     pub fn recv(&self) -> Result<T, Error> {
+        let location = std::panic::Location::caller();
         match self.try_recv() {
-            Err(error) if error.is_empty() => block_on(self.recv_with_recording_async(ContentionRecording::Recorded)),
+            Err(error) if error.is_empty() => block_on(self.recv_with_recording_async(ContentionRecording::Recorded, location)),
             result => result,
         }
     }
@@ -388,14 +584,16 @@ impl<T> Receiver<T> {
     ///
     /// Returns an error if the deadline expires or the channel closes while
     /// drained.
+    #[track_caller]
     pub fn recv_timeout(&self, timeout: Duration) -> Result<T, Error> {
+        let location = std::panic::Location::caller();
         let deadline = Timeout::new(timeout);
         match self.try_recv() {
             Err(error) if error.is_empty() => {}
             result => return result,
         }
         // Preserve both the original timeout budget and the first contention event.
-        match block_on_until(self.recv_with_recording_async(ContentionRecording::Recorded), deadline) {
+        match block_on_until(self.recv_with_recording_async(ContentionRecording::Recorded, location), deadline) {
             Some(Ok(value)) => Ok(value),
             Some(Err(error)) => Err(error),
             None => Err(Error::without_value(ERROR_TIMEOUT)),
@@ -407,10 +605,12 @@ impl<T> Receiver<T> {
     /// # Errors
     ///
     /// Returns an error when no value is currently buffered.
+    #[track_caller]
     pub fn try_recv(&self) -> Result<T, Error> {
-        let result = self.shared.try_receive();
+        let location = std::panic::Location::caller();
+        let result = self.shared.try_receive(location);
         if result.as_ref().is_err_and(Error::is_empty) {
-            self.shared.record(EventKind::ChannelReceiveContention);
+            self.shared.record_at(EventKind::ChannelReceiveContention, location);
         }
         result
     }
@@ -420,6 +620,7 @@ impl<T> Receiver<T> {
     /// Values already buffered remain available to all receiver clones.
     /// Returns `true` when this call closes the channel.
     #[must_use]
+    #[track_caller]
     pub fn close(&self) -> bool {
         self.shared.close()
     }
@@ -454,12 +655,16 @@ impl<T> Clone for Receiver<T> {
         self.shared.state().receivers += 1;
         Self {
             shared: Arc::clone(&self.shared),
+            waiter: None,
         }
     }
 }
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
+        if let Some(waiter) = self.waiter.take() {
+            self.shared.cancel_receive_wait(&waiter);
+        }
         let (final_receiver, buffered) = {
             let mut state = self.shared.state();
             state.receivers -= 1;
@@ -471,7 +676,7 @@ impl<T> Drop for Receiver<T> {
             }
         };
         if final_receiver {
-            self.shared.record(EventKind::ChannelClose);
+            self.shared.record_without_location(EventKind::ChannelClose);
             self.shared.send_waiters.wake_all();
             drop(buffered);
         }
@@ -587,6 +792,7 @@ pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
             waiter: None,
             active: true,
             contention_recorded: false,
+            poll_location: None,
         },
     )
 }
@@ -627,6 +833,7 @@ impl<T> OneshotSender<T> {
     /// # Errors
     ///
     /// Returns [`Error`] with `value` if the receiver was dropped.
+    #[track_caller]
     pub fn send(mut self, value: T) -> Result<(), Error<T>> {
         let mut state = self.shared.state();
         self.active = false;
@@ -654,7 +861,7 @@ impl<T> Drop for OneshotSender<T> {
             return;
         }
         self.shared.state().sender_alive = false;
-        telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+        telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
         self.shared.receiver_waiters.wake_all();
     }
 }
@@ -677,6 +884,7 @@ pub struct OneshotReceiver<T> {
     waiter: Option<Arc<Waiter>>,
     active: bool,
     contention_recorded: bool,
+    poll_location: Option<&'static std::panic::Location<'static>>,
 }
 
 impl<T> OneshotReceiver<T> {
@@ -685,11 +893,16 @@ impl<T> OneshotReceiver<T> {
     /// # Errors
     ///
     /// Returns [`Error`] if the sender is dropped without sending.
+    #[track_caller]
     pub fn recv(mut self) -> Result<T, Error> {
-        if let Some(result) = self.take_result() {
+        let location = std::panic::Location::caller();
+        if let Some(result) = self.take_result(location) {
             return result;
         }
-        block_on(&mut self)
+        block_on(OneshotWait {
+            receiver: &mut self,
+            location,
+        })
     }
 
     /// Blocks for at most `timeout` until the value arrives.
@@ -698,12 +911,20 @@ impl<T> OneshotReceiver<T> {
     ///
     /// Returns an error if the deadline expires or the sender drops without
     /// sending.
+    #[track_caller]
     pub fn recv_timeout(mut self, timeout: Duration) -> Result<T, Error> {
+        let location = std::panic::Location::caller();
         let deadline = Timeout::new(timeout);
-        if let Some(result) = self.take_result() {
+        if let Some(result) = self.take_result(location) {
             return result;
         }
-        match block_on_until(&mut self, deadline) {
+        match block_on_until(
+            OneshotWait {
+                receiver: &mut self,
+                location,
+            },
+            deadline,
+        ) {
             Some(Ok(value)) => Ok(value),
             Some(Err(error)) => Err(error),
             None => Err(Error::without_value(ERROR_TIMEOUT)),
@@ -716,15 +937,21 @@ impl<T> OneshotReceiver<T> {
     ///
     /// Returns an error before the sender completes or if it drops without
     /// sending.
+    #[track_caller]
     pub fn try_recv(&mut self) -> Result<T, Error> {
-        match self.take_result() {
+        let location = std::panic::Location::caller();
+        match self.take_result(location) {
             Some(Ok(value)) => Ok(value),
             Some(Err(error)) => Err(error),
             None => {
                 if self.contention_recorded {
                     return Err(Error::without_value(ERROR_EMPTY));
                 }
-                telemetry::record(EventKind::ChannelReceiveContention, std::ptr::from_ref(&*self.shared).cast::<()>());
+                telemetry::record_at(
+                    EventKind::ChannelReceiveContention,
+                    std::ptr::from_ref(&*self.shared).cast::<()>(),
+                    location,
+                );
                 self.contention_recorded = true;
                 Err(Error::without_value(ERROR_EMPTY))
             }
@@ -738,7 +965,7 @@ impl<T> OneshotReceiver<T> {
         !state.sender_alive && state.value.is_none()
     }
 
-    fn take_result(&mut self) -> Option<Result<T, Error>> {
+    fn take_result(&mut self, location: &'static std::panic::Location<'static>) -> Option<Result<T, Error>> {
         let mut state = self.shared.state();
         if let Some(value) = state.value.take() {
             self.active = false;
@@ -747,8 +974,8 @@ impl<T> OneshotReceiver<T> {
             if let Some(waiter) = self.waiter.take() {
                 self.shared.receiver_waiters.cancel(&waiter);
             }
-            telemetry::record(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>());
-            telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+            telemetry::record_at(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>(), location);
+            telemetry::record_at(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>(), location);
             return Some(Ok(value));
         }
         if !state.sender_alive {
@@ -762,26 +989,50 @@ impl<T> OneshotReceiver<T> {
         }
         None
     }
+
+    fn poll_at(&mut self, cx: &Context<'_>, location: &'static std::panic::Location<'static>) -> Poll<Result<T, Error>> {
+        if let Some(result) = self.take_result(location) {
+            return Poll::Ready(result);
+        }
+        if self.contention_recorded {
+            return self.poll_waiter(cx, location);
+        }
+        telemetry::record_at(
+            EventKind::ChannelReceiveContention,
+            std::ptr::from_ref(&*self.shared).cast::<()>(),
+            location,
+        );
+        self.contention_recorded = true;
+        self.poll_waiter(cx, location)
+    }
+}
+
+struct OneshotWait<'a, T> {
+    receiver: &'a mut OneshotReceiver<T>,
+    location: &'static std::panic::Location<'static>,
+}
+
+impl<T> Future for OneshotWait<'_, T> {
+    type Output = Result<T, Error>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let location = self.location;
+        self.receiver.poll_at(cx, location)
+    }
 }
 
 impl<T> Future for OneshotReceiver<T> {
     type Output = Result<T, Error>;
 
+    #[track_caller]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if let Some(result) = self.take_result() {
-            return Poll::Ready(result);
-        }
-        if self.contention_recorded {
-            return self.poll_waiter(cx);
-        }
-        telemetry::record(EventKind::ChannelReceiveContention, std::ptr::from_ref(&*self.shared).cast::<()>());
-        self.contention_recorded = true;
-        self.poll_waiter(cx)
+        let location = *self.poll_location.get_or_insert(std::panic::Location::caller());
+        self.poll_at(cx, location)
     }
 }
 
 impl<T> OneshotReceiver<T> {
-    fn poll_waiter(&mut self, cx: &Context<'_>) -> Poll<Result<T, Error>> {
+    fn poll_waiter(&mut self, cx: &Context<'_>, location: &'static std::panic::Location<'static>) -> Poll<Result<T, Error>> {
         let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
         waiter.register(cx.waker());
         if self
@@ -791,7 +1042,7 @@ impl<T> OneshotReceiver<T> {
         {
             // #[gamma::skip(stmt.delete_call, reason = "enqueue_if_needed already removed and deactivated this waiter; take_result also takes it on either terminal result.")]
             self.waiter.take();
-            self.take_result().map_or(Poll::Pending, Poll::Ready)
+            self.take_result(location).map_or(Poll::Pending, Poll::Ready)
         } else {
             Poll::Pending
         }
@@ -811,7 +1062,7 @@ impl<T> Drop for OneshotReceiver<T> {
             state.receiver_alive = false;
             state.value.take()
         };
-        telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+        telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
         drop(value);
     }
 }
@@ -908,6 +1159,7 @@ impl<T> WatchSender<T> {
     /// # Errors
     ///
     /// Returns [`Error`] with `value` when no receivers remain.
+    #[track_caller]
     pub fn send(&self, value: T) -> Result<(), Error<T>> {
         let mut state = self.shared.state();
         if self.shared.receivers.0.load(Ordering::Acquire) == 0 {
@@ -923,6 +1175,7 @@ impl<T> WatchSender<T> {
     }
 
     /// Replaces and returns the previous value even when there are no receivers.
+    #[track_caller]
     pub fn send_replace(&self, value: T) -> T {
         let mut state = self.shared.state();
         let previous = std::mem::replace(&mut state.value, value);
@@ -937,6 +1190,7 @@ impl<T> WatchSender<T> {
     ///
     /// The closure executes while the value is locked and must not re-enter
     /// operations on this channel.
+    #[track_caller]
     pub fn send_modify(&self, modify: impl FnOnce(&mut T)) {
         let mut state = self.shared.state();
         modify(&mut state.value);
@@ -950,6 +1204,7 @@ impl<T> WatchSender<T> {
     ///
     /// Holding the returned guard blocks other value borrows and sender updates.
     #[must_use]
+    #[track_caller]
     pub fn borrow(&self) -> WatchRef<'_, T> {
         telemetry::record(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>());
         WatchRef {
@@ -991,7 +1246,7 @@ impl<T> Drop for WatchSender<T> {
             // Version and closure share one snapshot, so closure cannot hide
             // the final unobserved value published by a preceding sender.
             self.shared.status.0.fetch_or(WATCH_CLOSED, Ordering::Release);
-            telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+            telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
             self.shared.receiver_waiters.wake_all();
         }
     }
@@ -1024,6 +1279,7 @@ impl<T> WatchReceiver<T> {
     /// Borrows the latest value without marking its version observed.
     ///
     /// Holding the returned guard blocks other value borrows and sender updates.
+    #[track_caller]
     pub fn borrow(&self) -> WatchRef<'_, T> {
         telemetry::record(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>());
         WatchRef {
@@ -1034,6 +1290,7 @@ impl<T> WatchReceiver<T> {
     /// Borrows the latest value and marks its version observed.
     ///
     /// Holding the returned guard blocks other value borrows and sender updates.
+    #[track_caller]
     pub fn borrow_and_update(&self) -> WatchRef<'_, T> {
         let guard = self.shared.state();
         self.observed.store(self.shared.status() & !WATCH_CLOSED, Ordering::Release);
@@ -1063,21 +1320,31 @@ impl<T> WatchReceiver<T> {
     ///
     /// Returns [`Error`] when all senders are gone and no newer
     /// version remains unobserved.
-    pub async fn changed_async(&self) -> Result<(), Error> {
-        self.changed_with_recording_async(ContentionRecording::Pending).await
+    #[track_caller]
+    pub fn changed_async(&self) -> impl Future<Output = Result<(), Error>> {
+        let location = std::panic::Location::caller();
+        async move { self.changed_with_recording_async(ContentionRecording::Pending, location).await }
     }
 
-    async fn changed_with_recording_async(&self, mut contention_recording: ContentionRecording) -> Result<(), Error> {
+    async fn changed_with_recording_async(
+        &self,
+        mut contention_recording: ContentionRecording,
+        location: &'static std::panic::Location<'static>,
+    ) -> Result<(), Error> {
         #[cfg(test)]
         let deadline = test_channel_deadline();
         loop {
             #[cfg(test)]
             assert_test_channel_progress(deadline, "watch receive must make progress");
-            if let Some(result) = self.try_changed() {
+            if let Some(result) = self.try_changed(location) {
                 return result;
             }
             if matches!(contention_recording, ContentionRecording::Pending) {
-                telemetry::record(EventKind::ChannelReceiveContention, std::ptr::from_ref(&*self.shared).cast::<()>());
+                telemetry::record_at(
+                    EventKind::ChannelReceiveContention,
+                    std::ptr::from_ref(&*self.shared).cast::<()>(),
+                    location,
+                );
                 contention_recording = ContentionRecording::Recorded;
             }
             WatchChanged {
@@ -1098,22 +1365,26 @@ impl<T> WatchReceiver<T> {
     ///
     /// Returns [`Error`] when all senders are gone and the final value
     /// does not satisfy `predicate`.
-    pub async fn wait_for_async(&self, mut predicate: impl FnMut(&T) -> bool) -> Result<WatchRef<'_, T>, Error> {
-        loop {
-            {
-                let state = self.shared.state();
-                let status = self.shared.status();
-                self.observed.store(status & !WATCH_CLOSED, Ordering::Release);
-                if predicate(&state.value) {
-                    telemetry::record(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>());
-                    return Ok(WatchRef { guard: state });
+    #[track_caller]
+    pub fn wait_for_async(&self, mut predicate: impl FnMut(&T) -> bool) -> impl Future<Output = Result<WatchRef<'_, T>, Error>> {
+        let location = std::panic::Location::caller();
+        async move {
+            loop {
+                {
+                    let state = self.shared.state();
+                    let status = self.shared.status();
+                    self.observed.store(status & !WATCH_CLOSED, Ordering::Release);
+                    if predicate(&state.value) {
+                        telemetry::record_at(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>(), location);
+                        return Ok(WatchRef { guard: state });
+                    }
+                    // #[gamma::skip(cond.always_false, reason = "changed_async immediately reports the same closed error when there is no unseen version.")]
+                    if status & WATCH_CLOSED != 0 {
+                        return Err(Error::without_value(ERROR_CLOSED));
+                    }
                 }
-                // #[gamma::skip(cond.always_false, reason = "changed_async immediately reports the same closed error when there is no unseen version.")]
-                if status & WATCH_CLOSED != 0 {
-                    return Err(Error::without_value(ERROR_CLOSED));
-                }
+                self.changed_with_recording_async(ContentionRecording::Pending, location).await?;
             }
-            self.changed_async().await?;
         }
     }
 
@@ -1123,24 +1394,31 @@ impl<T> WatchReceiver<T> {
     ///
     /// Returns [`Error`] when all senders are gone and no newer
     /// version remains unobserved.
+    #[track_caller]
     pub fn changed(&self) -> Result<(), Error> {
         self.changed_before_wait(|| {})
     }
 
+    #[track_caller]
     fn changed_before_wait(&self, before_wait: impl FnOnce()) -> Result<(), Error> {
-        if let Some(result) = self.try_changed() {
+        let location = std::panic::Location::caller();
+        if let Some(result) = self.try_changed(location) {
             return result;
         }
-        telemetry::record(EventKind::ChannelReceiveContention, std::ptr::from_ref(&*self.shared).cast::<()>());
+        telemetry::record_at(
+            EventKind::ChannelReceiveContention,
+            std::ptr::from_ref(&*self.shared).cast::<()>(),
+            location,
+        );
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Windows CI mutant 8f1d8b00bd4a: removing the injected handoff prevents the controlled send and exceeded the test timeout")]
         before_wait();
-        block_on(self.changed_with_recording_async(ContentionRecording::Recorded))
+        block_on(self.changed_with_recording_async(ContentionRecording::Recorded, location))
     }
 
-    fn try_changed(&self) -> Option<Result<(), Error>> {
+    fn try_changed(&self, location: &'static std::panic::Location<'static>) -> Option<Result<(), Error>> {
         match self.observe_change() {
             WatchChange::Version(_) => {
-                telemetry::record(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>());
+                telemetry::record_at(EventKind::ChannelReceive, std::ptr::from_ref(&*self.shared).cast::<()>(), location);
                 Some(Ok(()))
             }
             WatchChange::Closed => Some(Err(Error::without_value(ERROR_CLOSED))),
@@ -1209,7 +1487,7 @@ impl<T> Drop for WatchReceiver<T> {
         let remaining_receivers = self.shared.receivers.0.fetch_sub(1, Ordering::AcqRel) - 1;
         #[expect(clippy::single_match, reason = "only the transition to zero emits channel-close telemetry")]
         match remaining_receivers {
-            0 => telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>()),
+            0 => telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>()),
             _ => {}
         }
     }
@@ -1304,7 +1582,7 @@ impl<T: fmt::Display> fmt::Display for WatchRef<'_, T> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_ready_queue_wait_skips_registration_at_its_initial_readiness_check() {
+    fn ready_queue_wait_skips_registration_at_its_initial_readiness_check() {
         let (sender, _receiver) = super::bounded::<u32>(1);
         let mut waiting = std::pin::pin!(super::QueueWait::send(&sender.shared));
         crate::sync::effects::take();
@@ -1318,7 +1596,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_closed_watch_changed_skips_shard_registration_at_its_initial_check() {
+    fn closed_watch_changed_skips_shard_registration_at_its_initial_check() {
         let (sender, receiver) = super::watch(7_u32);
         drop(sender);
         let mut waiting = std::pin::pin!(super::WatchChanged {
@@ -1334,10 +1612,81 @@ mod tests {
         );
         assert_eq!(crate::sync::effects::take().locks, 0);
     }
-    #[cfg(feature = "seismograph")]
+
+    #[test]
+    fn queue_waits_wake_when_capacity_or_a_value_becomes_available() {
+        let (sender, receiver) = bounded(1);
+        // The send and receive calls invoke this waker inline.
+        let counter = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&counter));
+        let mut context = Context::from_waker(&waker);
+        let mut reading = std::pin::pin!(QueueWait::receive(&sender.shared));
+        assert!(reading.as_mut().poll(&mut context).is_pending());
+        assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+
+        sender.try_send(7).unwrap();
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        assert!(reading.as_mut().poll(&mut context).is_ready());
+        let mut writing = std::pin::pin!(QueueWait::send(&sender.shared));
+        assert!(writing.as_mut().poll(&mut context).is_pending());
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+
+        assert_eq!(receiver.try_recv().unwrap(), 7);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+        assert!(writing.as_mut().poll(&mut context).is_ready());
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn blocking_send_records_contention_before_waiting() {
+        use seismograph::recorder::event::EventKind as RecordedEventKind;
+
+        crate::telemetry_test_util::enable_recording();
+        let (sender, receiver) = bounded(1);
+        sender.try_send(7).unwrap();
+        let before = crate::telemetry_test_util::recorded_test_events(RecordedEventKind::ChannelSendContention);
+
+        sender
+            .send_with(11, |value| {
+                assert_eq!(
+                    crate::telemetry_test_util::recorded_test_events(RecordedEventKind::ChannelSendContention),
+                    before + 1
+                );
+                assert_eq!(receiver.try_recv().unwrap(), 7);
+                sender.try_send(value)
+            })
+            .unwrap();
+        assert_eq!(receiver.try_recv().unwrap(), 11);
+    }
+
+    #[test]
+    fn watch_wait_registers_until_update_and_reports_close_without_waiting() {
+        let (sender, receiver) = watch(7);
+        // send_replace invokes this waker before it returns.
+        let counter = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&counter));
+        let mut context = Context::from_waker(&waker);
+        let mut wait = std::pin::pin!(WatchChanged {
+            receiver: &receiver,
+            registration: None,
+        });
+        assert!(receiver.try_changed(std::panic::Location::caller()).is_none());
+        assert!(wait.as_mut().poll(&mut context).is_pending());
+
+        sender.send_replace(11);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        assert!(wait.as_mut().poll(&mut context).is_ready());
+        assert!(matches!(receiver.try_changed(std::panic::Location::caller()), Some(Ok(()))));
+        assert_eq!(*receiver.borrow(), 11);
+
+        drop(sender);
+        assert!(matches!(receiver.try_changed(std::panic::Location::caller()), Some(Err(error)) if error.is_closed()));
+    }
+
+    #[cfg(any(test, feature = "seismograph"))]
     struct DropHook(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[expect(clippy::allow_attributes, reason = "no-op waker detection differs between supported compilers")]
     #[allow(
         unknown_lints,
@@ -1348,7 +1697,7 @@ mod tests {
         fn wake(self: Arc<Self>) {}
     }
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     impl Drop for DropHook {
         fn drop(&mut self) {
             if let Some(callback) = self.0.get_mut().expect("only Drop accesses the hook mutex").take() {
@@ -1358,17 +1707,17 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "seismograph")]
-    fn gamma_round2_synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
+    #[cfg(any(test, feature = "seismograph"))]
+    fn synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let (sender, receiver) = watch(23);
-        let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention);
+        let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
         receiver
             .changed_before_wait(|| {
                 assert_eq!(
-                    crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+                    crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
                     before + 1
                 );
                 sender.send_replace(31);
@@ -1376,24 +1725,24 @@ mod tests {
             .unwrap();
         assert_eq!(*receiver.borrow(), 31);
         assert_eq!(
-            crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+            crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
             before + 1
         );
     }
 
     #[test]
-    #[cfg(feature = "seismograph")]
-    fn gamma_round2_channel_retries_record_contention_once_after_readiness_is_stolen() {
+    #[cfg(any(test, feature = "seismograph"))]
+    fn channel_retries_record_contention_once_after_readiness_is_stolen() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let hook = |callback| Waker::from(Arc::new(DropHook(std::sync::Mutex::new(Some(callback)))));
         {
             let (sender, receiver) = bounded(1);
             sender.try_send(7).unwrap();
             let filler = sender.clone();
             let waker = hook(Box::new(move || filler.try_send(99).unwrap()));
-            let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelSendContention);
+            let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelSendContention);
             let mut future = Box::pin(sender.send_async(11));
             assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
             drop(waker);
@@ -1401,7 +1750,7 @@ mod tests {
             assert_eq!(sender.shared.state().values.pop_front(), Some(7));
             assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelSendContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelSendContention),
                 before + 1
             );
             assert_eq!(receiver.try_recv().unwrap(), 99);
@@ -1415,14 +1764,14 @@ mod tests {
             let (sender, receiver) = bounded(1);
             let stealer = receiver.clone();
             let waker = hook(Box::new(move || assert_eq!(stealer.try_recv().unwrap(), 17)));
-            let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention);
+            let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
             let mut future = Box::pin(receiver.recv_async());
             assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
             drop(waker);
             sender.shared.state().values.push_back(17);
             assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
                 before + 1
             );
             sender.try_send(19).unwrap();
@@ -1436,7 +1785,7 @@ mod tests {
             let receiver = Arc::new(receiver);
             let stealer = Arc::clone(&receiver);
             let waker = hook(Box::new(move || drop(stealer.borrow_and_update())));
-            let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention);
+            let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
             let mut future = Box::pin(receiver.changed_async());
             assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
             drop(waker);
@@ -1444,7 +1793,7 @@ mod tests {
             sender.shared.status.0.fetch_add(super::WATCH_CHANGED, Ordering::Release);
             assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
                 before + 1
             );
             sender.send_replace(31);
@@ -1457,7 +1806,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_cancelled_dequeued_waiter_does_not_handoff_without_readiness() {
+    fn cancelled_dequeued_waiter_does_not_handoff_without_readiness() {
         let (sender, receiver) = bounded(1);
         sender.try_send(7).unwrap();
         let counter = Arc::new(WakeCounter::default());
@@ -1474,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_last_receiver_publishes_the_closed_bit() {
+    fn last_receiver_publishes_the_closed_bit() {
         let (sender, receiver) = super::bounded::<u32>(1);
         drop(receiver);
         let state = sender.shared.state();
@@ -1484,7 +1833,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_ready_queue_wait_does_not_materialize_waiter_storage() {
+    fn ready_queue_wait_does_not_materialize_waiter_storage() {
         let (sender, _receiver) = super::bounded::<u32>(1);
         let before = format!("{:?}", sender.shared.send_waiters);
         let mut wait = super::QueueWait::send(&sender.shared);
@@ -1497,7 +1846,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_ready_watch_wait_does_not_materialize_registration_slots() {
+    fn ready_watch_wait_does_not_materialize_registration_slots() {
         let (sender, receiver) = super::watch(1);
         sender.send_replace(2);
         let before = format!("{:?}", receiver.shared.receiver_waiters);
@@ -1516,7 +1865,7 @@ mod tests {
     use std::pin::Pin;
 
     #[test]
-    fn gamma_round2_oneshot_contention_is_marked_by_poll_and_try_recv() {
+    fn oneshot_contention_is_marked_by_poll_and_try_recv() {
         let (_sender, mut receiver) = super::oneshot::<u32>();
         let mut context = Context::from_waker(Waker::noop());
         assert!(Pin::new(&mut receiver).poll(&mut context).is_pending());
@@ -1529,7 +1878,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_oneshot_terminal_paths_unlink_a_still_queued_registration() {
+    fn oneshot_terminal_paths_unlink_a_still_queued_registration() {
         for sent in [false, true] {
             let (_sender, mut receiver) = super::oneshot::<u32>();
             assert!(Pin::new(&mut receiver).poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -1543,7 +1892,7 @@ mod tests {
                     state.sender_alive = false;
                 }
             }
-            let result = receiver.take_result().unwrap();
+            let result = receiver.take_result(std::panic::Location::caller()).unwrap();
             if sent {
                 assert_eq!(result, Ok(23));
             } else {
@@ -1555,7 +1904,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ready_queue_registration_releases_waiter_before_wait_drop() {
+    fn ready_queue_registration_releases_waiter_before_wait_drop() {
         for receiving in [false, true] {
             let (sender, receiver) = super::bounded::<u32>(1);
             let mut wait = if receiving {
@@ -1581,7 +1930,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ready_oneshot_registration_releases_waiter_before_receiver_drop() {
+    fn ready_oneshot_registration_releases_waiter_before_receiver_drop() {
         for sent in [false, true] {
             let (sender, mut receiver) = super::oneshot::<u32>();
             let observer = std::sync::Arc::new(super::Waiter::new());
@@ -1592,7 +1941,10 @@ mod tests {
             } else {
                 drop(sender);
             }
-            let result = receiver.poll_waiter(&std::task::Context::from_waker(std::task::Waker::noop()));
+            let result = receiver.poll_waiter(
+                &std::task::Context::from_waker(std::task::Waker::noop()),
+                std::panic::Location::caller(),
+            );
             assert_eq!(matches!(result, std::task::Poll::Ready(Ok(7))), sent);
             assert!(result.is_ready());
             assert!(receiver.waiter.is_none());
@@ -1604,7 +1956,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_oneshot_terminal_receive_marks_shared_receiver_dead_before_future_drop() {
+    fn oneshot_terminal_receive_marks_shared_receiver_dead_before_future_drop() {
         use std::future::Future;
         use std::pin::Pin;
         use std::task::{Context, Waker};
@@ -1639,6 +1991,7 @@ mod tests {
         WatchChange, WatchChanged, bounded, oneshot, watch,
     };
 
+    // This counter tracks wake calls without publishing any other state.
     #[derive(Default)]
     struct WakeCounter(AtomicUsize);
 
@@ -1821,12 +2174,45 @@ mod tests {
     }
 
     #[test]
+    fn lazy_queue_doubles_its_buffer_up_to_its_capacity() {
+        let (sender, _receiver) = super::bounded_lazy(5);
+        let buffer_size = || sender.shared.state().values.capacity();
+        assert_eq!(buffer_size(), 0);
+
+        let mut sizes = Vec::new();
+        for value in 0..5 {
+            sender.shared.try_send(value, std::panic::Location::caller()).unwrap();
+            sizes.push(buffer_size());
+        }
+
+        assert_eq!(sizes, [1, 2, 4, 4, 5]);
+        assert_eq!(sender.shared.try_send(5, std::panic::Location::caller()), Err((ERROR_FULL, 5)));
+        assert_eq!(buffer_size(), 5);
+    }
+
+    #[test]
+    fn eager_and_unbounded_queues_keep_their_growth() {
+        let (eager, _eager_receiver) = super::bounded::<u8>(5);
+        let (unbounded_sender, _unbounded_receiver) = super::unbounded::<u8>();
+        assert_eq!(eager.shared.state().values.capacity(), 5);
+
+        for value in 0..5 {
+            eager.shared.try_send(value, std::panic::Location::caller()).unwrap();
+            unbounded_sender.shared.try_send(value, std::panic::Location::caller()).unwrap();
+        }
+
+        assert_eq!(eager.shared.state().values.capacity(), 5);
+        // An unbounded queue grows as `VecDeque` decides, and it is not limited.
+        assert!(unbounded_sender.shared.state().values.capacity() >= 5);
+    }
+
+    #[test]
     fn queue_try_send_stores_values_and_rejects_full_capacity() {
         let (sender, _receiver) = bounded(1);
 
-        assert_eq!(sender.shared.try_send(7), Ok(()));
+        assert_eq!(sender.shared.try_send(7, std::panic::Location::caller()), Ok(()));
         assert_eq!(sender.shared.state().values.front(), Some(&7));
-        assert_eq!(sender.shared.try_send(9), Err((ERROR_FULL, 9)));
+        assert_eq!(sender.shared.try_send(9, std::panic::Location::caller()), Err((ERROR_FULL, 9)));
     }
 
     #[test]
@@ -1966,13 +2352,19 @@ mod tests {
     #[test]
     fn oneshot_take_result_distinguishes_value_pending_and_closed() {
         let (sender, mut receiver) = oneshot();
-        assert_eq!(receiver.take_result(), None);
+        assert_eq!(receiver.take_result(std::panic::Location::caller()), None);
         sender.send(7).unwrap();
-        assert_eq!(receiver.take_result(), Some(Ok(7)));
+        assert_eq!(receiver.take_result(std::panic::Location::caller()), Some(Ok(7)));
 
         let (sender, mut receiver) = oneshot::<usize>();
         drop(sender);
-        assert!(receiver.take_result().unwrap().unwrap_err().is_closed());
+        assert!(
+            receiver
+                .take_result(std::panic::Location::caller())
+                .unwrap()
+                .unwrap_err()
+                .is_closed()
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 [package]
 name = "observed_destination_memory"
 description = "In-memory destination for Observed pipeline."
-version = "0.1.0"
+version = "0.1.1"
 readme = "README.md"
 keywords = ["observed", "telemetry", "testing", "logging", "metrics"]
 categories = ["development-tools::testing"]
@@ -41,7 +41,7 @@ opentelemetry = { workspace = true, features = ["logs"] }
 opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "testing"] }
 
 [dev-dependencies]
-static_assertions.workspace = true
+static_assertions = { workspace = true }
 
 # >>> anvil-managed: anvil-lints
 [lints]

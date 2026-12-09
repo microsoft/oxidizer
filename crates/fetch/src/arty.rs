@@ -4,9 +4,9 @@
 //! Arty runtime integration for [`HttpClient`].
 //!
 //! Create [`ArtyDeps`](crate::arty::ArtyDeps) from one
-//! [`Context`](::arty::task::Context) value and a memory pool. This keeps the
-//! task scheduler, clock, and access to I/O contexts assigned to that Arty
-//! worker.
+//! [`Context`](::arty::task::Context) value, a memory pool, and an
+//! `observed` sink. This keeps the task scheduler, clock, and access to I/O
+//! contexts assigned to that Arty worker.
 //!
 //! Enable the `arty` feature and one TLS feature. Use `rustls` for the default
 //! TLS backend or `native-tls` for the platform TLS backend.
@@ -18,6 +18,7 @@ use arty_mio::{MioContext, MioOptions};
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch_hyper::HyperTransportBuilder;
 use fetch_mio::{MioConnector, MioConnectorOptions};
+use observed::Sink;
 use thread_aware::ThreadAware;
 use tick::Clock;
 
@@ -40,24 +41,27 @@ pub struct ArtyDeps {
     pub io: Io,
     /// Memory pool for HTTP bodies and internal allocations.
     pub global_pool: GlobalPool,
+    /// Sink for `observed` telemetry.
+    pub sink: Sink,
 }
 
 impl ArtyDeps {
-    /// Extracts dependencies from one Arty task context and uses the memory pool.
+    /// Combines services from one Arty task context with a memory pool and sink.
     #[must_use]
-    pub fn from_context(context: &Context, global_pool: GlobalPool) -> Self {
+    pub fn from_context(context: &Context, global_pool: GlobalPool, sink: Sink) -> Self {
         Self {
             clock: context.clock().clone(),
             scheduler: context.scheduler().clone(),
             io: context.io().clone(),
             global_pool,
+            sink,
         }
     }
 }
 
 impl From<&Context> for ArtyDeps {
     fn from(context: &Context) -> Self {
-        Self::from_context(context, GlobalPool::new())
+        Self::from_context(context, GlobalPool::new(), Sink::noop())
     }
 }
 
@@ -75,6 +79,7 @@ impl HttpClient {
             scheduler,
             io,
             global_pool,
+            sink,
         } = deps.into();
 
         Self::builder_custom_internal(
@@ -85,6 +90,7 @@ impl HttpClient {
             CustomDeps {
                 clock,
                 memory: OpaqueMemory::new(global_pool),
+                sink,
                 extras: ArtyExtras { scheduler, io },
             },
         )
@@ -111,13 +117,19 @@ struct ArtyExtras {
 
 fn build_arty_handler(cx: CustomContext<ArtyExtras>) -> fetch_hyper::HyperTransport {
     let scheduler = cx.extras.scheduler.clone();
-    let context = cx.extras.io.context::<MioContext>(&MioOptions::default());
+    let context = cx.extras.io.context::<MioContext>(&MioOptions::default().sink(cx.sink.clone()));
     let connector = MioConnector::new(context, scheduler.clone(), cx.clock.clone(), MioConnectorOptions::default());
     let tls_backend = crate::tls::build_tls_backend(&cx.options, cx.tls);
 
-    HyperTransportBuilder::new(connector, Spawner::new_arty(scheduler), cx.clock, cx.options)
-        .body_builder(cx.body_builder)
-        .pool_index(cx.pool_index)
-        .meter(cx.meter)
-        .build(tls_backend)
+    HyperTransportBuilder::new(
+        connector,
+        Spawner::new_arty(scheduler),
+        cx.clock,
+        cx.body_builder,
+        cx.options,
+        cx.sink,
+    )
+    .pool_index(cx.pool_index)
+    .client_attributes(cx.runtime, cx.transport, cx.client_name)
+    .build(tls_backend)
 }

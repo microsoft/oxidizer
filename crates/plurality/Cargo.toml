@@ -3,7 +3,7 @@
 
 [package]
 name = "plurality"
-version = "0.2.4"
+version = "0.2.5"
 description = "A highly efficient pooling memory allocator"
 readme = "README.md"
 keywords = ["pool", "memory", "allocator"]
@@ -86,6 +86,14 @@ harness = false
 name = "loom_pool"
 path = "tests/loom_pool.rs"
 required-features = ["loom"]
+
+[[test]]
+name = "pool_ownership"
+required-features = ["stats"]
+
+[[test]]
+name = "stats"
+required-features = ["stats"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

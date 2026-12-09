@@ -405,7 +405,7 @@ mod coverage_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_reusable_node_is_cached_and_adopts_the_new_parent() {
+    fn reusable_node_is_cached_and_adopts_the_new_parent() {
         let slot = Slot::new();
         let entries = Arc::from(vec![EnrichmentEntry::unclassified("child", 2_i64)]);
         let mut cached = None;
@@ -425,7 +425,7 @@ mod coverage_tests {
     }
 
     #[test]
-    fn gamma_round2_pushed_guard_restores_every_slot_after_reusing_unique_nodes() {
+    fn pushed_guard_restores_every_slot_after_reusing_unique_nodes() {
         let first = Slot::new();
         let second = Slot::new();
         let entries = Arc::from(vec![EnrichmentEntry::unclassified("child", 2_i64)]);
@@ -440,7 +440,7 @@ mod coverage_tests {
     }
 
     #[test]
-    fn gamma_round2_owned_transfer_restores_the_overwritten_chain_head() {
+    fn transfer_restores_the_overwritten_chain_head() {
         let slot = Slot::new();
         let captured_guard = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("captured", 1_i64)]));
         let captured = slot.current().unwrap();
@@ -449,7 +449,8 @@ mod coverage_tests {
         drop(captured_guard);
         let current_guard = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("current", 2_i64)]));
         let current = slot.current().unwrap();
-        let applied = transfer.apply_owned();
+        let mut state = transfer.apply_state();
+        let applied = transfer.apply(&mut state);
         assert!(Arc::ptr_eq(&slot.current().unwrap(), &captured));
         drop(applied);
         assert!(Arc::ptr_eq(&slot.current().unwrap(), &current));
@@ -458,7 +459,7 @@ mod coverage_tests {
     }
 
     #[test]
-    fn gamma_survivor_empty_push_owns_no_slots_and_merged_duplicate_slots_restore_original_head() {
+    fn empty_push_owns_no_slots_and_merged_duplicate_slots_restore_original_head() {
         let slot = Slot::new();
         let mut empty = PushState::new(Arc::from(Vec::new()), [slot.clone()]);
         assert!(empty.slots.is_empty());

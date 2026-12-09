@@ -23,6 +23,7 @@ use fetch_tls::TlsBackend;
 use http::StatusCode;
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
 use layered::Service as _;
+use observed::Sink;
 use ohno::Labeled as _;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use seatbelt::{Recovery as _, RecoveryKind};
@@ -115,9 +116,10 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extens
         connector(context, SocketOptions::default()),
         Spawner::new_arty(context.scheduler().clone()),
         context.clock().clone(),
+        HttpBodyBuilder::new_fake(),
         options,
+        Sink::noop(),
     )
-    .body_builder(HttpBodyBuilder::new_fake())
     .build(tls);
     let request = HttpRequestBuilder::new(&HttpBodyBuilder::new_fake()).get(uri).build().unwrap();
     handler.execute(request).await.unwrap()

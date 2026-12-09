@@ -4,7 +4,7 @@
 [package]
 name = "fetch_winhttp_impl"
 description = "Implementation of the fetch_winhttp WinHTTP transport (Windows only)."
-version = "0.6.0"
+version = "0.7.0"
 readme = "README.md"
 keywords = ["oxidizer", "http", "client", "winhttp", "windows"]
 categories = ["network-programming", "web-programming::http-client"]
@@ -108,15 +108,48 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+bytes = { workspace = true }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["std"] }
+h3 = { workspace = true }
+h3-quinn = { workspace = true }
+http-body-util = { workspace = true }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
+hyper = { workspace = true, features = ["http1", "http2", "server"] }
+hyper-util = { workspace = true, features = [
+    "http1",
+    "http2",
+    "server-auto",
+    "tokio",
+] }
 mockall = { workspace = true }
 observed_testing = { path = "../observed_testing" }
 performables = { path = "../performables" }
+quinn = { workspace = true, features = [
+    "runtime-tokio",
+    "rustls-aws-lc-rs",
+] }
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
+rustls = { workspace = true, features = [
+    "aws-lc-rs",
+    "std",
+    "tls12",
+] }
+rustls-pki-types = { workspace = true, features = ["std"] }
 static_assertions = { workspace = true }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
 tick = { path = "../tick", features = ["test-util"] }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+
+[[test]]
+name = "response_fixtures"
+required-features = ["private-test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

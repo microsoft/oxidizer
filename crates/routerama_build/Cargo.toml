@@ -3,7 +3,7 @@
 
 [package]
 name = "routerama_build"
-version = "0.3.1"
+version = "0.3.2"
 description = "Build-time code generator for routerama."
 readme = "README.md"
 keywords = ["http", "router", "routing", "codegen", "build"]
@@ -56,6 +56,26 @@ syn = { workspace = true, features = ["clone-impls", "parsing", "proc-macro", "p
 [[bench]]
 name = "generator_scaling"
 harness = false
+required-features = ["codegen"]
+
+[[test]]
+name = "codegen_structure"
+required-features = ["codegen"]
+
+[[test]]
+name = "generation_contracts"
+required-features = ["codegen"]
+
+[[test]]
+name = "macro_validation"
+required-features = ["codegen"]
+
+[[test]]
+name = "generator"
+required-features = ["codegen"]
+
+[[test]]
+name = "macro_impl"
 required-features = ["codegen"]
 
 # >>> anvil-managed: anvil-lints

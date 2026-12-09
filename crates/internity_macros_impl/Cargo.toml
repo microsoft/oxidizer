@@ -3,7 +3,7 @@
 
 [package]
 name = "internity_macros_impl"
-version = "0.3.1"
+version = "0.3.2"
 description = "Procedural macro implementation for the internity crate."
 readme = "README.md"
 keywords = ["intern", "interner", "serde", "macro", "derive"]
@@ -39,6 +39,9 @@ all-features = true
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true, features = ["full", "derive", "printing", "parsing", "extra-traits", "proc-macro", "clone-impls"] }
+
+[dev-dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

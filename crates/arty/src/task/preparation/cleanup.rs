@@ -13,7 +13,7 @@ pub(crate) fn discard_panicking_drop<T>(value: T) {
 
 #[cfg(test)]
 #[test]
-fn gamma_survivor_private_preparation_cleanup_disposes_panicking_capture_and_payload_once() {
+fn private_preparation_cleanup_disposes_panicking_capture_and_payload_once() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

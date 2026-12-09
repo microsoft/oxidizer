@@ -458,7 +458,12 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn metadata_identifies_same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
 
-    left.dev() == right.dev() && left.ino() == right.ino()
+    same_file_identity((left.dev(), left.ino()), (right.dev(), right.ino()))
+}
+
+#[cfg(unix)]
+fn same_file_identity(left: (u64, u64), right: (u64, u64)) -> bool {
+    left == right
 }
 
 #[cfg(not(unix))]
@@ -564,7 +569,15 @@ fn parse_duration(value: &OsStr) -> Result<Duration, Error> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn november_actual_path_resolution_retains_declared_identity_and_native_errors_without_filesystem_observation() {
+    #[cfg(unix)]
+    fn file_identity_requires_both_device_and_inode() {
+        assert!(super::same_file_identity((3, 19), (3, 19)));
+        assert!(!super::same_file_identity((3, 19), (4, 19)));
+        assert!(!super::same_file_identity((3, 19), (3, 20)));
+    }
+
+    #[test]
+    fn actual_path_resolution_retains_declared_identity_and_native_errors_without_filesystem_observation() {
         struct Restore(Option<TestResolutionHooks>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -599,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn november_boolish_command_name_changes_only_discarded_error_context() {
+    fn boolish_command_name_changes_only_discarded_error_context() {
         for value in [
             "true", "false", "yes", "no", "y", "n", "1", "0", "on", "off", "TRUE", "TrUe", "", "xyzzy",
         ] {
@@ -614,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_path_resolution_retains_missing_suffix_order_and_failure_policy() {
+    fn path_resolution_retains_missing_suffix_order_and_failure_policy() {
         let working = if cfg!(windows) {
             PathBuf::from(r"C:\working")
         } else {
@@ -669,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_path_alias_preserves_metadata_short_circuit_and_resolved_fallback() {
+    fn path_alias_preserves_metadata_short_circuit_and_resolved_fallback() {
         let left = Path::new("left");
         let right = Path::new("right");
         assert!(paths_alias_with::<u8>(
@@ -717,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_process_arguments_skip_only_the_program_and_read_bench_engine() {
+    fn process_arguments_skip_only_the_program_and_read_bench_engine() {
         let arguments = Arguments::parse_process(["program.exe", "--vtune", "--show-engine-output"].map(OsString::from), |name| {
             assert_eq!(name, "BENCH_ENGINE");
             None
@@ -734,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_argument_selection() {
+    fn native_argument_selection() {
         use super::*;
         for (option, mode) in [
             ("--criterion-arg", Mode::Criterion),
@@ -766,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_argument_modes_outputs_and_numbers() {
+    fn argument_modes_outputs_and_numbers() {
         use super::*;
         assert_eq!(Arguments::parse_from(["--all-engines".into()], None).unwrap().modes, Mode::ALL);
         assert_eq!(
@@ -817,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_lexical_path_normalization() {
+    fn lexical_path_normalization() {
         use std::path::PathBuf;
 
         use super::normalize_path;
@@ -836,7 +849,7 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     #[test]
-    fn gamma_survivor_invalid_engine_encoding() {
+    fn invalid_engine_encoding() {
         #[cfg(windows)]
         let value = {
             use std::os::windows::ffi::OsStringExt as _;

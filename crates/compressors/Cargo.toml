@@ -3,7 +3,7 @@
 
 [package]
 name = "compressors"
-version = "0.5.0"
+version = "0.6.0"
 description = "Streaming compression and decompression over bytesbuf byte sequences"
 readme = "README.md"
 keywords = ["compression", "gzip", "streaming", "zero-copy"]
@@ -99,6 +99,17 @@ required-features = ["futures-stream", "gzip"]
 harness = false
 name = "compressors_codec"
 required-features = ["brotli", "deflate", "futures-stream", "gzip", "zlib", "zstd"]
+
+[[test]]
+name = "compression_boundaries"
+required-features = ["deflate", "gzip", "brotli", "zstd", "futures-stream"]
+
+[[test]]
+name = "gzip"
+required-features = ["gzip"]
+
+[[test]]
+name = "public_api"
 
 # >>> anvil-managed: anvil-lints
 [lints]

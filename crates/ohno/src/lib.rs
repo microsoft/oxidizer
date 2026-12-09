@@ -1,11 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![cfg_attr(ohno_has_coverage_attribute, feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 #![cfg_attr(
-    not(feature = "app-err"),
+    not(any(test, feature = "app-err")),
     expect(rustdoc::broken_intra_doc_links, reason = "AppError is only available with the 'app-err' feature")
 )]
 #![expect(clippy::doc_markdown, reason = "AppError in header doesn't look good with backticks")]
@@ -416,12 +416,16 @@
 //! Example usage:
 //!
 //! ```rust
+//! # fn main() {
+//! # #[cfg(feature = "app-err")] {
 //! use ohno::AppError;
 //!
 //! fn process() -> Result<(), AppError> {
 //!     std::fs::read_to_string("file.txt")?; // Automatically converts errors
 //!     Ok(())
 //! }
+//! # }
+//! # }
 //! ```
 //!
 //! # Error Labeling
@@ -463,7 +467,7 @@
 #[doc(hidden)]
 extern crate self as ohno;
 
-#[cfg(feature = "app-err")]
+#[cfg(any(test, feature = "app-err"))]
 mod app;
 mod backtrace;
 mod core;
@@ -478,7 +482,7 @@ pub mod test_util;
 
 pub use core::OhnoCore;
 
-#[cfg(feature = "app-err")]
+#[cfg(any(test, feature = "app-err"))]
 pub use app::{AppError, IntoAppError};
 pub use enrichable::{Enrichable, EnrichableExt};
 pub use enrichment_entry::{EnrichmentEntry, Location};

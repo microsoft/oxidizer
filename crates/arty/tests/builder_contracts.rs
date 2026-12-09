@@ -9,9 +9,8 @@ mod support;
 
 use std::time::Duration;
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use support::JoinHandleExt as _;
 use tick::ClockControl;
 
@@ -38,58 +37,14 @@ fn custom_clock_ok() {
 }
 
 #[test]
-fn maximum_worker_count_replaces_exact_count() {
+fn a_later_worker_count_replaces_an_earlier_one() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
-        .workers(WorkersPolicy::at_most(1))
+        .thread_pool(ThreadPool::new().async_workers(2))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .build()
         .unwrap();
 
-    assert_eq!(
-        runtime
-            .scheduler()
-            .block_on(async |cx| cx.control().workers().into_iter().count())
-            .unwrap(),
-        1
-    );
-    runtime.stop().unwrap();
-}
-
-#[test]
-fn zero_worker_policies_can_be_replaced_before_building() {
-    for policy in [WorkersPolicy::exactly(0), WorkersPolicy::at_most(0)] {
-        let runtime = Runtime::builder()
-            .workers(policy)
-            .workers(WorkersPolicy::at_most(1))
-            .build()
-            .unwrap();
-
-        assert_eq!(
-            runtime
-                .scheduler()
-                .block_on(async |cx| cx.control().workers().into_iter().count())
-                .unwrap(),
-            1
-        );
-        runtime.stop().unwrap();
-    }
-}
-
-#[test]
-fn automatic_worker_selection_replaces_exact_count() {
-    let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
-        .workers(WorkersPolicy::default())
-        .build()
-        .unwrap();
-
-    assert_eq!(
-        runtime
-            .scheduler()
-            .block_on(async |cx| cx.control().workers().into_iter().count())
-            .unwrap(),
-        1
-    );
+    assert_eq!(runtime.scheduler().block_on(async |cx| cx.control().workers().len()).unwrap(), 1);
     runtime.stop().unwrap();
 }
 
@@ -136,7 +91,7 @@ fn panic_hook_replaces_the_default() {
 #[test]
 fn build_and_stop_inside_futures_executor() {
     futures::executor::block_on(async {
-        let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+        let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
 
         let (value, scheduler) = runtime
             .scheduler()

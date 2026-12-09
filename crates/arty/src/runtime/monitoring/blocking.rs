@@ -1,257 +1,280 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::marker::PhantomData;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(any(test, feature = "monitor"))]
-use super::TaskInfo;
-use crate::runtime::shutdown::Shutdown;
-#[cfg(any(test, feature = "monitor"))]
-use crate::runtime::shutdown::ShutdownState;
-use crate::task::preparation::BlockingTask;
+use super::LateWorkers;
+use crate::task::preparation::BlockingJob;
 
-pub(crate) enum BlockingJob {
-    Plain(Box<dyn FnOnce() + Send + 'static>),
-    #[cfg(any(test, feature = "monitor"))]
-    Monitored(std::sync::Arc<dyn MonitoredBlockingJob>),
+/// Source of identities that tell the monitoring of different application pools apart.
+static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// The monitoring workers of this thread, one for each application pool whose functions it ran.
+    ///
+    /// Thread exit drops them, which marks the workers stopped.
+    static POOL_WORKERS: RefCell<Vec<Rc<PoolWorker>>> = const { RefCell::new(Vec::new()) };
 }
 
-impl BlockingJob {
-    pub(crate) fn run(self) {
-        match self {
-            Self::Plain(body) => body(),
-            #[cfg(any(test, feature = "monitor"))]
-            Self::Monitored(body) => body.run(),
-        }
-    }
-
-    #[cfg(any(test, feature = "monitor"))]
-    pub(crate) fn monitoring(&self) -> Option<&std::sync::Arc<dyn MonitoredBlockingJob>> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Monitored(body) => Some(body),
-        }
-    }
+/// Monitoring for a blocking pool that the application supplies.
+///
+/// Arty does not know the threads of such a pool. A thread registers as a blocking worker when it
+/// first runs a function of the pool, and stays registered until it exits. This also applies while
+/// task recording is off. A function counts as queued from its submission until a thread starts it.
+///
+/// Running a blocking pool function inline on an attached Arty async worker thread is an
+/// anti-pattern and is not supported for worker lifecycle monitoring.
+#[derive(Debug)]
+pub(crate) struct PoolMonitoring {
+    id: u64,
+    workers: OnceLock<LateWorkers>,
 }
 
-#[cfg(any(test, feature = "monitor"))]
-pub(crate) trait MonitoredBlockingJob: Send + Sync {
-    fn info(&self) -> &TaskInfo;
-    fn run(&self);
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct BlockingPoolMonitoring {
-    #[cfg(any(test, feature = "monitor"))]
-    events: std::sync::Arc<std::sync::OnceLock<seismograph_runtime::task::EventContext>>,
-}
-
-impl BlockingPoolMonitoring {
-    #[cfg_attr(
-        not(any(test, feature = "monitor")),
-        expect(
-            clippy::unused_self,
-            clippy::extra_unused_type_parameters,
-            reason = "The monitoring interface is unchanged when monitoring is compiled out."
-        )
-    )]
-    pub(crate) fn task<F: 'static>(&self, shutdown: &Shutdown) -> BlockingTaskMonitoring {
-        #[cfg(not(any(test, feature = "monitor")))]
-        let _ = shutdown;
-        BlockingTaskMonitoring {
-            #[cfg(any(test, feature = "monitor"))]
-            info: matches!(shutdown.state(), ShutdownState::Running)
-                .then(|| self.events().map(TaskInfo::new::<F>))
-                .flatten(),
-        }
-    }
-
-    #[cfg(any(test, feature = "monitor"))]
-    pub(crate) fn enable(&self, events: seismograph_runtime::task::EventContext) {
-        self.events.set(events).expect("monitoring is enabled once under the queue lock");
-    }
-
-    #[cfg(any(test, feature = "monitor"))]
-    pub(crate) fn events(&self) -> Option<seismograph_runtime::task::EventContext> {
-        self.events.get().copied()
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct BlockingTaskMonitoring {
-    #[cfg(any(test, feature = "monitor"))]
-    info: Option<TaskInfo>,
-}
-
-impl BlockingTaskMonitoring {
-    #[cfg_attr(
-        not(any(test, feature = "monitor")),
-        expect(clippy::unused_self, reason = "Task monitoring is empty when monitoring is compiled out.")
-    )]
-    pub(crate) fn prepare<F, R>(self, task: BlockingTask<F, R>) -> BlockingJob
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        #[cfg(any(test, feature = "monitor"))]
-        if let Some(info) = self.info {
-            return BlockingJob::Monitored(std::sync::Arc::new(MonitoredTask {
-                task: std::sync::Mutex::new(task),
-                info,
-            }));
-        }
-        BlockingJob::Plain(Box::new(move || task.run(BlockingTaskEvents::default())))
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BlockingTaskEvents<'a> {
-    #[cfg(any(test, feature = "monitor"))]
-    info: Option<&'a TaskInfo>,
-    marker: PhantomData<&'a ()>,
-}
-
-#[cfg_attr(
-    not(any(test, feature = "monitor")),
-    expect(clippy::unused_self, reason = "Task events do nothing when monitoring is compiled out.")
-)]
-impl BlockingTaskEvents<'_> {
-    pub(crate) fn completed(self) {
-        #[cfg(any(test, feature = "monitor"))]
-        if let Some(info) = self.info {
-            info.completed();
-        }
-    }
-
-    pub(crate) fn panicked(self) {
-        #[cfg(any(test, feature = "monitor"))]
-        if let Some(info) = self.info {
-            info.panicked();
+impl Default for PoolMonitoring {
+    fn default() -> Self {
+        Self {
+            // The identity only needs to be unique, not ordered with other memory.
+            // #[gamma::skip(literal.int_increment, reason = "Pool identities only need to differ, so a step of two works as well.")]
+            id: NEXT_POOL.fetch_add(1, Ordering::Relaxed),
+            workers: OnceLock::new(),
         }
     }
 }
 
-// Inspection shares this allocation with execution. Only taking the callback
-// needs the mutex; neither the callback nor its destructor runs under the lock.
-#[cfg(any(test, feature = "monitor"))]
-struct MonitoredTask<F, R: Send + 'static> {
-    task: std::sync::Mutex<BlockingTask<F, R>>,
-    info: TaskInfo,
-}
-
-#[cfg(any(test, feature = "monitor"))]
-impl<F, R> MonitoredBlockingJob for MonitoredTask<F, R>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    fn info(&self) -> &TaskInfo {
-        &self.info
+impl PoolMonitoring {
+    /// Lets the threads of the pool register through `workers`.
+    pub(crate) fn enable(&self, workers: LateWorkers) {
+        // The runtime enables monitoring once, before a thread can start a function.
+        _ = self.workers.set(workers);
     }
 
-    fn run(&self) {
-        let task = std::mem::replace(
-            &mut *self.task.lock().expect("taking a blocking callback does not execute user code"),
-            BlockingTask { pending: None },
-        );
-        task.run(BlockingTaskEvents {
-            info: Some(&self.info),
-            marker: PhantomData,
-        });
-    }
-}
-
-#[cfg(any(test, feature = "monitor"))]
-impl<F, R: Send + 'static> Drop for MonitoredTask<F, R> {
-    fn drop(&mut self) {
-        if self
-            .task
-            .get_mut()
-            .expect("taking a blocking callback does not execute user code")
-            .pending
-            .is_some()
-        {
-            self.info.canceled();
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct BlockingWorkerMonitoring {
-    #[cfg(any(test, feature = "monitor"))]
-    pub(crate) handle: Option<seismograph_runtime::worker::WorkerHandle>,
-}
-
-#[cfg_attr(
-    not(any(test, feature = "monitor")),
-    expect(clippy::unused_self, reason = "Worker monitoring is empty when monitoring is compiled out.")
-)]
-impl BlockingWorkerMonitoring {
-    pub(crate) fn parked(&self) {
-        #[cfg(any(test, feature = "monitor"))]
-        if let Some(worker) = &self.handle {
-            worker.parked();
-        }
+    /// Returns whether the runtime monitors the threads of the pool.
+    // #[gamma::skip(fn_value.bool_true, tag = "equivalent", reason = "The jobs of an unmonitored pool then carry the pool context, but find no gate to register through, so only a clone differs.")]
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.workers.get().is_some()
     }
 
-    pub(crate) fn unparked(&self) {
-        #[cfg(any(test, feature = "monitor"))]
-        if let Some(worker) = &self.handle {
-            worker.unparked();
-        }
+    /// Runs `body` on the calling thread, and records it on the monitoring worker of the thread.
+    pub(crate) fn run(&self, body: BlockingJob) -> std::thread::Result<()> {
+        let Some(worker) = self.current_worker() else {
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        };
+        let _running = Running::enter(&worker);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
     }
 
-    pub(crate) fn run(&self, body: BlockingJob, canceled: bool) -> std::thread::Result<()> {
-        #[cfg(any(test, feature = "monitor"))]
-        let observation = self.handle.as_ref().filter(|_| !canceled).and_then(|worker| {
-            body.monitoring().map(|body| {
-                let info = body.info();
-                info.started_on(worker.task_events());
-                let poll = worker.is_observed().then(|| worker.task_poll_started(info.id()));
-                (worker, poll)
+    /// Returns the monitoring worker of the calling thread, and registers it on first use.
+    fn current_worker(&self) -> Option<Rc<PoolWorker>> {
+        let gate = self.workers.get()?;
+        POOL_WORKERS
+            .try_with(|workers| {
+                // No borrow lasts while a function runs, so a nested function finds the list free.
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "No borrow of the list lasts while a function runs, so the borrow never fails.")]
+                let mut workers = workers.try_borrow_mut().ok()?;
+                if let Some(worker) = workers.iter().find(|worker| worker.pool == self.id) {
+                    return Some(Rc::clone(worker));
+                }
+                // Forget the workers of runtimes that stopped.
+                // #[gamma::skip(stmt.delete_call, reason = "The entries of stopped runtimes have other pool identities, so keeping them only costs memory.")]
+                workers.retain(|worker| worker.gate.is_open());
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "Registration fails only when the runtime stops between the shutdown check of a function and its start.")]
+                let worker = Rc::new(PoolWorker {
+                    pool: self.id,
+                    gate: gate.clone(),
+                    monitoring: gate.register_blocking()?,
+                    depth: Cell::new(0),
+                });
+                workers.push(Rc::clone(&worker));
+                Some(worker)
             })
-        });
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            #[cfg(any(test, feature = "monitor"))]
-            let _current = observation
-                .as_ref()
-                .and_then(|(_, poll)| poll.as_ref())
-                .and_then(|_| body.monitoring())
-                .map(|body| super::task::enter_current(body.info().id()));
-            if canceled {
-                drop(body);
-            } else {
-                body.run();
-            }
-        }));
-        #[cfg(any(test, feature = "monitor"))]
-        if let Some((worker, Some(poll))) = observation {
-            worker.task_poll_finished(poll);
-        }
-        outcome
+            .ok()
+            .flatten()
     }
 }
 
-#[cfg(all(test, feature = "test-util"))]
-#[cfg_attr(coverage_nightly, coverage(off))]
+/// The monitoring worker of one thread for one application pool.
+#[derive(Debug)]
+struct PoolWorker {
+    pool: u64,
+    gate: LateWorkers,
+    monitoring: seismograph_runtime::Runtime,
+    /// The number of functions that run on the thread. A function can run inside another one.
+    depth: Cell<usize>,
+}
+
+/// Marks the worker running while a function runs, also during a panic.
+struct Running<'a>(&'a PoolWorker);
+
+impl<'a> Running<'a> {
+    fn enter(worker: &'a PoolWorker) -> Self {
+        let depth = worker.depth.get();
+        // A new registration is running, so only a parked worker needs the transition.
+        if depth == 0 {
+            worker.monitoring.thread_unparked();
+        }
+        worker.depth.set(depth.saturating_add(1));
+        Self(worker)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let depth = self.0.depth.get().saturating_sub(1);
+        self.0.depth.set(depth);
+        if depth == 0 {
+            self.0.monitoring.thread_parked();
+        }
+    }
+}
+
+impl Drop for PoolWorker {
+    fn drop(&mut self) {
+        self.monitoring.thread_stopped();
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use seismograph::recorder::{Configuration, Policy};
+    use seismograph_runtime::{Runtime, TaskIdentity};
+
+    use super::{POOL_WORKERS, PoolMonitoring};
+    use crate::runtime::monitoring::Monitoring;
+    use crate::runtime::shutdown::Shutdown;
+    use crate::task::handle::JoinHandlePool;
+    use crate::task::preparation::prepare_blocking;
 
     #[test]
-    fn a_monitored_callback_runs_and_delivers_its_result() {
+    fn a_thread_forgets_its_workers_of_stopped_runtimes_when_it_registers_again() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::register_runtime(seismograph_runtime::RuntimeMetadata::new("blocking-callback-result", 1));
-        let worker = runtime.register_worker(seismograph_runtime::worker::WorkerMetadata::new(
-            seismograph_runtime::worker::WorkerRole::Blocking,
-        ));
-        let monitoring = BlockingPoolMonitoring::default();
-        monitoring.enable(worker.handle().task_events());
-        let shutdown = Shutdown::default();
-        let pool = crate::task::handle::JoinHandlePool::new(shutdown.clone());
-        let (body, handle) = crate::task::preparation::prepare_blocking(&pool, || 42, monitoring.task::<()>(&shutdown));
+        seismograph::recorder(Configuration::default());
+        std::thread::spawn(|| {
+            let runtimes =
+                ["stale-first", "stale-second", "stale-third"].map(|name| Monitoring::from_runtime(Runtime::builder(name).build()));
+            let pools = [(); 3].map(|()| PoolMonitoring::default());
+            for (pool, runtime) in pools.iter().zip(&runtimes) {
+                pool.enable(runtime.late_workers().clone());
+            }
+            let run = |index: usize| {
+                let identity = TaskIdentity::from_location(std::panic::Location::caller());
+                let monitoring = runtimes[index].runtime().blocking_task(identity);
+                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), monitoring);
+                pools[index].run(job).unwrap();
+                futures::executor::block_on(handle).unwrap();
+                POOL_WORKERS.with_borrow(Vec::len)
+            };
 
-        body.run();
+            // The worker of a runtime that still runs stays.
+            assert_eq!((run(0), run(1)), (1, 2));
+            runtimes[0].finish();
+            assert_eq!(run(2), 2);
+        })
+        .join()
+        .unwrap();
 
-        assert_eq!(handle.join().unwrap(), 42);
+        seismograph::recorder(Configuration::default());
+    }
+
+    #[test]
+    fn exiting_an_application_pool_thread_records_worker_stopped() {
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        seismograph::recorder::clear_buffers().unwrap();
+        let monitoring = Monitoring::from_runtime(Runtime::builder("pool-worker-stop").build());
+        let runtime_id = monitoring.runtime().id();
+        let pool = std::sync::Arc::new(PoolMonitoring::default());
+        pool.enable(monitoring.late_workers().clone());
+
+        let worker_thread = std::thread::spawn({
+            let pool = std::sync::Arc::clone(&pool);
+            let runtime = monitoring.runtime().clone();
+            move || {
+                // Initialize this thread's recorder before POOL_WORKERS so
+                // PoolWorker::drop runs while the recorder is still active.
+                let thread_id = seismograph::recorder::thread_id();
+                let identity = TaskIdentity::from_location(std::panic::Location::caller());
+                let task = runtime.blocking_task(identity);
+                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), task);
+                pool.run(job).unwrap();
+                futures::executor::block_on(handle).unwrap();
+                thread_id
+            }
+        })
+        .join()
+        .unwrap();
+
+        let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+        monitoring.finish();
+        seismograph::recorder(Configuration::default());
+        seismograph::recorder::clear_buffers().unwrap();
+        let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
+        assert!(decoded.events.events.iter().any(|event| {
+            event.kind == seismograph::recorder::event::EventKind::WorkerStopped
+                && event.thread_id == worker_thread
+                && event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id)
+        }));
+    }
+
+    #[test]
+    fn monitored_jobs_run_both_monitored_and_unmonitored_bodies() {
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = Runtime::builder("blocking-job-transitions").build();
+        let monitoring = runtime.blocking_task(TaskIdentity::from_location(std::panic::Location::caller()));
+        let pool = JoinHandlePool::new(Shutdown::default());
+        let (job, handle) = prepare_blocking(&pool, || 1, monitoring);
+        job();
+        assert_eq!(futures::executor::block_on(handle).unwrap(), 1);
+        let (job, handle) = prepare_blocking(&pool, || 2, None);
+        job();
+        assert_eq!(futures::executor::block_on(handle).unwrap(), 2);
+
+        seismograph::recorder(Configuration::default());
+    }
+
+    #[test]
+    fn a_function_runs_also_when_its_thread_has_no_monitoring_worker() {
+        // Monitoring that the runtime did not enable has no worker for the thread to record on.
+        let pool = JoinHandlePool::new(Shutdown::default());
+        let (job, handle) = prepare_blocking(&pool, || 7, None);
+
+        PoolMonitoring::default().run(job).unwrap();
+
+        assert_eq!(futures::executor::block_on(handle).unwrap(), 7);
+    }
+
+    #[test]
+    fn dropping_a_monitored_job_records_cancellation() {
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder({
+            let mut updated = Configuration::default();
+            updated.policies.runtime_tasks = Policy::enabled();
+            updated
+        });
+        let runtime = Runtime::builder("blocking-job-cancellation").build();
+        let identity = TaskIdentity::from_location(std::panic::Location::caller());
+        let mut monitoring = runtime.blocking_task(identity);
+        if let Some(task) = &mut monitoring {
+            task.spawned(seismograph_runtime::TaskProperties::default);
+        }
+        let pool = JoinHandlePool::new(Shutdown::default());
+        let (job, _handle) = prepare_blocking(&pool, || 1, monitoring);
+
+        drop(job);
+
+        let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+        let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
+        assert!(
+            decoded
+                .events
+                .events
+                .into_iter()
+                .any(|event| event.kind == seismograph::recorder::event::EventKind::BlockingTaskCanceled
+                    && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        );
+        seismograph::recorder(Configuration::default());
     }
 }

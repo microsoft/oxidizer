@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph"
-version = "0.5.0"
+version = "0.6.0"
 description = "High-performance process telemetry with extensible snapshot sources."
 readme = "README.md"
 keywords = ["telemetry", "diagnostics", "profiling", "performance"]
@@ -17,14 +17,19 @@ homepage.workspace = true
 include.workspace = true
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph"
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-libc.workspace = true
-
 [package.metadata.docs.rs]
 all-features = true
 
+# The Miri-only compression fallback avoids the workspace-unified zlib-rs
+# backend, which has a known Miri soundness failure. cargo-udeps does not
+# recognize cfg(miri) usage.
+[package.metadata.cargo-udeps.ignore]
+normal = ["miniz_oxide"]
+
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
+    "serde_core::de::*",
+    "serde_core::ser::*",
     "seismograph_protocol::Error",
     "seismograph_protocol::io::MonitorIo",
     "seismograph_protocol::monitor::MonitorDescriptor",
@@ -33,21 +38,61 @@ allowed_external_types = [
 
 [features]
 monitor = ["dep:seismograph_protocol"]
+serde = []
 test-util = ["monitor", "seismograph_protocol/test-util"]
 
-[dependencies]
-backtrace = { workspace = true, features = ["std"] }
-seismograph_protocol = { workspace = true, optional = true }
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
 
+[dependencies]
+backtrace = { workspace = true, features = ["std"] }
+derive_more = { workspace = true, features = ["debug"] }
+flate2 = { workspace = true, features = ["miniz_oxide"] }
+foldhash = { workspace = true, features = ["std"] }
+miniz_oxide.workspace = true
+postcard.workspace = true
+seismograph_protocol = { workspace = true, optional = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
+
 [dev-dependencies]
+insta = { workspace = true, features = ["json"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
+serde_json = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
 
 [[test]]
+name = "configuration"
+required-features = ["serde"]
+
+[[test]]
+name = "event_payload"
+required-features = ["test-util"]
+
+[[test]]
+name = "locations"
+required-features = ["test-util"]
+
+[[test]]
 name = "snapshot_symbols"
+required-features = ["test-util"]
+
+[[test]]
+name = "monitor_io"
+required-features = ["monitor", "test-util"]
+
+[[test]]
+name = "monitor"
+required-features = ["test-util"]
+
+[[test]]
+name = "record"
+required-features = ["test-util"]
+
+[[test]]
+name = "snapshot_source"
 required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints

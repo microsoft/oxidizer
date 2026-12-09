@@ -238,15 +238,15 @@ mod transcode;
 mod transcode_api;
 mod transcode_response;
 
-#[cfg(feature = "axum")]
+#[cfg(any(test, feature = "axum"))]
 mod axum_support;
 mod stream;
 
-#[cfg(feature = "serving")]
+#[cfg(any(test, feature = "serving"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serving")))]
 pub mod serving;
 
-#[cfg(feature = "build")]
+#[cfg(any(test, feature = "build"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "build")))]
 pub mod build;
 

@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::task::Poll;
 
+use seismograph_runtime::TaskIdentity;
 use smallvec::SmallVec;
 use thread_aware::{Thread, ThreadAware};
 
@@ -12,49 +13,42 @@ use super::hook_fn::ErasedHookFn;
 
 /// Observes each top-level poll of an async task.
 ///
-/// The handler runs on one async worker. [`TaskSpawn::observe_with`] relocates
-/// its input data to that worker, then creates the observer there.
-///
-/// The scope includes the first poll, wake-driven polls, completion, and task
-/// panics. It excludes blocking functions and nested future polls inside one
-/// top-level task poll. Implementations must not panic. Arty does not catch
-/// panics from these methods.
+/// Register an observer on a [`TaskSpawn`] event with [`observe`](TaskSpawn::observe) or
+/// [`observe_with`](TaskSpawn::observe_with). Methods run on the task's worker and must not panic.
 pub trait TaskObserver: 'static {
     /// Runs immediately before Arty polls the task.
     fn poll_start(&mut self);
 
     /// Runs immediately after Arty polls the task.
     ///
-    /// `outcome` is `Poll::Pending` if the task remains pending. It is
-    /// `Poll::Ready(())` if the task completes or panics.
+    /// `outcome` is `Poll::Ready(())` if the task finished or panicked, and `Poll::Pending`
+    /// otherwise.
     fn poll_end(&mut self, outcome: Poll<()>);
 }
 
-/// Reports that Arty is submitting an async task.
+/// A hook event reported when Arty submits an async task.
 ///
-/// Arty creates this event before it sends the task to its selected worker.
-/// The event reports the optional origin worker and the required target worker.
-/// On a runtime worker, Arty uses that worker's hook instance. Outside runtime
-/// workers, Arty uses a worker-neutral hook instance. The event covers tasks submitted through
-/// [`RuntimeScheduler`](crate::task::RuntimeScheduler) and
-/// [`Scheduler`](crate::task::Scheduler), including worker-specific and
-/// relocating submissions. Arty does not create this event for a task that it
-/// rejects before hook execution. A hook can start shutdown, so registration
-/// can still reject the task after the event. The callback must not panic.
+/// The callback runs on the submitting thread so it can capture thread-local context. Attach a
+/// [`TaskObserver`] with [`observe`](Self::observe) or [`observe_with`](Self::observe_with) to
+/// follow the task onto its worker. Returning an error stops the runtime and rejects the task.
 #[derive(derive_more::Debug)]
 pub struct TaskSpawn {
     pub(super) origin: Option<Thread>,
-    pub(super) target: Thread,
+    #[expect(dead_code, reason = "the immutable task identity is currently exposed only through Debug output")]
+    pub(super) identity: TaskIdentity,
     #[debug(ignore)]
     pub(super) observers: Option<TaskObservers>,
+    #[debug(ignore)]
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl TaskSpawn {
-    pub(crate) fn new(origin: Option<Thread>, target: Thread) -> Self {
+    pub(crate) fn new(origin: Option<Thread>, identity: TaskIdentity) -> Self {
         Self {
             origin,
-            target,
+            identity,
             observers: None,
+            _not_send_sync: PhantomData,
         }
     }
 
@@ -62,25 +56,9 @@ impl TaskSpawn {
         self.observers
     }
 
-    /// Returns the worker that submitted the task.
+    /// Adds a poll observer relocated to the task's worker.
     ///
-    /// Returns `None` when the submission originated outside a runtime worker.
-    #[must_use]
-    pub fn origin(&self) -> Option<&Thread> {
-        self.origin.as_ref()
-    }
-
-    /// Returns the worker selected to run the task.
-    #[must_use]
-    pub const fn target(&self) -> &Thread {
-        &self.target
-    }
-
-    /// Adds a relocatable poll observer to the task.
-    ///
-    /// Arty relocates `observer` to the target worker before task registration.
-    /// Use [`observe_with`](Self::observe_with) when the observer itself cannot
-    /// move between threads.
+    /// Use [`observe_with`](Self::observe_with) for observers that are not `Send`.
     pub fn observe<O>(&mut self, observer: O)
     where
         O: TaskObserver + ThreadAware,
@@ -88,15 +66,7 @@ impl TaskSpawn {
         self.observe_with(observer, std::convert::identity);
     }
 
-    /// Adds a poll observer that Arty creates on the target worker.
-    ///
-    /// Arty relocates `data` from [`origin`](Self::origin) to
-    /// [`target`](Self::target), then calls `create` on the target worker. The
-    /// created observer does not move between threads and does not need to be
-    /// `Send`.
-    ///
-    /// The first observer is the outermost observer. The first two registrations
-    /// use inline collection storage.
+    /// Adds a poll observer created on the task's worker from relocated `data`.
     pub fn observe_with<D, O>(&mut self, data: D, create: fn(D) -> O)
     where
         D: ThreadAware + 'static,
@@ -138,7 +108,7 @@ enum ObserverSlot<D, O> {
 // SAFETY: An ObserverSlot crosses threads only in the Pending state, which
 // contains D and a function pointer. D is Send through ThreadAware. activate()
 // creates O on the target worker, after which the private slot is held only by
-// non-Send PollObservers or by the target executor's task instrumentation.
+// non-Send PollObservers or by the target executor's task observer.
 unsafe impl<D, O> Send for ObserverSlot<D, O> where D: ThreadAware {}
 
 impl<D, O> ThreadAware for ObserverSlot<D, O>
@@ -249,7 +219,7 @@ impl PollObservers {
     }
 }
 
-impl arty_executor::TaskInstrumentation for SingleObserver {
+impl arty_executor::TaskObserver for SingleObserver {
     fn poll_start(&mut self) {
         self.observer.poll_start();
     }
@@ -259,7 +229,7 @@ impl arty_executor::TaskInstrumentation for SingleObserver {
     }
 }
 
-impl arty_executor::TaskInstrumentation for PollObservers {
+impl arty_executor::TaskObserver for PollObservers {
     fn poll_start(&mut self) {
         Self::poll_start(self);
     }
@@ -269,7 +239,9 @@ impl arty_executor::TaskInstrumentation for PollObservers {
     }
 }
 
-impl super::Hook for TaskSpawn {}
+impl super::Hook for TaskSpawn {
+    type Event<'a> = Self;
+}
 
 impl From<ErasedHookFn<TaskSpawn>> for super::HookRegistration {
     fn from(hook: ErasedHookFn<TaskSpawn>) -> Self {
@@ -396,7 +368,7 @@ mod tests {
     #[test]
     fn into_single_returns_only_observer() {
         let worker = ThreadBuilder::default().build(std::thread::current().id());
-        let mut event = TaskSpawn::new(None, worker.clone());
+        let mut event = TaskSpawn::new(None, TaskIdentity::from_location(std::panic::Location::caller()));
         event.observe(OneBytePoll(1));
 
         let _observer = event.into_observers().unwrap().relocate_to(&worker).into_single().unwrap();
@@ -405,7 +377,7 @@ mod tests {
     #[test]
     fn into_single_returns_original_collection_for_multiple_observers() {
         let worker = ThreadBuilder::default().build(std::thread::current().id());
-        let mut event = TaskSpawn::new(None, worker.clone());
+        let mut event = TaskSpawn::new(None, TaskIdentity::from_location(std::panic::Location::caller()));
         event.observe(OneBytePoll(1));
         event.observe(OneBytePoll(2));
         let observers = event.into_observers().unwrap().relocate_to(&worker);
@@ -421,7 +393,7 @@ mod tests {
         let source = ThreadBuilder::default().build(std::thread::current().id());
         let destination = ThreadBuilder::default().build(std::thread::current().id());
         let observed = Arc::new(Mutex::new(RelocationSource::NotRelocated));
-        let mut event = TaskSpawn::new(Some(source.clone()), destination.clone());
+        let mut event = TaskSpawn::new(Some(source.clone()), TaskIdentity::from_location(std::panic::Location::caller()));
         event.observe(RelocationProbe(Arc::clone(&observed)));
 
         let _observer = event.into_observers().unwrap().relocate_to(&destination).into_single().unwrap();
@@ -433,11 +405,11 @@ mod tests {
     fn observe_with_creates_a_non_send_observer_on_the_target() {
         let target = ThreadBuilder::default().build(std::thread::current().id());
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut event = TaskSpawn::new(None, target.clone());
+        let mut event = TaskSpawn::new(None, TaskIdentity::from_location(std::panic::Location::caller()));
         event.observe_with(LocalPollData(Arc::clone(&calls)), LocalPoll::create);
 
         let mut observer = event.into_observers().unwrap().relocate_to(&target).into_single().unwrap();
-        arty_executor::TaskInstrumentation::poll_start(&mut observer);
+        arty_executor::TaskObserver::poll_start(&mut observer);
 
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
@@ -482,7 +454,7 @@ mod tests {
         {
             let _span = operation.measure_thread().iterations(MEASURED_OPERATIONS as u64);
             for value in 0..MEASURED_OPERATIONS {
-                let mut event = TaskSpawn::new(Some(worker.clone()), worker.clone());
+                let mut event = TaskSpawn::new(Some(worker.clone()), TaskIdentity::from_location(std::panic::Location::caller()));
                 for observer in 0..observer_count {
                     event.observe(OneBytePoll(u8::try_from((value + observer) % 256).unwrap()));
                 }

@@ -1,0 +1,15 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: buffer_text(&terminal)
+---
+160x10
+┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
+│Location          ││Backtrace         ││Order▲  Duration   Poll delay         ││No completed duration samples.        ││No completed duration samples.        │
+│  not captured    ││unavailable for   ││1       1ns        -                  ││                                      ││                                      │
+│Spawn hierarchy   ││this task.        ││2       2ns        -                  ││                                      ││                                      │
+│  0  #11  not     ││                  ││3       3ns        -                  ││                                      ││                                      │
+│captured          ││                  ││4       4ns        -                  ││                                      ││                                      │
+│[selected]        ││                  ││5       5ns        -                  ││                                      ││                                      │
+│                  ││                  ││6       6ns        -                  ││                                      ││                                      │
+│                  ││                  ││7       7ns        -                  ││                                      ││                                      │
+└──────────────────┘└──────────────────┘└──────────────────────────────────────┘└ n=0 · min - · mean - · max - ────────┘└ n=0 · min - · mean - · max - ────────┘

@@ -379,6 +379,27 @@ statically-known type to be exactly `Transferred<_>`, and it re-orders one wrapp
 transfers, boxed or type-erased receivers, explicit trait dispatch, and generic `F: EnrichFutureExt`
 receivers all fall back to the unsupported shape for overlapping captured slots.
 
+#### Arty adapter rationale
+
+The [`observed_arty` crate documentation](https://docs.rs/observed_arty) describes
+the public behavior and registration choices.
+
+The adapter exposes an extension API rather than a public hook factory.
+This keeps hook registration private, so the adapter can register more hooks
+later without changing how callers enable the integration.
+
+Arty moves each captured transfer to the target worker before it creates the
+poll observer. The observer retains that transfer for the task's lifetime.
+Each poll creates an existing `TransferGuard` and drops it before the worker
+runs another task. The guard restores the worker's previous context.
+It stays on the worker because restoration uses thread-local state.
+
+This design deliberately keeps the existing transfer API rather than adding
+a second reusable scope API. Owned guards create restoration storage on each
+poll. Composite sinks with more than three leaf slots allocate that storage
+on the heap. Reusable storage remains deferred, as discussed in
+[#1008](https://github.com/microsoft/oxidizer/pull/1008#discussion_r4682850574).
+
 ### Processing of emitted event
 
 In v1, processing will be done on the same thread that calls `emit!`.

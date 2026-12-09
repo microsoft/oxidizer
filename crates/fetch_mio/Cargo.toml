@@ -76,6 +76,7 @@ future_assert = { path = "../future_assert" }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
 metabench = { path = "../metabench", default-features = false }
 native-tls = { workspace = true, features = ["alpn"] }
+observed = { path = "../observed" }
 rcgen = { workspace = true, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
 static_assertions = { workspace = true }

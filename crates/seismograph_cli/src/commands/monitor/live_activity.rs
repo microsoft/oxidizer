@@ -39,6 +39,7 @@ pub(super) struct LiveActivity {
     pub(super) stale: bool,
     pub(super) samples: VecDeque<ClassRateSample>,
     pub(super) threads: Vec<ThreadActivity>,
+    pub(super) hidden_internal_threads: usize,
     previous: Option<(u64, [u64; 6], Instant)>,
 }
 
@@ -49,11 +50,13 @@ impl LiveActivity {
         let reset = self.previous.is_some_and(|(session, previous, _)| {
             session != activity.session_id || counts.iter().zip(previous).any(|(current, previous)| *current < previous)
         });
-        if reset {
+        let prior_threads = if reset {
             self.samples.clear();
-            self.threads.clear();
             self.previous = None;
-        }
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.threads)
+        };
         let elapsed = self.previous.and_then(|(_, _, observed)| now.checked_duration_since(observed));
         if let Some((_, previous, _)) = self.previous
             && let Some(elapsed) = elapsed.filter(|duration| !duration.is_zero())
@@ -62,7 +65,7 @@ impl LiveActivity {
             self.samples.push_back(ClassRateSample { captured_at: now, rates });
             drop(self.samples.drain(..self.samples.len().saturating_sub(HISTORY_LENGTH)));
         }
-        let mut previous = std::mem::take(&mut self.threads)
+        let mut previous = prior_threads
             .into_iter()
             .map(|thread| (thread.statistics.thread_id, thread))
             .collect::<BTreeMap<_, _>>();
@@ -88,11 +91,21 @@ impl LiveActivity {
                 }
             })
             .collect();
+        self.hidden_internal_threads = self
+            .threads
+            .iter()
+            .filter(|thread| Self::internal_thread(&thread.statistics))
+            .count();
+        self.threads.retain(|thread| !Self::internal_thread(&thread.statistics));
         self.threads.sort_unstable_by_key(|thread| thread.statistics.thread_id);
         self.previous = Some((activity.session_id, counts, now));
         self.availability = Availability::Supported;
         self.stale = false;
         reset
+    }
+
+    fn internal_thread(statistics: &ThreadRecorderStatistics) -> bool {
+        statistics.name.starts_with("seismograph-monitor")
     }
 }
 
@@ -109,13 +122,15 @@ const fn class_counts(counts: EventClassCounts) -> [u64; 6] {
 
 fn rate(previous: u64, current: u64, elapsed: Duration) -> Option<u64> {
     let difference = current.checked_sub(previous)?;
-    let per_second = u128::from(difference).checked_mul(1_000_000_000)?.checked_div(elapsed.as_nanos())?;
+    let per_second = (u128::from(difference) * 1_000_000_000).checked_div(elapsed.as_nanos())?;
     Some(u64::try_from(per_second).unwrap_or(u64::MAX))
 }
 
 fn class_rates(previous: [u64; 6], current: [u64; 6], elapsed: Duration) -> Option<[u64; 6]> {
+    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Each initial value is overwritten before the array is returned.")]
     let mut rates = [0; 6];
     for index in 0..rates.len() {
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The caller rejects regressed counters and zero intervals before calculating class rates.")]
         rates[index] = rate(previous[index], current[index], elapsed)?;
     }
     Some(rates)
@@ -176,13 +191,35 @@ mod tests {
         let mut live = LiveActivity::default();
         let start = Instant::now();
         live.record(activity(1, [10; 6], &[(1, 10)]), start);
-        assert!(live.record(activity(2, [100; 6], &[(1, 100)]), start + Duration::from_secs(1)));
+        assert!(!live.record(activity(1, [20; 6], &[(1, 20)]), start + Duration::from_secs(1)));
+        assert_eq!(live.threads[0].history, [10]);
+        assert!(live.record(activity(2, [100; 6], &[(1, 100)]), start + Duration::from_secs(2)));
         assert!(live.samples.is_empty());
         assert_eq!(live.threads[0].rate, None);
-        assert!(live.record(activity(2, [1; 6], &[(1, 1)]), start + Duration::from_secs(2)));
+        assert!(live.threads[0].history.is_empty());
+        let reset_counts = [1, 100, 100, 100, 100, 100];
+        assert!(live.record(activity(2, reset_counts, &[(1, 1)]), start + Duration::from_secs(3)));
         assert!(live.samples.is_empty());
-        live.record(activity(2, [1; 6], &[(1, 1)]), start + Duration::from_secs(3));
+        live.record(activity(2, reset_counts, &[(1, 1)]), start + Duration::from_secs(4));
         assert_eq!((live.samples.back().unwrap().rates, live.threads[0].rate), ([0; 6], Some(0)));
+    }
+
+    #[test]
+    fn a_thread_sample_without_forward_time_discards_its_rate_history() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        for observed in [start, later] {
+            let mut live = LiveActivity::default();
+            live.record(activity(1, [10; 6], &[(1, 10)]), start);
+            live.record(activity(1, [20; 6], &[(1, 20)]), later);
+            assert_eq!(live.threads[0].history, [10]);
+            live.stale = true;
+
+            assert!(!live.record(activity(1, [30; 6], &[(1, 30)]), observed));
+            assert_eq!(live.threads[0].rate, None);
+            assert!(live.threads[0].history.is_empty());
+            assert!(!live.stale);
+        }
     }
 
     #[test]
@@ -216,9 +253,10 @@ mod tests {
                 rate(0, 1, Duration::ZERO),
                 rate(2, 1, Duration::from_secs(1)),
                 rate(1, 1, Duration::from_secs(1)),
+                rate(0, 1, Duration::from_nanos(1)),
                 rate(0, u64::MAX, Duration::from_nanos(1))
             ],
-            [None, None, Some(0), Some(u64::MAX)],
+            [None, None, Some(0), Some(1_000_000_000), Some(u64::MAX)],
         );
     }
 
@@ -229,9 +267,52 @@ mod tests {
         for count in 0..130 {
             live.record(activity(1, [count; 6], &[(1, count)]), start + Duration::from_secs(count));
         }
+
         assert_eq!(
             (live.samples.len(), live.threads[0].history.len()),
             (HISTORY_LENGTH, HISTORY_LENGTH)
+        );
+    }
+
+    #[test]
+    fn telemetry_monitor_threads_are_summarized_instead_of_listed() {
+        let mut live = LiveActivity::default();
+        let start = Instant::now();
+        live.record(
+            RecorderActivity {
+                session_id: 1,
+                threads: vec![
+                    ThreadRecorderStatistics {
+                        thread_id: 1,
+                        name: "arty-async-0".into(),
+                        event_capacity: 64,
+                        ..ThreadRecorderStatistics::default()
+                    },
+                    ThreadRecorderStatistics {
+                        thread_id: 2,
+                        name: "seismograph-monitor".into(),
+                        event_capacity: 64,
+                        ..ThreadRecorderStatistics::default()
+                    },
+                    ThreadRecorderStatistics {
+                        thread_id: 3,
+                        name: "seismograph-monitor-client".into(),
+                        retired: true,
+                        ..ThreadRecorderStatistics::default()
+                    },
+                ],
+                ..RecorderActivity::default()
+            },
+            start,
+        );
+
+        assert_eq!(live.hidden_internal_threads, 2);
+        assert_eq!(
+            live.threads
+                .iter()
+                .map(|thread| thread.statistics.name.as_str())
+                .collect::<Vec<_>>(),
+            ["arty-async-0"]
         );
     }
 }

@@ -5,10 +5,11 @@ use std::cell::Cell;
 
 use arty_executor::TaskSet;
 use plurality::{Box as PoolBox, MultiPool, coerce};
+use thread_aware::ThreadAware;
 
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{DeferredTaskFactory, TaskSpawnOptions, discard_panicking_drop};
+use crate::task::preparation::{DeferredTaskFactory, SpawnOptions, discard_panicking_drop};
 
 thread_local! {
     static FUTURE_FACTORIES: MultiPool = MultiPool::new();
@@ -40,17 +41,15 @@ impl<F> Drop for TaskFactory<F> {
 /// A future factory for a remote future scheduled from a different thread.
 ///
 /// The factory must be `Send` so Arty can move it to the destination thread.
-/// The future that it creates does not need to be `Send`.
+/// The future that it creates does not need to be `Send`. The factory occupies a
+/// reusable slot in the storage pool of the submitting thread. Its owning handle
+/// can cross threads and outlive that pool, and does not depend on the stack of
+/// the submitting thread.
 ///
-/// The factory occupies a reusable slot in the submitting thread's storage
-/// pool. Its owning handle can cross threads and outlive that pool. It does not
-/// depend on the submitting thread stack.
-///
-/// The factory registers its future with the provided task set instead of
-/// returning it. This keeps the concrete future type visible during
-/// registration. The executor can then store the future inline in its task
-/// storage pool. Returning the future requires a `Pin<Box<dyn Future>>` and a
-/// heap allocation for every remote spawn.
+/// The factory registers its future with the task set instead of returning it.
+/// The concrete future type then stays visible, so the executor can store the
+/// future inline in its task storage pool. Returning the future requires a
+/// `Pin<Box<dyn Future>>` and a heap allocation for every remote spawn.
 type ErasedRemoteFutureFactory = dyn Fn(Context, &TaskSet) + Send;
 
 pub(crate) struct RemoteFutureFactory {
@@ -87,7 +86,7 @@ impl RemoteFutureFactory {
 pub(crate) fn prepare_remote<FF, F>(
     result_pool: &JoinHandlePool,
     future_factory: FF,
-    options: TaskSpawnOptions,
+    options: SpawnOptions,
 ) -> (RemoteFutureFactory, JoinHandle<F::Output>)
 where
     FF: FnOnce(Context) -> F + Send + 'static,
@@ -101,6 +100,31 @@ where
         let destination = cx.thread().clone();
         let inner = DeferredTaskFactory::new(future_factory, cx);
         options.register(&destination, tasks, inner, result_tx);
+    });
+    (future_factory, handle)
+}
+
+/// Prepares a task whose join handle relocates the result from the worker that runs the task.
+///
+/// The worker is unknown until the task starts, so the result carries it.
+pub(crate) fn prepare_remote_relocating<FF, F>(
+    result_pool: &JoinHandlePool,
+    future_factory: FF,
+    options: SpawnOptions,
+) -> (RemoteFutureFactory, JoinHandle<F::Output>)
+where
+    FF: FnOnce(Context) -> F + Send + 'static,
+    F: Future + 'static,
+    F::Output: ThreadAware + 'static,
+{
+    let (handle, result_tx) = result_pool.relocating_handle();
+    let future_factory = TaskFactory::new(future_factory);
+    let future_factory = RemoteFutureFactory::new(move |cx, tasks| {
+        let future_factory = future_factory.into_inner();
+        let destination = cx.thread().clone();
+        let inner = DeferredTaskFactory::new(future_factory, cx);
+        let completion = result_tx.located(destination.clone());
+        options.register(&destination, tasks, inner, completion);
     });
     (future_factory, handle)
 }

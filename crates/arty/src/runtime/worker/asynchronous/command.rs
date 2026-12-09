@@ -71,11 +71,6 @@ pub(crate) enum SystemCommand {
     #[debug("AccessIo")]
     AccessIo { access: QueuedIoAccess },
 
-    /// Copies task descriptions from native executor storage between cycles.
-    #[cfg(any(test, feature = "monitor"))]
-    #[debug("Inspect")]
-    Inspect { request: seismograph_runtime::task::TaskRequest },
-
     /// Registers or executes one runtime hook on this worker.
     #[debug("RegisterHook")]
     RegisterHook { hook: HookRegistration, source: Option<Thread> },
@@ -145,11 +140,23 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
 
     use arty_executor::Executor;
+    use thread_aware::ThreadBuilder;
 
     use super::*;
+    use crate::runtime::dispatch::DispatcherClient;
+
+    fn spawn_options(future_size: usize) -> crate::task::preparation::SpawnOptions {
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        let dispatcher = DispatcherClient::for_test(&thread);
+        crate::task::preparation::SpawnOptions::new(
+            dispatcher.monitoring(),
+            seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
+            || crate::task::preparation::SpawnOptions::context(future_size, None),
+        )
+    }
 
     #[test]
-    fn gamma_survivor_private_commands_keep_distinct_debug_labels() {
+    fn private_commands_keep_distinct_debug_labels() {
         assert_eq!(format!("{:?}", SystemCommand::Shutdown), "Shutdown");
         assert_eq!(
             format!(
@@ -173,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_queued_closure_disposes_panicking_capture_payload_without_unwinding() {
+    fn queued_closure_disposes_panicking_capture_payload_without_unwinding() {
         struct Payload(Arc<AtomicUsize>);
         impl Drop for Payload {
             fn drop(&mut self) {
@@ -204,7 +211,7 @@ mod tests {
     #[test]
     fn queued_factory_into_inner_returns_the_factory() {
         let runtime = crate::runtime::Runtime::builder()
-            .workers(crate::runtime::policy::WorkersPolicy::exactly(1))
+            .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
             .build()
             .unwrap();
         let context = runtime.scheduler().block_on(async |context| context).unwrap();
@@ -227,7 +234,7 @@ mod tests {
         let (factory, join) = prepare_remote(
             &result_pool,
             |_| std::future::ready(42),
-            crate::task::preparation::TaskSpawnOptions::new::<std::future::Ready<i32>>(),
+            spawn_options(size_of::<std::future::Ready<i32>>()),
         );
         let mut join = pin!(join);
         let wake = Arc::new(PanicWake(AtomicBool::new(false)));
@@ -237,9 +244,9 @@ mod tests {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(QueuedFactory::new(factory)))).unwrap();
 
         let Poll::Ready(Err(error)) = join.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
-            panic!("discarded queued task must report shutdown");
+            panic!("discarded queued task must report cancellation");
         };
-        assert!(error.is_shutdown());
+        assert!(error.is_cancelled());
         assert!(wake.0.load(Ordering::Acquire));
     }
 

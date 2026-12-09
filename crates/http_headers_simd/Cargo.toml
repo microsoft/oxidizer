@@ -4,7 +4,7 @@
 [package]
 name = "http_headers_simd"
 description = "SIMD implementation details for http_headers. Do not depend on this crate directly; use http_headers."
-version = "0.1.2"
+version = "0.1.3"
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -34,11 +34,19 @@ test-util = []
 [dev-dependencies]
 bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
-metabench = { workspace = true }
+metabench = { path = "../metabench" }
 
 [[bench]]
 name = "http_headers_simd_no_std_dispatch"
 harness = false
+
+[[test]]
+name = "vector_lane_boundaries"
+required-features = ["benchmarking"]
+
+[[test]]
+name = "scanner_boundaries"
+required-features = ["benchmarking", "std"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

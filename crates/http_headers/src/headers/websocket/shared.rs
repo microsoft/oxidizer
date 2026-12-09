@@ -232,7 +232,7 @@ fn validate_present_item(item: &[u8], validate_item: &mut dyn FnMut(&[u8]) -> Re
 
 #[cfg(test)]
 #[test]
-fn gamma_nov6_quoted_line_reports_presence_before_and_after_the_last_comma() {
+fn quoted_line_reports_presence_before_and_after_the_last_comma() {
     for bytes in [b"first,".as_slice(), b"first"] {
         let mut present = false;
         let mut observed = Vec::new();
@@ -346,7 +346,11 @@ impl<'a> Iterator for CommaItems<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_generic_list_helpers_apply_their_own_exact_budget() {
+    #[cfg_attr(
+        miri,
+        ignore = "parses 1024/1025-item WebSocket lists at the list budget; smaller list validation runs under Miri"
+    )]
+    fn generic_list_helpers_apply_their_own_exact_budget() {
         let empty_members = format!("{}x", ",".repeat(1024));
         let lines = crate::source::FieldLines::single(&crate::FieldName::SecWebSocketProtocol, empty_members.as_bytes());
         super::validate_list(&lines, &mut |_| Ok(())).unwrap();
@@ -360,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_quoted_line_splitter_preserves_escaped_delimiters_and_presence() {
+    fn quoted_line_splitter_preserves_escaped_delimiters_and_presence() {
         for wire in [b"\"a\\\",b\",c".as_slice(), b"\"ax\",b", b"\"a\\\\\",b", b"a\\,b"] {
             let mut observed = Vec::new();
             let mut present = false;
@@ -394,7 +398,7 @@ mod tests {
         }
     }
     #[test]
-    fn gamma_round2_mixed_plain_quoted_validation_visits_each_member_once() {
+    fn mixed_plain_quoted_validation_visits_each_member_once() {
         let lines = crate::source::FieldLines::single(&crate::FieldName::SecWebSocketExtensions, b"aa,bbb,x;p=\"y\"");
         let mut observed = Vec::new();
         super::validate_list(&lines, &mut |item| {
@@ -448,13 +452,23 @@ mod tests {
 
     #[test]
     fn empty_physical_lines_preserve_nonempty_logical_lists() {
-        for empty in [b"".as_slice(), b" \t ", b",, \t,"] {
-            for wires in [
-                vec![empty, b"chat", b"superchat"],
-                vec![b"chat".as_slice(), empty, b"superchat"],
-                vec![b"chat".as_slice(), b"superchat", empty],
-                vec![empty, b"chat", empty, b"superchat", empty],
-            ] {
+        let empties: &[&[u8]] = if cfg!(miri) {
+            &[b",, \t,".as_slice()]
+        } else {
+            &[b"".as_slice(), b" \t ", b",, \t,"]
+        };
+        for &empty in empties {
+            let wire_sets: &[Vec<&[u8]>] = if cfg!(miri) {
+                &[vec![empty, b"chat", b"superchat"], vec![empty, b"chat", empty, b"superchat", empty]]
+            } else {
+                &[
+                    vec![empty, b"chat", b"superchat"],
+                    vec![b"chat".as_slice(), empty, b"superchat"],
+                    vec![b"chat".as_slice(), b"superchat", empty],
+                    vec![empty, b"chat", empty, b"superchat", empty],
+                ]
+            };
+            for wires in wire_sets {
                 let values: Vec<_> = wires
                     .iter()
                     .enumerate()
@@ -479,7 +493,7 @@ mod tests {
                         ["chat", "superchat"]
                     );
 
-                    #[cfg(feature = "http")]
+                    #[cfg(any(test, feature = "http"))]
                     {
                         let mut map = http::HeaderMap::new();
                         for name in [SecWebSocketProtocol::name(), SecWebSocketExtensions::name()] {
@@ -499,17 +513,22 @@ mod tests {
     fn empty_lines_do_not_hide_missing_or_malformed_members_or_source_limits() {
         let empty = FieldValueRef::new(b", \t,");
         let valid = FieldValueRef::new(b"chat");
-        let too_many_items = vec!["chat"; MAX_CUSTOM_LIST_ITEMS + 1].join(",");
-        let mut too_many_lines = vec![empty; MAX_CUSTOM_FIELD_LINES];
-        too_many_lines.push(valid);
-        for values in [
+        let too_many_items = (!cfg!(miri)).then(|| vec!["chat"; MAX_CUSTOM_LIST_ITEMS + 1].join(","));
+        let mut cases = vec![
             vec![FieldValueRef::new(b""), FieldValueRef::new(b" \t"), empty],
             vec![empty, valid, FieldValueRef::new(b"not valid"), empty],
             vec![empty, valid, FieldValueRef::new(b"bad\r\n"), empty],
             vec![empty, valid, FieldValueRef::new(b"x; p=\"unterminated"), empty],
-            vec![empty, FieldValueRef::new(too_many_items.as_bytes()), empty],
-            too_many_lines,
-        ] {
+        ];
+        if let Some(too_many_items) = too_many_items.as_deref() {
+            cases.push(vec![empty, FieldValueRef::new(too_many_items.as_bytes()), empty]);
+        }
+        if !cfg!(miri) {
+            let mut too_many_lines = vec![empty; MAX_CUSTOM_FIELD_LINES];
+            too_many_lines.push(valid);
+            cases.push(too_many_lines);
+        }
+        for values in cases {
             let raw = RawSource(&values);
             for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
                 assert_rejected::<SecWebSocketProtocol>(&raw, mode);
@@ -517,7 +536,7 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         for wires in [["", " \t", ",, "], ["", "chat", "not valid"], ["", "chat", "x; p=\"unterminated"]] {
             let mut map = http::HeaderMap::new();
             for name in [SecWebSocketProtocol::name(), SecWebSocketExtensions::name()] {
@@ -571,6 +590,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive base64 byte-substitution oracle; native and cargo-careful runs retain every substitution while compact WebSocket key/accept tests run under Miri"
+    )]
     fn fixed_base64_substitutions_match_standard_decoder() {
         for decoded_length in [0, 1, 2, 3, 16, 20] {
             let encoded = STANDARD.encode(vec![0x69; decoded_length]);

@@ -22,7 +22,6 @@ use http_extensions::{HttpBody, HttpBodyOptions, HttpError, HttpRequest, HttpRes
 use hyper_util::client::legacy::connect::{CaptureConnection, capture_connection};
 use hyper_util::client::legacy::{self, Client};
 use layered::Service;
-use opentelemetry::metrics::Meter;
 
 use crate::builder::HyperTransportBuilder;
 use crate::connection::client_connector::ClientConnector;
@@ -103,7 +102,6 @@ pub(crate) fn build_hyper_handler<C, S>(
     builder: HyperTransportBuilder<C, S>,
     tls: TlsBackend,
     body_builder: http_extensions::HttpBodyBuilder,
-    meter: &Meter,
 ) -> HyperHandler<C, S>
 where
     C: Connect<S>,
@@ -114,6 +112,8 @@ where
         clock,
         options,
         pool_index,
+        sink,
+        client_attributes,
         hyper_builder,
         ..
     } = builder;
@@ -125,7 +125,8 @@ where
         clock,
         options.connect_timeout,
         options.supported_http_versions,
-        meter,
+        sink,
+        client_attributes,
         pool_index,
         options.connection_pool.connection_lifetime,
     );
@@ -201,6 +202,7 @@ mod tests {
     use http::Version;
     use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
     use hyper::body::Body;
+    use observed::Sink;
     use ohno::Labeled;
 
     use super::*;
@@ -208,7 +210,7 @@ mod tests {
     use crate::testing::{FakeConnector, create_hyper_error, fake_body_builder};
 
     #[test]
-    fn gamma_round2_expired_connection_poisons_hyper_pool_metadata() {
+    fn expired_connection_poisons_hyper_pool_metadata() {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             let control = tick::ClockControl::new();
             let clock = control.to_clock();
@@ -231,12 +233,12 @@ mod tests {
         });
     }
 
-    struct GammaBoundedWriter {
+    struct BoundedWriter {
         remaining: usize,
         output: String,
     }
 
-    impl std::fmt::Write for GammaBoundedWriter {
+    impl std::fmt::Write for BoundedWriter {
         fn write_str(&mut self, s: &str) -> std::fmt::Result {
             if s.len() > self.remaining {
                 return Err(std::fmt::Error);
@@ -247,10 +249,10 @@ mod tests {
         }
     }
 
-    fn gamma_check_error_display(error: &HyperError) {
+    fn check_error_display(error: &HyperError) {
         use std::fmt::Write as _;
 
-        let mut writer = GammaBoundedWriter {
+        let mut writer = BoundedWriter {
             remaining: 4096,
             output: String::new(),
         };
@@ -263,7 +265,7 @@ mod tests {
         write!(writer, "{error}").unwrap();
         assert_eq!(writer.output, expected);
         for remaining in 0..expected.len() {
-            let mut writer = GammaBoundedWriter {
+            let mut writer = BoundedWriter {
                 remaining,
                 output: String::new(),
             };
@@ -272,8 +274,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_hyper_display_preserves_chain_and_formatter_errors() {
-        gamma_check_error_display(&HyperError::Hyper(create_hyper_error()));
+    fn hyper_display_preserves_chain_and_formatter_errors() {
+        check_error_display(&HyperError::Hyper(create_hyper_error()));
     }
 
     #[tokio::test]
@@ -281,15 +283,22 @@ mod tests {
         miri,
         ignore = "native TLS construction requires OS/OpenSSL; Hyper error formatting retains Miri coverage"
     )]
-    async fn gamma_survivor_legacy_display_preserves_chain_and_formatter_errors() {
+    async fn legacy_display_preserves_chain_and_formatter_errors() {
         let clock = tick::Clock::new_frozen();
         let connector = FakeConnector::new_success(Bytes::from_static(b"NOT HTTP"), clock.clone());
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
-        let builder = HyperTransportBuilder::new(connector, Spawner::new_tokio(None), clock, options);
-        let handler = build_hyper_handler(builder, tls(), fake_body_builder(), &opentelemetry::global::meter("test"));
+        let builder = HyperTransportBuilder::new(
+            connector,
+            Spawner::new_tokio(None),
+            clock,
+            fake_body_builder(),
+            options,
+            Sink::noop(),
+        );
+        let handler = build_hyper_handler(builder, tls(), fake_body_builder());
         let error = handler.client.request(test_request()).await.unwrap_err();
-        gamma_check_error_display(&HyperError::Legacy(error));
+        check_error_display(&HyperError::Legacy(error));
     }
 
     fn tls() -> TlsBackend {
@@ -305,9 +314,15 @@ mod tests {
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
         options.connection_pool.connection_lifetime = lifetime;
-        HyperTransportBuilder::new(connector, Spawner::new_tokio(None), clock, options)
-            .body_builder(HttpBodyBuilder::new_fake())
-            .build(tls())
+        HyperTransportBuilder::new(
+            connector,
+            Spawner::new_tokio(None),
+            clock,
+            HttpBodyBuilder::new_fake(),
+            options,
+            Sink::noop(),
+        )
+        .build(tls())
     }
 
     fn test_request() -> HttpRequest {
@@ -325,10 +340,16 @@ mod tests {
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
         let handler: HyperHandler<FakeConnector, crate::testing::FakeStream> = build_hyper_handler(
-            HyperTransportBuilder::new(connector, Spawner::new_tokio(None), clock, options),
+            HyperTransportBuilder::new(
+                connector,
+                Spawner::new_tokio(None),
+                clock,
+                HttpBodyBuilder::new_fake(),
+                options,
+                Sink::noop(),
+            ),
             tls(),
             HttpBodyBuilder::new_fake(),
-            &opentelemetry::global::meter("test"),
         );
         let rendered = format!("{handler:?}");
         assert!(rendered.contains("HyperHandler"), "got: {rendered}");
@@ -358,10 +379,16 @@ mod tests {
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
         let handler = build_hyper_handler(
-            HyperTransportBuilder::new(connector, Spawner::new_tokio(None), connection_clock, options),
+            HyperTransportBuilder::new(
+                connector,
+                Spawner::new_tokio(None),
+                connection_clock,
+                body_builder.clone(),
+                options,
+                Sink::noop(),
+            ),
             tls(),
             body_builder,
-            &opentelemetry::global::meter("test"),
         );
         let mut request = test_request();
         request.extensions_mut().insert(BodyTimeout::new(Duration::from_millis(100)));
@@ -393,9 +420,15 @@ mod tests {
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
         options.supported_http_versions = vec![Version::HTTP_2];
-        let handler = HyperTransportBuilder::new(connector, Spawner::new_tokio(None), clock, options)
-            .body_builder(HttpBodyBuilder::new_fake())
-            .build(tls());
+        let handler = HyperTransportBuilder::new(
+            connector,
+            Spawner::new_tokio(None),
+            clock,
+            HttpBodyBuilder::new_fake(),
+            options,
+            Sink::noop(),
+        )
+        .build(tls());
         // Execute to drive the http2 path; we don't care if it fails or not.
         let _ = handler.execute(test_request()).await;
     }
@@ -464,9 +497,15 @@ mod tests {
             FakeConnector::new_pending_response(Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"), clock.clone());
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
-        let handler = HyperTransportBuilder::new(connector, Spawner::new_tokio(None), clock.clone(), options)
-            .body_builder(HttpBodyBuilder::new(bytesbuf::mem::GlobalPool::new(), &clock))
-            .build(tls());
+        let handler = HyperTransportBuilder::new(
+            connector,
+            Spawner::new_tokio(None),
+            clock.clone(),
+            HttpBodyBuilder::new(bytesbuf::mem::GlobalPool::new(), &clock),
+            options,
+            Sink::noop(),
+        )
+        .build(tls());
         let mut request = test_request();
         request.extensions_mut().insert(BodyTimeout::new(Duration::from_secs(1)));
         let response = handler.execute(request).await.unwrap();

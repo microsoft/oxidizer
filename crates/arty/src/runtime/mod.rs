@@ -3,156 +3,42 @@
 
 //! Creating, configuring, and stopping a runtime.
 //!
-//! Use [`Runtime`] to run async tasks from synchronous code and control
-//! when workers stop. [`Runtime::new`] starts the default configuration.
-//! Each async task stays on one worker thread until it finishes or is cancelled.
-//! Arty can pass values between workers through
-//! [`ThreadAware`](crate::core::ThreadAware), which lets values update their state
-//! for the receiving worker.
-//!
-//! A blocking pool is a set of threads for blocking functions.
-//! [`Runtime::builder`] lets you choose workers, blocking pools, and clocks
-//! before they start.
-//!
-//! Each task receives [`Context`](crate::task::Context) with its worker's
-//! scheduler and clock. [`Runtime::scheduler`] lets the runtime place new
-//! tasks, while [`Context::scheduler`](crate::task::Context::scheduler)
-//! keeps children on their parent's worker.
-//! [`Context::control`](crate::task::Context::control) lists the workers and
-//! can request shutdown without calling `Runtime::stop`.
-//!
-//! Keep the `Runtime` value alive until required tasks finish.
-//! See [Shutdown](#shutdown) for what happens when the runtime stops.
+//! [`Runtime`] runs async tasks from synchronous code and manages worker shutdown. Each async task
+//! stays on one worker thread until it finishes or cancels. A [`Pool`](thread::Pool) provides the
+//! worker and blocking threads, with [`ThreadPool`] as the default.
 //!
 //! # Configuration
 //!
-//! [`RuntimeBuilder`] collects configuration before any worker starts.
-//! [`RuntimeBuilder::build`] rejects invalid configuration and starts the runtime.
-//! The [`policy`] module groups the worker, blocking pool, and monitoring policies.
+//! Create a [`Runtime`] with [`new`](Runtime::new) for default settings, or use
+//! [`builder`](Runtime::builder) to configure the name, thread pool, clock, [monitoring](policy),
+//! and [hooks](hook) through [`RuntimeBuilder`] before startup.
 //!
-//! ## Defaults
-//!
-//! [`Runtime::new`] and an unchanged [`RuntimeBuilder`] use these defaults:
-//!
-//! - The runtime name is `arty`. Async threads use `arty-async-<index>`.
-//!   Shared blocking pools use `arty-blocking-<thread index>`. Per-worker pools
-//!   also include the async worker index before the thread index.
-//! - [`policy::WorkersPolicy::default`] starts one async worker.
-//! - Each async worker uses a 2 MiB stack. A larger `RUST_MIN_STACK` value
-//!   overrides this default.
-//! - [`policy::BlockingPoolPolicy::default`] creates one shared blocking pool. Its
-//!   default thread limits can change. Use [`policy::BlockingPoolPolicy::max`] to set
-//!   a maximum.
-//! - The clock follows real time.
-//! - [`policy::MonitorPolicy::default`] uses [`policy::MonitorPolicy::auto`]. It disables
-//!   monitoring for tests, doctests, documentation examples, and Miri. It
-//!   enables monitoring in other environments when the `monitor` feature is
-//!   present. The exact automatic selection can change in future releases.
-//!   Task collection runs on request. This does not enable event recording.
-//! - Without a [`TaskPanic`](hook::TaskPanic) hook, the runtime stops after Arty
-//!   catches a panic while it creates or polls an async task.
-//! - A blocking function panic returns through its join handle without
-//!   stopping the runtime.
-//!
-//! See [`main`](crate::main) and [`test`](crate::test) for their other defaults.
-//!
-//! ## Monitoring
-//!
-//! A monitor is a local connection through which the Seismograph CLI can
-//! collect diagnostics. Each enabled runtime owns one connection and removes it
-//! after its workers stop. [`RuntimeBuilder::name`] sets the displayed runtime name.
-//! Use [`policy::MonitorPolicy::enabled`] or [`policy::MonitorPolicy::disabled`] to override the
-//! automatic selection.
-//!
-//! Collection reads live async tasks and queued or running blocking functions
-//! from their native storage. Each request limits the number of tasks per worker.
-//! A blocked async worker can time out. The result reports incomplete collection
-//! rather than treating missing tasks as an empty worker.
-//!
-//! Poll timing runs only during a requested measurement interval or event recording.
-//! Completed tasks are not kept in a second task registry.
-//! History that was not recorded stays unknown. A blocking function that started
-//! before observation has no measured start time for that call.
-//!
-//! Monitor connections are separate, but the recorder and diagnostic sources are
-//! process-wide. Recording, clearing event buffers, and snapshot capture through
-//! one connection can affect or include other runtimes in the same process.
-//! Monitor startup does not change recorder configuration or install an allocator.
-//!
-//! ## Configuration types
-//!
-//! - [`policy::WorkersPolicy`] selects how many async workers run and which processors they use.
-//! - [`policy::BlockingPoolPolicy`] selects a shared or per-worker blocking pool and
-//!   sets its thread limit.
-//! - [`policy::MonitorPolicy`] selects the monitoring configuration.
-//! - [`hook`] provides worker initialization and panic hooks.
-//!
-//! [`RuntimeBuilder::stack_size`] sets the async worker stack size.
-//! [`RuntimeBuilder::name`] sets the name used in async and blocking thread names.
-//! [`RuntimeBuilder::clock`] selects the runtime clock. See each linked API for
-//! configuration requirements, resource limits, and examples.
-//!
-//! This example uses at most two async workers and one shared blocking pool
-//! with up to four threads:
-//!
-//! ```
-//! use arty::runtime::Runtime;
-//! use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
-//!
-//! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let runtime = Runtime::builder()
-//!         .workers(WorkersPolicy::at_most(2))
-//!         .blocking_pool(BlockingPoolPolicy::shared().max(4))
-//!         .build()?;
-//!     assert_eq!(runtime.scheduler().block_on(async |_| 42)?, 42);
-//!     runtime.stop()?;
-//!     Ok(())
-//! }
-//! ```
-//!
-//! # Entry-point attributes
-//!
-//! With `macros` enabled, [`arty::main`](crate::main) and
-//! [`arty::test`](crate::test) create and stop the runtime. Their arguments set
-//! the worker count, monitoring, and response to task panics. See [`main`](crate::main)
-//! and [`test`](crate::test) for the supported syntax and defaults.
-//!
-//! Use [`RuntimeBuilder`] for custom names, clocks, blocking pools, stack sizes,
-//! or [`policy::WorkersPolicy::at_most`].
-//! Use the builder to receive configuration errors and choose when to stop the runtime.
-//!
-//! # Runtime services
-//!
-//! The runtime provides three service groups:
-//!
-//! - [`task`](crate::task) explains worker selection, blocking functions, and
-//!   task results.
-//! - [`time`](crate::time) explains clocks, timers, and controlled test time.
-//! - [`io`](crate::io) explains how to connect I/O libraries.
+//! With `macros` enabled, [`arty::main`](crate::main) and [`arty::test`](crate::test) create and
+//! stop a runtime automatically.
 //!
 //! # Shutdown
 //!
-//! [`Runtime`] owns the workers.
-//! Schedulers and [`Context`](crate::task::Context) values do not keep the runtime running.
-//! [`RuntimeControl::shutdown`] requests shutdown without waiting.
-//! [`Runtime::stop`] takes ownership of the runtime,
-//! waits for every worker, and reports shutdown failures. Dropping the `Runtime` value
-//! also requests shutdown and waits, but it cannot return an error.
+//! [`Runtime`] owns the runtime lifecycle. Schedulers and [`Context`](crate::task::Context) values
+//! do not keep a runtime alive. Use [`RuntimeControl`] to request
+//! [`shutdown`](RuntimeControl::shutdown) without waiting, or call [`stop`](Runtime::stop) on the
+//! runtime to wait for workers and inspect shutdown errors. Dropping a [`Runtime`] also shuts down
+//! and waits, but discards errors.
 //!
-//! Shutdown:
+//! Shutdown rejects new tasks, cancels pending async tasks, and discards queued blocking functions.
+//! Already running blocking functions run to completion. Keep [`Runtime`] off Arty threads.
+//! Stopping or dropping it from an Arty worker or blocking thread panics.
 //!
-//! - Rejects new tasks.
-//! - Cancels pending async tasks.
-//! - Discards queued blocking functions.
+//! # Monitoring
 //!
-//! Blocking functions that already started can finish.
-//! Their completion can delay shutdown. [`JoinError`](crate::task::JoinError)
-//! reports task cancellation. If a runtime failure started shutdown, the error
-//! also gives access to that failure.
+//! When monitoring is enabled, the runtime exposes a local connection for the
+//! [Seismograph CLI](https://crates.io/crates/seismograph_cli) under its configured
+//! [`name`](RuntimeBuilder::name). The recorder and diagnostic sources are process-wide.
 //!
-//! Keep the `Runtime` value on a thread that is not an Arty worker.
-//! Stopping or dropping it in an Arty task or on a blocking worker panics.
-//! Worker code must use [`RuntimeControl::shutdown`].
+//! - You can inspect live runs and snapshots with `seismograph monitor` and `view`.
+//! - Agentic workflows can record with [`seismograph`](https://docs.rs/seismograph) and analyze
+//!   with [`seismograph_model`](https://docs.rs/seismograph_model).
+//!
+//! <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seismograph/docs/images/seismograph-monitor.png" alt="Seismograph live monitor connected to an Arty runtime, showing live event rates, connection info, and worker thread activity" />
 
 mod bootstrap;
 mod builder;
@@ -167,7 +53,10 @@ pub mod policy;
 mod shutdown;
 mod shutdown_cause;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 pub(crate) mod testing;
+pub mod thread;
+mod thread_pool;
 pub(crate) mod worker;
 mod workers;
 
@@ -183,10 +72,12 @@ pub(crate) use shutdown::{Shutdown, ShutdownState};
 #[doc(inline)]
 pub use shutdown_cause::ShutdownCause;
 #[doc(inline)]
+pub use thread_pool::ThreadPool;
+#[doc(inline)]
 pub use workers::Workers;
 
 /// Internal API for the runtime entry-point macros.
-#[cfg(feature = "macros")]
+#[cfg(any(test, feature = "macros"))]
 #[doc(hidden)]
 pub mod __private {
     use std::error::Error as _;
@@ -198,9 +89,8 @@ pub mod __private {
     ///
     /// # Panics
     ///
-    /// Resumes a captured root-task panic.
-    ///
-    /// For another runtime failure, starts an unwind with a diagnostic message.
+    /// Resumes a captured root-task panic. For another runtime failure, starts an unwind with a
+    /// diagnostic message.
     pub fn resume_error(error: super::Error) -> ! {
         match error.into_source().downcast::<crate::task::JoinError>() {
             Ok(error) if error.is_panic() => {

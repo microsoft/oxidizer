@@ -47,11 +47,28 @@ pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> 
     }
 
     #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
-    {
-        builder = builder.defaults_to_native_tls();
-    }
+    let builder = with_native_tls_default(builder);
 
     builder
         .build_backend(tls)
         .expect("TLS backend construction must succeed for the configured TlsOptions")
+}
+
+#[cfg(any(test, all(feature = "native-tls", not(feature = "rustls"))))]
+fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
+    builder.defaults_to_native_tls()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TlsBackend, TlsBackendBuilder, TlsOptions, with_native_tls_default};
+
+    #[test]
+    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
+    fn native_tls_default_is_used_when_no_backend_is_explicit() {
+        let builder = with_native_tls_default(TlsBackendBuilder::new());
+        let backend = builder.build_backend(TlsOptions::default()).unwrap();
+
+        assert!(matches!(backend, TlsBackend::NativeTls(_)));
+    }
 }

@@ -13,14 +13,12 @@ use arty_executor::{CycleOutcome, Executor};
 use futures::executor::block_on;
 
 use super::*;
-use crate::runtime::monitoring::BlockingTaskMonitoring;
-use crate::runtime::policy::WorkersPolicy;
-use crate::runtime::{Runtime, Shutdown};
+use crate::runtime::{Runtime, Shutdown, ThreadPool};
 use crate::task::handle::JoinHandlePool;
 use crate::task::{Context, JoinHandle};
 
 fn test_context() -> (Runtime, Context) {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     (runtime, cx)
 }
@@ -31,24 +29,39 @@ where
     F: Future + 'static,
     F::Output: Send + 'static,
 {
-    prepare_remote(result_pool, future_factory, TaskSpawnOptions::new::<F>())
+    let monitoring = seismograph_runtime::Runtime::disabled("");
+    let options = SpawnOptions::new(
+        &monitoring,
+        seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
+        || SpawnOptions::context(size_of::<F>(), None),
+    );
+    prepare_remote(result_pool, future_factory, options)
 }
 
 #[test]
 fn remote_factory_defers_future_creation_until_polling() {
+    let future = || async {
+        // Retain an Rc across await so the factory-produced future remains non-Send.
+        let value = Rc::new(42);
+        std::future::ready(()).await;
+        *value
+    };
+
     let invoked = Arc::new(AtomicBool::new(false));
     let factory_invoked = Arc::clone(&invoked);
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (factory, handle) = prepare_remote_for_test(&result_pool, move |_| {
-        // This test polls and observes the factory on one thread; no synchronization is needed.
-        factory_invoked.store(true, Ordering::Relaxed);
-        async {
-            // Retain an Rc across await so the factory-produced future remains non-Send.
-            let value = Rc::new(42);
-            std::future::ready(()).await;
-            *value
-        }
-    });
+    let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
+    let monitoring = seismograph_runtime::Runtime::disabled("");
+    let options = SpawnOptions::new(&monitoring, identity, || SpawnOptions::context(size_of_val(&future()), None));
+    let (factory, handle) = prepare_remote(
+        &result_pool,
+        move |_| {
+            // This test polls and observes the factory on one thread; no synchronization is needed.
+            factory_invoked.store(true, Ordering::Relaxed);
+            future()
+        },
+        options,
+    );
 
     let mut executor = Executor::builder().owner_waker(Waker::noop().clone()).build();
     let (_runtime, cx) = test_context();
@@ -76,8 +89,8 @@ impl Wake for PanicWake {
 #[test]
 fn blocking_task_delivers_its_result() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, || 42, BlockingTaskMonitoring::default());
-    task.run();
+    let (task, handle) = prepare_blocking(&result_pool, || 42, None);
+    task();
 
     assert_eq!(block_on(handle).unwrap(), 42);
     assert!(result_pool.shutdown().cause().is_none());
@@ -86,8 +99,8 @@ fn blocking_task_delivers_its_result() {
 #[test]
 fn blocking_panic_is_delivered_to_joiner() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, || panic!("blocking task"), BlockingTaskMonitoring::default());
-    task.run();
+    let (task, handle) = prepare_blocking(&result_pool, || panic!("blocking task"), None);
+    task();
 
     assert!(block_on(handle).unwrap_err().is_panic());
     assert!(result_pool.shutdown().cause().is_none());
@@ -112,7 +125,7 @@ fn discarded_preparation_reports_the_shutdown_cause() {
     let shutdown = Shutdown::default();
     shutdown.begin(arty_executor::ShutdownError::new(std::io::Error::other("blocking shutdown")).into());
     let result_pool = JoinHandlePool::new(shutdown);
-    let (task, handle) = prepare_blocking(&result_pool, || 42, BlockingTaskMonitoring::default());
+    let (task, handle) = prepare_blocking(&result_pool, || 42, None);
     drop(task);
     let mut handle = pin!(handle);
     let mut context = PollContext::from_waker(Waker::noop());
@@ -150,15 +163,15 @@ fn discarded_blocking_task_contains_body_destructor_panic() {
 
     let capture = PanicOnDrop;
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, move || drop(capture), BlockingTaskMonitoring::default());
+    let (task, handle) = prepare_blocking(&result_pool, move || drop(capture), None);
     catch_unwind(AssertUnwindSafe(|| drop(task))).unwrap();
-    assert!(block_on(handle).unwrap_err().is_shutdown());
+    assert!(block_on(handle).unwrap_err().is_cancelled());
 }
 
 #[test]
 fn discarded_blocking_task_contains_join_waker_panic() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, || 42, BlockingTaskMonitoring::default());
+    let (task, handle) = prepare_blocking(&result_pool, || 42, None);
     let mut handle = pin!(handle);
     let waker = Waker::from(Arc::new(PanicWake));
     assert!(handle.as_mut().poll(&mut PollContext::from_waker(&waker)).is_pending());
@@ -166,7 +179,7 @@ fn discarded_blocking_task_contains_join_waker_panic() {
     catch_unwind(AssertUnwindSafe(|| drop(task))).unwrap();
 
     let Poll::Ready(Err(error)) = handle.as_mut().poll(&mut PollContext::from_waker(Waker::noop())) else {
-        panic!("discarded blocking work must report shutdown");
+        panic!("discarded blocking work must report cancellation");
     };
-    assert!(error.is_shutdown());
+    assert!(error.is_cancelled());
 }

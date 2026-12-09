@@ -8,12 +8,19 @@ thread_local! {
 }
 
 /// Marks the current thread as owned by an Arty worker.
+///
+/// A thread can attach again after it detached.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WorkerMarker;
 
 impl WorkerMarker {
     pub(crate) fn attach() {
         assert!(!ATTACHED.replace(true), "a local worker is already attached to this thread");
+    }
+
+    pub(crate) fn detach() {
+        // Thread-local teardown can run after this cell is gone; nothing remains to clear then.
+        _ = ATTACHED.try_with(|attached| attached.set(false));
     }
 
     pub(crate) fn is_current() -> bool {
@@ -25,8 +32,10 @@ impl WorkerMarker {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public APIs cannot attach or inspect the worker-classification TLS marker.
 mod tests {
+    use performables::arc::Arc;
+
     use super::*;
-    use crate::runtime::worker::asynchronous;
+    use crate::runtime::worker::blocking;
 
     thread_local! {
         static OWNER: Owner = const { Owner };
@@ -50,7 +59,9 @@ mod tests {
     fn marker_remains_accessible_after_destructible_worker_state() {
         std::thread::spawn(|| {
             OWNER.with(|_| {});
-            asynchronous::LocalWorker::attach();
+            let monitoring = seismograph_runtime::Runtime::builder("").build();
+            monitoring.thread_started();
+            blocking::LocalWorker::install(Arc::new(()), Some(monitoring));
         })
         .join()
         .unwrap();

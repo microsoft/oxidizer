@@ -33,12 +33,12 @@ fn tag_refill_hint<T>() -> usize {
 }
 
 #[test]
-fn gamma_round2_zero_sized_shared_tag_refill_plan_is_exactly_one_byte() {
+fn zero_sized_shared_tag_refill_plan_is_exactly_one_byte() {
     assert_eq!(tag_refill_hint::<()>(), 1);
 }
 
 #[test]
-fn gamma_nov4_tag_refill_hint_retains_the_alignment_of_zero_sized_values() {
+fn tag_refill_hint_retains_the_alignment_of_zero_sized_values() {
     #[repr(align(8192))]
     struct WideZst;
 
@@ -1032,17 +1032,22 @@ pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod allocation_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_box_unit_tag_is_committed_before_first_handout() {
+    fn box_unit_tag_is_committed_before_first_handout() {
         let arena = Arena::builder().byte_budget(512).with_capacity(512).build();
         let first = arena.try_alloc_box(()).unwrap();
         let second = arena.try_alloc_box(()).unwrap();
         assert_eq!(second.as_ptr().addr(), first.as_ptr().addr() + 1);
         let word = mem::size_of::<usize>();
-        let header = 5 * word + if cfg!(feature = "stats") { mem::size_of::<u32>() } else { 0 };
+        let header = 5 * word
+            + if cfg!(any(test, feature = "stats")) {
+                mem::size_of::<u32>()
+            } else {
+                0
+            };
         assert_eq!(first.as_ptr().addr() % word, (header + 1) % word);
         assert_eq!(arena.local_shared_count.get(), 2);
     }
@@ -1056,21 +1061,21 @@ mod gamma_survivor_tests {
     struct Align64([u8; 64]);
 
     #[test]
-    fn gamma_survivor_lowered_alignment_guards_with_nonzero_sized_values() {
+    fn lowered_alignment_guards_with_nonzero_sized_values() {
         let arena = Arena::new();
         arena.set_align_cap(64);
-        gamma_survivor_expect_error(arena.try_alloc(Align64([7; 64])));
-        gamma_survivor_expect_error(arena.try_alloc_box(Align32([9; 32])));
-        gamma_survivor_expect_error(arena.try_alloc_rc(Align32([9; 32])));
-        gamma_survivor_expect_error(arena.try_alloc_arc(Align32([9; 32])));
-        gamma_survivor_expect_error(arena.try_alloc_slice_copy([Align64([7; 64])]));
-        gamma_survivor_expect_error(arena.try_alloc_slice_clone([Align64([7; 64])]));
-        gamma_survivor_expect_error(arena.try_alloc_slice_fill_with(2, |_| Align64([7; 64])));
-        gamma_survivor_expect_error(arena.try_alloc_slice_fill_iter([Align64([7; 64])]));
-        gamma_survivor_expect_error(arena.try_alloc_slice_copy_box([Align32([9; 32])]));
-        gamma_survivor_expect_error(arena.try_alloc_slice_fill_with_box(2, |_| Align32([9; 32])));
-        gamma_survivor_expect_error(arena.try_alloc_slice_fill_with_rc(2, |_| Align32([9; 32])));
-        gamma_survivor_expect_error(arena.try_alloc_slice_fill_with_arc(2, |_| Align32([9; 32])));
+        expect_error(arena.try_alloc(Align64([7; 64])));
+        expect_error(arena.try_alloc_box(Align32([9; 32])));
+        expect_error(arena.try_alloc_rc(Align32([9; 32])));
+        expect_error(arena.try_alloc_arc(Align32([9; 32])));
+        expect_error(arena.try_alloc_slice_copy([Align64([7; 64])]));
+        expect_error(arena.try_alloc_slice_clone([Align64([7; 64])]));
+        expect_error(arena.try_alloc_slice_fill_with(2, |_| Align64([7; 64])));
+        expect_error(arena.try_alloc_slice_fill_iter([Align64([7; 64])]));
+        expect_error(arena.try_alloc_slice_copy_box([Align32([9; 32])]));
+        expect_error(arena.try_alloc_slice_fill_with_box(2, |_| Align32([9; 32])));
+        expect_error(arena.try_alloc_slice_fill_with_rc(2, |_| Align32([9; 32])));
+        expect_error(arena.try_alloc_slice_fill_with_arc(2, |_| Align32([9; 32])));
         let unrestricted = Arena::new();
         assert_eq!(unrestricted.alloc(Align64([7; 64])).0, [7; 64]);
         assert_eq!(unrestricted.alloc_box(Align32([9; 32])).0, [9; 32]);
@@ -1086,7 +1091,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_exact_scalar_strong_prefix_geometry() {
+    fn exact_scalar_strong_prefix_geometry() {
         check::<()>();
         check::<u8>();
         check::<u16>();
@@ -1096,7 +1101,7 @@ mod gamma_survivor_tests {
         check::<[u8; 65]>();
     }
 
-    fn gamma_survivor_expect_error<T, E>(result: Result<T, E>) {
+    fn expect_error<T, E>(result: Result<T, E>) {
         let Err(_) = result else {
             panic!("the lowered alignment cap must reject this nonzero-sized value");
         };

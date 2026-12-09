@@ -4,7 +4,7 @@
 [package]
 name = "templated_uri_macros_impl"
 description = "Macros for the templated_uri crate."
-version = "0.7.1"
+version = "0.7.2"
 readme = "README.md"
 keywords = ["oxidizer", "url", "parsing", "templates", "uri"]
 categories = ["encoding", "parser-implementations", "template-engine", "web-programming"]
@@ -37,6 +37,7 @@ syn = { workspace = true }
 [dev-dependencies]
 insta = { workspace = true }
 prettyplease = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

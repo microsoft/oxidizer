@@ -9,9 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
+use arty::runtime::{Runtime, ThreadPool};
 use thread_aware::Unaware;
 
 struct SelfWakePanic {
@@ -46,8 +45,7 @@ impl Drop for SelfWakePanic {
 fn every_worker_retires_self_waking_panics_before_reusing_task_storage() {
     let repetitions = if cfg!(miri) { 2 } else { 32 };
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1))
         .on(TaskPanic::ignore())
         .build()
         .unwrap();
@@ -63,10 +61,9 @@ fn every_worker_retires_self_waking_panics_before_reusing_task_storage() {
                     let tasks: Vec<_> = cx
                         .control()
                         .workers()
-                        .into_iter()
                         .map(|worker| {
                             cx.scheduler().spawn_at(
-                                worker,
+                                &worker,
                                 (cx.clone(), Unaware((Arc::clone(&polls), Arc::clone(&drops)))),
                                 |(child, Unaware((polls, drops)))| SelfWakePanic {
                                     polls,
@@ -83,8 +80,7 @@ fn every_worker_retires_self_waking_panics_before_reusing_task_storage() {
                     let tasks: Vec<_> = cx
                         .control()
                         .workers()
-                        .into_iter()
-                        .map(|worker| cx.scheduler().spawn_at(worker, (), |()| async { 42 }))
+                        .map(|worker| cx.scheduler().spawn_at(&worker, (), |()| async { 42 }))
                         .collect();
                     for task in tasks {
                         assert_eq!(task.await.unwrap(), 42);

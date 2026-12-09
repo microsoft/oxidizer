@@ -57,7 +57,7 @@
 //!
 //! | Example | Description |
 //! |---------|-------------|
-//! | [`fetch_telemetry`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_telemetry.rs) | Uses a custom OpenTelemetry meter provider and classified URI components. |
+//! | [`fetch_telemetry`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_telemetry.rs) | Prints the `observed` events of requests, with classified URI components. |
 //! | [`fetch_fake`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_fake.rs) | Returns canned responses through [`FakeHandler`](crate::fake::FakeHandler). |
 //!
 //! [`fundle`]: https://docs.rs/fundle

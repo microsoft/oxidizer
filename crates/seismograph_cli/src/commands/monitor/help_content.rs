@@ -127,13 +127,12 @@ pub(super) const fn title(context: Context) -> &'static str {
         Context::ThreadParticipants => "Related threads",
         Context::ThreadObjects => "Thread objects and stacks",
         Context::RuntimeWorkers => "Runtime workers",
-        Context::RuntimeTasks => "Runtime tasks",
-        Context::RuntimeActivity => "Runtime task details",
-        Context::RuntimeEvents => "Inferred task events",
+        Context::RuntimeTask => "Runtime task detail",
         Context::IoResources => "I/O resources",
         Context::IoOperations => "I/O operations",
         Context::CacheTiers => "Cache tiers",
         Context::CacheOperations => "Cache outcomes",
+        Context::Hotspots => "Actionable performance hotspots",
         Context::Recording => "Recording configuration",
         Context::Filters => "Stack filters",
         Context::Capture => "Capturing a snapshot",
@@ -170,14 +169,13 @@ pub(super) fn document(context: Context, offline: bool) -> Vec<&'static Section>
         Context::ThreadOperations => &[THREAD_OPERATIONS],
         Context::ThreadParticipants => &[THREAD_PARTICIPANTS],
         Context::ThreadObjects => &[THREAD_OBJECTS, STACK],
-        Context::RuntimeWorkers => &[RUNTIME_WORKERS],
-        Context::RuntimeTasks => &[RUNTIME_TASKS],
-        Context::RuntimeActivity => &[RUNTIME_ACTIVITY],
-        Context::RuntimeEvents => &[RUNTIME_EVENTS],
+        Context::RuntimeWorkers => &[RUNTIME_WORKERS, RUNTIME_TASK_GROUPS],
+        Context::RuntimeTask => &[RUNTIME_TASK_GROUPS, TASK_EVENTS],
         Context::IoResources => &[IO_RESOURCES],
         Context::IoOperations => &[IO_OPERATIONS],
         Context::CacheTiers => &[CACHE_TIERS],
         Context::CacheOperations => &[CACHE_OPERATIONS],
+        Context::Hotspots => &[HOTSPOTS],
         Context::Recording => &[RECORDING],
         Context::Filters => &[FILTERS],
         Context::Capture => &[CAPTURE],
@@ -188,9 +186,6 @@ pub(super) fn document(context: Context, offline: bool) -> Vec<&'static Section>
     if matches!(context, Context::PrimitiveOperations | Context::ThreadOperations) {
         document.push(PRIMITIVE_VALUES);
     }
-    if matches!(context, Context::RuntimeTasks | Context::RuntimeActivity) {
-        document.push(RUNTIME_STATES);
-    }
     if matches!(context, Context::Info) {
         document.extend([VERSIONS, COMMON, if offline { OFFLINE } else { LIVE }]);
     }
@@ -199,8 +194,8 @@ pub(super) fn document(context: Context, offline: bool) -> Vec<&'static Section>
 }
 
 const VERSIONS: &Section = section!("CRATE VERSIONS";
-    "Monitor (seismograph_cli)" => "Semantic version compiled into this local monitor executable. Shown in the Info view for live connections and saved snapshots.",
-    "Server (seismograph)" => "Semantic version of the seismograph crate in the connected application, queried during discovery after the OS-authorized handshake, before any capture. Shown in the Info view. This is not the protocol crate version or the application's own version.",
+    "Monitor version" => "Semantic version compiled into this local seismograph_cli executable. Shown in the Info view for live connections and saved snapshots.",
+    "Server version" => "Semantic version of the seismograph crate in the connected application, queried during discovery after the OS-authorized handshake, before any capture. Shown in the Info view. This is not the protocol crate version or the application's own version.",
     "unknown (not recorded in snapshot)" => "Saved snapshots do not contain the server crate version. The local monitor version is not the snapshot producer's version.",
 );
 
@@ -217,21 +212,25 @@ const BROWSER: &Section = section!("APPLICATIONS";
 );
 
 const INFO: &Section = section!("INFO / SOURCE";
+    "Connection / Recording / Statistics" => "Info groups process identity, recorder configuration, and live or captured counters.",
     "Name" => "Connected application name.",
     "Instance" => "Application-supplied instance name; '-' means absent.",
     "PID" => "Operating-system process ID.",
     "OS owner" => "Verified owning Unix UID or Windows user SID. Access is enforced by the operating system, not an authentication token.",
     "Endpoint" => "Local Unix socket path or Windows named-pipe name. Knowing the name does not grant connection access.",
-    "Event ring buffer" => "Capacity in events per recording thread.",
+    "Event buffer" => "Ring capacity in events per recording thread.",
     "Allocations / General events / Arc dereferences / Runtime tasks / I/O / Cache" => "Independent recording policies. Each shows enabled state, backtraces on/off, and sample 1/N (percentage = 100/N).",
-    "Telemetry memory / thread" => "Ring-buffer memory for the configured capacity, not application heap usage.",
-    "Telemetry threads" => "Number of recorder threads.",
-    "Telemetry memory total" => "Allocated recorder storage from live statistics. Before statistics arrive, estimated as per-thread memory times captured source thread count.",
-    "Accepted telemetry events" => "Cumulative accepted records, excluding disabled, suppressed and sampled-out activity.",
-    "Retained telemetry events" => "Records still stored in the source buffers.",
-    "Overwritten telemetry events" => "Records displaced by ring reuse.",
-    "All-class source accepted / overwritten" => "Fallback counts from the captured allocation source before live statistics arrive. They span event classes, not just allocations.",
-    "Retained allocator events" => "Fallback retained count covers allocator records only; its scope differs from all-class source counters.",
+    "Memory / thread" => "Ring-buffer memory for the configured capacity, not application heap usage.",
+    "Recorder threads" => "Current recorder-thread count from live server statistics. It excludes retired source threads retained in a snapshot.",
+    "Telemetry memory" => "Current allocated recorder storage from live server statistics.",
+    "telemetry sources hidden" => "Internal monitor recorder sources are omitted from application thread tables. The count can include retired sources. It is not an active OS-thread count.",
+    "Captured threads" => "Recorder threads retained in the current snapshot, including retired sources.",
+    "Estimated memory" => "Configured memory per thread multiplied by captured source-thread count. This estimate is not live allocated memory.",
+    "Accepted events" => "Cumulative accepted records, excluding disabled, suppressed and sampled-out activity.",
+    "Retained events" => "Records still stored in the source buffers.",
+    "Overwritten events" => "Records displaced by ring reuse.",
+    "Source accepted / overwritten" => "Fallback counts from the captured allocation source before live statistics arrive. They span event classes, not just allocations.",
+    "Allocator retained" => "Fallback retained count covers allocator records only; its scope differs from all-class source counters.",
 );
 
 const ACTIVITY: &Section = section!("LIVE ACTIVITY";
@@ -268,21 +267,43 @@ const OFFLINE_INFO: &Section = section!("SNAPSHOT FILE";
     "Offline" => "There is no live activity polling or process connection. Scope notes apply to saved data.",
 );
 
+const HOTSPOTS: &Section = section!("ACTIONABLE HOTSPOTS";
+    "Finding" => "An evidence-backed performance signal that meets a fixed threshold and has a concrete code location or instrumented identity.",
+    "Finding limit" => "By default the report shows up to 20 distinct findings. High severity goes first. Within each severity, each detector gets a turn before its second finding. Counts, bytes, and delays are not comparable scores.",
+    "Severity" => "High means a stronger retained signal or larger observed cost. Medium means the threshold was met but the impact is smaller.",
+    "Category" => "Allocation, contention, async runtime, blocking runtime, cache, or I/O.",
+    "Evidence" => "Retained counts, bytes, or durations from this snapshot. Values are not extrapolated to process lifetime.",
+    "Location" => "The first application frame, task location, cache tier identity, or I/O resource identity used to address the finding.",
+    "Next step" => "A suggested next step for investigating or testing the finding.",
+    "Allocation thresholds" => "Maximum allocation at least 256 KiB, or at least 1,000 allocations and 8 MiB total at one captured stack.",
+    "Runtime thresholds" => "Samples are grouped by spawn site across workers. An async maximum needs 10 ms with three samples, or 50 ms once. Up to five sites are shown for tasks with more than 10% of polls above 0.5 ms. Blocking queue time needs 50 ms with three runs.",
+    "Contention thresholds" => "At least 50 retained mutex, RwLock, Once, or blocked-send contention events. Normal notify, condition-variable, barrier, and receive waits are excluded.",
+    "Cache / I/O thresholds" => "Any retained cache error or failed I/O finish qualifies. Cancellations are not failures. By default, a cache miss finding needs 100 lookup hits or misses, of which at least 50% are misses. Errors and maintenance events are excluded from that rate.",
+    "Capture warning" => "Source overwrite makes findings lower-bound evidence. Capture loss is not itself reported as an application hotspot.",
+    "No actionable hotspots" => "No signal met the thresholds with enough attribution. This is not proof that the application has no performance issue.",
+    "Up/Down / Home/End" => "Select a finding.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
+);
+
 const ALLOCATIONS: &Section = section!("ALLOCATION HOTSPOTS";
-    "Allocations" => "Retained allocation-event count for this captured stack.",
+    "Allocations" => "Retained allocation-event count for this call site (captured stack or recorded source location).",
     "Allocated" => "Sum of requested allocation bytes.",
     "Average" => "Allocated / Allocations in integer bytes; zero when the count is zero.",
+    "Maximum" => "Largest retained requested allocation size for this call site.",
     "Unmatched" => "Retained allocation count without a matched retained free.",
     "Unmatched B" => "Corresponding unmatched bytes. Neither unmatched metric proves process-live allocations or leaks, even with zero overwrites.",
-    "Location" => "First displayed frame. Stack Trace shows this group's captured call stack.",
+    "Location" => "Recorded source location, first displayed stack frame, or 'not captured'. Stack Trace shows the recorded location and captured call stack.",
     "All-class source accepted / overwritten" => "Source counts spanning event classes, not allocation populations.",
     "Sampling / recording boundaries" => "Can omit a matching free and break live-allocation inference.",
     "Up/Down" => "Select a hotspot.",
-    "[ / ] / r" => "Change sort column / reverse sort.",
+    "Column headers / [ / ] / r" => "Click a metric header or use the keys to change the sort column and direction.",
     "f / PgUp/PgDn" => "Toggle application/all frames / scroll the stack.",
-    "e" => "Switch hotspots / individual allocation-free records. Records include actor names, requested sizes, addresses, operation stacks and view-local lifetime IDs.",
+    "Home/End" => "Select the first or last allocation record or hotspot.",
+    "e" => "Switch hotspots / individual allocation-free records. Records include actor names, requested sizes, addresses, operation stacks and selection lifetime IDs.",
+    "Ctrl+F" => "Find the first retained record at an exact address or resize endpoint. Enter decimal or 0x hexadecimal. The search uses the current filters.",
+    "Pages" => "Tables load 25 rows at a time and show the exact matching total. Up/Down reaches all pages. Full stacks load for the selected row only.",
     "Orphan free" => "No retained allocation origin in the original capture. Filtering does not create orphan status or recompute lifetime IDs.",
-    "Repeated addresses" => "View-local IDs distinguish each retained lifetime. Source keys/addresses may repeat and missing events prevent global lifetime reconstruction.",
+    "Repeated addresses" => "Selection IDs distinguish each retained lifetime. Source keys/addresses may repeat and missing events prevent global lifetime reconstruction.",
 );
 
 const STACK: &Section = section!("STACK TRACE";
@@ -299,8 +320,10 @@ const PRIMITIVE_TYPES: &Section = section!("PRIMITIVE TYPES";
     "Events" => "Retained primitive-event count.",
     "Objects" => "Distinct recorded object identities in this family.",
     "Contentions" => "Count of event kinds classified as contention, not nanoseconds blocked. Channel receive wait is normal waiting for a producer and is excluded.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "retained primitive / source accepted / overwritten" => "Retained primitive is class-specific; source counters span all event classes.",
     "Up/Down / Enter" => "Select a type / enter Operations.",
+    "Home/End" => "Select the first/last type. Tables load 25 rows at a time and show the exact total.",
 );
 
 const PRIMITIVE_OPERATIONS: &Section = section!("PRIMITIVE OPERATIONS";
@@ -308,18 +331,21 @@ const PRIMITIVE_OPERATIONS: &Section = section!("PRIMITIVE OPERATIONS";
     "Events" => "Retained event count for this operation.",
     "Objects" => "Distinct associated object identities.",
     "Threads" => "Distinct emitting recorder threads.",
-    "Hotspots" => "Captured stack-group count.",
+    "Hotspots" => "Call-site group count (grouped by captured stack or recorded source location).",
     "Highlighted contention" => "A recorded contention kind, not a latency or CPU measurement. Receive wait (empty) is normal channel waiting.",
     "Up/Down / Enter / Backspace" => "Select operation / enter Hotspots / go up.",
-    "[ / ] / r" => "Sort by Events, Objects, Threads or Hotspots / reverse.",
+    "Column headers / [ / ] / r" => "Click Events, Objects, Threads or Hotspots, or use the keys, to change sorting.",
+    "Home/End" => "Select the first/last operation. Contention operations stay first in both sort directions.",
 );
 
 const PRIMITIVE_HOTSPOTS: &Section = section!("PRIMITIVE HOTSPOTS";
-    "Events" => "Retained records sharing this stack for the selected type and operation.",
-    "Location" => "First displayed frame of the selected hotspot.",
+    "Events" => "Retained records sharing this call site (captured stack or recorded source location) for the selected type and operation.",
+    "Location" => "Recorded source location, first displayed stack frame, or 'not captured' for the selected hotspot.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Stack Trace" => "Selected hotspot's stack, not every object of the primitive.",
     "Up/Down / Backspace" => "Select hotspot / return to Operations.",
     "f / PgUp/PgDn" => "Toggle application/all frames / scroll the stack.",
+    "Home/End" => "Select the first/last hotspot. Up/Down reaches all pages. Full frames load only for the selected hotspot.",
 );
 
 const PRIMITIVE_VALUES: &Section = section!("OPERATION VALUES";
@@ -339,10 +365,14 @@ const PRIMITIVE_VALUES: &Section = section!("OPERATION VALUES";
 );
 
 const THREADS: &Section = section!("THREADS";
-    "Thread" => "Recorder thread ID and available name, not necessarily OS thread ID. Sorted by recorder ID.",
+    "ID" => "Recorder thread ID, not necessarily the OS thread ID. The default order shows the most retained activity first.",
+    "Name" => "Captured recorder thread name; '-' means that no name was retained.",
     "Retained" => "Retained source records for this thread; filtering can reduce this count.",
     "Overwritten" => "All-class source lost-record count for this thread; remains unfiltered.",
+    "telemetry sources hidden" => "Internal monitor recorder sources are omitted. The count can include retired sources. It is not an active OS-thread count.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Up/Down / Enter" => "Select a thread / enter its Operations.",
+    "Home/End" => "Select the first or last row in the focused list. Tables load 25 rows at a time and show the exact matching total.",
     "Empty operations" => "Other event classes can contribute retained events without relevant operation rows.",
 );
 
@@ -351,15 +381,18 @@ const THREAD_OPERATIONS: &Section = section!("THREAD OPERATIONS";
     "Events" => "Its retained records in that category.",
     "Objects" => "Distinct associated recorded identities.",
     "Threads" => "Related participant rows, not all process threads.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Relationships" => "Association through retained object identities, not a scheduler wait-for graph or proof one thread blocked another. Allocation/free operations connect their counterparts.",
     "Channel receive wait" => "Often normal producer/consumer behavior, not a bug.",
     "Up/Down / Enter / Backspace" => "Select operation / enter Related Threads / return to Threads.",
 );
 
 const THREAD_PARTICIPANTS: &Section = section!("RELATED THREADS";
-    "Thread" => "Related recorder thread; (self) is the originally selected thread.",
+    "ID" => "Related recorder thread ID.",
+    "Name" => "Related recorder thread name; (self) marks the originally selected thread.",
     "Objects" => "Shared recorded objects in this relationship.",
     "Events" => "Participant's retained events on those objects.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Relationship title" => "Allocation/free counterparts or primitive users, including self. Shared identity does not establish causality, wall-clock overlap or lock ownership.",
     "Up/Down / Enter / Backspace" => "Select participant / enter Objects / return to Operations.",
 );
@@ -368,8 +401,9 @@ const THREAD_OBJECTS: &Section = section!("THREAD OBJECTS / STACKS";
     "Object" => "Hexadecimal recorded identity, not a size or portable pointer.",
     "Own" => "Selected thread's retained events for this operation/object.",
     "Related" => "Participant's corresponding retained events.",
-    "Hotness" => "Ranked using Own + Related, not elapsed time.",
-    "Selected thread operation / Related thread operation" => "Representative captured stack on each side, not a complete chronological trace.",
+    "Total" => "Own + Related. The default order ranks objects by this value, not elapsed time.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
+    "Selected thread / Related thread" => "Representative call site (recorded location and captured stack) on each side, not a complete chronological trace.",
     "event(s)" => "Retained count for that representative stack, not the entire object's event count.",
     "Missing stacks" => "Backtrace settings and partial retention can remove attribution on either side.",
     "Up/Down / Backspace" => "Select object / go up.",
@@ -377,76 +411,72 @@ const THREAD_OBJECTS: &Section = section!("THREAD OBJECTS / STACKS";
 );
 
 const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
-    "Runtime / thread" => "Runtime ID:worker ID / recorder-thread ID, followed by the runtime name. A '?' thread is unknown, not the notifier's OS thread.",
-    "Role" => "Core executes general tasks; Blocking executes blocking work; Io drives runtime I/O.",
+    "Runtime" => "Selected runtime name and ID. Use [ and ] when the snapshot contains more than one runtime.",
+    "Rows / Home / End" => "Each grid loads up to 25 rows and shows the exact matching total. Up and Down cross page boundaries. Home and End select the first and last rows. Page keys keep scrolling the detail pane.",
+    "Thread" => "Captured thread name, or '#id' when unnamed, sorted naturally. The selected runtime supplies the scope.",
     "State" => "Running means available to execute, not necessarily polling now. Parked means parked; Stopped means stopped. Event-only workers can have blank metadata.",
-    "Tasks" => "Distinct tasks observed polling on this worker, not all source-associated tasks. A task can be listed below with zero observed polls. Migrated tasks can appear on multiple workers.",
-    "Polls" => "Retained completed polls on this worker, not a lifetime count. An ongoing poll contributes to the timeline, not this count.",
+    "Tasks" => "Distinct asynchronous tasks with a retained poll on this worker. A migrated task can count on more than one worker.",
+    "Runs" => "Blocking executions with a retained start on this worker.",
+    "Succeeded / Canceled / Panicked" => "Retained terminal outcomes for blocking tasks that started on this worker.",
+    "Polls" => "Retained completed polls on this worker, not a lifetime count. An ongoing poll is not counted.",
+    "Parks" => "Retained events where this worker entered its parked state.",
+    "Unparks" => "Retained events where this worker left its parked state.",
     "Median poll" => "Median retained completed poll duration across this worker's tasks; '-' without samples and 0ns for measured zero.",
     "Max poll" => "Longest retained completed poll duration on this worker; an ongoing poll is not a completed sample.",
-    "Observed %" => "Union of observed poll intervals, clipped to the displayed per-runtime window, divided by that same window's duration. A lower bound, never above 100%; NOT CPU utilization. No valid window or no observation is '-', not zero.",
-    "Poll timeline" => "Each row bins that worker's observed polls on its runtime's common time window. Eight rising bar heights show occupied fraction (0..100%). Every positive fraction rises above the zero baseline. Dim baseline bars are unobserved, not proof of idle. Different runtimes may have different windows.",
-    "Worker Activity" => "Selected worker's window axis, observed poll timeline and completed poll duration histogram. Duration runs horizontally across 12 fixed log10 buckets; count is vertical. Every nonempty bucket has at least a tiny visible sliver. The selected bucket's range and exact count appear above the bars. Open source polls contribute only to the timeline and observed fraction.",
-    "unassigned / Unbound" => "Tasks with no worker association. '-' poll metrics are unavailable, not zero.",
-    "runtime events / source retained" => "Retained runtime-class count / retained all-class source-event count.",
-    "accepted / overwritten / loss %" => "All-class source totals. Loss percentage = overwritten / accepted; zero when accepted is zero.",
+    "Avg delay" => "Mean recorded poll delay on this worker. Samples include queue time and accepted wakes before later polls.",
+    "Max delay" => "Maximum recorded poll delay on this worker.",
+    "Column headers / { / } / r" => "Click a heading or use the keys to change the sort column and direction. Brackets select a runtime.",
+    "Avg queue / Max queue" => "Mean and maximum retained time that blocking tasks waited before this worker started them.",
+    "Avg exec / Max exec" => "Mean and maximum retained blocking execution duration on this worker.",
+    "Worker Activity" => "The async panel shows the recorder thread, current task, delay sample counts, and poll histogram. The blocking panel shows the thread, current task, sample counts, and total durations without repeating grid values.",
+    "Yellow values" => "A duration crossed the same async poll, poll delay, blocking queue time, or blocking execution threshold used by Hotspots.",
     "No runtime data" => "A recorder does not instrument executors automatically. Runtime source presence alone is not event history.",
-    "Up/Down / Enter" => "Select worker / enter Tasks. Backspace returns from Tasks. On narrow terminals only the focused panel is shown.",
+    "a / b / Up / Down / Enter" => "Select async or blocking workers, move the worker selection, or open the matching task-type page.",
 );
 
-const RUNTIME_TASKS: &Section = section!("RUNTIME TASKS";
-    "Task" => "Runtime task ID.",
-    "Future B" => "Inline size of the submitted future, in exact bytes; synchronous tasks use their closure size. Excludes executor bookkeeping, runtime wrappers and separately allocated buffers. Zero is a genuinely zero-sized body; '-' means unavailable in the producer.",
-    "State(global)" => "Task-global coherently observed source activity, not execution on this historical worker; unknown for missing or raced source state. Source-associated tasks remain visible without any completed retained polls.",
-    "Polls" => "Number of retained completed polls on THIS selected worker. Zero completed polls displays 0; not a lifetime counter.",
-    "Observed %" => "Union of this task's observed polls on THIS worker / the same displayed per-runtime window duration. Open coherent source polls can contribute. Lower bound, not CPU utilization; unavailable is '-'.",
-    "Median poll" => "Median completed poll duration on THIS worker. Even populations use the midpoint rounded down to nanoseconds. '-' means no samples, while 0ns is a genuine measured zero.",
-    "Max poll" => "Largest completed retained poll duration on THIS worker; '-' without samples. Open polls are not completed duration samples.",
-    "Units / zero" => "Durations use ns/us/ms/s; histogram ranges use inclusive nanoseconds. Zero completed polls is 0. Missing durations are '-', never an invented zero.",
-    "Up/Down / Enter / Backspace" => "Select task / focus Statistics / return to Workers. Press e to focus the task's operations below, or t to switch its Poll/Ready histogram.",
-    "[ / ] / r" => "Cycle Task, Future B, Polls, Observed %, Median poll and Max poll sorts / reverse direction. Unknown values stay last in either direction. Task selection and detail positions reset.",
+const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
+    "Location" => "Source file, line, and column recorded on the task events. Shows 'not captured' when no source location was attached.",
+    "Future B" => "First recorded inline future size in this group, in bytes. A dash means no task has a recorded size.",
+    "Closure B" => "First recorded inline closure size in this group, in bytes. A dash means no task has a recorded size.",
+    "Async tasks" => "The Task event family identifies asynchronous tasks. Poll totals include retained finished and unfinished polls.",
+    "Blocking tasks" => "The BlockingTask event family identifies blocking tasks, including tasks that are still queued.",
+    "Total" => "All retained tasks of this type on the selected worker.",
+    "Live" => "Tasks in queued, running, or waiting state at the end of the capture.",
+    "Succeeded" => "Tasks with a retained successful completion.",
+    "Canceled" => "Tasks with a retained cancellation.",
+    "Panicked" => "Tasks with a retained panic outcome.",
+    "Workers" => "Distinct workers that executed a retained poll or blocking execution.",
+    "Polls" => "Retained async polls. An unfinished poll is included but has no duration sample.",
+    "Runs" => "Blocking executions with a retained start event. A canceled queue entry has no run.",
+    "Avg delay / Max delay" => "Mean and maximum recorded poll delay for this type. Samples include queue time and accepted wakes before later polls.",
+    "Avg poll" => "Mean duration from retained finished async polls.",
+    "Max poll" => "Maximum duration from retained finished async polls.",
+    "Avg queue" => "Mean retained blocking queue time. The duration ends when a blocking worker starts the task.",
+    "Max queue" => "Maximum retained blocking queue time.",
+    "Avg exec" => "Mean retained blocking execution duration.",
+    "Max exec" => "Maximum retained blocking execution duration. An unfinished execution has no duration sample.",
+    "Task Type Details" => "Location shows the source file, line, and column, or 'not captured'. Outcomes shows terminal counts. Poll duration and Poll delay show retained samples.",
+    "Yellow task values" => "A task or task type crossed a runtime hotspot threshold. F1 in Hotspots explains the thresholds.",
+    "Task Details" => "Individual tasks show their recorded location and spawn hierarchy. Async tasks also show completed polls, poll duration, and poll delay. Blocking tasks show lifecycle and timing.",
+    "Poll delay" => "Recorded delay from spawn to first poll or from an accepted wake to the next poll.",
+    "Missing ready values" => "Poll delay values are '-' when the capture does not retain the required spawn, ready, or poll event.",
+    "Spawn hierarchy" => "The numbered list starts at the oldest recorded parent and ends at the selected task. Each task shows its source location, captured stack frame, or 'not captured'. Missing parents and cycles are marked.",
+    "Missing location" => "Events without an attached source location display 'not captured'. Spawn hierarchy falls back to the first captured stack frame when available.",
+    "Ctrl+F" => "Open task ID search in Runtime Task. A match opens that task's detail view.",
+    "PgUp / PgDn / t" => "Scroll detail lines. For blocking task types, t switches the execution and queue histograms.",
+    "a / b / Up / Down" => "Select the async or blocking task-type page, then move the task-type selection.",
 );
 
-const RUNTIME_ACTIVITY: &Section = section!("RUNTIME ACTIVITY";
-    "Running for / Ready for" => "Age at the coherent per-task source observation. Running is inside a poll; Ready is queued and eligible for a poll. Long ages are shown prominently even without a completed poll. '-' means unavailable, not zero.",
-    "Source observation" => "Per-task coherent observations, NOT a globally atomic snapshot of every worker/task. Open execution uses the coherent poll-worker ID, never last-worker metadata or a notifier thread. Without that ID, an exact retained runtime/task/poll-start timestamp match is required to assign worker occupancy; otherwise only the global running age is shown. Recording stop freezes observation time and ages; viewing or refreshing the stopped snapshot does not advance them. Missing or raced observations have unknown activity rather than guessed ages.",
-    "repoll" => "A wake during a running poll requests another poll. This is not yet queue waiting: for a self-wake, ready wait starts at poll finish, not at the raw wake timestamp.",
-    "Poll (worker)" => "Observed execution intervals on this selected worker, including an open coherent source poll. The timeline shares the displayed per-runtime nanosecond window with worker charts.",
-    "Ready (global)" => "Task-global ready-to-next-poll intervals, possibly across workers. Ready wait is queue waiting, distinct from poll execution, ordinary pending time and raw wake latency. Do not add this task-global metric to worker execution.",
-    "Window / baseline" => "All charts for the same runtime use one displayed window, at most the latest 60 seconds of retained event/source observations, and clip interval unions to it. Filtering preserves this original axis. Eight rising bar heights show occupied fraction: zero stays on the baseline and every positive fraction rises above it. Dim baseline bars mean unobserved, not measured idle. Occupancy denominator is end minus start, not summed task lifetimes. Counts/histograms include all retained completed samples; open ages are not truncated to 60 seconds.",
-    "Duration (log10 buckets) / count" => "Duration runs left to right across 12 fixed decades: 0..<10ns, 10..<100ns, 100ns..<1us, and so on through milliseconds and seconds, ending in 100s+ (including overflow). Counts run vertically; one-character bars scale linearly to the largest bucket, with a minimum one-eighth-cell sliver for every nonempty bucket. Each bucket has a gray '_' zero baseline, including empty buckets. Numeric counts remain exact. All buckets fit at once; extremely narrow panels merge adjacent buckets. The selected bucket's lower-inclusive, upper-exclusive range and exact count appear above the bars. Axis endpoints use ns/us/ms/s.",
-    "Completed only" => "Poll histograms use completed worker-local polls; Ready wait histograms use completed task-global waits explicitly tagged as coherent queue duration. Open source intervals contribute to timelines/observed fractions but are excluded from BOTH duration histograms. No samples displays '-', never a synthetic zero-duration observation.",
-    "Wake-to-poll (raw)" => "When no coherent completed queue samples exist, the Ready histogram shows available raw wake-to-poll latency instead. This task-global latency includes self-wake overlap with the preceding Running poll; it is NOT pure scheduler queue time. It never populates the Ready timeline or outstanding Ready age, which continue to use coherent queue evidence. Raw and pure-queue samples are never mixed.",
-    "Left/Right / PgUp/PgDn" => "In Statistics, select the previous/next bucket or move five buckets. Up/Down also move one bucket. Click a thin bar or its baseline to inspect its duration range and count. This changes presentation only, not the window or metrics.",
-    "Backspace / Enter" => "Enter drills Workers -> Tasks -> Statistics -> Operations -> Occurrences; Backspace reverses that path. Narrow terminals show the focused panel. Wide terminals keep worker activity and Statistics beside the task table, with operations, task-only occurrences and stack across the bottom.",
-    "t / Poll / Ready" => "Switch the task duration histogram between worker-local completed polls and task-global completed ready waits; click Poll/Ready for direct selection. F1 explains the metrics.",
-    "e" => "Focus the persistent lower task-operation browser without hiding the dashboard.",
-    "Tab / Shift-Tab" => "Always cycle main tabs, including from task events.",
-    "F filters" => "Event-stack or spawn-provenance filters change retained evidence. Spawn attribution is not evidence of execution at that site. Source-only association does not invent completed poll samples.",
-);
-
-const RUNTIME_EVENTS: &Section = section!("INFERRED TASK EVENTS";
-    "Inferred" => "Viewer-only correlation with retained runtime poll boundaries on the actual recorder thread. Counts aggregate this task across worker migrations. No task tags are added to event recording; inference is not proof of complete execution history.",
-    "Unassigned / ambiguous" => "Missing or inconsistent boundaries and overlapping execution cannot establish a unique actor. Such events are not counted as this task's activity. Captured task state or last-worker association alone is not attribution evidence.",
-    "Operations / Occurrences / Stack" => "Three persistent columns: select an operation on the left, one of this task's matching occurrences in the center, and inspect its stack on the right. Up/Down selects; Enter focuses occurrences. Backspace returns to operations, then Statistics. Other actors and other operation kinds are excluded, even when they share the same object.",
-    "Time / thread / sequence / object" => "Occurrences are ordered by original nanosecond timestamp, then recorder thread and sequence. Rows show when and where this task performed the selected operation, across all of its workers and matching objects. These row counts match the selected operation's event count.",
-    "Allocations" => "An allocation event identifies its inferred allocating task; its freeing actor can differ and is not included unless it is this task. An unmatched allocation is not proven live, and allocations minus frees is not task-owned memory.",
-    "Task-relative stack / f" => "Application frames are trimmed using retained poll stacks or a recognized instrumented future wrapper in the event stack. This also works when poll hooks omit backtraces. Without a known boundary the stack is explicitly untrimmed. Press f for the complete captured stack, including executor frames; PgUp/PgDn scrolls vertically and Left/Right pans long frames. Spawn provenance is not an execution stack.",
-    "Object identity" => "History notes distinguish stable allocation IDs from same-family address observations. Reused lock or channel addresses do not prove a single object lifetime. Retained creation/destruction boundaries separate Arc observations where available.",
-    "Filters" => "Filtering selects displayed records, but inference uses the original poll evidence so hiding a boundary cannot reassign another task's events. Missing captures cannot be recovered by filtering.",
-    "e / t" => "e focuses these events; t focuses Statistics and toggles Poll/Ready. Wide layouts keep both visible. Main-tab shortcuts remain available.",
-);
-
-const RUNTIME_STATES: &Section = section!("TASK STATE VALUES";
-    "Spawned" => "A retained spawn event assigned the task identity.",
-    "Materialized" => "A retained task-materialization event was observed.",
-    "Running" => "A coherent source activity observation is inside a poll; Running for is its age.",
-    "Ready" => "A coherent source activity observation is queued and eligible to poll; Ready for is its queue age.",
-    "Waiting" => "An observed poll exit with no outstanding wake. This is not proof of Poll::Pending: the hook does not expose the poll result. Waiting or Ready can briefly appear before terminal retirement after completion or panic.",
-    "Completed" => "A retained successful completion transition.",
-    "Canceled" => "A retained cancellation transition.",
-    "Panicked" => "A retained panic transition.",
-    "Unknown / incomplete state" => "No coherent source activity, or a raced observation. Retained event gaps cannot prove current readiness or running age.",
+const TASK_EVENTS: &Section = section!("RUNTIME TASK EVENTS";
+    "Poll operations" => "One row per retained operation attributed to the selected poll. Operations with the same timestamp appear in recorder sequence order.",
+    "Since previous" => "Time since the previous operation in this poll. The first row measures from poll start. A dash means timing is unavailable.",
+    "Object" => "Recorded object identity associated with the event.",
+    "Location" => "Source file, line, and column recorded on the event, or 'not captured'.",
+    "unassigned / ambiguous" => "Capture-wide counts of operations not confidently attributed to one task. They are excluded from this poll's timeline.",
+    "Enter / e / Backspace" => "Press Enter on a task or click a poll to select a poll. Press e or Enter to focus its operations. Backspace returns to the poll list.",
+    "Home/End" => "Select the first or last row in the focused list. Each page contains up to 25 rows and shows the exact matching total.",
+    "Event stack" => "Select an operation to inspect its recorded location and captured stack. Press f to switch between application frames and all frames.",
+    "Shift+Up/Down" => "With operations focused, scroll the stack one line without selecting another operation. Left and Right scroll the stack horizontally.",
 );
 
 const IO_RESOURCES: &Section = section!("I/O RESOURCES";
@@ -460,6 +490,8 @@ const IO_RESOURCES: &Section = section!("I/O RESOURCES";
     "Partial windows" => "Start/finish retention can differ. Completed may exceed Requested; rows can outnumber start counts. These are counts/bytes, not throughput.",
     "Source counts" => "Retained counts I/O-class events; accepted/overwritten and loss percentage are all-class source counters.",
     "Up/Down / Enter" => "Select resource / enter Operations.",
+    "PgUp / PgDn / Home / End" => "Move by 25 records or select the first or last resource. The title shows the exact matching total.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
 );
 
 const IO_OPERATIONS: &Section = section!("I/O OPERATIONS";
@@ -469,10 +501,12 @@ const IO_OPERATIONS: &Section = section!("I/O OPERATIONS";
     "Thread" => "Latest retained event's recorder thread, not necessarily initiating or OS thread.",
     "Requested" => "Requested bytes from that event.",
     "Completed" => "Completed bytes from that event.",
-    "Duration" => "Retained finish minus retained start, in ns/us/ms/s. '-' means the pair is incomplete, not zero latency.",
+    "Interval" => "Retained finish timestamp minus retained start timestamp, formatted as a Jiff duration. This interval includes start-event recording overhead, including backtrace capture. It is not pure device latency. '-' means the pair is incomplete, not zero latency.",
     "buffer / span(s) / resource" => "Bottom details: buffer ID ('-' if absent), length in bytes, span count and resource kind. Multiple spans describe a logical buffer, not separate completed operations.",
     "Pending / missing duration" => "May reflect a truncated or filtered window, not only an operation still running.",
     "Up/Down / Backspace" => "Select operation / return to Resources.",
+    "PgUp / PgDn / Home / End" => "Move by 25 records or select the first or last operation for this resource.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
 );
 
 const CACHE_TIERS: &Section = section!("CACHE TIERS";
@@ -484,6 +518,8 @@ const CACHE_TIERS: &Section = section!("CACHE TIERS";
     "Errors" => "Get/Insert/Invalidate/Clear/Refresh errors + Compute failed + Promotion failed.",
     "Hit rate" => "Hits / (Hits + Misses + Errors), as a percentage; '-' when denominator is zero. Not necessarily application request hit ratio: errors include non-lookup operations and requests can emit multiple outcomes.",
     "Source counts" => "Retained counts cache events; accepted/overwritten and loss percentage are all-class source counters.",
+    "Rows / PgUp / PgDn / Home / End" => "The grid loads up to 25 rows per page and shows the exact matching total. Page keys move 25 rows. Home and End select the first and last rows.",
+    "Filters / sorting" => "The typed capture model groups and sorts selected events. Click a heading or use [ / ] / r to change sorting.",
     "Up/Down / Enter" => "Select tier / enter Outcomes.",
 );
 
@@ -563,7 +599,7 @@ const ERROR: &Section = section!("SNAPSHOT ERRORS / UNAVAILABLE DATA";
 const COMMON: &Section = section!("UNITS / SCOPE / MISSING DATA";
     "Counts" => "Recorded events or identities, not extrapolated totals.",
     "Bytes" => "Binary units: KiB = 1024 B, MiB = 1024 KiB, GiB = 1024 MiB.",
-    "Durations" => "ns/us/ms/s = nanoseconds/microseconds/milliseconds/seconds.",
+    "Durations" => "Jiff formats durations with compact units from nanoseconds through hours.",
     "Retained window" => "Available records, not process lifetime.",
     "Accepted / overwritten" => "Source counters span event classes and exclude suppressed, sampled-out, disabled and non-producing activity.",
     "Loss percentage" => "Overwritten / accepted is ring loss, not sampling rate or percentage of all application work.",
@@ -582,7 +618,7 @@ const HELP_CONTROLS: &Section = section!("HELP CONTROLS";
 );
 
 const LIVE: &Section = section!("LIVE NAVIGATION - AFTER CLOSING HELP";
-    "1-8 / Tab / Shift-Tab" => "Select/cycle main tabs from every Runtime focus, including Activity.",
+    "1-9 / 0 / Tab / Shift-Tab" => "Select or cycle main tabs from every Runtime focus, including Activity. 0 opens Hotspots.",
     "Click rows / drag borders" => "Select and enter a row's detail pane / resize panes.",
     "s" => "Run the selected Record and continue / Record and stop action. Analysis tables do not continuously refresh.",
     "c" => "Configure recording.",
@@ -595,7 +631,7 @@ const LIVE: &Section = section!("LIVE NAVIGATION - AFTER CLOSING HELP";
 
 const OFFLINE: &Section = section!("OFFLINE NAVIGATION - AFTER CLOSING HELP";
     "Read-only" => "Offline is read-only: no process connection, recording changes, capture, capture-mode changes or clearing server buffers.",
-    "1-8 / Tab / Shift-Tab" => "Select/cycle tabs. Sorting, stack presentation and F filters change only the saved-data view.",
+    "1-9 / 0 / Tab / Shift-Tab" => "Select or cycle tabs. 0 opens Hotspots. Sorting, stack presentation, and F filters change only the saved-data view.",
     "q / Esc" => "Quit the offline viewer. With help open these keys close help instead.",
     "Missing data" => "A live-only 'press s' placeholder cannot create missing data in an offline file.",
 );
@@ -604,7 +640,7 @@ const OFFLINE: &Section = section!("OFFLINE NAVIGATION - AFTER CLOSING HELP";
 mod tests {
     use super::*;
 
-    const CONTEXTS: [Context; 34] = [
+    const CONTEXTS: [Context; 33] = [
         Context::Browser,
         Context::Info,
         Context::NativeMemory,
@@ -627,13 +663,12 @@ mod tests {
         Context::ThreadParticipants,
         Context::ThreadObjects,
         Context::RuntimeWorkers,
-        Context::RuntimeTasks,
-        Context::RuntimeActivity,
-        Context::RuntimeEvents,
+        Context::RuntimeTask,
         Context::IoResources,
         Context::IoOperations,
         Context::CacheTiers,
         Context::CacheOperations,
+        Context::Hotspots,
         Context::Recording,
         Context::Filters,
         Context::Capture,
@@ -655,13 +690,12 @@ mod tests {
     fn version_labels_are_explained_only_in_info_help() {
         for (context, offline) in [(Context::Info, false), (Context::Info, true)] {
             let help = text(context, offline);
-            for label in [
-                "Monitor (seismograph_cli)",
-                "Server (seismograph)",
-                "unknown (not recorded in snapshot)",
-            ] {
+            for label in ["Monitor version", "Server version", "unknown (not recorded in snapshot)"] {
                 assert!(help.contains(label), "{context:?}: missing {label}");
             }
+            let versions = help.find("CRATE VERSIONS").unwrap();
+            let navigation = help.find(if offline { OFFLINE.heading } else { LIVE.heading }).unwrap();
+            assert!(versions < navigation);
         }
         for context in CONTEXTS {
             if context != Context::Info {
@@ -713,14 +747,13 @@ mod tests {
             (Context::ThreadOperations, vec![THREAD_OPERATIONS, PRIMITIVE_VALUES]),
             (Context::ThreadParticipants, vec![THREAD_PARTICIPANTS]),
             (Context::ThreadObjects, vec![THREAD_OBJECTS, STACK]),
-            (Context::RuntimeWorkers, vec![RUNTIME_WORKERS]),
-            (Context::RuntimeTasks, vec![RUNTIME_TASKS, RUNTIME_STATES]),
-            (Context::RuntimeActivity, vec![RUNTIME_ACTIVITY, RUNTIME_STATES]),
-            (Context::RuntimeEvents, vec![RUNTIME_EVENTS]),
+            (Context::RuntimeWorkers, vec![RUNTIME_WORKERS, RUNTIME_TASK_GROUPS]),
+            (Context::RuntimeTask, vec![RUNTIME_TASK_GROUPS, TASK_EVENTS]),
             (Context::IoResources, vec![IO_RESOURCES]),
             (Context::IoOperations, vec![IO_OPERATIONS]),
             (Context::CacheTiers, vec![CACHE_TIERS]),
             (Context::CacheOperations, vec![CACHE_OPERATIONS]),
+            (Context::Hotspots, vec![HOTSPOTS]),
         ] {
             let mut expected = sections;
             expected.push(HELP_CONTROLS);
@@ -739,13 +772,15 @@ mod tests {
                 "PID",
                 "OS owner",
                 "Endpoint",
-                "Event ring buffer",
-                "Telemetry memory / thread",
-                "Telemetry threads",
-                "Telemetry memory total",
-                "Accepted telemetry events",
-                "Retained telemetry events",
-                "Overwritten telemetry events",
+                "Event buffer",
+                "Memory / thread",
+                "Recorder threads",
+                "Telemetry memory",
+                "Captured threads",
+                "Estimated memory",
+                "Accepted events",
+                "Retained events",
+                "Overwritten events",
                 "events/s",
                 "total",
             ],
@@ -768,7 +803,15 @@ mod tests {
         ),
         (
             Context::Allocations,
-            &["Allocations", "Allocated", "Average", "Unmatched", "Unmatched B", "Location"],
+            &[
+                "Allocations",
+                "Allocated",
+                "Average",
+                "Maximum",
+                "Unmatched",
+                "Unmatched B",
+                "Location",
+            ],
         ),
         (Context::PrimitiveTypes, &["Type", "Events", "Objects", "Contentions"]),
         (
@@ -776,36 +819,48 @@ mod tests {
             &["Operation", "Events", "Objects", "Threads", "Hotspots"],
         ),
         (Context::PrimitiveHotspots, &["Events", "Location", "Stack Trace"]),
-        (Context::Threads, &["Thread", "Retained", "Overwritten"]),
+        (Context::Threads, &["ID", "Name", "Retained", "Overwritten"]),
         (Context::ThreadOperations, &["Operation", "Events", "Objects", "Threads"]),
-        (Context::ThreadParticipants, &["Thread", "Objects", "Events"]),
+        (Context::ThreadParticipants, &["ID", "Name", "Objects", "Events"]),
         (Context::ThreadObjects, &["Object", "Own", "Related", "event(s)"]),
         (
             Context::RuntimeWorkers,
             &[
-                "Runtime / thread",
-                "Role",
+                "Thread",
                 "State",
                 "Tasks",
+                "Runs",
+                "Succeeded / Canceled / Panicked",
                 "Polls",
-                "Observed %",
+                "Parks",
+                "Unparks",
                 "Median poll",
                 "Max poll",
-                "Poll timeline",
+                "Avg delay",
+                "Max delay",
+                "Avg queue / Max queue",
+                "Avg exec / Max exec",
             ],
         ),
         (
-            Context::RuntimeTasks,
-            &["Task", "State(global)", "Polls", "Observed %", "Median poll", "Max poll"],
-        ),
-        (
-            Context::RuntimeActivity,
+            Context::RuntimeTask,
             &[
-                "Running for / Ready for",
-                "Poll (worker)",
-                "Ready (global)",
-                "Duration (log10 buckets) / count",
-                "Completed only",
+                "Location",
+                "Total",
+                "Live",
+                "Succeeded",
+                "Canceled",
+                "Panicked",
+                "Workers",
+                "Polls",
+                "Runs",
+                "Avg delay / Max delay",
+                "Avg poll",
+                "Max poll",
+                "Avg queue",
+                "Max queue",
+                "Avg exec",
+                "Max exec",
             ],
         ),
         (
@@ -814,7 +869,7 @@ mod tests {
         ),
         (
             Context::IoOperations,
-            &["Operation", "Type", "Outcome", "Thread", "Requested", "Completed", "Duration"],
+            &["Operation", "Type", "Outcome", "Thread", "Requested", "Completed", "Interval"],
         ),
         (
             Context::CacheTiers,
@@ -839,45 +894,14 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "one table verifies each focused panel's metric semantics")]
     fn help_explains_noninterchangeable_scopes_and_operation_values() {
         for (context, distinctions) in [
-            (
-                Context::RuntimeTasks,
-                &[
-                    "lifetime",
-                    "THIS selected worker",
-                    "not CPU utilization",
-                    "no samples",
-                    "Spawned",
-                    "Materialized",
-                    "Waiting",
-                    "not proof of Poll::Pending",
-                    "terminal retirement",
-                    "Completed",
-                    "Canceled",
-                    "Panicked",
-                ][..],
-            ),
-            (
-                Context::RuntimeActivity,
-                &["poll finish", "raw wake", "queue waiting", "12", "vertically", "Dim baseline"][..],
-            ),
+            (Context::RuntimeTask, &["Canceled", "Panicked", "queue", "execution"][..]),
             (
                 Context::RuntimeWorkers,
-                &[
-                    "displayed per-runtime window",
-                    "NOT CPU",
-                    "unassigned",
-                    "Core",
-                    "Blocking",
-                    "Io",
-                    "Running",
-                    "Parked",
-                    "Stopped",
-                    "not necessarily polling now",
-                ][..],
+                &["Blocking", "Running", "Parked", "Stopped", "not necessarily polling now"][..],
             ),
+            (Context::Hotspots, &["Severity", "Category", "Finding", "Location"]),
             (
                 Context::Allocations,
                 &["process-live", "zero overwrites", "without a matched", "Sampling"][..],

@@ -4,7 +4,7 @@
 [package]
 name = "bytesbuf_io"
 description = "Asynchronous I/O abstractions expressed via `bytesbuf` types."
-version = "0.14.0"
+version = "0.15.0"
 readme = "README.md"
 keywords = ["oxidizer", "io", "zero-copy", "performance", "async"]
 categories = ["data-structures", "network-programming", "asynchronous", "filesystem"]
@@ -41,6 +41,34 @@ futures = { workspace = true, features = ["executor"] }
 futures-core = { workspace = true }
 new_zealand = { workspace = true }
 testing_aids = { path = "../testing_aids" }
+
+[[test]]
+name = "fake_read"
+required-features = ["test-util"]
+
+[[test]]
+name = "fake_write"
+required-features = ["test-util"]
+
+[[test]]
+name = "read_boundaries"
+required-features = ["test-util", "futures-stream"]
+
+[[test]]
+name = "memory"
+required-features = ["test-util"]
+
+[[test]]
+name = "null_io"
+required-features = ["test-util"]
+
+[[test]]
+name = "pending_io"
+required-features = ["test-util"]
+
+[[test]]
+name = "stream_reads"
+required-features = ["futures-stream"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -118,12 +118,11 @@ fn to_contiguous(view: &BytesView) -> Cow<'_, [u8]> {
 // Exact decode failure reasons and borrowed backing are not exposed by Cache.
 #[cfg(test)]
 mod tests {
-    use bytesbuf::mem::GlobalPool;
 
     use super::*;
 
     #[test]
-    fn gamma_survivor_contiguous_decode_input_borrows_original_backing() {
+    fn contiguous_decode_input_borrows_original_backing() {
         let view = BytesView::from(vec![1, 13, 17]);
         let contiguous = to_contiguous(&view);
         assert!(matches!(contiguous, Cow::Borrowed(_)));
@@ -133,7 +132,7 @@ mod tests {
 
     #[test]
     fn decode_empty_payload_returns_soft_failure() {
-        let codec = PostcardCodec::new(OpaqueMemory::new(GlobalPool::new()));
+        let codec = PostcardCodec::new(crate::testing::MEMORY.clone().into());
         let empty = BytesView::from(Vec::<u8>::new());
         let result: Result<DecodeOutcome<String>, Error> = codec.decode(empty);
         assert!(matches!(result.unwrap(), DecodeOutcome::SoftFailure("empty payload")));
@@ -141,7 +140,7 @@ mod tests {
 
     #[test]
     fn decode_wrong_format_version_returns_soft_failure() {
-        let codec = PostcardCodec::new(OpaqueMemory::new(GlobalPool::new()));
+        let codec = PostcardCodec::new(crate::testing::MEMORY.clone().into());
         let mut data = vec![0xFF];
         data.extend_from_slice(&postcard::to_allocvec(&"hello".to_string()).unwrap());
         let view = BytesView::from(data);
@@ -151,7 +150,7 @@ mod tests {
 
     #[test]
     fn decode_corrupt_payload_returns_soft_failure() {
-        let codec = PostcardCodec::new(OpaqueMemory::new(GlobalPool::new()));
+        let codec = PostcardCodec::new(crate::testing::MEMORY.clone().into());
         let data = vec![FORMAT_VERSION, 0xFF, 0xFE, 0xFD];
         let view = BytesView::from(data);
         let result: Result<DecodeOutcome<String>, Error> = codec.decode(view);

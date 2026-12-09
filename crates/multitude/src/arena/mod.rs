@@ -13,9 +13,9 @@ use allocator_api2::alloc::{Allocator, Global};
 use crate::AllocError;
 
 #[cfg(test)]
-mod gamma_survivor_state;
+mod state_tests;
 use crate::arena_builder::ArenaBuilder;
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 use crate::arena_stats::ArenaStats;
 use crate::internal::chunk::Chunk;
 use crate::internal::chunk_mutator::ChunkMutator;
@@ -46,7 +46,7 @@ const LARGE_SHARED_REF_SURPLUS: u32 = 1 << 30;
 #[cfg(test)]
 mod align_guard_tests;
 mod alloc_growable;
-#[cfg(feature = "hashbrown")]
+#[cfg(any(test, feature = "hashbrown"))]
 mod alloc_hashbrown;
 pub(crate) mod alloc_prefixed;
 mod alloc_slice_arc;
@@ -54,9 +54,9 @@ mod alloc_slice_box;
 mod alloc_slice_ref;
 mod alloc_str;
 mod alloc_uninit;
-#[cfg(feature = "dst")]
+#[cfg(any(test, feature = "dst"))]
 mod alloc_unsized;
-#[cfg(feature = "utf16")]
+#[cfg(any(test, feature = "utf16"))]
 mod alloc_utf16;
 pub(crate) mod alloc_value;
 mod reserve;
@@ -147,15 +147,15 @@ pub struct Arena<A: Allocator + Clone = Global> {
 
     /// Running count of buffer relocations (growable collections moved to
     /// a fresh, larger buffer because they could not grow in place).
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     relocations: Cell<u64>,
 
     /// Buffer relocations in the current reset generation.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     relocations_since_reset: Cell<u64>,
 
     /// Number of completed bulk resets.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     resets: Cell<u64>,
 
     /// Test-only override for [`CHUNK_ALIGN`] in the alignment-rejection
@@ -210,6 +210,7 @@ impl Arena<Global> {
     /// };
     /// assert_eq!(*arena.alloc(1), 1);
     /// ```
+    // #[gamma::skip(fn_value.ok_default, tag = "equivalent", reason = "Both paths construct the same lazy Global arena with the default configuration, without allocating a chunk.")]
     #[inline]
     pub fn try_new() -> Result<Self, AllocError> {
         Self::try_new_in(Global)
@@ -318,11 +319,11 @@ impl<A: Allocator + Clone> Arena<A> {
             current_has_reference: Cell::new(false),
             next_class: Cell::new(SizeClass::ZERO),
             provider,
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             relocations: Cell::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             relocations_since_reset: Cell::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             resets: Cell::new(0),
             #[cfg(test)]
             align_cap: Cell::new(CHUNK_ALIGN),
@@ -369,7 +370,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// assert!(arena.stats().normal_chunks_allocated >= 1);
     /// # }
     /// ```
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
     #[must_use]
     #[inline]
@@ -413,7 +414,7 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Record a buffer relocation (a growable collection moved to a fresh
     /// allocation because it could not grow in place).
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline(always)]
     pub(crate) fn record_relocation(&self) {
         self.relocations.set(self.relocations.get() + 1);
@@ -492,7 +493,7 @@ impl<A: Allocator + Clone> Arena<A> {
         Self::record_reset(self);
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline]
     fn record_reset(arena: &Self) {
         arena.provider.reset_generation_stats();
@@ -500,7 +501,7 @@ impl<A: Allocator + Clone> Arena<A> {
         arena.resets.set(arena.resets.get() + 1);
     }
 
-    #[cfg(not(feature = "stats"))]
+    #[cfg(not(any(test, feature = "stats")))]
     #[inline]
     const fn record_reset(_: &Self) {}
 
@@ -518,7 +519,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// assert_eq!(*value, 0);
     /// # }
     /// ```
-    #[cfg(feature = "zerocopy")]
+    #[cfg(any(test, feature = "zerocopy"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "zerocopy")))]
     #[inline]
     #[must_use]
@@ -540,7 +541,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// assert_eq!(*value, 0);
     /// # }
     /// ```
-    #[cfg(feature = "bytemuck")]
+    #[cfg(any(test, feature = "bytemuck"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "bytemuck")))]
     #[inline]
     #[must_use]
@@ -706,7 +707,7 @@ impl<A: Allocator + Clone> Arena<A> {
         // SAFETY: `acquire` returns a refcount-1 chunk; the +1 moves into the
         // new mutator.
         let new_mutator = unsafe { ChunkMutator::<A>::from_owned(new_chunk) };
-        self.current.drop_replace(new_mutator);
+        let _ = self.current.replace(new_mutator);
         self.next_class.set(self.next_class.get().saturating_inc());
         Ok(())
     }

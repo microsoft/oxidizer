@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph_runtime"
-version = "0.5.0"
+version = "0.6.0"
 description = "Process-wide multi-runtime telemetry source for seismograph."
 readme = "README.md"
 keywords = ["runtime", "telemetry", "diagnostics", "profiling"]
@@ -29,15 +29,15 @@ allowed_external_types = ["seismograph::*"]
 all-features = true
 
 [features]
-test-util = ["tick/test-util"]
+test-util = []
 
 [dependencies]
+postcard.workspace = true
 seismograph.workspace = true
-tick.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
 
 [dev-dependencies]
-static_assertions.workspace = true
-tick = { path = "../tick", features = ["test-util"] }
+seismograph = { path = "../seismograph", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

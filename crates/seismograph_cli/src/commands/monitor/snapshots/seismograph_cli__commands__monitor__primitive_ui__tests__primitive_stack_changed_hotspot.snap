@@ -1,0 +1,9 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
+expression: buffer_text(&terminal)
+---
+80x4
+┌ Stack Trace · application frames · app::other (zeta.rs:60) ──────────────────┐
+│Location: not captured                                                        │
+│  0  app::other (zeta.rs:60)                                                  │
+└──────────────────────────────────────────────────────────────────────────────┘

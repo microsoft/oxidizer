@@ -783,12 +783,12 @@ fn optimized_eq_ignore_ascii_case(_: &[u8], _: &[u8]) -> Option<bool> {
 }
 
 #[cfg(target_arch = "x86_64")]
-const fn sse2_available() -> bool {
+pub(super) const fn sse2_available() -> bool {
     true
 }
 
 #[cfg(target_arch = "x86")]
-fn sse2_available() -> bool {
+pub(super) fn sse2_available() -> bool {
     #[cfg(feature = "std")]
     {
         use std::arch;
@@ -848,7 +848,7 @@ fn cached_ssse3_available() -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn sse42_available() -> bool {
+pub(super) fn sse42_available() -> bool {
     #[cfg(test)]
     if let Some((_shuffle_table, packed_ranges)) = tests::FEATURE_OVERRIDE.get() {
         return packed_ranges;
@@ -906,12 +906,12 @@ fn neon_available() -> bool {
     }
 }
 
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 pub(super) fn backend() -> crate::Backend {
     backend_for(SIMD_THRESHOLD)
 }
 
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 pub(super) fn backend_for(len: usize) -> crate::Backend {
     if len < SIMD_THRESHOLD {
         return crate::Backend::Scalar;
@@ -930,14 +930,14 @@ pub(super) fn backend_for(len: usize) -> crate::Backend {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", any(feature = "benchmarking", feature = "test-util")))]
+#[cfg(all(target_arch = "aarch64", any(test, feature = "benchmarking", feature = "test-util")))]
 const fn backend_for_arm(neon: bool) -> crate::Backend {
     if neon { crate::Backend::Neon } else { crate::Backend::Scalar }
 }
 
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    any(feature = "benchmarking", feature = "test-util")
+    any(test, feature = "benchmarking", feature = "test-util")
 ))]
 fn backend_for_x86(packed_ranges: bool, baseline: bool) -> crate::Backend {
     #[cfg(test)]
@@ -959,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_long_inputs_preserve_scalar_fallback_validation() {
+    fn long_inputs_preserve_scalar_fallback_validation() {
         struct Reset(bool);
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -989,7 +989,7 @@ mod tests {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn gamma_afternoon_feature_queries_preserve_both_available_and_unavailable_detector_answers() {
+    fn feature_queries_preserve_both_available_and_unavailable_detector_answers() {
         FEATURE_OVERRIDE.set(Some((false, false)));
         let unavailable = (super::ssse3_available(), super::sse42_available());
         FEATURE_OVERRIDE.set(Some((true, true)));
@@ -1023,7 +1023,7 @@ mod tests {
         clippy::similar_names,
         reason = "SSE2, SSSE3, and SSE4.2 are the distinct instruction-set names under test"
     )]
-    fn gamma_afternoon_dispatch_flags_choose_the_requested_kernel_and_preserve_scalar_results() {
+    fn dispatch_flags_choose_the_requested_kernel_and_preserve_scalar_results() {
         use crate::list::EmptyMembers;
 
         macro_rules! kernel {
@@ -1037,8 +1037,18 @@ mod tests {
         let actual_sse2 = std::is_x86_feature_detected!("sse2");
         let actual_sse42 = std::is_x86_feature_detected!("sse4.2");
         let actual_ssse3 = std::is_x86_feature_detected!("ssse3");
-        for length in [16, 17, 24, 31, 32, 33, 47, 48, 64, 65] {
-            for byte in [b'a', b';', b'=', b'#', b',', b'\n', 0x80] {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[16, 17, 32, 33, 64]
+        } else {
+            &[16, 17, 24, 31, 32, 33, 47, 48, 64, 65]
+        };
+        let sample_bytes: &[u8] = if cfg!(miri) {
+            &[b'a', b';', b',', 0x80]
+        } else {
+            &[b'a', b';', b'=', b'#', b',', b'\n', 0x80]
+        };
+        for &length in lengths {
+            for &byte in sample_bytes {
                 let mut bytes = std::vec![b'a'; length];
                 bytes[length / 2] = byte;
                 for sse2 in [false, actual_sse2] {
@@ -1124,7 +1134,7 @@ mod tests {
         clippy::similar_names,
         reason = "SSE2, SSSE3, and SSE4.2 are the distinct instruction-set names under test"
     )]
-    fn gamma_afternoon_detected_features_reach_the_selected_kernels_without_losing_the_answer() {
+    fn detected_features_reach_the_selected_kernels_without_losing_the_answer() {
         let bytes = b"abcdefghijklmnopqrstuvwxyzABCDEF";
         let sse2 = super::sse2_available();
         let sse42 = super::sse42_available();
@@ -1133,7 +1143,7 @@ mod tests {
         let packed = if sse42 { Some("sse42") } else { baseline };
         assert_eq!(selected(baseline, || super::find_either(bytes, b'A', b'z')), Some(25));
         assert_eq!(FEATURES.get(), (false, false, sse2));
-        #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         {
             let expected = if sse42 {
                 crate::Backend::Sse42
@@ -1226,14 +1236,14 @@ mod tests {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn gamma_round2_feature_queries_match_the_runtime_feature_bits() {
+    fn feature_queries_match_the_runtime_feature_bits() {
         assert_eq!(super::sse42_available(), std::is_x86_feature_detected!("sse4.2"));
         assert_eq!(super::ssse3_available(), std::is_x86_feature_detected!("ssse3"));
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn gamma_survivor_optimized_option_dispatch_and_lazy_fallback() {
+    fn optimized_option_dispatch_and_lazy_fallback() {
         use core::cell::Cell;
 
         let calls = Cell::new(0);
@@ -1397,7 +1407,7 @@ mod tests {
         assert!(!super::is_simple_uri_path(&path));
     }
 
-    #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+    #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
     #[test]
     fn backend_selection_respects_the_scalar_threshold() {
         assert_eq!(super::backend_for(super::SIMD_THRESHOLD - 1), crate::Backend::Scalar);
@@ -1541,7 +1551,7 @@ mod tests {
             None
         );
 
-        #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         {
             assert_eq!(super::backend_for_x86(false, true), crate::Backend::Sse2);
             assert_eq!(super::backend_for_x86(false, false), crate::Backend::Scalar);
@@ -1625,7 +1635,7 @@ mod tests {
         // the slices have equal lengths.
         assert_eq!(unsafe { super::optimized_eq_ignore_ascii_case_arm(&long, &long, false) }, None);
 
-        #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         assert_eq!(super::backend_for_arm(false), crate::Backend::Scalar);
     }
 }

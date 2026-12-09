@@ -1,0 +1,14 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
+expression: rendered
+---
+110x20
+┌ Hotspots · 1-1 of 1 · source 1 accepted / 0 overwritten ───────────────────────────────────────────────────┐
+│ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                    │
+│            1         64 B         64 B         64 B             1         64 B app::frame_100 (allocation.r│
+└ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ────────┘
+┌ Stack Trace · all frames · app::frame_100 (allocation.rs:1) ───────────────────────────────────────────────┐
+│  1  app::frame_101 (allocation.rs:2)                                                                       │
+│  2  app::frame_102 (allocation.rs:3)                                                                       │
+│  3  app::frame_103 (allocation.rs:4)                                                                       │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

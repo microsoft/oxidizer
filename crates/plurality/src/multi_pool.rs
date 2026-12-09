@@ -36,14 +36,14 @@ use crate::slot::{MAX_CHUNK_SIZE_SLOTS, SlotCell};
 use crate::sync::Arc;
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod reservation_tests {
     use core::cell::Cell;
     use core::ptr::NonNull;
 
     use super::*;
 
     #[test]
-    fn nov4_first_reservation_failure_does_not_reserve_or_inspect_the_layout_directory() {
+    fn first_reservation_failure_does_not_reserve_or_inspect_the_layout_directory() {
         let result = MultiPool::<Global>::try_reserve_one_with(
             || Err::<(), _>(AllocError::ALLOCATOR_FAILED),
             || panic!("the layout directory must not be reserved after the pool reservation fails"),
@@ -53,7 +53,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_directory_reservation_propagates_the_second_failure_without_taking_a_snapshot() {
+    fn directory_reservation_propagates_the_second_failure_without_taking_a_snapshot() {
         let pool_calls = Cell::new(0);
         let result = MultiPool::<Global>::try_reserve_one_with(
             || {
@@ -68,7 +68,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_directory_reservation_retries_when_only_the_layout_directory_lost_its_room() {
+    fn directory_reservation_retries_when_only_the_layout_directory_lost_its_room() {
         let pool_calls = Cell::new(0);
         let layout_calls = Cell::new(0);
         let snapshots = Cell::new(0);
@@ -83,17 +83,27 @@ mod gamma_round2_tests {
             },
             || {
                 snapshots.set(snapshots.get() + 1);
-                (snapshots.get(), true, snapshots.get() == 2)
+                (snapshots.get(), true, snapshots.get() == 3)
             },
         );
-        assert_eq!(result, Ok((2, 2)));
-        assert_eq!(pool_calls.get(), 2);
-        assert_eq!(layout_calls.get(), 2);
-        assert_eq!(snapshots.get(), 2);
+        assert_eq!(result, Ok((3, 3)));
+        assert_eq!(pool_calls.get(), 3);
+        assert_eq!(layout_calls.get(), 3);
+        assert_eq!(snapshots.get(), 3);
     }
 
     #[test]
-    fn gamma_round2_reached_layout_cap_rejects_before_cloning_the_user_allocator() {
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "reservation retried without an intervening install")]
+    fn directory_reservation_rejects_repeated_retries_without_progress() {
+        // The repeated count violates the progress check. The last row lets the
+        // attempt finish if that check is missing.
+        let mut snapshots = [(1, true, false), (1, true, false), (2, true, true)].into_iter();
+        let _result = MultiPool::<Global>::try_reserve_one_with(|| Ok(()), || Ok(()), || snapshots.next().unwrap());
+    }
+
+    #[test]
+    fn reached_layout_cap_rejects_before_cloning_the_user_allocator() {
         struct Counted<'a>(&'a Cell<usize>);
 
         impl Clone for Counted<'_> {
@@ -605,7 +615,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// # }
     /// # }
     /// ```
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
     #[must_use]
     pub fn stats(&self) -> crate::PoolStats {

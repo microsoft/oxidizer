@@ -215,7 +215,7 @@ fn alloc_slice_ref_is_mutable() {
     assert_eq!(&*s, &[0, 99, 0]);
 }
 
-mod from_coverage_extras_bytemuck {
+mod allocation_failures {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]

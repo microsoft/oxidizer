@@ -1,0 +1,66 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+use std::error::Error as StdError;
+use std::fmt::{self, Display};
+use std::io;
+
+use crate::runtime;
+
+/// An error returned when a [`Pool`](crate::runtime::thread::Pool) fails to start.
+///
+/// Create one with [`new`](Self::new) from an error or a message, or convert from [`io::Error`] or
+/// [`runtime::Error`].
+///
+/// # Examples
+///
+/// ```
+/// use arty::runtime::thread;
+///
+/// let error = thread::Error::new("failed to start worker");
+/// assert_eq!(error.to_string(), "failed to start worker");
+/// ```
+#[derive(Debug)]
+pub struct Error {
+    source: Box<dyn StdError + Send + Sync>,
+}
+
+impl Error {
+    /// Creates an error from `source`, which can be an error or a message.
+    #[must_use]
+    pub fn new(source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
+        Self { source: source.into() }
+    }
+
+    /// Returns the error that `RuntimeBuilder::build` reports, with the source of this error.
+    pub(crate) fn into_runtime_error(self) -> runtime::Error {
+        match self.source.downcast::<runtime::Error>() {
+            Ok(error) => *error,
+            Err(source) => runtime::Error::new(source),
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::new(error)
+    }
+}
+
+impl From<runtime::Error> for Error {
+    fn from(error: runtime::Error) -> Self {
+        Self::new(error)
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Display::fmt(self.source.as_ref(), f)
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(self.source.as_ref())
+    }
+}

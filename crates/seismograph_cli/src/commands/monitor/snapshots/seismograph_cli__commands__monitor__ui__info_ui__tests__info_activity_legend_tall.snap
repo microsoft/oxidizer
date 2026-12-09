@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/info_ui.rs
+expression: buffer_text(&terminal)
+---
+31x12
+┌ Live event-class rates · eve┐
+│Allocations -/s              │
+│General -/s  Arc deref -/s   │
+│Runtime -/s  I/O -/s         │
+│Cache -/s                    │
+│Collecting rate baseline...  │
+│                             │
+│                             │
+│                             │
+│                             │
+│                             │
+└─────────────────────────────┘

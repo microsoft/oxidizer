@@ -54,7 +54,7 @@ impl From<Runtime> for Arc<dyn AsyncRuntime> {
     }
 }
 
-#[cfg(feature = "azure-identity")]
+#[cfg(any(test, feature = "azure-identity"))]
 impl From<Runtime> for Arc<dyn azure_identity::Executor> {
     fn from(runtime: Runtime) -> Self {
         Arc::new(runtime)
@@ -144,7 +144,7 @@ impl AbortableTask for RuntimeTask {
 /// Runs developer-credential commands (e.g. the Azure CLI) on the blocking
 /// pool of the [`Spawner`], so credentials like `DeveloperToolsCredential`
 /// work on the same runtime as the rest of the SDK.
-#[cfg(feature = "azure-identity")]
+#[cfg(any(test, feature = "azure-identity"))]
 #[async_trait::async_trait]
 impl azure_identity::Executor for Runtime {
     async fn run(&self, program: &std::ffi::OsStr, args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Output> {

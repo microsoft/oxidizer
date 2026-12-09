@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/cache_ui.rs
+expression: "rendered(areas, None, None,\nview(CacheTierSort::Identity, CacheOperationSort::Outcome),)"
+---
+100x16
+┌ Cache Tiers ─────────────────────────────────────────────────────────────────────────────────────┐
+│Capture a snapshot to inspect cache activity.                                                     │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Outcomes ────────────────────────────────────────────────────────────────────────────────────────┐
+│Capture a snapshot to inspect cache activity.                                                     │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

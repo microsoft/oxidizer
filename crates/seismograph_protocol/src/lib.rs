@@ -269,7 +269,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_public_recording_frames_preserve_each_distinct_sampling_byte_and_request_identity() {
+    fn public_recording_frames_preserve_each_distinct_sampling_byte_and_request_identity() {
         use crate::message::{RecordingConfiguration, RecordingPolicy};
 
         for sampling in [0x0001_0203, 0x0003_0405, 0x0007_0605] {
@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn november_frame_allocation_failures_propagate_before_copying_each_chunk_and_tail_without_large_allocations() {
+    fn frame_allocation_failures_propagate_before_copying_each_chunk_and_tail_without_large_allocations() {
         let payload = vec![17; FRAME_READ_CHUNK_BYTES + 1];
         let mut bytes = Vec::new();
         write_frame(&mut bytes, 1, 23, &payload).unwrap();
@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn november_frame_length_admission_rejects_unrepresentable_payload_before_any_header_or_payload_write() {
+    fn frame_length_admission_rejects_unrepresentable_payload_before_any_header_or_payload_write() {
         let Some(length) = (u32::MAX as usize).checked_add(1) else {
             return;
         };
@@ -517,7 +517,7 @@ mod tests {
         );
     }
     #[test]
-    fn gamma_round2_message_lengths_preserve_the_exact_u32_limit_without_large_payloads() {
+    fn message_lengths_preserve_the_exact_u32_limit_without_large_payloads() {
         assert_eq!(message_length(37).unwrap(), 37);
         assert_eq!(message_length(u32::MAX as usize).unwrap(), u32::MAX);
         if let Some(overflow) = (u32::MAX as usize).checked_add(1) {

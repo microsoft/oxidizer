@@ -4,7 +4,7 @@
 [package]
 name = "fetch_azure"
 description = "Uses the fetch HTTP client as the HTTP transport for Azure SDK clients."
-version = "0.11.0"
+version = "0.12.0"
 readme = "README.md"
 keywords = ["oxidizer", "azure", "fetch", "http", "transport"]
 categories = ["network-programming"]
@@ -54,11 +54,11 @@ anyspawn_azure = { path = "../anyspawn_azure", features = ["azure-identity"] }
 async-trait = { workspace = true }
 azure_core = { workspace = true }
 azure_identity = { workspace = true }
-azure_storage_blob = { workspace = true }
+azure_storage_blob = { workspace = true, features = ["tokio"] }
 fetch = { path = "../fetch", features = ["test-util", "tokio", "rustls"] }
 futures = { workspace = true, features = ["std"] }
 tick = { path = "../tick", features = ["tokio"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

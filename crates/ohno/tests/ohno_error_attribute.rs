@@ -10,7 +10,7 @@
 
 use std::error::Error;
 
-use ohno::OhnoCore;
+use ohno::{ErrorExt, OhnoCore};
 
 /// An error declaring a core field of its own, alongside the one the attribute injects.
 #[ohno::error]
@@ -20,6 +20,18 @@ pub struct DeclaredCoreError {
     pub path: String,
     /// A core the user carries themselves, which is not the error representation.
     pub carried: OhnoCore,
+}
+
+/// A tuple error that displays only a user-declared field.
+#[ohno::error]
+#[display("bad path: {0}")]
+pub struct DeclaredIndexError(pub String);
+
+#[test]
+fn tuple_display_uses_the_declared_index() {
+    let error = DeclaredIndexError::new("expected");
+
+    assert_eq!(error.message(), "bad path: expected");
 }
 
 #[test]

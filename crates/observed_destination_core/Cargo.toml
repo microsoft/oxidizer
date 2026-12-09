@@ -4,7 +4,7 @@
 [package]
 name = "observed_destination_core"
 description = "Contains shared components for defining various destinations for Observed pipeline."
-version = "0.29.2"
+version = "0.29.3"
 readme = "README.md"
 keywords = ["observed", "telemetry", "tracing", "logging", "metrics"]
 categories = ["development-tools::debugging"]
@@ -45,7 +45,7 @@ opentelemetry_sdk = { workspace = true, features = ["logs", "metrics"] }
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 performables = { path = "../performables", default-features = false }
-static_assertions.workspace = true
+static_assertions = { workspace = true }
 
 # >>> anvil-managed: anvil-lints
 [lints]

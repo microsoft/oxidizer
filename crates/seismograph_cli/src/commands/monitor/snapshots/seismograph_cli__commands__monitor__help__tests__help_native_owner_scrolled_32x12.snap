@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: "render(&app, 32, 12)"
+---
+32x12
+┌ help-test.seismograph · offli┐
+┌ F1 Help: Native owner fronten┐
+│    remote returns. Owner     │
+│    numbers follow the current│
+│    inventory order and can   │
+│    change on refresh;        │
+│    selection follows stable  │
+│    endpoint identity.        │
+│    Endpoint identity appears │
+│    only in Observation       │
+└ F1/Esc/q close | Up/Down PgUp┘
+ F1 help · Offline · read-only ·

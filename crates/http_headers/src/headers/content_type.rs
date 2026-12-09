@@ -242,7 +242,7 @@ pub struct MediaTypeParameters<'a> {
 }
 
 impl ContentTypeOwned {
-    #[cfg(all(feature = "serde", feature = "headers-content-type"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-content-type")))]
     pub(crate) fn field_value(&self) -> FieldValueRef<'_> {
         self.value.as_field_value_ref()
     }
@@ -1052,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_public_content_type_callers_propagate_each_narrowing_failure() {
+    fn public_content_type_callers_propagate_each_narrowing_failure() {
         use crate::Field;
 
         for offset in [5, 6, 10] {
@@ -1082,7 +1082,7 @@ mod tests {
     use std::slice;
 
     #[test]
-    fn find_parameter_gamma_afternoon_propagates_corrupt_inline_and_lazy_metadata_errors() {
+    fn find_parameter_propagates_corrupt_inline_and_lazy_metadata_errors() {
         let bytes = b"a/b;p";
         let mut head = super::parse_prefix(bytes).unwrap();
         head.parameter_count = 1;
@@ -1116,7 +1116,7 @@ mod tests {
     struct Source(FieldValue);
 
     #[test]
-    fn gamma_round2_common_content_types_return_cached_metadata() {
+    fn common_content_types_return_cached_metadata() {
         for wire in [
             b"application/json".as_slice(),
             b"application/octet-stream",
@@ -1142,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_narrow_range_checks_the_end_without_allocating_payload() {
+    fn narrow_range_checks_the_end_without_allocating_payload() {
         let overflow = usize::try_from(u32::MAX).unwrap().checked_add(1);
         if let Some(overflow) = overflow {
             assert_eq!(
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_parameter_scanner_errors_are_terminal_at_every_stage() {
+    fn parameter_scanner_errors_are_terminal_at_every_stage() {
         for bytes in [
             b"x".as_slice(),
             b"xname=a",
@@ -1172,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_inline_parameter_range_rejects_each_unrepresentable_endpoint() {
+    fn inline_parameter_range_rejects_each_unrepresentable_endpoint() {
         let overflow = u32::from(u16::MAX) + 1;
         for range in [
             ParameterRange {

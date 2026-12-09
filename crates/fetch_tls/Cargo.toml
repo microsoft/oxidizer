@@ -4,7 +4,7 @@
 [package]
 name = "fetch_tls"
 description = "TLS configuration for the fetch crate."
-version = "0.5.1"
+version = "0.5.2"
 readme = "README.md"
 keywords = ["oxidizer", "tls", "fetch", "http", "client"]
 categories = ["network-programming"]
@@ -67,6 +67,10 @@ rstest = { workspace = true }
 # work when no features are enabled.
 rustls = { workspace = true, features = ["tls12", "std", "aws-lc-rs"], default-features = false }
 static_assertions = { workspace = true }
+
+[[test]]
+name = "identity_options"
+required-features = ["native-tls", "rustls"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -1,36 +1,39 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::slice;
+use std::ops::Range;
+use std::sync::Arc;
 
 use thread_aware::Thread;
 
-/// A list of a runtime's workers and their details.
+/// An owned iterator over a snapshot of a runtime's worker identities.
 ///
-/// Obtain this list from
-/// [`RuntimeControl::workers`](crate::runtime::RuntimeControl::workers).
-/// The runtime owns the list. Each item refers to one worker. Pass an item
-/// directly to [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at).
+/// Obtain one from [`RuntimeControl`](crate::runtime::RuntimeControl). The snapshot reflects the
+/// workers at the time of that call and does not keep the runtime alive. Pass an item by reference
+/// to [`Scheduler`](crate::task::Scheduler) via [`spawn_at`](crate::task::Scheduler::spawn_at).
 #[derive(Debug)]
 pub struct Workers {
-    inner: Box<[Thread]>,
+    inner: Arc<[Thread]>,
+    remaining: Range<usize>,
 }
 
 impl Workers {
-    pub(crate) fn new(inner: Box<[Thread]>) -> Self {
-        Self { inner }
+    pub(crate) fn new(inner: Arc<[Thread]>) -> Self {
+        let remaining = 0..inner.len();
+        Self { inner, remaining }
     }
 }
 
-#[expect(
-    clippy::into_iter_without_iter,
-    reason = "Workers intentionally exposes iteration without public inherent methods"
-)]
-impl<'a> IntoIterator for &'a Workers {
-    type Item = &'a Thread;
-    type IntoIter = slice::Iter<'a, Thread>;
+impl Iterator for Workers {
+    type Item = Thread;
 
-    fn into_iter(self) -> Self::IntoIter {
-        self.inner.iter()
+    fn next(&mut self) -> Option<Self::Item> {
+        self.remaining.next().map(|index| self.inner[index].clone())
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.remaining.size_hint()
     }
 }
+
+impl ExactSizeIterator for Workers {}

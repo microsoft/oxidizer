@@ -4,7 +4,7 @@
 [package]
 name = "arty_tokio"
 description = "Lets Arty tasks use Tokio-based libraries."
-version = "0.2.1"
+version = "0.3.0"
 readme = "README.md"
 keywords = ["arty", "async", "runtime", "tokio"]
 categories = ["asynchronous"]
@@ -39,6 +39,7 @@ default = []
 [dependencies]
 arty = { workspace = true, features = ["rt"] }
 derive_more = { workspace = true, features = ["debug"] }
+performables = { workspace = true }
 thread_aware = { workspace = true, features = ["derive", "std"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 

@@ -15,11 +15,11 @@ use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{SnapshotOptions, decode};
 
 fn enable_recording() {
-    seismograph::recorder(Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
 }
 
 fn finish_recording(id: ObjectId) -> Vec<EventKind> {
@@ -59,8 +59,9 @@ fn recording_enabled_while_held_preserves_release_and_poison_events() {
     let mut recovered = write_lock.write_result().unwrap_err().into_inner();
     *recovered += 1;
     write_lock.clear_poison();
-    write_lock.clear_poison();
     drop(recovered);
+    // Clearing an unlocked, already clean lock must not record a second event.
+    write_lock.clear_poison();
     let write_events = finish_recording(write_id);
     assert_eq!(
         (

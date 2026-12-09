@@ -285,7 +285,7 @@ where
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<'de, K, V, H, I> DeserializeIn<'de, I> for std::collections::HashMap<K, V, H>
 where
     K: DeserializeIn<'de, I> + Eq + core::hash::Hash,
@@ -338,7 +338,7 @@ where
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<'de, T, H, I> DeserializeIn<'de, I> for std::collections::HashSet<T, H>
 where
     T: DeserializeIn<'de, I> + Eq + core::hash::Hash,
