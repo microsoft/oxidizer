@@ -307,6 +307,22 @@ fn channels_record_caller_locations_for_sync_and_async_operations() {
     assert_event_line(slice, EventKind::ChannelReceive, oneshot_recv_line);
     assert_event_line(slice, EventKind::ChannelClose, oneshot_recv_line);
 
+    // Oneshot (direct Future::poll repolled from a different call site)
+    let (tx, mut rx) = oneshot::<u32>();
+    let before = current_events().len();
+    let mut context = Context::from_waker(Waker::noop());
+    let oneshot_first_poll_line = line!() + 1;
+    assert!(Pin::new(&mut rx).poll(&mut context).is_pending());
+    let oneshot_async_send_line = line!() + 1;
+    tx.send(99).unwrap();
+    assert_eq!(poll_once(Pin::new(&mut rx)), Poll::Ready(Ok(99)));
+    let events = current_events();
+    let slice = &events[before..];
+    assert_event_line(slice, EventKind::ChannelReceiveContention, oneshot_first_poll_line);
+    assert_event_line(slice, EventKind::ChannelSend, oneshot_async_send_line);
+    assert_event_line(slice, EventKind::ChannelReceive, oneshot_first_poll_line);
+    assert_event_line(slice, EventKind::ChannelClose, oneshot_first_poll_line);
+
     // Watch
     let (wtx, wrx) = watch(1_u32);
     let before = current_events().len();
@@ -402,6 +418,12 @@ fn async_wait_combinators_and_arc_constructors_track_caller_locations() {
     let cyclic_line = line!() + 1;
     let cyclic = Arc::new_cyclic(|_| 9_u32);
     drop(cyclic);
+    let uninit_line = line!() + 1;
+    let uninit = Arc::<std::mem::MaybeUninit<u32>>::new_uninit();
+    drop(uninit);
+    let zeroed_line = line!() + 1;
+    let zeroed = Arc::<std::mem::MaybeUninit<u32>>::new_zeroed();
+    drop(zeroed);
     let mutex = Mutex::<_, Async>::new(false);
     let condvar = Condvar::<Async>::new();
     let guard = mutex.lock();
@@ -429,10 +451,12 @@ fn async_wait_combinators_and_arc_constructors_track_caller_locations() {
     let events = current_events();
     let slice = &events[before..];
     let creates: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::ArcCreate).collect();
-    assert_eq!(creates.len(), 3);
+    assert_eq!(creates.len(), 5);
     assert_eq!(creates[0].location.as_ref().unwrap().line(), from_line);
     assert_eq!(creates[1].location.as_ref().unwrap().line(), default_line);
     assert_eq!(creates[2].location.as_ref().unwrap().line(), cyclic_line);
+    assert_eq!(creates[3].location.as_ref().unwrap().line(), uninit_line);
+    assert_eq!(creates[4].location.as_ref().unwrap().line(), zeroed_line);
     assert_event_line(slice, EventKind::CondvarContention, wait_while_line);
     assert_event_line(slice, EventKind::CondvarAccess, wait_while_line);
     assert_event_line(slice, EventKind::ChannelReceiveContention, wait_for_line);
