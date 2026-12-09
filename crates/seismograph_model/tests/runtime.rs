@@ -19,7 +19,7 @@ use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::filter::{Filter, RuntimeStackMode};
 use seismograph_model::hotspot::{Analyzer, FindingKind};
 use seismograph_model::operations::Operation;
-use seismograph_model::runtime::{DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind, WorkerState};
+use seismograph_model::runtime::{CycleSummary, DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind, WorkerState};
 use seismograph_model::task_history::Occurrence;
 use seismograph_model::{Model, ObjectIdentity};
 use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, source};
@@ -1664,17 +1664,21 @@ fn async_workers_aggregate_cycle_duration_and_task_count_statistics() {
         runtime_event(1, 7, 150, 1, EventKind::WorkerCycleFinished, None, 0, 0, 4, 3),
         runtime_event(1, 8, 160, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
         runtime_event(1, 9, 170, 1, EventKind::WorkerStopped, None, 0, 0, 0, 0),
+        runtime_event(1, 10, 180, 1, EventKind::WorkerCycleFinished, None, 0, 0, 99, 99),
         // Worker 2: reversed timestamp (ignored), then 1 complete cycle.
         runtime_event(2, 1, 50, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
         runtime_event(2, 2, 40, 1, EventKind::WorkerCycleFinished, None, 0, 0, 7, 8),
         runtime_event(2, 3, 60, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
         runtime_event(2, 4, 85, 1, EventKind::WorkerCycleFinished, None, 0, 0, 3, 0),
+        // Worker 3: no complete cycles.
+        runtime_event(3, 1, 10, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(3, 2, 20, 1, EventKind::WorkerStopped, None, 0, 0, 0, 0),
     ]))
     .unwrap();
 
     let runtime = &model.runtime().runtimes()[0];
     let workers = runtime.async_workers().collect::<Vec<_>>();
-    assert_eq!(workers.len(), 2);
+    assert_eq!(workers.len(), 3);
 
     let first = &workers[0].summary().cycles;
     assert_eq!(first.cycles, 3);
@@ -1706,4 +1710,5 @@ fn async_workers_aggregate_cycle_duration_and_task_count_statistics() {
     assert_eq!(second.woken_tasks.minimum, Some(0));
     assert_eq!(second.woken_tasks.mean, Some(0));
     assert_eq!(second.woken_tasks.maximum, Some(0));
+    assert_eq!(workers[2].summary().cycles, CycleSummary::default());
 }

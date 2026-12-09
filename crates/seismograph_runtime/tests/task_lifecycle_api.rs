@@ -778,6 +778,10 @@ fn runtime_lifecycle_events_attach_caller_locations() {
     let runtime = Runtime::builder("locations-on").build();
     let start_line = line!() + 1;
     runtime.thread_started();
+    let cycle_start_line = line!() + 1;
+    runtime.cycle_started(CycleProperties::new());
+    let cycle_finish_line = line!() + 1;
+    runtime.cycle_finished(CycleProperties::new());
     let stopping_line = line!() + 1;
     runtime.stopping();
     let stop_line = line!() + 1;
@@ -794,6 +798,8 @@ fn runtime_lifecycle_events_attach_caller_locations() {
     };
     assert_eq!(line_for(EventKind::RuntimeCreated), Some((file!(), build_line)));
     assert_eq!(line_for(EventKind::WorkerStarted), Some((file!(), start_line)));
+    assert_eq!(line_for(EventKind::WorkerCycleStarted), Some((file!(), cycle_start_line)));
+    assert_eq!(line_for(EventKind::WorkerCycleFinished), Some((file!(), cycle_finish_line)));
     assert_eq!(line_for(EventKind::RuntimeStopping), Some((file!(), stopping_line)));
     assert_eq!(line_for(EventKind::RuntimeStopped), Some((file!(), stop_line)));
 

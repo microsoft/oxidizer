@@ -88,8 +88,6 @@ impl ActiveCycle {
     fn begin(&mut self) {
         if !self.started {
             self.started = true;
-            self.new_tasks = 0;
-            self.woken_tasks = 0;
             LocalWorker::with_monitoring(|runtime| {
                 runtime.map(|runtime| runtime.cycle_started(seismograph_runtime::CycleProperties::new()))
             });
@@ -307,8 +305,8 @@ impl Worker {
                 return Cycle::Rewrap;
             }
             CycleAction::Shutdown => {
-                _ = self.finish_shutdown();
                 active_cycle.finish();
+                _ = self.finish_shutdown();
                 return Cycle::Stopped;
             }
             CycleAction::Poll | CycleAction::WaitForIo(_) | CycleAction::WaitForSignal(_) => {}
@@ -325,8 +323,8 @@ impl Worker {
         }
 
         if RuntimeDriverHost::execute_cycle_current(max_wait).is_err() {
-            _ = self.finish_shutdown();
             active_cycle.finish();
+            _ = self.finish_shutdown();
             return Cycle::Stopped;
         }
 
@@ -1736,6 +1734,222 @@ mod tests {
 
     #[cfg(not(miri))]
     #[test]
+    fn monitoring_cycle_counts_reset_between_active_bursts() {
+        use seismograph::recorder::event::EventKind;
+        use seismograph::recorder::{Configuration, Policy};
+
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = seismograph_runtime::Runtime::builder("cycle-counts").build();
+        let worker = test_worker_with_monitoring(
+            command_channel(),
+            test_blocking_worker(),
+            InactiveClock::new_isolated(),
+            Arc::new(Signal::default()),
+            &runtime,
+        );
+        let mut cycle = ActiveCycle::default();
+        cycle.finish();
+        cycle.begin();
+        cycle.record_tasks(2, 3);
+        cycle.begin();
+        cycle.record_tasks(5, 7);
+        cycle.finish();
+        cycle.finish();
+        cycle.begin();
+        cycle.record_tasks(11, 13);
+        cycle.finish();
+
+        let events = cycle_observations(runtime.id());
+        drop(worker);
+        seismograph::recorder(Configuration::default());
+        assert_eq!(
+            events,
+            [
+                (EventKind::WorkerCycleStarted, 0, 0),
+                (EventKind::WorkerCycleFinished, 7, 10),
+                (EventKind::WorkerCycleStarted, 0, 0),
+                (EventKind::WorkerCycleFinished, 11, 13),
+            ]
+        );
+    }
+
+    #[cfg(not(miri))]
+    fn cycle_observations(
+        runtime_id: seismograph::recorder::runtime::RuntimeId,
+    ) -> Vec<(seismograph::recorder::event::EventKind, u64, u64)> {
+        use seismograph::recorder::event::EventKind;
+
+        seismograph::recorder::current_thread_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| {
+                let payload = event.runtime()?;
+                (payload.runtime_id == runtime_id
+                    && matches!(
+                        event.kind,
+                        EventKind::WorkerCycleStarted
+                            | EventKind::WorkerCycleFinished
+                            | EventKind::WorkerParked
+                            | EventKind::WorkerUnparked
+                    ))
+                .then_some((event.kind, payload.value_0, payload.value_1))
+            })
+            .collect()
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn monitoring_signal_shortcuts_keep_the_cycle_open_until_a_wait() {
+        use seismograph::recorder::event::EventKind;
+        use seismograph::recorder::{Configuration, Policy};
+
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = seismograph_runtime::Runtime::builder("cycle-waits").build();
+        let (wait_started, wait_entered) = mpsc::channel();
+        let signal = Arc::new(Signal::with_wait_observer(wait_started));
+        let worker = test_worker_with_monitoring(
+            command_channel(),
+            test_blocking_worker(),
+            ClockControl::new().into(),
+            Arc::clone(&signal),
+            &runtime,
+        );
+        let mut cycle = ActiveCycle::default();
+        cycle.begin();
+        Signal::waker(&signal).wake_by_ref();
+        worker.wait_for_signal(&mut cycle, None);
+        worker.wait_for_signal(&mut cycle, Some(worker.cycle_clock.instant()));
+        assert_eq!(cycle_observations(runtime.id()), [(EventKind::WorkerCycleStarted, 0, 0)]);
+
+        let wake = Signal::waker(&signal);
+        let notifier = thread::spawn(move || {
+            if testing_aids::is_mutation_testing() {
+                wait_entered.recv().unwrap();
+            } else {
+                wait_entered.recv_timeout(TEST_TIMEOUT).unwrap();
+            }
+            wake.wake();
+        });
+        worker.wait_for_signal(&mut cycle, None);
+        notifier.join().unwrap();
+        let events = cycle_observations(runtime.id());
+        drop(worker);
+        seismograph::recorder(Configuration::default());
+        assert_eq!(
+            events,
+            [
+                (EventKind::WorkerCycleStarted, 0, 0),
+                (EventKind::WorkerCycleFinished, 0, 0),
+                (EventKind::WorkerParked, 0, 0),
+                (EventKind::WorkerUnparked, 0, 0),
+            ]
+        );
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn monitoring_cycles_finish_before_rewrap_and_shutdown() {
+        use seismograph::recorder::event::EventKind;
+        use seismograph::recorder::{Configuration, Policy};
+
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = seismograph_runtime::Runtime::builder("cycle-exits").build();
+        let (commands, receiver) = command_channel();
+        let mut worker = test_worker_with_monitoring(
+            (commands.clone(), receiver),
+            test_blocking_worker(),
+            InactiveClock::new_isolated(),
+            Arc::new(Signal::default()),
+            &runtime,
+        );
+        let mut cycle = ActiveCycle::default();
+        worker.run_hooks_changed.set(true);
+        assert!(matches!(worker.cycle(&mut cycle), super::Cycle::Rewrap));
+        worker.run_hooks_changed.set(false);
+        commands.system_sender().send(SystemCommand::Shutdown).unwrap();
+        assert!(matches!(worker.cycle(&mut cycle), super::Cycle::Stopped));
+        let events = cycle_observations(runtime.id());
+        drop(worker);
+        seismograph::recorder(Configuration::default());
+        assert_eq!(
+            events,
+            [
+                (EventKind::WorkerCycleStarted, 0, 0),
+                (EventKind::WorkerCycleFinished, 0, 0),
+                (EventKind::WorkerCycleStarted, 0, 0),
+                (EventKind::WorkerCycleFinished, 0, 0),
+            ]
+        );
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn monitoring_driver_failure_finishes_the_cycle() {
+        use seismograph::recorder::event::EventKind;
+        use seismograph::recorder::{Configuration, Policy};
+
+        #[derive(Clone)]
+        struct FailedCycle;
+
+        impl ThreadAware for FailedCycle {
+            fn relocate(&mut self, _: Option<&Thread>, _: &Thread) {}
+        }
+
+        impl IoContext for FailedCycle {
+            type ContextOptions = ();
+            type Driver = Self;
+
+            fn new((): ()) -> Self {
+                Self
+            }
+
+            fn driver(&mut self, _: DriverOptions) -> Result<Self, DriverError> {
+                Ok(self.clone())
+            }
+        }
+
+        impl Driver for FailedCycle {
+            fn waker(&self) -> Waker {
+                Waker::noop().clone()
+            }
+
+            fn execute_cycle(&mut self, _: &mut Cycle) -> Result<(), DriverError> {
+                Err(DriverError::from_message("cycle failure"))
+            }
+
+            fn shutdown(self) -> Result<(), DriverError> {
+                Ok(())
+            }
+        }
+
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = seismograph_runtime::Runtime::builder("cycle-driver-failure").build();
+        let signal = Arc::new(Signal::default());
+        let mut worker = test_worker_with_monitoring(
+            command_channel(),
+            test_blocking_worker(),
+            InactiveClock::new_isolated(),
+            Arc::clone(&signal),
+            &runtime,
+        );
+        let _io = worker_context(&worker).io().context::<FailedCycle>(&());
+        Signal::waker(&signal).wake_by_ref();
+        assert!(matches!(worker.cycle(&mut ActiveCycle::default()), super::Cycle::Stopped));
+        let events = cycle_observations(runtime.id());
+        drop(worker);
+        seismograph::recorder(Configuration::default());
+        assert_eq!(
+            events,
+            [(EventKind::WorkerCycleStarted, 0, 0), (EventKind::WorkerCycleFinished, 0, 0)]
+        );
+    }
+
+    #[cfg(not(miri))]
+    #[test]
     fn monitoring_cycles_only_park_when_waiting() {
         use seismograph::recorder::event::EventKind;
         use seismograph::recorder::{Configuration, Policy};
@@ -1777,8 +1991,13 @@ mod tests {
                     .events
                     .into_iter()
                     .filter(|event| {
-                        matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerUnparked)
-                            && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
+                        matches!(
+                            event.kind,
+                            EventKind::WorkerCycleStarted
+                                | EventKind::WorkerCycleFinished
+                                | EventKind::WorkerParked
+                                | EventKind::WorkerUnparked
+                        ) && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
                     })
                     .map(|event| event.kind)
                     .collect();
@@ -1837,8 +2056,18 @@ mod tests {
         assert_eq!(
             *observed.lock().unwrap(),
             [
-                vec![EventKind::WorkerParked],
-                vec![EventKind::WorkerParked, EventKind::WorkerUnparked],
+                vec![
+                    EventKind::WorkerCycleStarted,
+                    EventKind::WorkerCycleFinished,
+                    EventKind::WorkerParked,
+                ],
+                vec![
+                    EventKind::WorkerCycleStarted,
+                    EventKind::WorkerCycleFinished,
+                    EventKind::WorkerParked,
+                    EventKind::WorkerUnparked,
+                    EventKind::WorkerCycleStarted,
+                ],
             ]
         );
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();

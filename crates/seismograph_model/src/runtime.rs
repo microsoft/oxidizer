@@ -2135,9 +2135,6 @@ fn duration_summary(mut samples: Vec<Duration>) -> DurationSummary {
 }
 
 fn cycle_summary(cycles: &[CycleRecord]) -> CycleSummary {
-    if cycles.is_empty() {
-        return CycleSummary::default();
-    }
     CycleSummary {
         cycles: count(cycles.len()),
         duration: duration_summary(cycles.iter().map(|cycle| cycle.duration).collect()),
@@ -2159,15 +2156,14 @@ fn count_summary(samples: impl IntoIterator<Item = u64>) -> CountSummary {
         minimum = Some(minimum.map_or(sample, |current| current.min(sample)));
         maximum = Some(maximum.map_or(sample, |current| current.max(sample)));
     }
-    if sample_count == 0 {
-        return CountSummary::default();
-    }
-    let mean = u64::try_from(wide_total / u128::from(sample_count)).expect("mean of u64 values always fits in u64");
+    let mean = wide_total
+        .checked_div(u128::from(sample_count))
+        .map(|mean| u64::try_from(mean).expect("mean of u64 values always fits in u64"));
     CountSummary {
         samples: sample_count,
         total,
         minimum,
-        mean: Some(mean),
+        mean,
         maximum,
     }
 }

@@ -233,7 +233,7 @@ impl Runtime {
     /// The properties are reserved for future use and are not recorded.
     #[inline]
     #[track_caller]
-    pub fn cycle_started(&self, _properties: CycleProperties) {
+    pub fn cycle_started(&self, _: CycleProperties) {
         self.owner.handle.thread_event(EventKind::WorkerCycleStarted);
     }
 

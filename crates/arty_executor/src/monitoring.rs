@@ -86,13 +86,7 @@ impl MonitoringState for Monitored {
         self.task.poll_started(initial);
     }
 
-    fn poll_recorded_finished(
-        &mut self,
-        _identity: TaskIdentity,
-        _shared: &ExecutorShared,
-        _body_size: usize,
-        outcome: Option<TaskOutcome>,
-    ) {
+    fn poll_recorded_finished(&mut self, _identity: TaskIdentity, _shared: &ExecutorShared, _: usize, outcome: Option<TaskOutcome>) {
         self.task.poll_finished();
         if let Some(outcome) = outcome {
             self.task.complete(outcome);
