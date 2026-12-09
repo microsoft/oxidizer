@@ -1934,6 +1934,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fetch_mio"
+version = "0.1.0"
+dependencies = [
+ "anyspawn",
+ "arty",
+ "arty_mio",
+ "criterion",
+ "ctor",
+ "fetch_hyper",
+ "fetch_options",
+ "fetch_tls",
+ "future_assert",
+ "futures",
+ "http",
+ "http_extensions",
+ "hyper",
+ "hyper-util",
+ "layered",
+ "libc",
+ "metabench",
+ "mio",
+ "native-tls",
+ "observed",
+ "ohno 0.5.4",
+ "rcgen",
+ "rustls",
+ "seatbelt",
+ "socket2",
+ "static_assertions",
+ "templated_uri",
+ "testing_aids",
+ "thread_aware",
+ "tick",
+]
+
+[[package]]
 name = "fetch_options"
 version = "0.2.7"
 dependencies = [
