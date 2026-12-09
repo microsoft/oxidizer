@@ -1938,6 +1938,7 @@ version = "0.1.0"
 dependencies = [
  "anyspawn",
  "arty",
+ "arty_io_core",
  "arty_mio",
  "criterion",
  "ctor",
