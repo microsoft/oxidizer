@@ -1602,6 +1602,9 @@ impl<T> OneshotReceiver<T> {
         }
         // Clone before any transition: a panicking clone leaves the registration intact.
         let replacement = waker.clone();
+        // The published clone keeps its addresses alive, so no other waker can
+        // reuse them. Another task can reuse the addresses of `waker` after it drops.
+        let identity = WakerIdentity::of(&replacement);
         // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.ne_to_eq, bitwise.and_to_or, bitwise.and_to_xor, literal.int_increment, reason = "Only a send that completes on another thread between these steps observes the order; the Loom model oneshot_waker_replacement_racing_a_send_wakes_a_current_waker checks it.")]
         if state & ONESHOT_WAKER != 0 {
             // Take the slot back before replacing the waker in it.
@@ -1625,7 +1628,7 @@ impl<T> OneshotReceiver<T> {
             drop((previous_waker, published));
             return Poll::Ready(this.finish(location));
         }
-        this.registered = WakerIdentity::of(waker);
+        this.registered = identity;
         // The registration is published before caller code in this drop runs.
         drop(previous_waker);
         this.record_contention(location);

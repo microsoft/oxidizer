@@ -101,7 +101,10 @@ not touch the waker slot.
 
 The receiver remembers the identity of the waker that it published: the
 addresses that `will_wake` compares. A later poll from the same task then reads
-the state byte and nothing else.
+the state byte and nothing else. The identity comes from the published clone,
+not from the waker of the polling task. The clone keeps its addresses alive
+while it is published, so a new task cannot reuse them. A task can reuse the
+addresses of a waker that another task dropped.
 
 ## Blocking waits and stored wakers
 
