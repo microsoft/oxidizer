@@ -331,7 +331,7 @@ pub enum EventKind {
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
-    ///   The size excludes runtime wrappers and separate allocations.
+    ///   The size covers the stored task value and excludes separate allocations.
     /// - `value_1`: Zero.
     TaskSpawned,
     /// A task poll began.
