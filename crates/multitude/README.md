@@ -476,7 +476,7 @@ including a custom DST with a trait-object tail.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/multitude">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbsPDWt438bisbkMh3Rx2B2aMbx5_CJ_u4DrMbgrz6oBHPzfdhZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE1LjCCaW11bHRpdHVkZWYwLjE1LjCCZXNlcmRlZzEuMC4yMjmCaHplcm9jb3B5ZjAuOC42Mw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbsPDWt438bisbkMh3Rx2B2aMbx5_CJ_u4DrMbgrz6oBHPzfdhZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE1LjCCaW11bHRpdHVkZWYwLjE1LjCCZXNlcmRlZzEuMC4yMzCCaHplcm9jb3B5ZjAuOC42Mw
  [__link0]: https://docs.rs/multitude/0.15.0/multitude/?search=Alloc
  [__link1]: https://docs.rs/multitude/0.15.0/multitude/?search=Arc
  [__link10]: https://docs.rs/multitude/0.15.0/multitude/?search=vec::Vec
@@ -562,7 +562,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link70]: https://docs.rs/multitude/0.15.0/multitude/?search=strings::Utf16String::into_boxed_utf16_str
  [__link71]: https://docs.rs/multitude/0.15.0/multitude/?search=de::DeserializeIn
  [__link72]: https://docs.rs/multitude/0.15.0/multitude/?search=Arena
- [__link73]: https://docs.rs/serde/1.0.229/serde/?search=Deserialize
+ [__link73]: https://docs.rs/serde/1.0.230/serde/?search=Deserialize
  [__link74]: https://docs.rs/multitude/0.15.0/multitude/?search=de::DeserializeIn
  [__link75]: https://docs.rs/multitude/0.15.0/multitude/de/index.html
  [__link76]: https://docs.rs/multitude/0.15.0/multitude/?search=Arena
