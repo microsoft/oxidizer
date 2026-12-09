@@ -100,12 +100,7 @@ mod tests {
     }
 
     fn empty_runtime_payload() -> Vec<u8> {
-        let mut data = b"SEISRUNT".to_vec();
-        data.extend(1_u16.to_le_bytes());
-        data.extend(seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-        data.extend(0_u32.to_le_bytes());
-        data.extend(0_u32.to_le_bytes());
-        data
+        seismograph_runtime::snapshot::encode(&seismograph_runtime::snapshot::Snapshot::new()).unwrap()
     }
 
     fn native_source() -> SourceSnapshot {

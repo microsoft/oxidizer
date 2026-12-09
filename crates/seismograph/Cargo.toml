@@ -72,6 +72,10 @@ name = "event_payload"
 required-features = ["test-util"]
 
 [[test]]
+name = "locations"
+required-features = ["test-util"]
+
+[[test]]
 name = "snapshot_symbols"
 required-features = ["test-util"]
 

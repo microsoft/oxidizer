@@ -66,8 +66,13 @@ impl<M: Mode> Condvar<M> {
         Self { raw: M::CONDVAR_INIT }
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
     }
 }
 
@@ -81,6 +86,7 @@ impl Condvar<Sync> {
     ///
     /// Panics if the reacquired mutex is poisoned, a native wait fails, or the
     /// native backend rejects use with more than one mutex.
+    #[track_caller]
     pub fn wait<'mutex, T: ?Sized>(&self, guard: MutexGuard<'mutex, T>) -> MutexGuard<'mutex, T> {
         let mutex = guard.mutex();
         self.record(EventKind::CondvarContention);
@@ -99,6 +105,7 @@ impl Condvar<Sync> {
     /// # Panics
     ///
     /// Has the same panic conditions as [`wait`](Self::wait).
+    #[track_caller]
     pub fn wait_while<'mutex, T: ?Sized, F>(&self, mut guard: MutexGuard<'mutex, T>, mut condition: F) -> MutexGuard<'mutex, T>
     where
         F: FnMut(&mut T) -> bool,
@@ -117,6 +124,7 @@ impl Condvar<Sync> {
     /// # Panics
     ///
     /// Has the same panic conditions as [`wait`](Self::wait).
+    #[track_caller]
     pub fn wait_timeout<'mutex, T: ?Sized>(
         &self,
         guard: MutexGuard<'mutex, T>,
@@ -133,6 +141,7 @@ impl Condvar<Sync> {
         })
     }
 
+    #[track_caller]
     fn wait_timeout_with<'mutex, T: ?Sized>(
         &self,
         guard: MutexGuard<'mutex, T>,
@@ -154,6 +163,7 @@ impl Condvar<Sync> {
 
     /// Wakes one waiting thread.
     #[inline]
+    #[track_caller]
     pub fn notify_one(&self) {
         self.record(EventKind::CondvarNotify);
         self.raw.inner.notify_one();
@@ -161,6 +171,7 @@ impl Condvar<Sync> {
 
     /// Wakes all waiting threads.
     #[inline]
+    #[track_caller]
     pub fn notify_all(&self) {
         self.record(EventKind::CondvarNotify);
         self.raw.inner.notify_all();
@@ -172,9 +183,18 @@ impl Condvar<Async> {
     ///
     /// Callers must re-check their predicate after this returns because condition-variable
     /// waits may complete spuriously.
+    #[track_caller]
     pub fn wait_async<'condition, 'mutex, T: ?Sized>(
         &'condition self,
         guard: MutexGuard<'mutex, T, Async>,
+    ) -> CondvarWait<'condition, 'mutex, T> {
+        self.wait_async_at(guard, std::panic::Location::caller())
+    }
+
+    fn wait_async_at<'condition, 'mutex, T: ?Sized>(
+        &'condition self,
+        guard: MutexGuard<'mutex, T, Async>,
+        location: &'static std::panic::Location<'static>,
     ) -> CondvarWait<'condition, 'mutex, T> {
         let mutex = guard.mutex();
         CondvarWait {
@@ -185,31 +205,38 @@ impl Condvar<Async> {
             waiter: None,
             lock: None,
             notified: false,
+            location,
         }
     }
 
     /// Releases `guard`, blocks for a notification, and reacquires its mutex.
+    #[track_caller]
     pub fn wait<'mutex, T: ?Sized>(&self, guard: MutexGuard<'mutex, T, Async>) -> MutexGuard<'mutex, T, Async> {
         block_on(self.wait_async(guard))
     }
 
     /// Waits asynchronously while `condition` returns `true`.
-    pub async fn wait_while_async<'mutex, T: ?Sized, F>(
+    #[track_caller]
+    pub fn wait_while_async<'mutex, T: ?Sized, F>(
         &self,
         mut guard: MutexGuard<'mutex, T, Async>,
         mut condition: F,
-    ) -> MutexGuard<'mutex, T, Async>
+    ) -> impl Future<Output = MutexGuard<'mutex, T, Async>>
     where
         F: FnMut(&mut T) -> bool,
     {
-        while condition(&mut *guard) {
-            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            guard = self.wait_async(guard).await;
+        let location = std::panic::Location::caller();
+        async move {
+            while condition(&mut *guard) {
+                // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
+                guard = self.wait_async_at(guard, location).await;
+            }
+            guard
         }
-        guard
     }
 
     /// Blocks while `condition` returns `true`.
+    #[track_caller]
     pub fn wait_while<'mutex, T: ?Sized, F>(
         &self,
         mut guard: MutexGuard<'mutex, T, Async>,
@@ -226,6 +253,7 @@ impl Condvar<Async> {
     }
 
     /// Releases `guard`, waits up to `timeout`, and reacquires its mutex.
+    #[track_caller]
     pub fn wait_timeout<'mutex, T: ?Sized>(
         &self,
         guard: MutexGuard<'mutex, T, Async>,
@@ -239,6 +267,7 @@ impl Condvar<Async> {
     }
 
     /// Wakes one waiting task or thread.
+    #[track_caller]
     pub fn notify_one(&self) {
         self.raw.generation.fetch_add(1, Ordering::Release);
         self.record(EventKind::CondvarNotify);
@@ -246,6 +275,7 @@ impl Condvar<Async> {
     }
 
     /// Wakes all waiting tasks and threads.
+    #[track_caller]
     pub fn notify_all(&self) {
         self.raw.generation.fetch_add(1, Ordering::Release);
         self.record(EventKind::CondvarNotify);
@@ -270,6 +300,7 @@ pub struct CondvarWait<'condition, 'mutex, T: ?Sized> {
     waiter: Option<Arc<Waiter>>,
     lock: Option<MutexLock<'mutex, T>>,
     notified: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl<'mutex, T: ?Sized> Future for CondvarWait<'_, 'mutex, T> {
@@ -281,7 +312,7 @@ impl<'mutex, T: ?Sized> Future for CondvarWait<'_, 'mutex, T> {
 
             if self.condition.raw.generation.load(Ordering::Acquire) == self.generation {
                 if released {
-                    self.condition.record(EventKind::CondvarContention);
+                    self.condition.record_at(EventKind::CondvarContention, self.location);
                 }
                 let condition = self.condition;
                 let generation = self.generation;
@@ -303,7 +334,7 @@ impl<'mutex, T: ?Sized> Future for CondvarWait<'_, 'mutex, T> {
             self.notified = true;
             // #[gamma::skip(cond.always_true, reason = "This block runs only before the first notification; lock starts None and is assigned only here.")]
             if self.lock.is_none() {
-                self.lock = Some(self.mutex.lock_async());
+                self.lock = Some(self.mutex.lock_async_at(self.location));
             }
         }
 
@@ -311,7 +342,7 @@ impl<'mutex, T: ?Sized> Future for CondvarWait<'_, 'mutex, T> {
         match Pin::new(lock).poll(cx) {
             Poll::Ready(guard) => {
                 self.waiter.take();
-                self.condition.record(EventKind::CondvarAccess);
+                self.condition.record_at(EventKind::CondvarAccess, self.location);
                 Poll::Ready(guard)
             }
             Poll::Pending => Poll::Pending,

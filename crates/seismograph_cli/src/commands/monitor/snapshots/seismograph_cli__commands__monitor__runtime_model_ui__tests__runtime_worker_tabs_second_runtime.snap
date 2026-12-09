@@ -5,8 +5,8 @@ expression: buffer_text(&terminal)
 120x10
 Runtime: runtime #2 (#2) [2/2] · [/] select | Async workers | Blocking workers
 ┌ Async Workers · 1-1 of 1 · 1 live tasks ─────────────────────────────────────────────────────────────────────────────┐
-│Thread▲            State    ypes Tasks  Polls   Max poll  Avg delay  Max delay                                        │
-│#3                 Running     1     1      1        3ns        1ns        1ns                                        │
+│Thread▲            State    Tasks  Polls   Max poll  Avg delay  Max delay                                             │
+│#3                 Running      1      1        3ns        1ns        1ns                                             │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

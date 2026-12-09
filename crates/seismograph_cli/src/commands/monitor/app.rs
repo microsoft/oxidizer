@@ -863,7 +863,6 @@ pub(super) enum RuntimeWorkersFocus {
 pub(super) enum RuntimeWorkerSort {
     ThreadId,
     State,
-    Types,
     Tasks,
     Polls,
     Parks,
@@ -2682,7 +2681,6 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
                 &[
                     RuntimeWorkerSort::ThreadId,
                     RuntimeWorkerSort::State,
-                    RuntimeWorkerSort::Types,
                     RuntimeWorkerSort::Tasks,
                     RuntimeWorkerSort::Polls,
                     RuntimeWorkerSort::Parks,

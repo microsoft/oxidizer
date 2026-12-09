@@ -8,10 +8,11 @@
 
 use std::time::Duration;
 
+use seismograph::Location;
 use seismograph::recorder::event::{
     Address, BacktraceCapture, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::recorder::{Configuration, Policies, Policy};
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
@@ -21,8 +22,12 @@ use seismograph_model::operations::Operation;
 use seismograph_model::runtime::{DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind, WorkerState};
 use seismograph_model::task_history::Occurrence;
 use seismograph_model::{Model, ObjectIdentity};
-use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, TaskLocation, source};
+use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, source};
 use seismograph_runtime::{Runtime as InstrumentedRuntime, TaskIdentity, TaskOutcome, TaskProperties};
+
+fn descriptor_location(descriptor: u64) -> Location {
+    Location::new(format!("src/task_{descriptor}.rs"), u32::try_from(descriptor).unwrap(), 1)
+}
 
 fn runtime_event(
     thread: u64,
@@ -36,8 +41,8 @@ fn runtime_event(
     value_0: u64,
     value_1: u64,
 ) -> Event {
-    let type_id = match kind {
-        EventKind::TaskSpawned => TypeDescriptorId::from_raw(value_0),
+    let location_id = match kind {
+        EventKind::TaskSpawned => value_0,
         EventKind::TaskReady
         | EventKind::TaskPollStarted
         | EventKind::TaskPollFinished
@@ -48,8 +53,8 @@ fn runtime_event(
         | EventKind::BlockingTaskStarted
         | EventKind::BlockingTaskCompleted
         | EventKind::BlockingTaskCanceled
-        | EventKind::BlockingTaskPanicked => TypeDescriptorId::from_raw(related),
-        _ => None,
+        | EventKind::BlockingTaskPanicked => related,
+        _ => 0,
     };
     let (related_id, value_0, value_1) = match kind {
         EventKind::TaskSpawned | EventKind::BlockingTaskSpawned => (related, value_1.saturating_sub(1), 0),
@@ -65,21 +70,22 @@ fn runtime_event(
         | EventKind::BlockingTaskPanicked => (0, value_0, value_1),
         _ => (related, value_0, value_1),
     };
-    Event::new(
+    let event = Event::new(
         ThreadId::new(thread),
         EventSequence::new(sequence),
         kind,
-        EventPayload::Runtime({
-            let mut value = RuntimeEvent::new(RuntimeId::from_raw(runtime).unwrap());
-            value.type_id = type_id;
-            value.subject_id = task;
-            value.related_id = related_id;
-            value.value_0 = value_0;
-            value.value_1 = value_1;
-            value
-        }),
+        RuntimeEvent::new(RuntimeId::from_raw(runtime).unwrap())
+            .subject_id(task)
+            .related_id(related_id)
+            .value_0(value_0)
+            .value_1(value_1),
     )
-    .timestamp(EventTimestamp::from_ticks(timestamp))
+    .timestamp(EventTimestamp::from_ticks(timestamp));
+    if location_id != 0 {
+        event.location(descriptor_location(location_id))
+    } else {
+        event
+    }
 }
 
 fn ordinary_event(thread: u64, sequence: u64, timestamp: u64, object: u64) -> Event {
@@ -166,10 +172,11 @@ fn task_groups_use_the_first_known_body_size() {
     let model = Model::from_snapshot(snapshot(Vec::from(records))).unwrap();
     let worker = model.runtime().runtimes()[0].unknown_workers().next().unwrap();
     let size = |descriptor| {
+        let expected_file = format!("src/task_{descriptor}.rs");
         worker
             .task_groups()
             .iter()
-            .find(|group| group.type_descriptor() == TypeDescriptorId::from_raw(descriptor))
+            .find(|group| group.location().is_some_and(|location| location.file() == expected_file))
             .unwrap()
             .body_size()
     };
@@ -178,7 +185,7 @@ fn task_groups_use_the_first_known_body_size() {
 }
 
 #[test]
-fn spawned_task_keeps_parent_descriptor_and_body_size() {
+fn spawned_task_keeps_parent_location_and_body_size() {
     let model = Model::from_snapshot(snapshot(vec![runtime_event(
         9,
         1,
@@ -195,7 +202,7 @@ fn spawned_task_keeps_parent_descriptor_and_body_size() {
     let task = task(&model, 7);
 
     assert_eq!(task.parent(), TaskId::from_raw(5));
-    assert_eq!(task.type_descriptor(), TypeDescriptorId::from_raw(17));
+    assert_eq!(task.call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(task.body_size(), Some(200));
     assert!(task.workers().is_empty());
     assert_eq!(task.state(), &TaskState::Queued);
@@ -241,84 +248,8 @@ fn worker_lifecycle_events_are_grouped_by_recorder_thread() {
 }
 
 #[test]
-fn legacy_spawn_layouts_keep_their_encoded_fields() {
-    let mut spawn = runtime_event(1, 1, 1, 1, EventKind::TaskSpawned, Some(1), 7, 5, 17, 201);
-    let EventPayload::Runtime(spawn_payload) = &mut spawn.payload else {
-        unreachable!("the fixture creates a runtime payload")
-    };
-    spawn_payload.type_id = None;
-    spawn_payload.related_id = 5;
-    spawn_payload.value_0 = 17;
-    spawn_payload.value_1 = 201;
-
-    let mut blocking = runtime_event(1, 4, 4, 1, EventKind::BlockingTaskSpawned, Some(1), 10, 5, 0, 0);
-    let EventPayload::Runtime(blocking_payload) = &mut blocking.payload else {
-        unreachable!("the fixture creates a runtime payload")
-    };
-    blocking_payload.type_id = None;
-    blocking_payload.related_id = 5;
-    blocking_payload.value_0 = 17;
-    blocking_payload.value_1 = 201;
-
-    let model = Model::from_snapshot(snapshot(vec![spawn, blocking])).unwrap();
-    let spawned = task(&model, 7);
-    assert_eq!(spawned.parent(), TaskId::from_raw(5));
-    assert_eq!(spawned.type_descriptor(), TypeDescriptorId::from_raw(17));
-    assert_eq!(spawned.body_size(), Some(200));
-    assert_eq!(spawned.kind(), &TaskKind::Unknown);
-
-    let blocking = task(&model, 10);
-    assert_eq!(blocking.parent(), TaskId::from_raw(5));
-    assert_eq!(blocking.body_size(), Some(17));
-    assert_eq!(blocking.kind(), &TaskKind::Blocking);
-
-    let started_only = Model::from_snapshot(snapshot(vec![runtime_event(
-        1,
-        1,
-        1,
-        1,
-        EventKind::TaskPollStarted,
-        Some(1),
-        20,
-        0,
-        0,
-        0,
-    )]))
-    .unwrap();
-    assert_eq!(task(&started_only, 20).kind(), &TaskKind::Asynchronous);
-
-    let finished_only = Model::from_snapshot(snapshot(vec![runtime_event(
-        1,
-        1,
-        1,
-        1,
-        EventKind::TaskPollFinished,
-        Some(1),
-        21,
-        0,
-        0,
-        0,
-    )]))
-    .unwrap();
-    assert_eq!(task(&finished_only, 21).kind(), &TaskKind::Asynchronous);
-
-    let mut legacy_blocking = runtime_event(1, 1, 1, 1, EventKind::BlockingTaskStarted, Some(1), 22, 0, 0, 0);
-    let EventPayload::Runtime(payload) = &mut legacy_blocking.payload else {
-        unreachable!("the fixture creates a runtime payload")
-    };
-    payload.type_id = None;
-    payload.value_1 = 201;
-    let legacy_blocking = Model::from_snapshot(snapshot(vec![legacy_blocking])).unwrap();
-    assert_eq!(task(&legacy_blocking, 22).body_size(), Some(201));
-}
-
-#[test]
-fn first_descriptor_wins_and_blocking_terminal_events_set_kind_and_state() {
-    let mut transfer = runtime_event(1, 8, 8, 1, EventKind::TransferStarted, Some(1), 99, 12, 0, 0);
-    let EventPayload::Runtime(transfer_payload) = &mut transfer.payload else {
-        unreachable!("the fixture creates a runtime payload")
-    };
-    transfer_payload.type_id = TypeDescriptorId::from_raw(22);
+fn first_location_wins_and_blocking_terminal_events_set_kind_and_state() {
+    let transfer = runtime_event(1, 8, 8, 1, EventKind::TransferStarted, Some(1), 99, 12, 0, 0).location(descriptor_location(22));
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 1, 1, EventKind::TaskSpawned, None, 7, 0, 17, 1),
         runtime_event(1, 2, 2, 1, EventKind::TaskPollStarted, Some(1), 7, 18, 0, 0),
@@ -331,7 +262,7 @@ fn first_descriptor_wins_and_blocking_terminal_events_set_kind_and_state() {
     ]))
     .unwrap();
 
-    assert_eq!(task(&model, 7).type_descriptor(), TypeDescriptorId::from_raw(17));
+    assert_eq!(task(&model, 7).call_site().location().unwrap().file(), "src/task_17.rs");
     for (id, state) in [(8, TaskState::Completed), (9, TaskState::Panicked), (10, TaskState::Cancelled)] {
         assert_eq!(task(&model, id).kind(), &TaskKind::Blocking);
         assert_eq!(task(&model, id).state(), &state);
@@ -426,35 +357,6 @@ fn typed_poll_delay_accepts_the_smallest_positive_recorded_interval() {
 }
 
 #[test]
-fn legacy_poll_markers_keep_wake_latency_separate_from_scheduling() {
-    let model = Model::from_snapshot(snapshot(vec![
-        runtime_event(1, 1, 100, 1, EventKind::TaskPollStarted, None, 7, 0, 7, 1),
-        runtime_event(1, 2, 110, 1, EventKind::TaskPollFinished, None, 7, 0, 10, 0),
-        runtime_event(1, 3, 120, 1, EventKind::TaskPollStarted, None, 7, 0, 0, 2),
-        runtime_event(1, 4, 125, 1, EventKind::TaskPollFinished, None, 7, 0, 5, 0),
-        runtime_event(1, 5, 150, 1, EventKind::TaskPollStarted, None, 7, 0, 15, 2),
-        runtime_event(1, 6, 151, 1, EventKind::TaskPollFinished, None, 7, 0, 1, 2),
-        runtime_event(1, 7, 160, 1, EventKind::TaskReady, None, 7, 0, 0, 0),
-        runtime_event(1, 8, 170, 1, EventKind::TaskPollStarted, None, 7, 0, 9, 1),
-        runtime_event(1, 9, 180, 1, EventKind::TaskPollFinished, None, 7, 0, 10, 0),
-        runtime_event(1, 10, 190, 1, EventKind::TaskPollStarted, None, 7, 0, 9, 0),
-        runtime_event(1, 11, 191, 1, EventKind::TaskPollFinished, None, 7, 0, 1, 0),
-    ]))
-    .unwrap();
-
-    let task = task(&model, 7);
-    assert_eq!(task.wake_durations(), [Duration::from_nanos(7)]);
-    assert_eq!(task.summary().poll_delay.samples, 3);
-    assert_eq!(task.polls()[0].poll_delay(), None);
-    assert_eq!(task.polls()[1].poll_delay(), Some(Duration::ZERO));
-    assert_eq!(task.polls()[2].poll_delay(), Some(Duration::from_nanos(15)));
-    assert_eq!(task.polls()[2].outcome(), Some(&TaskOutcome::Cancelled));
-    assert_eq!(task.polls()[3].poll_delay(), Some(Duration::from_nanos(10)));
-    assert_eq!(task.polls()[4].poll_delay(), None);
-    assert_eq!(task.kind(), &TaskKind::Asynchronous);
-}
-
-#[test]
 fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_are_missing() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(3, 1, 20_000_000, 1, EventKind::TaskSpawned, None, 7, 0, 17, 0),
@@ -481,7 +383,6 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
 
     let migrating = task(&model, 7);
     assert_eq!(migrating.body_size(), None);
-    assert!(migrating.wake_durations().is_empty());
     let queue_time = migrating.queue_time().unwrap();
     assert_eq!(queue_time.worker, ThreadId::new(2));
     assert_eq!(queue_time.started_at, EventTimestamp::from_ticks(80_000_000));
@@ -492,7 +393,7 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
     assert_eq!(migrating.summary().poll_delay.total, Duration::from_millis(64));
     assert_eq!(task(&model, 8).summary().poll_delay.mean, Some(Duration::ZERO));
     assert_eq!(task(&model, 8).body_size(), Some(200));
-    assert_eq!(task(&model, 8).type_descriptor(), TypeDescriptorId::from_raw(17));
+    assert_eq!(task(&model, 8).call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(task(&model, 9).queue_time(), None);
     assert_eq!(task(&model, 10).queue_time(), None);
     assert_eq!(task(&model, 10).polls()[0].poll_delay(), Some(Duration::from_millis(1)));
@@ -530,9 +431,9 @@ fn scheduling_report_preserves_the_initial_wait_and_wake_to_poll_populations() {
         .filter(|f| f.kind == FindingKind::LongPollDelay)
         .collect::<Vec<_>>();
     assert_eq!(findings.len(), 2);
-    assert_eq!(findings[0].location, "runtime #1 task #8");
+    assert_eq!(findings[0].location, "src/task_18.rs:18:1");
     assert_eq!(findings[0].evidence, "Recorded queue times: 1; mean 60ms; longest 60ms.");
-    assert_eq!(findings[1].location, "runtime #1 task #7");
+    assert_eq!(findings[1].location, "src/task_17.rs:17:1");
     assert_eq!(
         findings[1].evidence,
         "Recorded queue times: 1; mean 20ms; longest 20ms. Recorded ready-to-poll delays: 2; mean 8ms; longest 11ms."
@@ -584,7 +485,7 @@ fn lifecycle_order_uses_recorder_sequence_ready_clamping_and_global_time() {
         runtime_event(1, 1, 10, 1, EventKind::TaskSpawned, None, 7, 0, 17, 1),
     ]))
     .unwrap();
-    assert_eq!(task(&sequence_order, 7).type_descriptor(), TypeDescriptorId::from_raw(17));
+    assert_eq!(task(&sequence_order, 7).call_site().location().unwrap().file(), "src/task_17.rs");
 
     let clamped_ready = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 100, 1, EventKind::TaskPollStarted, Some(1), 8, 18, 0, 0),
@@ -652,30 +553,6 @@ fn poll_outcome_requires_an_adjacent_completion_or_panic_on_the_same_recorder() 
             "{kind:?} on recorder {thread} at {sequence}/{at}"
         );
         assert_eq!(poll.events().len(), 2);
-    }
-
-    for (poll_has_type, terminal_has_type) in [(false, true), (true, false)] {
-        let mut finish = runtime_event(1, 2, 20, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 10, 0);
-        let mut terminal = runtime_event(1, 3, 20, 1, EventKind::TaskCompleted, Some(1), 7, 17, 0, 0);
-        let EventPayload::Runtime(finish_payload) = &mut finish.payload else {
-            unreachable!("the fixture creates a runtime payload")
-        };
-        let EventPayload::Runtime(terminal_payload) = &mut terminal.payload else {
-            unreachable!("the fixture creates a runtime payload")
-        };
-        if !poll_has_type {
-            finish_payload.type_id = None;
-        }
-        if !terminal_has_type {
-            terminal_payload.type_id = None;
-        }
-        let model = Model::from_snapshot(snapshot(vec![
-            runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
-            finish,
-            terminal,
-        ]))
-        .unwrap();
-        assert_eq!(task(&model, 7).polls()[0].outcome(), None);
     }
 }
 
@@ -785,7 +662,7 @@ fn typed_lifecycle_events_retain_task_kind_without_a_poll_or_execution() {
         runtime_event(1, 3, 3, 1, EventKind::BlockingTaskSpawned, None, 8, 18, 0, 0),
         runtime_event(1, 4, 4, 1, EventKind::BlockingTaskCanceled, None, 8, 18, 0, 0),
         runtime_event(1, 5, 5, 1, EventKind::TaskCanceled, None, 9, 19, 0, 0),
-        runtime_event(1, 6, 6, 1, EventKind::TaskCanceled, None, 10, 0, 0, 0),
+        runtime_event(1, 6, 6, 1, EventKind::TransferStarted, None, 99, 10, 0, 0),
         runtime_event(1, 7, 7, 1, EventKind::TaskSpawned, None, 11, 0, 20, 0),
     ]))
     .unwrap();
@@ -794,7 +671,7 @@ fn typed_lifecycle_events_retain_task_kind_without_a_poll_or_execution() {
         (7, TaskKind::Asynchronous, TaskState::Cancelled),
         (8, TaskKind::Blocking, TaskState::Cancelled),
         (9, TaskKind::Asynchronous, TaskState::Cancelled),
-        (10, TaskKind::Unknown, TaskState::Cancelled),
+        (10, TaskKind::Unknown, TaskState::Unknown),
         (11, TaskKind::Asynchronous, TaskState::Queued),
     ] {
         let task = model
@@ -806,7 +683,7 @@ fn typed_lifecycle_events_retain_task_kind_without_a_poll_or_execution() {
         assert!(task.polls().is_empty());
         assert!(task.execution().is_none());
     }
-    assert_eq!(task(&model, 9).type_descriptor(), TypeDescriptorId::from_raw(19));
+    assert_eq!(task(&model, 9).call_site().location().unwrap().file(), "src/task_19.rs");
     let runtime = &model.runtime().runtimes()[0];
     assert_eq!(runtime.summary().unknown_tasks, 1);
     let outcomes = runtime
@@ -825,7 +702,7 @@ fn typed_lifecycle_events_retain_task_kind_without_a_poll_or_execution() {
         );
     assert_eq!(
         (outcomes.active, outcomes.completed, outcomes.cancelled, outcomes.panicked,),
-        (1, 0, 4, 0)
+        (1, 0, 3, 0)
     );
 }
 
@@ -912,7 +789,7 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
     assert!(std::ptr::eq(first, second));
     assert_eq!(first.polls().len(), 2);
     assert_eq!(first.parent(), None);
-    assert_eq!(first.type_descriptor(), TypeDescriptorId::from_raw(17));
+    assert_eq!(first.call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(first.workers(), [ThreadId::new(1), ThreadId::new(2)]);
     assert_eq!(first.state(), &TaskState::Completed);
     assert_eq!(first.summary().poll_time.total, Duration::from_nanos(20));
@@ -1279,31 +1156,18 @@ fn incomplete_and_crossed_poll_diagnostics_keep_exact_boundaries() {
 #[test]
 fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_preserved() {
     let runtime_id = RuntimeId::from_raw(1).unwrap();
-    let source_snapshot = Snapshot::new()
-        .runtimes(vec![
-            Runtime::new(runtime_id, "source runtime")
-                .lifecycle_backtraces(BacktraceCapture::Always)
-                .state(RuntimeState::Stopping)
-                .created_at(EventTimestamp::from_ticks(2))
-                .task_locations(vec![TaskLocation::new(
-                    TypeDescriptorId::from_raw(17).unwrap(),
-                    "src/task.rs",
-                    4,
-                    5,
-                )]),
-        ])
-        .task_locations(vec![TaskLocation::new(
-            TypeDescriptorId::from_raw(17).unwrap(),
-            "global/task.rs",
-            40,
-            50,
-        )]);
+    let source_snapshot = Snapshot::new().runtimes(vec![
+        Runtime::new(runtime_id, "source runtime")
+            .lifecycle_backtraces(BacktraceCapture::Always)
+            .state(RuntimeState::Stopping)
+            .created_at(EventTimestamp::from_ticks(2)),
+    ]);
     let mut input = snapshot(vec![
         runtime_event(10, 1, 3, 1, EventKind::RuntimeStopped, None, 0, 0, 0, 0),
         runtime_event(10, 2, 4, 1, EventKind::WorkerUnparked, Some(1), 1, 0, 0, 0),
-        runtime_event(11, 1, 5, 1, EventKind::TaskSpawned, None, 9, 0, 17, 1),
-        runtime_event(11, 2, 6, 1, EventKind::TaskPollStarted, None, 9, 17, 0, 0),
-        runtime_event(11, 3, 6, 1, EventKind::TaskPollFinished, None, 9, 17, 0, 0),
+        runtime_event(11, 1, 5, 1, EventKind::TaskSpawned, None, 9, 0, 17, 1).location(Location::new("src/task.rs", 4, 5)),
+        runtime_event(11, 2, 6, 1, EventKind::TaskPollStarted, None, 9, 17, 0, 0).location(Location::new("src/task.rs", 4, 5)),
+        runtime_event(11, 3, 6, 1, EventKind::TaskPollFinished, None, 9, 17, 0, 0).location(Location::new("src/task.rs", 4, 5)),
         runtime_event(10, 3, 6, 1, EventKind::TaskPollStarted, Some(1), 13, 0, 0, 0),
         runtime_event(10, 4, 7, 1, EventKind::BlockingTaskStarted, Some(1), 14, 17, 0, 201),
         runtime_event(10, 5, 8, 1, EventKind::WorkerStopped, Some(1), 1, 0, 0, 0),
@@ -1312,7 +1176,7 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
         runtime_event(12, 1, 7, 2, EventKind::RuntimeCreated, None, 0, 0, 3, 0),
         operation_event(12, 2, 8, EventKind::ArcClone, 4),
     ]);
-    input.sources.push(encode_source(&source_snapshot).unwrap());
+    input.sources.push(encode_source(&source_snapshot));
     input.events.events.last_mut().unwrap().call_stack.push(Address::new(1));
     input.symbols.push({
         let mut value = Symbol::new(Address::new(1));
@@ -1349,14 +1213,17 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     assert_eq!(selected_task.body_size(), None);
     assert!(selected_task.spawn_event().is_some());
     assert_eq!(selected_task.spawn_event().unwrap().get(), 2);
-    assert_eq!(selected_task.location().unwrap().file(), "src/task.rs");
-    assert_eq!(selected_task.location().unwrap().line(), 4);
-    assert_eq!(selected_task.location().unwrap().column(), 5);
-    assert_eq!(task_worker.task_groups()[0].location().unwrap(), selected_task.location().unwrap());
+    assert_eq!(selected_task.call_site().location().unwrap().file(), "src/task.rs");
+    assert_eq!(selected_task.call_site().location().unwrap().line(), 4);
+    assert_eq!(selected_task.call_site().location().unwrap().column(), 5);
+    assert_eq!(
+        task_worker.task_groups()[0].location().unwrap(),
+        selected_task.call_site().location().unwrap()
+    );
     assert_eq!(selected_task.polls().len(), 1);
     assert_eq!(task(&model, 13).kind(), &TaskKind::Asynchronous);
     assert_eq!(task(&model, 13).body_size(), None);
-    assert_eq!(task(&model, 13).type_descriptor(), None);
+    assert_eq!(task(&model, 13).call_site().location(), None);
     assert_eq!(task(&model, 14).kind(), &TaskKind::Blocking);
     assert_eq!(task(&model, 14).body_size(), Some(200));
     assert_eq!(task(&model, 15).kind(), &TaskKind::Blocking);
@@ -1377,34 +1244,26 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
 
 #[test]
 fn runtime_specific_locations_do_not_leak_between_runtimes() {
-    let runtime = |id, file: &str| {
+    let runtime = |id| {
         Runtime::new(RuntimeId::from_raw(id).unwrap(), format!("runtime {id}"))
             .lifecycle_backtraces(BacktraceCapture::Never)
             .state(RuntimeState::Running)
             .created_at(EventTimestamp::from_ticks(0))
-            .task_locations(vec![TaskLocation::new(
-                TypeDescriptorId::from_raw(17).unwrap(),
-                file,
-                u32::try_from(id).unwrap(),
-                1,
-            )])
     };
-    let source_snapshot = Snapshot::new()
-        .runtimes(vec![runtime(1, "one.rs"), runtime(2, "two.rs")])
-        .task_locations(vec![TaskLocation::new(TypeDescriptorId::from_raw(17).unwrap(), "global.rs", 99, 1)]);
+    let source_snapshot = Snapshot::new().runtimes(vec![runtime(1), runtime(2)]);
     let mut input = snapshot(vec![
-        runtime_event(1, 1, 1, 1, EventKind::TaskSpawned, None, 7, 0, 17, 1),
-        runtime_event(2, 1, 1, 2, EventKind::TaskSpawned, None, 8, 0, 17, 1),
+        runtime_event(1, 1, 1, 1, EventKind::TaskSpawned, None, 7, 0, 17, 1).location(Location::new("one.rs", 1, 1)),
+        runtime_event(2, 1, 1, 2, EventKind::TaskSpawned, None, 8, 0, 17, 1).location(Location::new("two.rs", 2, 1)),
     ]);
-    input.sources.push(encode_source(&source_snapshot).unwrap());
+    input.sources.push(encode_source(&source_snapshot));
     let model = Model::from_snapshot(input).unwrap();
 
-    assert_eq!(task(&model, 7).location().unwrap().file(), "one.rs");
+    assert_eq!(task(&model, 7).call_site().location().unwrap().file(), "one.rs");
     let second = model
         .runtime()
         .task(&TaskKey::new(RuntimeId::from_raw(2).unwrap(), TaskId::from_raw(8).unwrap()))
         .unwrap();
-    assert_eq!(second.location().unwrap().file(), "two.rs");
+    assert_eq!(second.call_site().location().unwrap().file(), "two.rs");
 }
 
 #[test]
@@ -1670,45 +1529,9 @@ fn runtime_debug_summaries_do_not_expand_descendants_or_raw_events() {
     }
 }
 
-fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
-    let mut data = b"SEISRUNT".to_vec();
-    data.extend(1_u16.to_le_bytes());
-    data.extend(source::SCHEMA_VERSION.to_le_bytes());
-    data.extend(u32::try_from(snapshot.runtimes.len()).unwrap().to_le_bytes());
-    data.extend(u32::try_from(snapshot.task_locations.len()).unwrap().to_le_bytes());
-    for runtime in &snapshot.runtimes {
-        data.extend(runtime.id.get().to_le_bytes());
-        data.extend(u32::try_from(runtime.name.len()).unwrap().to_le_bytes());
-        data.push(match runtime.lifecycle_backtraces {
-            BacktraceCapture::Configured => 1,
-            BacktraceCapture::Never => 2,
-            BacktraceCapture::Always => 3,
-            _ => return Err("unsupported backtrace capture policy in fixture"),
-        });
-        data.push(match runtime.state {
-            RuntimeState::Running => 1,
-            RuntimeState::Stopping => 2,
-            RuntimeState::Stopped => 3,
-            _ => return Err("unsupported runtime state in fixture"),
-        });
-        data.extend(runtime.created_at.ticks().to_le_bytes());
-        data.extend(runtime.retired_at.map_or(u64::MAX, EventTimestamp::ticks).to_le_bytes());
-        data.extend(u32::try_from(runtime.task_locations.len()).unwrap().to_le_bytes());
-        data.extend(runtime.name.as_bytes());
-        encode_locations(&mut data, &runtime.task_locations);
-    }
-    encode_locations(&mut data, &snapshot.task_locations);
-    Ok(SourceSnapshot::new(source::ID, "runtime", source::SCHEMA_VERSION).data(data))
-}
-
-fn encode_locations(data: &mut Vec<u8>, locations: &[TaskLocation]) {
-    for location in locations {
-        data.extend(location.type_descriptor.get().to_le_bytes());
-        data.extend(u32::try_from(location.file.len()).unwrap().to_le_bytes());
-        data.extend(location.line.to_le_bytes());
-        data.extend(location.column.to_le_bytes());
-        data.extend(location.file.as_bytes());
-    }
+fn encode_source(snapshot: &Snapshot) -> SourceSnapshot {
+    let data = seismograph_runtime::snapshot::encode(snapshot).unwrap();
+    SourceSnapshot::new(source::ID, "runtime", source::SCHEMA_VERSION).data(data)
 }
 
 #[test]
@@ -1761,30 +1584,35 @@ fn same_tick_spawn_after_poll_start_preserves_running_state() {
 }
 
 #[test]
+fn poll_delay_ignores_first_poll_flag_and_blocking_kind_and_non_runtime_adjacent_events() {
+    let model = Model::from_snapshot(snapshot(vec![
+        // First poll (value_1 == 1) with nonzero value_0 must not treat value_0 as poll delay.
+        runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 0, 99, 1),
+        runtime_event(1, 2, 20, 1, EventKind::TaskPollFinished, Some(1), 7, 0, 10, 0),
+        // Same-tick non-runtime event immediately following TaskPollFinished does not attach an outcome.
+        operation_event(1, 3, 20, EventKind::MutexAccess, 5),
+        // Explicit cancelled outcome (value_1 == 2) on TaskPollFinished.
+        runtime_event(1, 4, 25, 1, EventKind::TaskPollStarted, Some(1), 7, 0, 0, 0),
+        runtime_event(1, 5, 30, 1, EventKind::TaskPollFinished, Some(1), 7, 0, 5, 2),
+        // A blocking task that later receives a TaskCanceled event keeps TaskKind::Blocking.
+        runtime_event(2, 1, 30, 1, EventKind::BlockingTaskSpawned, None, 8, 0, 16, 0),
+        runtime_event(2, 2, 40, 1, EventKind::TaskCanceled, None, 8, 0, 0, 0),
+    ]))
+    .unwrap();
+    let async_task = task(&model, 7);
+    assert_eq!(async_task.polls().len(), 2);
+    assert_eq!(async_task.polls()[0].poll_delay(), None);
+    assert_eq!(async_task.polls()[0].outcome(), None);
+    assert_eq!(async_task.polls()[1].outcome(), Some(&TaskOutcome::Cancelled));
+    assert_eq!(task(&model, 8).kind(), &TaskKind::Blocking);
+}
+
+#[test]
 fn first_poll_and_blocking_start_edge_cases_preserve_queue_time_body_size_and_state() {
-    let mut legacy_poll_start = runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 12, 0, 0, 0);
-    let EventPayload::Runtime(legacy_payload) = &mut legacy_poll_start.payload else {
-        unreachable!("the fixture creates a runtime payload");
-    };
-    legacy_payload.type_id = None;
-    legacy_payload.related_id = 17;
-
-    let mut legacy_wake_poll = runtime_event(2, 4, 20, 1, EventKind::TaskPollStarted, Some(2), 11, 0, 5, 1);
-    let EventPayload::Runtime(legacy_wake_payload) = &mut legacy_wake_poll.payload else {
-        unreachable!("the fixture creates a runtime payload");
-    };
-    legacy_wake_payload.type_id = None;
-    legacy_wake_payload.related_id = 17;
-
     let model = Model::from_snapshot(snapshot(vec![
         // Subsequent poll with non-zero delay (`value_0 > 0, value_1 == 0`) must not produce queue_time.
         runtime_event(2, 1, 10, 1, EventKind::TaskSpawned, None, 10, 0, 17, 0),
         runtime_event(2, 2, 20, 1, EventKind::TaskPollStarted, Some(2), 10, 17, 5, 0),
-        // Legacy wake marker (`type_id == None, value_1 == 1`) must not produce queue_time.
-        runtime_event(2, 3, 10, 1, EventKind::TaskSpawned, None, 11, 0, 17, 0),
-        legacy_wake_poll,
-        // Legacy poll start with `type_id = None` recovers descriptor from `related_id`.
-        legacy_poll_start,
         // Blocking start with `value_1 == 0` keeps spawned body_size and sets Running state.
         runtime_event(3, 1, 10, 1, EventKind::BlockingTaskSpawned, None, 13, 18, 0, 65),
         runtime_event(3, 2, 20, 1, EventKind::BlockingTaskStarted, Some(3), 13, 18, 0, 0),
@@ -1816,9 +1644,6 @@ fn first_poll_and_blocking_start_edge_cases_preserve_queue_time_body_size_and_st
     .unwrap();
 
     assert_eq!(task(&model, 10).queue_time(), None);
-    assert_eq!(task(&model, 11).queue_time(), None);
-    assert_eq!(task(&model, 11).wake_durations(), [Duration::from_nanos(5)]);
-    assert_eq!(task(&model, 12).type_descriptor(), TypeDescriptorId::from_raw(17));
     assert_eq!(task(&model, 13).body_size(), Some(64));
     assert_eq!(task(&model, 13).state(), &TaskState::Running);
     assert_eq!(task(&model, 14).body_size(), Some(1));

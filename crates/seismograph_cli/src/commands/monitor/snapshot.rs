@@ -307,11 +307,7 @@ mod tests {
     }
 
     fn runtime_source() -> SourceSnapshot {
-        let mut data = b"SEISRUNT".to_vec();
-        data.extend_from_slice(&1_u16.to_le_bytes());
-        data.extend_from_slice(&seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-        data.extend_from_slice(&0_u32.to_le_bytes());
-        data.extend_from_slice(&0_u32.to_le_bytes());
+        let data = seismograph_runtime::snapshot::encode(&seismograph_runtime::snapshot::Snapshot::new()).unwrap();
         SourceSnapshot::new(
             seismograph_runtime::snapshot::source::ID,
             "runtime",

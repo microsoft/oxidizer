@@ -1,6 +1,6 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/ui.rs
-expression: custom
+expression: render_popup(&app)
 ---
 80x24
 

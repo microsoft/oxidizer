@@ -10,6 +10,7 @@ use super::alloc::{Allocation, AllocationId, Reallocation};
 use super::io::IoEvent;
 use super::runtime::RuntimeEvent;
 use super::thread::{ThreadId, ThreadLog};
+use crate::Location;
 
 /// Independently configurable class of recorded event.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -327,7 +328,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
@@ -338,7 +338,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Scheduler queue wait in nanoseconds. Zero means unavailable
@@ -349,7 +348,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero. Consumers derive poll duration from event timestamps.
@@ -359,7 +357,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -369,7 +366,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -379,7 +375,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -459,7 +454,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -479,7 +473,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
@@ -489,7 +482,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero. Consumers derive queue time from spawn and start
@@ -500,7 +492,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Execution duration in nanoseconds.
@@ -510,7 +501,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Execution duration in nanoseconds, or zero if execution did
@@ -521,7 +511,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Execution duration in nanoseconds.
@@ -852,10 +841,12 @@ pub struct Event {
     pub payload: EventPayload,
     /// Captured instruction-pointer frames, when requested.
     pub call_stack: Vec<Address>,
+    /// Source location attached to the event, when provided by the producer.
+    pub location: Option<Location>,
 }
 
 impl Event {
-    /// Creates a retained event without captured stack frames.
+    /// Creates a retained event without captured stack frames or location.
     ///
     /// The caller must supply a payload that matches `kind`. Snapshot encoding
     /// rejects mismatched event kinds and payloads.
@@ -868,6 +859,7 @@ impl Event {
             kind,
             payload: payload.into(),
             call_stack: Vec::new(),
+            location: None,
         }
     }
 
@@ -882,6 +874,13 @@ impl Event {
     #[must_use]
     pub fn call_stack(mut self, call_stack: Vec<Address>) -> Self {
         self.call_stack = call_stack;
+        self
+    }
+
+    /// Sets the source location attached to the event.
+    #[must_use]
+    pub fn location(mut self, location: impl Into<Location>) -> Self {
+        self.location = Some(location.into());
         self
     }
 
@@ -1090,13 +1089,14 @@ impl Default for Events {
 }
 
 /// Event data constructed only when runtime telemetry is enabled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct Record {
     pub(super) timestamp: EventTimestamp,
     pub(super) kind: EventKind,
     pub(super) payload: EventPayload,
     pub(super) backtrace: BacktraceCapture,
+    pub(super) location: Option<Location>,
 }
 
 impl Record {
@@ -1109,6 +1109,7 @@ impl Record {
             kind,
             payload: EventPayload::Object(object_id),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
@@ -1124,6 +1125,7 @@ impl Record {
                 value: measurement,
             }),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
@@ -1150,6 +1152,7 @@ impl Record {
             kind: EventKind::Reallocation,
             payload: EventPayload::Reallocation(resize),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
@@ -1165,6 +1168,7 @@ impl Record {
             kind,
             payload: EventPayload::Runtime(runtime),
             backtrace,
+            location: None,
         }
     }
 
@@ -1178,7 +1182,16 @@ impl Record {
             kind,
             payload: EventPayload::Io(io),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
+    }
+
+    /// Attaches a source location to this event.
+    #[inline]
+    #[must_use]
+    pub fn location(mut self, location: impl Into<Location>) -> Self {
+        self.location = Some(location.into());
+        self
     }
 
     fn allocation_lifecycle(kind: EventKind, allocation: Allocation) -> Self {
@@ -1187,14 +1200,15 @@ impl Record {
             kind,
             payload: EventPayload::Allocation(allocation),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
-    pub(super) const fn class(self) -> EventClass {
+    pub(super) const fn class(&self) -> EventClass {
         self.kind.class()
     }
 
-    pub(super) const fn sampling_object_id(self) -> ObjectId {
+    pub(super) const fn sampling_object_id(&self) -> ObjectId {
         match self.payload {
             EventPayload::Object(object_id) => object_id,
             EventPayload::Numeric(payload) => payload.object_id,
@@ -1305,14 +1319,11 @@ mod tests {
     #[test]
     fn payload_accessors_distinguish_all_payload_shapes() {
         let allocation = allocation();
-        let runtime = RuntimeEvent {
-            runtime_id: RuntimeId::from_raw(1).unwrap(),
-            type_id: None,
-            subject_id: 2,
-            related_id: 3,
-            value_0: 4,
-            value_1: 5,
-        };
+        let runtime = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+            .subject_id(2)
+            .related_id(3)
+            .value_0(4)
+            .value_1(5);
         let io = IoEvent {
             operation_id: super::super::io::IoOperationId::from_raw(1).unwrap(),
             resource_id: super::super::io::IoResourceId::from_raw(2).unwrap(),
@@ -1325,49 +1336,19 @@ mod tests {
             outcome: super::super::io::IoOutcome::Success,
         };
         let events = [
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind: EventKind::MutexAccess,
-                payload: EventPayload::Object(ObjectId::new(7)),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(2),
-                timestamp: EventTimestamp::from_ticks(2),
-                kind: EventKind::ChannelHighWatermark,
-                payload: EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(8),
-                    value: 9,
-                }),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(3),
-                timestamp: EventTimestamp::from_ticks(3),
-                kind: EventKind::Allocation,
-                payload: EventPayload::Allocation(allocation),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(4),
-                timestamp: EventTimestamp::from_ticks(4),
-                kind: EventKind::RuntimeCreated,
-                payload: EventPayload::Runtime(runtime),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(5),
-                timestamp: EventTimestamp::from_ticks(5),
-                kind: EventKind::IoReadFinished,
-                payload: EventPayload::Io(io),
-                call_stack: Vec::new(),
-            },
+            Event::new(ThreadId::new(1), EventSequence::new(1), EventKind::MutexAccess, ObjectId::new(7))
+                .timestamp(EventTimestamp::from_ticks(1)),
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(2),
+                EventKind::ChannelHighWatermark,
+                NumericEvent::new(ObjectId::new(8)).value(9),
+            )
+            .timestamp(EventTimestamp::from_ticks(2)),
+            Event::new(ThreadId::new(1), EventSequence::new(3), EventKind::Allocation, allocation).timestamp(EventTimestamp::from_ticks(3)),
+            Event::new(ThreadId::new(1), EventSequence::new(4), EventKind::RuntimeCreated, runtime)
+                .timestamp(EventTimestamp::from_ticks(4)),
+            Event::new(ThreadId::new(1), EventSequence::new(5), EventKind::IoReadFinished, io).timestamp(EventTimestamp::from_ticks(5)),
         ];
 
         assert_eq!(
@@ -1402,14 +1383,7 @@ mod tests {
         let runtime = Record::runtime(
             EventTimestamp::from_ticks(3),
             EventKind::RuntimeCreated,
-            RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                type_id: None,
-                subject_id: 7,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            },
+            RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(7),
             BacktraceCapture::Never,
         );
         let io = Record::io(

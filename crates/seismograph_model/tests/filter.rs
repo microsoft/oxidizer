@@ -9,7 +9,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
 use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance};
@@ -74,16 +74,13 @@ fn snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> DecodedSnapshot {
     }
 }
 
-fn runtime_payload(task: u64, _worker: Option<u64>, descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
-    EventPayload::Runtime({
-        let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-        value.type_id = TypeDescriptorId::from_raw(descriptor);
-        value.subject_id = task;
-        value.related_id = 0;
-        value.value_0 = value_0;
-        value.value_1 = value_1;
-        value
-    })
+fn runtime_payload(task: u64, _worker: Option<u64>, _descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
+    EventPayload::Runtime(
+        RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+            .subject_id(task)
+            .value_0(value_0)
+            .value_1(value_1),
+    )
 }
 
 #[test]

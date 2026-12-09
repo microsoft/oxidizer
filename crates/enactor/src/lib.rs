@@ -262,11 +262,12 @@
 //!
 //! ```
 //! use enactor::{ActorRef, ActorSystem, Context, Inbox};
+//! use performables::sync::channel;
 //!
 //! # #[arty::main]
 //! # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! let system = ActorSystem::new(&cx);
-//! let (sum_tx, sum_rx) = oneshot::channel();
+//! let (sum_tx, sum_rx) = channel::oneshot();
 //!
 //! // This actor adds the first three numbers it gets, then ends.
 //! let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {

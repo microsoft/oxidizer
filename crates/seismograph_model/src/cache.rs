@@ -14,7 +14,7 @@ use seismograph::recorder::thread::ThreadId;
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
-use crate::{Error, EventId, StackId};
+use crate::{CallSite, Error, EventId};
 
 /// Primary or fallback role of one cache tier.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -130,7 +130,7 @@ pub struct Operation {
     event_id: EventId,
     thread_id: ThreadId,
     outcome: Outcome,
-    stack_id: Option<StackId>,
+    call_site: CallSite,
 }
 
 pub(crate) struct Builder {
@@ -328,10 +328,10 @@ impl Operation {
         &self.outcome
     }
 
-    /// Returns the retained stack identity.
+    /// Returns the unified call-site identity for this cache operation.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 }
 
@@ -353,7 +353,7 @@ impl Builder {
                 event_id: EventId::from_index(index).expect("cache source positions were validated while capture storage was built"),
                 thread_id: event.thread_id,
                 outcome,
-                stack_id: event.stack.clone(),
+                call_site: event.call_site.clone(),
             });
         }
 

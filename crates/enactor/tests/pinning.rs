@@ -8,6 +8,7 @@ use std::thread;
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, Reply, SpawnedActor};
+use performables::sync::channel;
 use thread_aware::{Unaware, unaware};
 
 enum ThreadMessage {
@@ -104,7 +105,7 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
 async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let (thread_tx, thread_rx) = oneshot::channel();
+    let (thread_tx, thread_rx) = channel::oneshot();
 
     let _actor = system
         .builder()

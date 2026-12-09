@@ -39,13 +39,13 @@ expression: render(&app)
 │                                                                                                                                                                                  │
 └ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Operation detail / stack ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                                                                            │
 │Operation: free · actor recorder thread 1 (consumer) · sequence 6                                                                                                                 │
 │Selection lifetime #6 · origin recorder log 1 · matched retained allocation/free pair (source capture)                                                                            │
 │Address 0x9 · requested 0 B · alignment 8 B · recorded heap key 1                                                                                                                 │
 │Addresses and source correlation keys may repeat. Pairing uses timestamp, recorder thread, then sequence order, not global lifetime identity.                                     │
 │Captured operation stack:                                                                                                                                                         │
 │app::free (free.rs:30)                                                                                                                                                            │
-│                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │

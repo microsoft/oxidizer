@@ -1,6 +1,6 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
-expression: rendered
+expression: "render(Some(capture), None, AREAS, view(events))"
 ---
 110x20
 ┌ Retained allocation/resize/free records · e hotspots · 1-4 of 4 · source 5 accepted / 1 overwritten ───────┐
@@ -12,6 +12,7 @@ expression: rendered
 │                                                                                                            │
 └ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ──────────────────────┘
 ┌ Operation detail / stack ──────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                      │
 │Operation: alloc · actor recorder thread 22 (-) · sequence 1                                                │
 │Selection lifetime #1 · origin recorder log 11 · matched retained allocation/free pair (source capture)     │
 │Address 0x1000 · requested 64 B · alignment 16 B · recorded heap key 9                                      │
@@ -19,7 +20,6 @@ expression: rendered
 │order, not global lifetime identity.                                                                        │
 │Captured operation stack:                                                                                   │
 │app::frame_100 (frame_100.rs:256)                                                                           │
-│                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

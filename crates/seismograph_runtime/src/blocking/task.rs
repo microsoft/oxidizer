@@ -149,11 +149,11 @@ fn runtime_record(
         timestamp,
         kind,
         RuntimeEvent::new(task.runtime)
-            .type_id(task.identity.descriptor())
             .subject_id(task.identity.id().get())
             .related_id(related_id)
             .value_0(value_0)
             .value_1(value_1),
         backtrace,
     )
+    .location(task.identity.location())
 }

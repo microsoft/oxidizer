@@ -4,8 +4,10 @@ expression: buffer_text(&terminal)
 ---
 72x18
 ┌ Task Details · #3 ───────────────────────────────────────────────────┐
+│Location                                                              │
+│  child.rs:3:7                                                        │
 │Spawn hierarchy                                                       │
-│  0  #1  descriptor #9; location not retained                         │
+│  0  #1  not captured                                                 │
 │  1  #2  parent::spawn                                                │
 │  2  #3  child.rs:3:7  [selected]                                     │
 │Lifecycle                                                             │
@@ -13,8 +15,6 @@ expression: buffer_text(&terminal)
 │Timing                                                                │
 │Queue time        : 2.00ms                                            │
 │Execution duration: 4.00ms                                            │
-│                                                                      │
-│                                                                      │
 │                                                                      │
 │                                                                      │
 │                                                                      │

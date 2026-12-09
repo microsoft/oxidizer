@@ -30,12 +30,10 @@ expression: buffer_text(&terminal)
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │
 └───────────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Threads that resized or deallocated these allocations · 1-1 of 1 ┐┌ Objects · 1-2 of 2 ──────────────────────────┐┌ Stack Trace · object 0x0000000000000006 ─────────────────────┐
-│ID         Name▲                                   Objects  Events││Object             Own   Rel otal▼            ││Selected thread operation · 1 event(s)                        │
-│#2         consumer                                      2       2││0000000000000006     1     1     2            ││    0  app::allocate (app.rs:10)                              │
+┌ Threads that resized or deallocated these allocations · 1-1 of 1 ┐┌ Objects · 1-2 of 2 ──────────────────────────┐┌ Selected thread · 1 event(s) · 0x6 ──────────────────────────┐
+│ID         Name▲                                   Objects  Events││Object             Own   Rel otal▼            ││Location: not captured                                        │
+│#2         consumer                                      2       2││0000000000000006     1     1     2            ││  0  app::allocate (app.rs:10)                                │
 │                                                                  ││0000000000000008     1     1     2            ││                                                              │
-│                                                                  ││                                              ││Related thread operation · 1 event(s)                         │
-│                                                                  ││                                              ││    0  app::free (free.rs:30)                                 │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
@@ -47,8 +45,10 @@ expression: buffer_text(&terminal)
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
-│                                                                  ││                                              ││                                                              │
-│                                                                  ││                                              ││                                                              │
+│                                                                  ││                                              │└──────────────────────────────────────────────────────────────┘
+│                                                                  ││                                              │┌ Related thread · 1 event(s) · 0x6 ───────────────────────────┐
+│                                                                  ││                                              ││Location: not captured                                        │
+│                                                                  ││                                              ││  0  app::free (free.rs:30)                                   │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
