@@ -24,7 +24,6 @@ mod print;
 #[tokio::main]
 async fn main() {
     let clock = Clock::new_tokio();
-    
     let context = ResilienceContext::new(&clock).observed(print::print_sink());
 
     // Define a stack with circuit breaker and chaos injection layers.

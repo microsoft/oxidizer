@@ -17,7 +17,7 @@ use observed::processing::{EventProcessor, EventView, FieldValueFn};
 use observed::{FlushError, Sink};
 use seatbelt::retry::Retry;
 use seatbelt::{RecoveryInfo, ResilienceContext};
-use tick::Clock;
+use tick::{Clock, SimpleClock};
 
 #[global_allocator]
 static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
@@ -46,6 +46,7 @@ fn entry(c: &mut Criterion) {
 
     // Events that a processor reads
     let sink = Sink::builder("bench")
+        .clock(SimpleClock::new_frozen())
         .processors(vec![Arc::new(ReadAll(RedactionEngine::builder().build()))])
         .build();
     let context = ResilienceContext::new(Clock::new_frozen()).observed(sink);

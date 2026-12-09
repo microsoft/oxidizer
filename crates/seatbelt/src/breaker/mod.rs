@@ -154,7 +154,7 @@
 //! ## Metrics
 //!
 //! - Metric: `resilience.event` (counter)
-//! - Emission: When state changes, input is rejected, or a probe enters
+//! - Emission: When state changes, input is rejected, or a probe completes or is abandoned
 //! - Attributes:
 //!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
 //!   - `resilience.strategy.name`: Circuit breaker identifier from [`Breaker::layer`]
@@ -165,7 +165,7 @@
 //!     - `circuit_probe`: When a probe is executed in half-open state
 //!   - `resilience.circuit_breaker.id`: The breaker ID identifying the circuit breaker instance
 //!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`)
-//!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success` or `failure`, only present for probe events)
+//!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success`, `failure`, or `abandoned`, only present for probe events)
 //!
 //! ## Logs
 //!
@@ -174,13 +174,13 @@
 //!   - `seatbelt.circuit_breaker.closed` (info): When the circuit transitions to closed state after successful probing
 //!   - `seatbelt.circuit_breaker.rejected` (warning): When an input is rejected due to the circuit being in open state
 //!   - `seatbelt.circuit_breaker.probe` (info): When a probe is executed in half-open state
-//! - Emission: When state changes, input is rejected, or a probe enters
+//! - Emission: When state changes, input is rejected, or a probe completes or is abandoned
 //! - Attributes:
 //!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
 //!   - `resilience.strategy.name`: Circuit breaker identifier from [`Breaker::layer`]
 //!   - `resilience.circuit_breaker.id`: The breaker ID identifying the circuit breaker instance
 //!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`)
-//!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success` or `failure`, only present for probe events)
+//!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success`, `failure`, or `abandoned`, only present for probe events)
 //!   - `resilience.circuit_breaker.execs.total`: Executions in the sampling period that opened the circuit (only present for opened events)
 //!   - `resilience.circuit_breaker.execs.succeeded`: Successful executions in that sampling period (only present for opened events)
 //!   - `resilience.circuit_breaker.execs.failed`: Failed executions in that sampling period (only present for opened events)

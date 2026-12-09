@@ -527,7 +527,7 @@ fn all_middleware_events_reach_the_context_sink_and_hedge_recovery_is_not_abando
                 .dimension("resilience.attempt.index", 0_u32)
                 .dimension("resilience.attempt.is_last", false)
                 .dimension("resilience.attempt.recovery.kind", "retry")
-                .dimension("resilience.hedging.delay", 0.0_f32),
+                .dimension("resilience.hedging.delay", 0.0_f64),
             breaker_event("seatbelt.circuit_breaker.opened", Severity::Warn, "circuit_opened", "open")
                 .dimension("resilience.circuit_breaker.execs.total", 1_u32)
                 .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
@@ -579,7 +579,7 @@ fn retry_and_latency_events_reach_the_context_sink(#[case] tower: bool) {
             .dimension("resilience.attempt.index", index)
             .dimension("resilience.attempt.is_last", is_last)
             .dimension("resilience.attempt.recovery.kind", "retry")
-            .dimension("resilience.retry.delay", 0.0_f32)
+            .dimension("resilience.retry.delay", 0.0_f64)
     };
     assert_eq!(
         processor.events(),

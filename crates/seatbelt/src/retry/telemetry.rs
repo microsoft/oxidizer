@@ -36,7 +36,7 @@ pub(super) struct RetryEvent<'a> {
     recovery_kind: &'static str,
     #[dimension(log = "resilience.retry.delay")]
     #[unredacted]
-    retry_delay: f32,
+    retry_delay: f64,
 }
 
 impl<'a> RetryEvent<'a> {
@@ -48,7 +48,7 @@ impl<'a> RetryEvent<'a> {
             attempt_index: attempt.index(),
             attempt_is_last: attempt.is_last(),
             recovery_kind: recovery_kind.as_str(),
-            retry_delay: retry_delay.as_secs_f32(),
+            retry_delay: retry_delay.as_secs_f64(),
         }
     }
 }

@@ -570,6 +570,6 @@ mod tests {
             .dimension("resilience.attempt.index", index)
             .dimension("resilience.attempt.is_last", is_last)
             .dimension("resilience.attempt.recovery.kind", recovery_kind)
-            .dimension("resilience.hedging.delay", 0.0_f32)
+            .dimension("resilience.hedging.delay", 0.0_f64)
     }
 }

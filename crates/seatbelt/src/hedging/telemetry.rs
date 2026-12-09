@@ -36,7 +36,7 @@ struct HedgingEvent<'a> {
     recovery_kind: &'static str,
     #[dimension(log = "resilience.hedging.delay")]
     #[unredacted]
-    hedging_delay: f32,
+    hedging_delay: f64,
 }
 
 impl<'a> HedgingEvent<'a> {
@@ -48,7 +48,7 @@ impl<'a> HedgingEvent<'a> {
             attempt_index: attempt.index(),
             attempt_is_last: attempt.is_last(),
             recovery_kind: recovery_kind.map_or("abandoned", RecoveryKind::as_str),
-            hedging_delay: hedging_delay.as_secs_f32(),
+            hedging_delay: hedging_delay.as_secs_f64(),
         }
     }
 }
@@ -166,7 +166,7 @@ mod tests {
                     .dimension("resilience.attempt.index", 1_u32)
                     .dimension("resilience.attempt.is_last", true)
                     .dimension("resilience.attempt.recovery.kind", "abandoned")
-                    .dimension("resilience.hedging.delay", 0.2_f32)
+                    .dimension("resilience.hedging.delay", 0.2_f64)
             ]
         );
     }
@@ -185,7 +185,7 @@ mod tests {
                     .dimension("resilience.attempt.index", 0_u32)
                     .dimension("resilience.attempt.is_last", false)
                     .dimension("resilience.attempt.recovery.kind", "retry")
-                    .dimension("resilience.hedging.delay", 0.0_f32)
+                    .dimension("resilience.hedging.delay", 0.0_f64)
             ]
         );
     }

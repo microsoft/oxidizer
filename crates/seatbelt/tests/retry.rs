@@ -495,7 +495,7 @@ async fn one_retry_reports_one_resilience_event(#[case] use_tower: bool) {
             .dimension("resilience.attempt.index", 0_u32)
             .dimension("resilience.attempt.is_last", false)
             .dimension("resilience.attempt.recovery.kind", "retry")
-            .dimension("resilience.retry.delay", 0.0_f32)
+            .dimension("resilience.retry.delay", 0.0_f64)
             .metric()]
     );
 }

@@ -126,7 +126,7 @@ fn configured_sink_receives_resilience_events() {
             .dimension("resilience.attempt.index", 0_u32)
             .dimension("resilience.attempt.is_last", false)
             .dimension("resilience.attempt.recovery.kind", "retry")
-            .dimension("resilience.retry.delay", 0.0_f32)
+            .dimension("resilience.retry.delay", 0.0_f64)
             .metric()]
     );
 }

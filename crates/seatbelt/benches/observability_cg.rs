@@ -48,7 +48,7 @@ mod linux {
     use observed::{FlushError, Sink};
     use seatbelt::retry::Retry;
     use seatbelt::{RecoveryInfo, ResilienceContext};
-    use tick::Clock;
+    use tick::{Clock, SimpleClock};
 
     #[derive(Debug, Clone)]
     pub(super) struct Input;
@@ -105,6 +105,7 @@ mod linux {
     // Retry emitting events that a processor reads and does not keep.
     fn service_observed() -> DynamicService<Input, Output> {
         let sink = Sink::builder("bench")
+            .clock(SimpleClock::new_frozen())
             .processors(vec![Arc::new(ReadAll(RedactionEngine::builder().build()))])
             .build();
         retry_service(ResilienceContext::new(Clock::new_frozen()).observed(sink))

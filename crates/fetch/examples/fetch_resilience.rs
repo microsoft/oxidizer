@@ -16,8 +16,6 @@ mod utils;
 
 #[tokio::main]
 async fn main() -> Result<(), ohno::AppError> {
-    utils::init_tracing();
-
     let fake_handler =
         FakeHandler::from_status_codes([StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);
 
