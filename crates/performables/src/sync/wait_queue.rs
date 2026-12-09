@@ -283,6 +283,37 @@ impl WaitQueue {
     }
 }
 
+/// Wait queue for a primitive that has at most one waiter at a time.
+///
+/// The owner must hold the only [`Waiter`] that it puts in the queue, as the
+/// receiver of a oneshot channel does. A wake therefore needs to notify only
+/// one waiter, so this wrapper does not offer `wake_all`.
+#[derive(Debug)]
+pub(super) struct SingleWaiterQueue(EagerWaitQueue);
+
+impl SingleWaiterQueue {
+    pub(super) const fn new() -> Self {
+        Self(EagerWaitQueue::new())
+    }
+
+    pub(super) fn enqueue_if_needed(&self, waiter: &Arc<Waiter>, retry: impl FnOnce() -> bool) -> bool {
+        self.0.enqueue_if_needed(waiter, retry)
+    }
+
+    pub(super) fn wake(&self) {
+        self.0.wake_one();
+    }
+
+    pub(super) fn cancel(&self, waiter: &Arc<Waiter>) -> bool {
+        self.0.cancel(waiter)
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_waiters(&self) -> bool {
+        self.0.has_waiters()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct EagerWaitQueue {
     has_waiters: AtomicBool,

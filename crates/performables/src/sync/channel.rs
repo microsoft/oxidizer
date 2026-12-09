@@ -18,7 +18,7 @@ use crate::sync::broadcast::{Broadcast, Registration as BroadcastRegistration};
 // Channel state is already heap-shared; another lazy sidecar would not shrink
 // the endpoint handles and would add work to their notification path.
 use crate::sync::raw_mutex::{RawMutex as StateMutex, RawMutexGuard as StateGuard};
-use crate::sync::wait_queue::{EagerWaitQueue as WaitQueue, Timeout, Waiter, block_on, block_on_until};
+use crate::sync::wait_queue::{EagerWaitQueue as WaitQueue, SingleWaiterQueue, Timeout, Waiter, block_on, block_on_until};
 use crate::telemetry::{self, EventKind};
 
 const ERROR_FULL: ErrorKind = ErrorKind::Full;
@@ -780,7 +780,7 @@ pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
             sender_alive: true,
             receiver_alive: true,
         }),
-        receiver_waiters: WaitQueue::new(),
+        receiver_waiters: SingleWaiterQueue::new(),
     });
     (
         OneshotSender {
@@ -807,7 +807,7 @@ struct OneshotState<T> {
 #[derive(Debug)]
 struct OneshotShared<T> {
     state: StateMutex<OneshotState<T>>,
-    receiver_waiters: WaitQueue,
+    receiver_waiters: SingleWaiterQueue,
 }
 
 impl<T> OneshotShared<T> {
@@ -844,7 +844,7 @@ impl<T> OneshotSender<T> {
         state.value = Some(value);
         drop(state);
         telemetry::record(EventKind::ChannelSend, std::ptr::from_ref(&*self.shared).cast::<()>());
-        self.shared.receiver_waiters.wake_one();
+        self.shared.receiver_waiters.wake();
         Ok(())
     }
 
@@ -862,7 +862,7 @@ impl<T> Drop for OneshotSender<T> {
         }
         self.shared.state().sender_alive = false;
         telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
-        self.shared.receiver_waiters.wake_one();
+        self.shared.receiver_waiters.wake();
     }
 }
 
@@ -1987,7 +1987,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        ERROR_CLOSED, ERROR_EMPTY, ERROR_FULL, ERROR_TIMEOUT, Error, OneshotShared, OneshotState, QueueState, QueueWait, WaitQueue,
+        ERROR_CLOSED, ERROR_EMPTY, ERROR_FULL, ERROR_TIMEOUT, Error, OneshotShared, OneshotState, QueueState, QueueWait, SingleWaiterQueue,
         WatchChange, WatchChanged, bounded, oneshot, watch,
     };
 
@@ -2340,7 +2340,7 @@ mod tests {
                 sender_alive: true,
                 receiver_alive: true,
             }),
-            receiver_waiters: WaitQueue::new(),
+            receiver_waiters: SingleWaiterQueue::new(),
         };
         assert!(shared.receiver_ready());
         shared.state().value = None;
