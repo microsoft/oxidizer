@@ -25,6 +25,9 @@ pub use fetch_tls::{AutoBackend, ClientIdentity, ClientIdentityError, TlsOptions
 use fetch_tls::{TlsBackend, TlsBackendBuilder};
 
 /// Materializes client TLS settings for a bundled Hyper transport.
+// TODO: Converting TLS verifier and backend construction errors from panics to fallible
+// `Result` returns is intentionally deferred because it requires a broader fallible
+// `HttpClientBuilder::build()` API change shared with the Tokio transport.
 #[cfg(any(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
     all(feature = "tokio", any(feature = "rustls", feature = "native-tls")),
