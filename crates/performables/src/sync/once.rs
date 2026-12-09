@@ -44,7 +44,8 @@ use crate::telemetry::{self, EventKind};
 /// allocates. A blocking `get_or_init` on an `Async` cell is the exception: it
 /// uses the cached waker of its thread, and the first such use on a thread
 /// allocates that waker. In an `Async` cell, the first caller that waits
-/// allocates the wait list, and the cell keeps it until the cell drops.
+/// allocates the wait list, and the cell keeps it until the cell drops or
+/// [`take`](OnceLock::take) empties the cell.
 ///
 /// Rust cannot select the mode from the arguments of `OnceLock::new`. Name the
 /// type, for example `static CONFIG: OnceLock<Config> = OnceLock::new();` or
@@ -205,7 +206,14 @@ impl<T, M: Mode> OnceLock<T, M> {
     }
 
     /// Takes the stored value, leaving the cell empty.
+    ///
+    /// A future that was leaked (never dropped) can keep the initializer turn
+    /// or a place in the wait queue of an `Async` cell. `take` ends both, so
+    /// the next call can run its initializer.
     pub fn take(&mut self) -> Option<T> {
+        // `&mut self` rules out a live call, so a turn or a waiter that remains
+        // belongs to a leaked future.
+        self.state = M::ONCE_INIT;
         self.value.take()
     }
 
@@ -557,12 +565,12 @@ impl Initialization {
     }
 
     fn waiter(&mut self, key: Key) -> Option<&mut Waker> {
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Keys come only from push, which boxes the list, and the cell keeps the list until it drops, so the list is always present here.")]
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Keys come only from push, which boxes the list. Only take removes the list while the cell lives, and take needs exclusive access, so a call that holds a key always finds the list.")]
         self.waiters.as_mut()?.get_mut(key)
     }
 
     fn remove(&mut self, key: Key) -> Option<Waker> {
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Keys come only from push, which boxes the list, and the cell keeps the list until it drops, so the list is always present here.")]
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Keys come only from push, which boxes the list. Only take removes the list while the cell lives, and take needs exclusive access, so a call that holds a key always finds the list.")]
         self.waiters.as_mut()?.remove(key)
     }
 
@@ -643,7 +651,7 @@ impl<'a, T> Future for Wait<'a, T> {
             this.key.is_none() {
                 if let Some(value) = this.cell.value.get() {
                     // Once a value is stored, any woken caller can end a granted turn.
-                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "While the cell holds a value, every caller returns it whatever the turn is, and each turn becomes Idle when its holder finishes. An early reset only shows after take, if a leaked future held the turn.")]
+                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "While the cell holds a value, every caller returns it whatever the turn is, and each turn becomes Idle when its holder finishes. A turn that a leaked future holds ends when take empties the cell, so an early reset does not show.")]
                     if granted {
                         initialization.turn = Turn::Idle;
                     }
@@ -674,7 +682,7 @@ impl<T> Drop for Wait<'_, T> {
         };
         let mut initialization = self.cell.state.initialization.lock();
         let removed = initialization.remove(key);
-        // #[gamma::skip(logical.and_remove_right, tag = "equivalent", reason = "A removed caller sees a turn that is not granted only while the cell holds a value. Ending the turn then sets Idle early, which only shows after take if a leaked future held the turn, and wakes only callers that wake_all wakes anyway.")]
+        // #[gamma::skip(logical.and_remove_right, tag = "equivalent", reason = "A removed caller sees a turn that is not granted only while the cell holds a value. Ending the turn then sets Idle early, which does not show because take resets the turn, and wakes only callers that wake_all wakes anyway.")]
         if removed.is_none() && initialization.turn == Turn::Granted {
             // This caller received a turn but no longer runs an initializer.
             self.cell.end_turn(initialization);
@@ -687,10 +695,15 @@ impl<T> Drop for Wait<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::ready;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::pin::pin;
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
+    use std::task::{Context, Poll, Waker};
 
     use super::{Async, OnceLock, StateAsync, StateSync, StdOnceLock, Sync, Turn};
+    use crate::sync::test_waker::{WakerCounts, counting_waker};
 
     #[cfg(any(test, feature = "seismograph"))]
     #[test]
@@ -735,6 +748,24 @@ mod tests {
         assert_eq!(cell.get_or_init(|| 7), &7);
         // A later async initializer can start at once, as no turn stays taken.
         assert_eq!(cell.state.initialization.lock().turn, Turn::Idle);
+    }
+
+    #[test]
+    fn take_ends_a_turn_and_a_wait_that_leaked_futures_left_behind() {
+        let mut cell = OnceLock::<u32, Async>::new();
+        let counts = Arc::new(WakerCounts::default());
+        {
+            // A leaked initializer future keeps the turn, and a leaked waiting
+            // future keeps its waker in the queue.
+            let mut initialization = cell.state.initialization.lock();
+            initialization.turn = Turn::Running;
+            initialization.push(counting_waker(&counts));
+        }
+        assert_eq!(cell.take(), None);
+        // The stale waker drops without a wake.
+        assert_eq!((counts.wakes(), Arc::strong_count(&counts)), (0, 1));
+        let mut next = pin!(cell.get_or_init_async(|| ready(2)));
+        assert_eq!(next.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(&2));
     }
 
     #[test]
