@@ -40,9 +40,10 @@ The PR workflow uses the unmodified Anvil template.
 
 ## Verification behavior
 
-The root dependency catalog contains only declarations that workspace members
-inherit. Removing an unused declaration does not remove a workspace member.
-The workspace still includes every crate under `crates/`.
+The root dependency catalog retains declarations for local workspace members,
+even when no member inherits them. Unused registry dependency declarations
+remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
+The workspace includes every crate under `crates/`.
 Dependencies used only by tests belong in development dependencies.
 Platform-specific benchmark dependencies follow the platform of their callers.
 Seismograph declares its direct compression fallback for Miri builds and native
