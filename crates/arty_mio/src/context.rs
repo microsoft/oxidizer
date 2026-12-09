@@ -1,0 +1,112 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+use std::{fmt, io};
+
+use arty_io_core::{DriverError, DriverOptions, IoContext};
+use mio::Interest;
+use mio::event::Source;
+use performables::arc::Arc;
+use thread_aware_core::{Thread, ThreadAware};
+
+use crate::driver::MioDriver;
+use crate::options::MioOptions;
+use crate::registration::{Registered, register};
+use crate::telemetry;
+use crate::worker::{ContextState, WorkerState};
+
+/// A thread-aware application I/O context for Mio on an Arty worker.
+///
+/// New registrations prefer a driver for the calling worker. If none exists,
+/// they use the driver retained by this context as a fallback.
+/// Selecting the calling worker's driver for one call does not replace the
+/// retained fallback.
+///
+/// Relocation tries to update the retained fallback to a driver on the
+/// destination worker. Relocation does not move existing registrations.
+#[derive(Clone)]
+pub struct MioContext {
+    /// Shared worker lookup and telemetry state for all clones of this context.
+    state: Arc<ContextState>,
+    /// Driver state retained for new registrations after relocation.
+    worker: Option<Arc<WorkerState>>,
+}
+
+impl fmt::Debug for MioContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MioContext")
+            .field("attached", &self.worker.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl MioContext {
+    /// Registers an owned Mio source on the calling thread.
+    ///
+    /// The call uses the selected worker to observe source readiness. Custom
+    /// [`Source`] registration callbacks run on the calling thread.
+    ///
+    /// The returned [`Registered`] value owns the source and provides direct
+    /// reference access. Driver shutdown closes fresh source access and
+    /// readiness, but the registration keeps the source until its owner drops it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this context is not attached to a driver, the
+    /// driver is closed, or Mio rejects the source.
+    pub fn register<S>(&self, source: S, interest: Interest) -> io::Result<Registered<S>>
+    where
+        S: Source + Send + 'static,
+    {
+        register(source, interest, self.registration_worker()?)
+    }
+
+    fn registration_worker(&self) -> io::Result<Arc<WorkerState>> {
+        let current = std::thread::current().id();
+        self.worker
+            .as_ref()
+            .filter(|worker| worker.thread_id == current)
+            .cloned()
+            .or_else(|| self.state.worker(current))
+            .or_else(|| self.worker.clone())
+            .ok_or_else(|| {
+                let error = io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "the Arty Mio context is not attached to a worker driver",
+                );
+                self.state.report_attachment_failure(&error);
+                error
+            })
+    }
+}
+
+impl ThreadAware for MioContext {
+    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
+        // Keep the retained fallback if a nonblocking lookup cannot find a destination driver.
+        if let Some(worker) = self.state.try_worker(destination.id()) {
+            self.worker = Some(worker);
+        }
+    }
+}
+
+impl IoContext for MioContext {
+    type ContextOptions = MioOptions;
+    type Driver = MioDriver;
+
+    fn new(options: Self::ContextOptions) -> Self {
+        Self {
+            state: Arc::new(ContextState::new(options.into_sink())),
+            worker: None,
+        }
+    }
+
+    fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
+        let role = options.role();
+        let thread_id = options.thread().id();
+        let (driver, worker) = MioDriver::new(Arc::clone(&self.state), &options).inspect_err(|error| {
+            telemetry::report_driver_failed(self.state.sink(), role, thread_id, telemetry::DriverOperation::Creation, error);
+        })?;
+        self.worker = Some(worker);
+        Ok(driver)
+    }
+}
