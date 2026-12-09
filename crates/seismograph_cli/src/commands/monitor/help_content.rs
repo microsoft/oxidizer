@@ -127,6 +127,7 @@ pub(super) const fn title(context: Context) -> &'static str {
         Context::ThreadParticipants => "Related threads",
         Context::ThreadObjects => "Thread objects and stacks",
         Context::RuntimeWorkers => "Runtime workers",
+        Context::RuntimeWorkerDetail => "Async worker detail",
         Context::RuntimeTask => "Runtime detail",
         Context::IoResources => "I/O resources",
         Context::IoOperations => "I/O operations",
@@ -170,6 +171,7 @@ pub(super) fn document(context: Context, offline: bool) -> Vec<&'static Section>
         Context::ThreadParticipants => &[THREAD_PARTICIPANTS],
         Context::ThreadObjects => &[THREAD_OBJECTS, STACK],
         Context::RuntimeWorkers => &[RUNTIME_WORKERS, RUNTIME_TASK_GROUPS],
+        Context::RuntimeWorkerDetail => &[RUNTIME_WORKER_DETAIL],
         Context::RuntimeTask => &[RUNTIME_TASK_GROUPS, TASK_EVENTS],
         Context::IoResources => &[IO_RESOURCES],
         Context::IoOperations => &[IO_OPERATIONS],
@@ -467,6 +469,17 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "a / b / Up / Down" => "Select the async or blocking task-type page, then move the task-type selection.",
 );
 
+const RUNTIME_WORKER_DETAIL: &Section = section!("ASYNC WORKER DETAIL";
+    "Busy Periods" => "Continuous active intervals between unpark and park. Duration shows open, truncated, or partial when a boundary is missing from the capture.",
+    "Cycles / Avg cycle" => "Completed non-empty executor cycles inside each busy period and their mean duration.",
+    "New / Woken" => "Newly accepted and awakened task totals across the cycles in each busy period.",
+    "Executor Cycles" => "Individual executor cycles executed inside the selected busy period, with duration and new, woken, and total task counts.",
+    "Column headers / [ / ] / r" => "Click a Busy Periods heading or press [, ], and r to change the sort column and direction.",
+    "Up/Down / PgUp/PgDn / Home/End" => "Move selection through Busy Periods or Executor Cycles.",
+    "Enter / Backspace" => "Press Enter on a busy period to focus its executor cycles. Press Backspace to return to Busy Periods.",
+    "Drag borders" => "Drag the horizontal or vertical border to adjust summary, Busy Periods, and Executor Cycles pane sizes.",
+);
+
 const TASK_EVENTS: &Section = section!("RUNTIME TASK EVENTS";
     "Poll operations" => "One row per retained operation attributed to the selected poll. Operations with the same timestamp appear in recorder sequence order.",
     "Since previous" => "Time since the previous operation in this poll. The first row measures from poll start. A dash means timing is unavailable.",
@@ -640,7 +653,7 @@ const OFFLINE: &Section = section!("OFFLINE NAVIGATION - AFTER CLOSING HELP";
 mod tests {
     use super::*;
 
-    const CONTEXTS: [Context; 33] = [
+    const CONTEXTS: [Context; 34] = [
         Context::Browser,
         Context::Info,
         Context::NativeMemory,
@@ -663,6 +676,7 @@ mod tests {
         Context::ThreadParticipants,
         Context::ThreadObjects,
         Context::RuntimeWorkers,
+        Context::RuntimeWorkerDetail,
         Context::RuntimeTask,
         Context::IoResources,
         Context::IoOperations,
@@ -748,6 +762,7 @@ mod tests {
             (Context::ThreadParticipants, vec![THREAD_PARTICIPANTS]),
             (Context::ThreadObjects, vec![THREAD_OBJECTS, STACK]),
             (Context::RuntimeWorkers, vec![RUNTIME_WORKERS, RUNTIME_TASK_GROUPS]),
+            (Context::RuntimeWorkerDetail, vec![RUNTIME_WORKER_DETAIL]),
             (Context::RuntimeTask, vec![RUNTIME_TASK_GROUPS, TASK_EVENTS]),
             (Context::IoResources, vec![IO_RESOURCES]),
             (Context::IoOperations, vec![IO_OPERATIONS]),
@@ -761,6 +776,7 @@ mod tests {
                 assert_eq!(document(context, offline), expected, "{context:?} offline={offline}");
             }
         }
+        assert_eq!(title(Context::RuntimeWorkerDetail), "Async worker detail");
     }
 
     const TABLE_COLUMNS: &[(Context, &[&str])] = &[

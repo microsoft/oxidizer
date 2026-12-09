@@ -93,7 +93,7 @@ impl Panels {
         self.arrange(MonitorTab::Runtime, area)
     }
 
-    /// Places the async worker summary above draggable Busy Periods and Executor Cycles panes.
+    /// Places the async worker summary above Busy Periods and Executor Cycles panes.
     pub(super) fn arrange_runtime_worker_detail(&self, area: Rect) -> Arrangement {
         let mut dividers = Vec::new();
         let mut split = |id, direction, parent, default| {

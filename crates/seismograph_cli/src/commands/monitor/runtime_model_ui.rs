@@ -4139,8 +4139,6 @@ mod tests {
         ]);
         let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
         draw_panel(&mut terminal, &MouseRows::default(), 1, &snapshot, RuntimeViewState::new());
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Avg cycle      : 40ns (2 cycles)"), "{text}");
-        assert!(text.contains("Avg cycle tasks: 3.5 (1.5 new, 2.0 woken)"), "{text}");
+        insta::assert_snapshot!("runtime_async_worker_activity_cycles", buffer_text(&terminal));
     }
 }

@@ -191,19 +191,19 @@ impl Executor {
     fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
         let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
         self.start_cycle();
-        let new_tasks = self.accept_new_tasks();
-        let woken_tasks = self.activate_awakened_tasks();
-        let has_work = new_tasks > 0 || woken_tasks > 0;
-        if has_work {
+        let record_cycle = self.has_work_to_do();
+        if record_cycle {
             mode.cycle_started(&self.shared);
         }
+        let new_tasks = self.accept_new_tasks();
+        let woken_tasks = self.activate_awakened_tasks();
         self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
-        if has_work {
-            mode.cycle_finished(&self.shared, new_tasks, woken_tasks);
-        }
         let outcome = self.cycle_outcome();
         self.finish_cycle();
+        if record_cycle {
+            mode.cycle_finished(&self.shared, new_tasks, woken_tasks);
+        }
         outcome
     }
 

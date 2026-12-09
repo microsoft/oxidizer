@@ -36,6 +36,7 @@ pub(super) enum Context {
     ThreadParticipants,
     ThreadObjects,
     RuntimeWorkers,
+    RuntimeWorkerDetail,
     RuntimeTask,
     IoResources,
     IoOperations,
@@ -121,7 +122,10 @@ impl App {
                 ThreadFocus::Objects => Context::ThreadObjects,
             },
             MonitorTab::Runtime => Context::RuntimeWorkers,
-            MonitorTab::RuntimeTask => Context::RuntimeTask,
+            MonitorTab::RuntimeTask => match self.runtime_view.detail_mode {
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles => Context::RuntimeWorkerDetail,
+                _ => Context::RuntimeTask,
+            },
             MonitorTab::Io => match self.io_view.focus {
                 IoFocus::Resources => Context::IoResources,
                 IoFocus::Operations => Context::IoOperations,
@@ -394,6 +398,15 @@ mod tests {
             assert_eq!(app.panel_help_context(MonitorTab::Threads), expected);
         }
         assert_eq!(app.panel_help_context(MonitorTab::Runtime), Context::RuntimeWorkers);
+        assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeTask);
+        for mode in [
+            super::super::app::RuntimeDetailMode::Worker,
+            super::super::app::RuntimeDetailMode::WorkerCycles,
+        ] {
+            app.runtime_view.detail_mode = mode;
+            assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeWorkerDetail);
+        }
+        app.runtime_view.detail_mode = super::super::app::RuntimeDetailMode::Task;
         assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeTask);
         for (focus, expected) in [
             (IoFocus::Resources, Context::IoResources),

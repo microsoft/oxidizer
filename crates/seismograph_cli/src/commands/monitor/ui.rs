@@ -3442,8 +3442,7 @@ mod tests {
             (app.runtime_view.busy_period_sort, app.runtime_view.busy_period_descending),
             (crate::commands::monitor::app::BusyPeriodSort::AverageCycle, true)
         );
-        let sorted = render_sized(&app);
-        assert!(sorted.contains("Executor Cycles · Period #2 (1)"));
+        insta::assert_snapshot!("ui_worker_detail_sorted_by_avg_cycle", render_sized(&app));
 
         let [body, ..] = app.screen_areas(area);
         let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);

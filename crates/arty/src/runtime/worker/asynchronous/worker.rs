@@ -284,11 +284,8 @@ impl Worker {
     }
 
     fn wait_for_signal(&self, deadline: Option<Instant>) {
-        if self.signal.take_notification() {
-            return;
-        }
         let wait = deadline.map(|deadline| self.wait_until(deadline));
-        if wait == Some(Duration::ZERO) {
+        if wait == Some(Duration::ZERO) || self.signal.take_notification() {
             return;
         }
         LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
