@@ -68,7 +68,7 @@ mod tests {
     use thread_aware::ThreadBuilder;
 
     use super::*;
-    use crate::runtime::thread::BlockingTask;
+    use crate::runtime::worker::ThreadContext;
     use crate::task::preparation::RemoteFutureFactory;
 
     /// Sends whether its thread runs a blocking task when it drops.
@@ -76,7 +76,7 @@ mod tests {
 
     impl Drop for SendsRunningJobOnDrop {
         fn drop(&mut self) {
-            self.0.send(BlockingTask::is_running_here()).unwrap();
+            self.0.send(ThreadContext::is_on_runtime_thread()).unwrap();
         }
     }
 
@@ -84,12 +84,12 @@ mod tests {
     fn a_job_that_does_not_start_drops_its_task_as_a_job() {
         let (dropped, running) = mpsc::channel();
         let probe = SendsRunningJobOnDrop(dropped);
-        let factory = RemoteFutureFactory::new(move |_, _| drop(probe));
+        let factory = RemoteFutureFactory::new(None, move |_, _| drop(probe));
         let owner = ThreadBuilder::default().build(std::thread::current().id()).owner().clone();
 
         drop(RemoteTask::new(QueuedFactory::new(factory), owner));
 
         assert!(running.recv().unwrap());
-        assert!(!BlockingTask::is_running_here());
+        assert!(!ThreadContext::is_on_runtime_thread());
     }
 }

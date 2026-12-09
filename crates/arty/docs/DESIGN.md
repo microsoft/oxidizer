@@ -26,10 +26,12 @@ can share application data.
 ## Thread context
 
 Arty stores its destructible per-thread state in one thread-local
-`ThreadContext`. That context holds the executor slot, the attached worker, the
-remote factory pool, and the monitoring entries for custom blocking pools. The
-factory pool initializes on the first remote submission, so a thread that only
-spawns locally does not allocate it.
+`ThreadContext`. That context holds the executor slot, the attached worker, and
+the remote factory pool. The factory pool initializes on the first remote
+submission, so a thread that only spawns locally does not allocate it.
+Monitoring entries for custom blocking pools stay in their own thread-local
+list so their thread-exit notifications remain independent of earlier
+`ThreadContext` use.
 
 When an async worker detaches, Arty clears its slot in `ThreadContext`, so the
 same operating-system thread can attach again later. While attached, the async
@@ -37,9 +39,9 @@ worker stores its scheduler, hook lists, I/O driver host, and monitoring handle
 directly inside `ThreadContext`.
 
 Arty also keeps one destructor-free `ThreadFlags` cell on each thread. It
-records whether a worker is attached, how many blocking functions run on the
+records the attached worker kind, how many blocking functions run on the
 thread, and the `ThreadPool` slot of the thread. Because `ThreadFlags` has no
-destructor, worker lookups stay safe during thread teardown. External threads
+destructor, worker checks stay safe during thread teardown. External threads
 also read `ThreadFlags` without initializing `ThreadContext`.
 
 An ordinary local spawn reads `ThreadContext` once and registers the task with

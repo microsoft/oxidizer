@@ -18,7 +18,7 @@
 //!
 //! The executor runs on one thread. Run one executor on each thread that needs to execute
 //! tasks. Only one executor can be alive on a thread. You can create a replacement after
-//! you drop the previous executor. Use the same [`ExecutorContext`] for each replacement.
+//! you drop the previous executor.
 //! A runtime integration supplies a [`TaskCompletion`]
 //! target when it registers a task.
 //! Each registration also requires a [`TaskIdentity`]. During each poll,

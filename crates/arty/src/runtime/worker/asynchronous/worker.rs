@@ -1076,7 +1076,7 @@ mod tests {
     }
 
     fn test_factory(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
-        RemoteFutureFactory::new(factory)
+        RemoteFutureFactory::new(None, factory)
     }
 
     #[derive(Clone)]
@@ -1612,7 +1612,8 @@ mod tests {
         }
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_on_worker(
+        let join = dispatcher.core().spawn_on_worker(
+            None,
             &endpoint,
             |_| std::future::ready(()),
             seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
@@ -2403,7 +2404,8 @@ mod tests {
         let invoked = Arc::new(AtomicBool::new(false));
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_on_worker(
+        let join = dispatcher.core().spawn_on_worker(
+            None,
             &endpoint,
             {
                 let invoked = Arc::clone(&invoked);

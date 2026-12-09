@@ -63,28 +63,19 @@ fn wrap_once(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> impl F
 }
 
 impl RemoteFutureFactory {
-    pub(crate) fn new(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
-        let mut factory = Some(wrap_once(factory));
-        let inner = ThreadContext::try_with(|ctx| {
-            let factory = factory.take().expect("the pooled allocation consumes the factory once");
-            PoolBox::unsize(ctx.factories().alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
-        })
-        .unwrap_or_else(|_| Self::allocate_fallback(factory.take().expect("the fallback allocation consumes the factory once")));
-        Self { inner }
-    }
-
-    pub(crate) fn new_in(pool: &MultiPool, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
+    pub(crate) fn new(pool: Option<&MultiPool>, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
         let factory = wrap_once(factory);
-        Self {
-            inner: PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send)),
-        }
-    }
-
-    #[cold]
-    pub(crate) fn new_fallback(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
-        Self {
-            inner: Self::allocate_fallback(wrap_once(factory)),
-        }
+        let inner = if let Some(pool) = pool {
+            PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
+        } else {
+            let mut factory = Some(factory);
+            ThreadContext::try_with(|ctx| {
+                let factory = factory.take().expect("the pooled allocation consumes the factory once");
+                PoolBox::unsize(ctx.factories().alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
+            })
+            .unwrap_or_else(|_| Self::allocate_fallback(factory.take().expect("the fallback allocation consumes the factory once")))
+        };
+        Self { inner }
     }
 
     #[cold]
@@ -98,37 +89,8 @@ impl RemoteFutureFactory {
     }
 }
 
-trait FactoryAllocator {
-    fn allocate(self, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory;
-}
-
-struct CurrentAllocator;
-
-impl FactoryAllocator for CurrentAllocator {
-    #[inline]
-    fn allocate(self, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
-        RemoteFutureFactory::new(factory)
-    }
-}
-
-impl FactoryAllocator for &MultiPool {
-    #[inline]
-    fn allocate(self, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
-        RemoteFutureFactory::new_in(self, factory)
-    }
-}
-
-struct FallbackAllocator;
-
-impl FactoryAllocator for FallbackAllocator {
-    #[cold]
-    fn allocate(self, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
-        RemoteFutureFactory::new_fallback(factory)
-    }
-}
-
-fn prepare_remote_with<FF, F, A>(
-    allocator: A,
+pub(crate) fn prepare_remote<FF, F>(
+    pool: Option<&MultiPool>,
     result_pool: &JoinHandlePool,
     future_factory: FF,
     options: SpawnOptions,
@@ -137,11 +99,10 @@ where
     FF: FnOnce(Context) -> F + Send + 'static,
     F: Future + 'static,
     F::Output: Send + 'static,
-    A: FactoryAllocator,
 {
     let (handle, result_tx) = result_pool.handle();
     let future_factory = TaskFactory::new(future_factory);
-    let future_factory = allocator.allocate(move |cx, tasks| {
+    let future_factory = RemoteFutureFactory::new(pool, move |cx, tasks| {
         let future_factory = future_factory.into_inner();
         let destination = cx.thread().clone();
         let inner = DeferredTaskFactory::new(future_factory, cx);
@@ -150,49 +111,11 @@ where
     (future_factory, handle)
 }
 
-pub(crate) fn prepare_remote<FF, F>(
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: Send + 'static,
-{
-    prepare_remote_with(CurrentAllocator, result_pool, future_factory, options)
-}
-
-pub(crate) fn prepare_remote_in<FF, F>(
-    pool: &MultiPool,
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: Send + 'static,
-{
-    prepare_remote_with(pool, result_pool, future_factory, options)
-}
-
-#[cold]
-pub(crate) fn prepare_remote_fallback<FF, F>(
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: Send + 'static,
-{
-    prepare_remote_with(FallbackAllocator, result_pool, future_factory, options)
-}
-
-fn prepare_remote_relocating_with<FF, F, A>(
-    allocator: A,
+/// Prepares a task whose join handle relocates the result from the worker that runs the task.
+///
+/// The worker is unknown until the task starts, so the result carries it.
+pub(crate) fn prepare_remote_relocating<FF, F>(
+    pool: Option<&MultiPool>,
     result_pool: &JoinHandlePool,
     future_factory: FF,
     options: SpawnOptions,
@@ -201,11 +124,10 @@ where
     FF: FnOnce(Context) -> F + Send + 'static,
     F: Future + 'static,
     F::Output: ThreadAware + 'static,
-    A: FactoryAllocator,
 {
     let (handle, result_tx) = result_pool.relocating_handle();
     let future_factory = TaskFactory::new(future_factory);
-    let future_factory = allocator.allocate(move |cx, tasks| {
+    let future_factory = RemoteFutureFactory::new(pool, move |cx, tasks| {
         let future_factory = future_factory.into_inner();
         let destination = cx.thread().clone();
         let inner = DeferredTaskFactory::new(future_factory, cx);
@@ -213,50 +135,6 @@ where
         options.register(&destination, tasks, inner, completion);
     });
     (future_factory, handle)
-}
-
-/// Prepares a task whose join handle relocates the result from the worker that runs the task.
-///
-/// The worker is unknown until the task starts, so the result carries it.
-pub(crate) fn prepare_remote_relocating<FF, F>(
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: ThreadAware + 'static,
-{
-    prepare_remote_relocating_with(CurrentAllocator, result_pool, future_factory, options)
-}
-
-pub(crate) fn prepare_remote_relocating_in<FF, F>(
-    pool: &MultiPool,
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: ThreadAware + 'static,
-{
-    prepare_remote_relocating_with(pool, result_pool, future_factory, options)
-}
-
-#[cold]
-pub(crate) fn prepare_remote_relocating_fallback<FF, F>(
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: ThreadAware + 'static,
-{
-    prepare_remote_relocating_with(FallbackAllocator, result_pool, future_factory, options)
 }
 
 #[cfg(test)]
@@ -278,7 +156,7 @@ mod tests {
 
     impl Drop for FactoryOnDrop {
         fn drop(&mut self) {
-            drop(RemoteFutureFactory::new(|_, _| {}));
+            drop(RemoteFutureFactory::new(None, |_, _| {}));
             self.0.send(()).unwrap();
         }
     }
@@ -287,14 +165,14 @@ mod tests {
     fn remote_factory_reuses_its_pool_slot() {
         fn factory(_: Context, _: &TaskSet) {}
 
-        let first = RemoteFutureFactory::new(factory);
+        let first = RemoteFutureFactory::new(None, factory);
         let address = std::ptr::from_ref(&*first.inner).cast::<()>();
-        let chunks = ThreadContext::try_with(ThreadContext::factories_chunks_allocated).unwrap();
+        let chunks = ThreadContext::try_with(|ctx| ctx.factories().chunks_allocated()).unwrap();
         drop(first);
-        let second = RemoteFutureFactory::new(factory);
+        let second = RemoteFutureFactory::new(None, factory);
 
         assert_eq!(std::ptr::from_ref(&*second.inner).cast::<()>(), address);
-        assert_eq!(ThreadContext::try_with(ThreadContext::factories_chunks_allocated).unwrap(), chunks);
+        assert_eq!(ThreadContext::try_with(|ctx| ctx.factories().chunks_allocated()).unwrap(), chunks);
     }
 
     #[test]

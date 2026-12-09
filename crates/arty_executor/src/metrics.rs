@@ -79,11 +79,6 @@ impl ExecutorMetrics {
         self.pusher.push();
     }
 
-    #[cfg(test)]
-    pub(crate) fn pusher(&self) -> &MetricsPusher {
-        &self.pusher
-    }
-
     pub(crate) fn cycle_duration_millis(&self) -> &Event<Push> {
         self.event(&self.duration, "ae_cycle_duration_millis", Some(MILLIS))
     }

@@ -84,12 +84,6 @@ impl BlockingTask {
         Self::run_body(body, Some(pool))
     }
 
-    /// Returns whether the calling thread runs a blocking task now.
-    #[cfg(test)]
-    pub(crate) fn is_running_here() -> bool {
-        ThreadContext::is_running_blocking_task()
-    }
-
     /// Splits the task into its function, the runtime shutdown, and the application pool that received it.
     ///
     /// Pass the parts to [`run_body`](Self::run_body) after checking the shutdown, as [`run`](Self::run) does.

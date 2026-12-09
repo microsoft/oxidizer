@@ -376,9 +376,10 @@ mod shutdown_tests {
     use std::task::Poll;
     use std::time::{Duration, SystemTime};
 
-    use nm::{Event, MetricsPusher, Push};
+    use nm::{Event, Push};
 
     use super::*;
+    use crate::metrics::ExecutorMetrics;
 
     type TestExecutor = Executor<crate::TestContext>;
 
@@ -483,8 +484,8 @@ mod shutdown_tests {
         assert_eq!(metric(event), (before.0 + count, before.1 + sum));
     }
 
-    fn assert_all_observations_pushed(pusher: &MetricsPusher) {
-        let debug = format!("{pusher:?}");
+    fn assert_all_observations_pushed(metrics: &ExecutorMetrics) {
+        let debug = format!("{metrics:?}");
         let mut pairs = 0;
         for pair in debug.split("LocalGlobalPair {").skip(1) {
             let count = pair
@@ -575,7 +576,7 @@ mod shutdown_tests {
             assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
             assert_eq!(SwitchingContext::key().with(|context| context.accesses.get()), 1);
             drop(executor);
-            catch_unwind(|| Executor::<SwitchingContext>::builder().build()).unwrap_err();
+            drop(Executor::<SwitchingContext>::builder().build());
             SwitchingContext::key().with(|context| context.switched.set(false));
             drop(Executor::<SwitchingContext>::builder().build());
         })
@@ -758,7 +759,7 @@ mod shutdown_tests {
         let metrics = replacement.registration.metrics();
         assert_delta(metrics.tasks_aborted_on_shutdown(), aborted, 2, 2);
         assert_delta(metrics.tasks_dropped(), dropped, 0, 0);
-        assert_all_observations_pushed(metrics.pusher());
+        assert_all_observations_pushed(metrics);
     }
 
     #[test]
@@ -781,13 +782,13 @@ mod shutdown_tests {
         let metrics = executor.registration.metrics();
         assert_delta(metrics.cycle_duration_millis(), duration, 1, 5);
         assert_delta(metrics.cycle_gap_millis(), gap, 0, 0);
-        assert_all_observations_pushed(metrics.pusher());
+        assert_all_observations_pushed(metrics);
         control.advance(Duration::from_millis(7));
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         let metrics = executor.registration.metrics();
         assert_delta(metrics.cycle_duration_millis(), duration, 2, 5);
         assert_delta(metrics.cycle_gap_millis(), gap, 1, 7);
-        assert_all_observations_pushed(metrics.pusher());
+        assert_all_observations_pushed(metrics);
     }
 
     #[test]

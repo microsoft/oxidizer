@@ -138,14 +138,21 @@ impl LocalWorker {
     }
 
     pub(crate) fn is_current() -> bool {
-        ThreadContext::try_with(|ctx| matches!(ctx.worker().borrow().as_ref(), Some(AttachedWorker::Async(_)))).unwrap_or(false)
+        ThreadContext::is_async_worker()
+            && ThreadContext::try_with(|ctx| matches!(ctx.worker().borrow().as_ref(), Some(AttachedWorker::Async(_)))).unwrap_or(false)
     }
 
     pub(crate) fn current_thread() -> Option<Thread> {
+        if !ThreadContext::is_async_worker() {
+            return None;
+        }
         Self::with_scheduler(|current| current.map(|current| current.thread().clone()))
     }
 
     pub(crate) fn current_task() -> Option<TaskIdentity> {
+        if !ThreadContext::is_async_worker() {
+            return None;
+        }
         Self::with_scheduler(|current| current.and_then(|current| current.tasks().current()))
     }
 
@@ -165,18 +172,6 @@ impl LocalWorker {
         if let Some(shutdown) = shutdown {
             shutdown.trigger(cause);
         }
-    }
-
-    #[cfg(test)]
-    fn on_spawn(identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
-        let Some((origin, hooks)) = Self::with_scheduler(|current| {
-            let current = current?;
-            let hooks = current.spawn_hooks.snapshot()?;
-            Some((current.thread.clone(), hooks))
-        }) else {
-            return Ok(None);
-        };
-        execute_spawn_hook_snapshot(&hooks, Some(origin), identity)
     }
 
     pub(crate) fn on_panic(panic: TaskPanicPayload) -> (PanicAction, TaskPanicPayload) {
@@ -256,7 +251,7 @@ impl LocalWorker {
     }
 
     pub(crate) fn try_with_driver_host<R>(f: impl FnOnce(&RuntimeDriverHost) -> R) -> Option<R> {
-        only_on_worker(ThreadContext::is_attached_worker(), || {
+        only_on_worker(ThreadContext::is_async_worker(), || {
             Self::with_current(|current| current.and_then(|current| current.driver_host.as_ref().map(f)))
         })
     }
@@ -448,6 +443,17 @@ mod tests {
         seismograph_runtime::Runtime::builder("").build()
     }
 
+    fn on_spawn(identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
+        let Some((origin, hooks)) = LocalWorker::with_scheduler(|current| {
+            let current = current?;
+            let hooks = current.spawn_hooks.snapshot()?;
+            Some((current.thread.clone(), hooks))
+        }) else {
+            return Ok(None);
+        };
+        execute_spawn_hook_snapshot(&hooks, Some(origin), identity)
+    }
+
     #[derive(Clone)]
     struct ReentrantSpawnProbe {
         relocation_saw_no_observers: Arc<AtomicBool>,
@@ -457,7 +463,7 @@ mod tests {
     impl ThreadAware for ReentrantSpawnProbe {
         fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {
             self.relocation_saw_no_observers.store(
-                LocalWorker::on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
+                on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
                     .unwrap()
                     .is_none(),
                 Ordering::Release,
@@ -480,7 +486,7 @@ mod tests {
     #[test]
     fn no_spawn_hooks_skip_event_creation_without_a_scheduler() {
         assert!(
-            LocalWorker::on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
+            on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
                 .unwrap()
                 .is_none()
         );
@@ -632,7 +638,7 @@ mod tests {
             );
 
             assert!(
-                LocalWorker::on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
+                on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
                     .unwrap()
                     .is_none()
             );
@@ -650,7 +656,7 @@ mod tests {
                 None,
             );
             assert!(
-                LocalWorker::on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
+                on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
                     .unwrap()
                     .is_none()
             );

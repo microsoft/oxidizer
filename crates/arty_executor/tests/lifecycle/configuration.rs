@@ -33,7 +33,7 @@ fn default_builder() {
 }
 
 #[test]
-fn a_replacement_cannot_switch_context_type() {
+fn a_replacement_can_switch_context_type() {
     use arty_executor::{ExecutorContext, ExecutorSlot};
 
     #[derive(Debug)]
@@ -54,7 +54,11 @@ fn a_replacement_cannot_switch_context_type() {
 
     let executor = ExecutorBuilder::new().build();
     drop(executor);
-    catch_unwind(|| arty_executor::Executor::<OtherContext>::builder().build()).unwrap_err();
+    let mut replacement = arty_executor::Executor::<OtherContext>::builder().build();
+    assert!(matches!(replacement.execute_cycle(), arty_executor::CycleOutcome::Suspend));
+    drop(replacement);
+    let mut restored = ExecutorBuilder::new().build();
+    assert!(matches!(restored.execute_cycle(), arty_executor::CycleOutcome::Suspend));
 }
 
 #[test]

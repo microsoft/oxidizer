@@ -1192,6 +1192,84 @@ fn spawn_hook_can_register_another_spawn_hook() {
     runtime.stop().unwrap();
 }
 
+#[test]
+fn worker_local_spawn_hook_can_register_another_spawn_hook_during_local_spawn() {
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
+    let outer_calls = Arc::new(AtomicUsize::new(0));
+    let nested_calls = Arc::new(AtomicUsize::new(0));
+
+    runtime
+        .scheduler()
+        .block_on({
+            let outer_calls = Arc::clone(&outer_calls);
+            let nested_calls = Arc::clone(&nested_calls);
+            async move |cx| {
+                cx.control().on(HookFn::<TaskSpawn, _>::new(
+                    NestedSpawnRegistration {
+                        context: cx.clone(),
+                        registered: Arc::new(AtomicBool::new(false)),
+                        outer_calls,
+                        nested_calls,
+                    },
+                    |_event, data| {
+                        data.outer_calls.fetch_add(1, Ordering::SeqCst);
+                        if !data.registered.swap(true, Ordering::SeqCst) {
+                            data.context.control().on(HookFn::<TaskSpawn, _>::new(
+                                PanicCount(Arc::clone(&data.nested_calls)),
+                                |_event, calls| {
+                                    calls.0.fetch_add(1, Ordering::SeqCst);
+                                    Ok(())
+                                },
+                            ));
+                        }
+                        Ok(())
+                    },
+                ));
+                cx.scheduler().spawn(async |_| {}).await.unwrap();
+                cx.scheduler().spawn(async |_| {}).await.unwrap();
+            }
+        })
+        .unwrap();
+
+    assert_eq!(outer_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(nested_calls.load(Ordering::SeqCst), 1);
+    runtime.stop().unwrap();
+}
+
+#[test]
+fn failing_spawn_hook_records_its_error_before_dropping_the_factory() {
+    struct ShutdownOnDrop(RuntimeControl);
+
+    impl Drop for ShutdownOnDrop {
+        fn drop(&mut self) {
+            self.0.shutdown();
+        }
+    }
+
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
+    let (control, scheduler) = runtime
+        .scheduler()
+        .block_on(async |cx| (cx.control().clone(), cx.scheduler().clone()))
+        .unwrap();
+    control.on(HookFn::<TaskSpawn, _>::new((), |_event, ()| {
+        Err(arty::runtime::hook::Error::new("spawn hook failed"))
+    }));
+
+    let guard = ShutdownOnDrop(control);
+    let error = scheduler
+        .spawn(move |_| async move {
+            let _keep = &guard;
+        })
+        .join()
+        .unwrap_err();
+
+    assert!(error.is_shutdown());
+    assert!(
+        runtime.stop().unwrap_err().to_string().contains("spawn hook failed"),
+        "hook error must be recorded before factory drop can request normal shutdown"
+    );
+}
+
 #[derive(Clone)]
 struct RegistrationLog {
     log: SharedLog,

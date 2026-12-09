@@ -1368,3 +1368,42 @@ fn a_pool_that_panics_in_every_request_stops_the_runtime_and_the_panic_continues
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"the pool fails in every request"));
     assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
 }
+
+#[test]
+fn one_thread_can_run_two_full_worker_lifecycles_and_blocking_tasks_around_them() {
+    let (blocking_tx, blocking_rx) = mpsc::channel();
+    let (blocking_runtime, _blocking_registry) = build_attachable(
+        Runtime::builder().monitor(MonitorPolicy::enabled()),
+        WithBlocking {
+            workers: ThreadPool::new(),
+            execute: move |task| {
+                _ = blocking_tx.send(task);
+            },
+        },
+    );
+
+    let first_blocking = blocking_runtime.scheduler().spawn_blocking(|| 11);
+    blocking_rx.recv_timeout(TEST_TIMEOUT).unwrap().run();
+    assert_eq!(first_blocking.join().unwrap(), 11);
+
+    for expected in [21_u32, 22_u32] {
+        let (runtime, registry) = attachable_runtime();
+        let worker = registry.attach_worker().unwrap();
+        let task = worker.context().scheduler().spawn(async move |cx| {
+            let child = cx.scheduler().spawn(async move |_| expected);
+            child.await.unwrap()
+        });
+        let stopper = thread::spawn(move || {
+            let value = task.join().unwrap();
+            runtime.stop().unwrap();
+            value
+        });
+        worker.run();
+        assert_eq!(stopper.join().unwrap(), expected);
+    }
+
+    let second_blocking = blocking_runtime.scheduler().spawn_blocking(|| 33);
+    blocking_rx.recv_timeout(TEST_TIMEOUT).unwrap().run();
+    assert_eq!(second_blocking.join().unwrap(), 33);
+    blocking_runtime.stop().unwrap();
+}

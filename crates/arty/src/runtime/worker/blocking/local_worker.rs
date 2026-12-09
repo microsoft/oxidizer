@@ -20,6 +20,9 @@ impl LocalWorker {
     }
 
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
+        if !ThreadContext::is_blocking_worker() {
+            return run(None);
+        }
         let mut run = Some(run);
         ThreadContext::try_with(|ctx| {
             let worker = ctx.worker().borrow();
@@ -37,6 +40,9 @@ impl LocalWorker {
     }
 
     pub(crate) fn is_current_pool(pool: &PoolIdentity) -> bool {
+        if !ThreadContext::is_blocking_worker() {
+            return false;
+        }
         ThreadContext::try_with(
             |ctx| matches!(ctx.worker().borrow().as_ref(), Some(AttachedWorker::Blocking(current)) if current.owns_pool(pool)),
         )

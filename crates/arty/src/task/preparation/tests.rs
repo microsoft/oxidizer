@@ -36,7 +36,7 @@ where
         seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
         || SpawnOptions::context(size_of::<F>(), None),
     );
-    prepare_remote(result_pool, future_factory, options)
+    prepare_remote(None, result_pool, future_factory, options)
 }
 
 #[test]
@@ -55,6 +55,7 @@ fn remote_factory_defers_future_creation_until_polling() {
     let monitoring = seismograph_runtime::Runtime::disabled("");
     let options = SpawnOptions::new(&monitoring, identity, || SpawnOptions::context(size_of_val(&future()), None));
     let (factory, handle) = prepare_remote(
+        None,
         &result_pool,
         move |_| {
             // This test polls and observes the factory on one thread; no synchronization is needed.

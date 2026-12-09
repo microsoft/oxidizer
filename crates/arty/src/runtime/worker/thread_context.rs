@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
 use std::thread::{AccessError, LocalKey};
 
 use arty_executor::{Executor, ExecutorContext, ExecutorSlot};
@@ -12,7 +11,6 @@ use seismograph_runtime::TaskIdentity;
 use super::{asynchronous, blocking};
 use crate::runtime::dispatch::DispatcherCore;
 use crate::runtime::hook::{self, TaskObservers};
-use crate::runtime::monitoring::PoolWorker;
 
 thread_local! {
     static CURRENT: ThreadContext = const { ThreadContext::new() };
@@ -25,13 +23,19 @@ pub(crate) type WorkerExecutor = Executor<ThreadContext>;
 
 pub(crate) struct ThreadContext {
     worker: RefCell<Option<AttachedWorker>>,
-    pool_workers: RefCell<Vec<Rc<PoolWorker>>>,
     factories: OnceCell<MultiPool>,
     executor: ExecutorSlot,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorkerKind {
+    None,
+    Async,
+    Blocking,
+}
+
 struct ThreadFlags {
-    attached: Cell<bool>,
+    worker_kind: Cell<WorkerKind>,
     running_blocking_tasks: Cell<usize>,
     pool_slot: Cell<Option<(usize, usize)>>,
 }
@@ -39,7 +43,7 @@ struct ThreadFlags {
 impl ThreadFlags {
     const fn new() -> Self {
         Self {
-            attached: Cell::new(false),
+            worker_kind: Cell::new(WorkerKind::None),
             running_blocking_tasks: Cell::new(0),
             pool_slot: Cell::new(None),
         }
@@ -53,6 +57,15 @@ impl ThreadFlags {
 pub(crate) enum AttachedWorker {
     Async(asynchronous::LocalWorker),
     Blocking(blocking::LocalWorker),
+}
+
+impl AttachedWorker {
+    const fn kind(&self) -> WorkerKind {
+        match self {
+            Self::Async(_) => WorkerKind::Async,
+            Self::Blocking(_) => WorkerKind::Blocking,
+        }
+    }
 }
 
 impl ExecutorContext for ThreadContext {
@@ -69,7 +82,6 @@ impl ThreadContext {
     const fn new() -> Self {
         Self {
             worker: RefCell::new(None),
-            pool_workers: RefCell::new(Vec::new()),
             factories: OnceCell::new(),
             executor: ExecutorSlot::new(),
         }
@@ -80,11 +92,16 @@ impl ThreadContext {
     }
 
     pub(crate) fn attach_worker(worker: AttachedWorker) {
+        let kind = worker.kind();
         CURRENT.with(|ctx| {
             let mut slot = ctx.worker.borrow_mut();
             assert!(slot.is_none(), "a local worker is already attached to this thread");
             FLAGS.with(|flags| {
-                assert!(!flags.attached.replace(true), "a local worker is already attached to this thread");
+                assert_eq!(
+                    flags.worker_kind.replace(kind),
+                    WorkerKind::None,
+                    "a local worker is already attached to this thread"
+                );
             });
             *slot = Some(worker);
         });
@@ -95,11 +112,15 @@ impl ThreadContext {
     }
 
     pub(crate) fn detach_flag() {
-        FLAGS.with(|flags| flags.attached.set(false));
+        FLAGS.with(|flags| flags.worker_kind.set(WorkerKind::None));
     }
 
-    pub(crate) fn is_attached_worker() -> bool {
-        FLAGS.with(|flags| flags.attached.get())
+    pub(crate) fn is_async_worker() -> bool {
+        FLAGS.with(|flags| flags.worker_kind.get() == WorkerKind::Async)
+    }
+
+    pub(crate) fn is_blocking_worker() -> bool {
+        FLAGS.with(|flags| flags.worker_kind.get() == WorkerKind::Blocking)
     }
 
     pub(crate) fn enter_blocking_task() {
@@ -118,14 +139,9 @@ impl ThreadContext {
         });
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_running_blocking_task() -> bool {
-        FLAGS.with(|flags| flags.running_blocking_tasks.get() > 0)
-    }
-
     pub(crate) fn is_on_runtime_thread() -> bool {
         // #[gamma::skip(logical.or_remove_right, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
-        FLAGS.with(|flags| flags.attached.get() || flags.running_blocking_tasks.get() > 0)
+        FLAGS.with(|flags| flags.worker_kind.get() != WorkerKind::None || flags.running_blocking_tasks.get() > 0)
     }
 
     pub(crate) fn pool_slot() -> Option<(usize, usize)> {
@@ -134,10 +150,6 @@ impl ThreadContext {
 
     pub(crate) fn set_pool_slot(slot: Option<(usize, usize)>) {
         FLAGS.with(|flags| flags.pool_slot.set(slot));
-    }
-
-    pub(crate) fn try_with_pool_workers<R>(f: impl FnOnce(&RefCell<Vec<Rc<PoolWorker>>>) -> R) -> Result<R, AccessError> {
-        CURRENT.try_with(|ctx| f(&ctx.pool_workers))
     }
 
     pub(crate) const fn worker(&self) -> &RefCell<Option<AttachedWorker>> {
@@ -178,11 +190,6 @@ impl ThreadContext {
         };
         Some(asynchronous::execute_spawn_hook_snapshot(&hooks, Some(origin), identity))
     }
-
-    #[cfg(test)]
-    pub(crate) fn factories_chunks_allocated(&self) -> u64 {
-        self.factories.get().map_or(0, MultiPool::chunks_allocated)
-    }
 }
 
 #[cfg(test)]
@@ -199,7 +206,8 @@ mod tests {
     impl Drop for CheckTeardown {
         fn drop(&mut self) {
             ThreadContext::try_with(|_| ()).unwrap_err();
-            assert_eq!(ThreadContext::is_attached_worker(), self.0.get());
+            assert_eq!(ThreadContext::is_blocking_worker(), self.0.get());
+            assert_eq!(ThreadContext::is_on_runtime_thread(), self.0.get());
         }
     }
 
@@ -223,7 +231,8 @@ mod tests {
                 } else {
                     _ = ThreadContext::try_with(|_| {});
                 }
-                assert_eq!(ThreadContext::is_attached_worker(), worker);
+                assert_eq!(ThreadContext::is_blocking_worker(), worker);
+                assert_eq!(ThreadContext::is_on_runtime_thread(), worker);
             })
             .join()
             .unwrap();
@@ -234,14 +243,14 @@ mod tests {
     fn async_worker_can_detach_and_attach_again() {
         std::thread::spawn(|| {
             for _ in 0..2 {
-                assert!(!ThreadContext::is_attached_worker());
+                assert!(!ThreadContext::is_async_worker());
                 assert!(!asynchronous::LocalWorker::is_current());
                 asynchronous::LocalWorker::attach();
-                assert!(ThreadContext::is_attached_worker());
+                assert!(ThreadContext::is_async_worker());
                 assert!(asynchronous::LocalWorker::is_current());
                 asynchronous::LocalWorker::detach();
             }
-            assert!(!ThreadContext::is_attached_worker());
+            assert!(!ThreadContext::is_async_worker());
             assert!(!asynchronous::LocalWorker::is_current());
         })
         .join()
@@ -254,7 +263,7 @@ mod tests {
         runtime
             .scheduler()
             .block_on(async |cx| {
-                let chunks = || ThreadContext::try_with(ThreadContext::factories_chunks_allocated).unwrap();
+                let chunks = || ThreadContext::try_with(|ctx| ctx.factories.get().map_or(0, MultiPool::chunks_allocated)).unwrap();
                 assert_eq!(chunks(), 0);
                 cx.scheduler().spawn(async |_| {}).await.unwrap();
                 assert_eq!(chunks(), 0);

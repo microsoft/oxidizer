@@ -57,12 +57,9 @@ impl<C: ExecutorContext> ExecutorBuilder<C> {
     ///
     /// # Panics
     ///
-    /// Panics if another executor is alive on this thread, if this thread
-    /// previously used a different context type, or if the context does not
-    /// return its previously initialized [`ExecutorSlot`](crate::ExecutorSlot).
-    ///
-    /// It can also panic if the context's thread-local value was already
-    /// destroyed, such as construction from a thread-local destructor.
+    /// Panics if another executor is alive on this thread, or if the context's
+    /// or metrics' thread-local storage was already destroyed, such as
+    /// construction from a thread-local destructor.
     #[must_use]
     pub fn build(self) -> Executor<C> {
         Executor::new(self.owner_waker, self.panic_policy, self.monitoring)

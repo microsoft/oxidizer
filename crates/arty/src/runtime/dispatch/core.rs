@@ -18,7 +18,7 @@ use seismograph_runtime::TaskIdentity;
 use seismograph_runtime::asynchronous::Task as MonitoredTask;
 use thread_aware::{Owner, Thread, ThreadAware, ThreadBuilder};
 
-use crate::runtime::hook::{self, HookRegistration, RetainedHooks, TaskObservers, TaskSpawn};
+use crate::runtime::hook::{self, HookRegistration, RetainedHooks, TaskSpawn};
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::{RemoteTask, SharedPool, WorkerServices};
@@ -28,10 +28,7 @@ use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{
-    RemoteFutureFactory, SpawnOptions, prepare_remote, prepare_remote_fallback, prepare_remote_in, prepare_remote_relocating,
-    prepare_remote_relocating_fallback, prepare_remote_relocating_in,
-};
+use crate::task::preparation::{RemoteFutureFactory, SpawnOptions, prepare_remote, prepare_remote_relocating};
 
 #[derive(Debug)]
 pub(crate) struct WorkerEndpoint {
@@ -422,51 +419,27 @@ impl DispatcherCore {
         }
         let task = self.monitoring().async_task(identity);
         let has_hooks = self.retained_hooks.has_task_spawn();
-        if task.is_none() && !has_hooks {
+        let (future_factory, join_handle) = if task.is_none() && !has_hooks {
             // The queue of the thread pool is not visible, so the task counts as queued from now on.
-            let (future_factory, join_handle) =
-                prepare_remote(&self.remote_results, future_factory, SpawnOptions::from_parts(identity, None, None));
-            self.submit(future_factory);
-            return join_handle;
-        }
-        self.place_observed(
-            future_factory,
-            ObservedSubmission {
-                identity,
-                future_size,
-                capture_parent,
-                task,
-                has_hooks,
-            },
-        )
-    }
-
-    #[cold]
-    fn place_observed<FF, F>(&self, future_factory: FF, observed: ObservedSubmission) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        let mut future_factory = Some(future_factory);
-        let mut observed = Some(observed);
-        let prepared = ThreadContext::try_with(|ctx| {
-            let observed = observed.take().expect("try_with invokes its callback once");
-            let options = self.build_remote_options_in(ctx, observed)?;
-            let factory = future_factory.take().expect("try_with invokes its callback once");
-            Ok(prepare_remote_in(ctx.factories(), &self.remote_results, factory, options))
-        });
-        let (future_factory, join_handle) = match prepared {
-            Ok(Ok(prepared)) => prepared,
-            Ok(Err(error)) => return self.reject_after_hook_failure(error),
-            Err(_) => {
-                let observed = observed.take().expect("unavailable TLS did not invoke the callback");
-                let options = match self.build_remote_options_without_context(observed) {
-                    Ok(options) => options,
-                    Err(error) => return self.reject_after_hook_failure(error),
-                };
-                let factory = future_factory.take().expect("unavailable TLS did not invoke the callback");
-                prepare_remote_fallback(&self.remote_results, factory, options)
+            prepare_remote(
+                None,
+                &self.remote_results,
+                future_factory,
+                SpawnOptions::from_parts(identity, None, None),
+            )
+        } else {
+            match self.prepare_observed(
+                ObservedSubmission {
+                    identity,
+                    future_size,
+                    capture_parent,
+                    task,
+                    has_hooks,
+                },
+                |ctx, options| prepare_remote(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
+            ) {
+                Ok(prepared) => prepared,
+                Err(rejected) => return rejected,
             }
         };
         self.submit(future_factory);
@@ -488,10 +461,14 @@ impl DispatcherCore {
         let has_hooks = self.retained_hooks.has_task_spawn();
         let (future_factory, join_handle) = if task.is_none() && !has_hooks {
             // The queue of the thread pool is not visible, so the task counts as queued from now on.
-            prepare_remote_relocating(&self.remote_results, future_factory, SpawnOptions::from_parts(identity, None, None))
-        } else {
-            match self.prepare_relocating_observed(
+            prepare_remote_relocating(
+                None,
+                &self.remote_results,
                 future_factory,
+                SpawnOptions::from_parts(identity, None, None),
+            )
+        } else {
+            match self.prepare_observed(
                 ObservedSubmission {
                     identity,
                     future_size: size_of::<F>(),
@@ -499,9 +476,10 @@ impl DispatcherCore {
                     task,
                     has_hooks,
                 },
+                |ctx, options| prepare_remote_relocating(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
             ) {
                 Ok(prepared) => prepared,
-                Err(error) => return self.reject_after_hook_failure(error),
+                Err(rejected) => return rejected,
             }
         };
         self.submit(future_factory);
@@ -532,10 +510,14 @@ impl DispatcherCore {
         let task = self.monitoring().async_task(identity);
         let has_hooks = self.retained_hooks.has_task_spawn();
         let (future_factory, join_handle) = if task.is_none() && !has_hooks {
-            prepare_remote_relocating(&self.remote_results, future_factory, SpawnOptions::from_parts(identity, None, None))
-        } else {
-            match self.prepare_relocating_observed(
+            prepare_remote_relocating(
+                None,
+                &self.remote_results,
                 future_factory,
+                SpawnOptions::from_parts(identity, None, None),
+            )
+        } else {
+            match self.prepare_observed(
                 ObservedSubmission {
                     identity,
                     future_size: size_of::<F>(),
@@ -543,9 +525,10 @@ impl DispatcherCore {
                     task,
                     has_hooks,
                 },
+                |ctx, options| prepare_remote_relocating(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
             ) {
                 Ok(prepared) => prepared,
-                Err(error) => return self.reject_after_hook_failure(error),
+                Err(rejected) => return rejected,
             }
         };
         Self::send_prepared(worker, future_factory);
@@ -553,34 +536,27 @@ impl DispatcherCore {
     }
 
     #[cold]
-    fn prepare_relocating_observed<FF, F>(
+    fn prepare_observed<T: Send + 'static>(
         &self,
-        future_factory: FF,
         observed: ObservedSubmission,
-    ) -> Result<(RemoteFutureFactory, JoinHandle<F::Output>), hook::Error>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: ThreadAware + 'static,
-    {
-        let mut future_factory = Some(future_factory);
+        prepare: impl FnOnce(Option<&ThreadContext>, SpawnOptions) -> (RemoteFutureFactory, JoinHandle<T>),
+    ) -> Result<(RemoteFutureFactory, JoinHandle<T>), JoinHandle<T>> {
         let mut observed = Some(observed);
+        let mut prepare = Some(prepare);
+        // On hook failure, record the failure before `prepare` (and its captured factory) drops.
         ThreadContext::try_with(|ctx| {
             let observed = observed.take().expect("try_with invokes its callback once");
-            let options = self.build_remote_options_in(ctx, observed)?;
-            let factory = future_factory.take().expect("try_with invokes its callback once");
-            Ok(prepare_remote_relocating_in(
-                ctx.factories(),
-                &self.remote_results,
-                factory,
-                options,
-            ))
+            match self.build_remote_options(Some(ctx), observed) {
+                Ok(options) => Ok(prepare.take().expect("try_with invokes its callback once")(Some(ctx), options)),
+                Err(error) => Err(self.reject_after_hook_failure(error)),
+            }
         })
         .unwrap_or_else(|_| {
             let observed = observed.take().expect("unavailable TLS did not invoke the callback");
-            let options = self.build_remote_options_without_context(observed)?;
-            let factory = future_factory.take().expect("unavailable TLS did not invoke the callback");
-            Ok(prepare_remote_relocating_fallback(&self.remote_results, factory, options))
+            match self.build_remote_options(None, observed) {
+                Ok(options) => Ok(prepare.take().expect("unavailable TLS did not invoke the callback")(None, options)),
+                Err(error) => Err(self.reject_after_hook_failure(error)),
+            }
         })
     }
 
@@ -706,31 +682,9 @@ impl DispatcherCore {
         Arc::clone(&self.runtime_blocking)
     }
 
-    #[cfg(test)]
-    pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-            drop(future_factory);
-            return join_handle;
-        }
-        let mut future_factory = Some(future_factory);
-        ThreadContext::try_with(|ctx| {
-            let factory = future_factory.take().expect("try_with invokes its callback once");
-            self.spawn_on_worker_in(ctx, worker, factory, identity)
-        })
-        .unwrap_or_else(|_| {
-            let factory = future_factory.take().expect("unavailable TLS did not invoke the callback");
-            self.spawn_on_worker_without_context(worker, factory, identity)
-        })
-    }
-
-    pub(crate) fn spawn_on_worker_in<FF, F>(
+    pub(crate) fn spawn_on_worker<FF, F>(
         &self,
-        ctx: &ThreadContext,
+        ctx: Option<&ThreadContext>,
         worker: &WorkerRef,
         future_factory: FF,
         identity: TaskIdentity,
@@ -740,12 +694,16 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
+        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
+            drop(future_factory);
+            return join_handle;
+        }
         let task = self.monitoring().async_task(identity);
         let has_hooks = self.retained_hooks.has_task_spawn();
         let options = if task.is_none() && !has_hooks {
             SpawnOptions::from_parts(identity, None, None)
         } else {
-            match self.build_remote_options_in(
+            match self.build_remote_options(
                 ctx,
                 ObservedSubmission {
                     identity,
@@ -756,88 +714,38 @@ impl DispatcherCore {
                 },
             ) {
                 Ok(options) => options,
-                Err(error) => {
-                    drop(future_factory);
-                    return self.reject_after_hook_failure(error);
-                }
+                // Record the hook failure before `future_factory` drops.
+                Err(error) => return self.reject_after_hook_failure(error),
             }
         };
-        let (future_factory, join_handle) = prepare_remote_in(ctx.factories(), &self.remote_results, future_factory, options);
+        let (future_factory, join_handle) =
+            prepare_remote(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options);
         Self::send_prepared(worker, future_factory);
         join_handle
     }
 
     #[cold]
-    pub(crate) fn spawn_on_worker_without_context<FF, F>(
-        &self,
-        worker: &WorkerRef,
-        future_factory: FF,
-        identity: TaskIdentity,
-    ) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        let task = self.monitoring().async_task(identity);
-        let has_hooks = self.retained_hooks.has_task_spawn();
-        let options = if task.is_none() && !has_hooks {
-            SpawnOptions::from_parts(identity, None, None)
-        } else {
-            match self.build_remote_options_without_context(ObservedSubmission {
-                identity,
-                future_size: size_of::<F>(),
-                capture_parent: true,
-                task,
-                has_hooks,
-            }) {
-                Ok(options) => options,
-                Err(error) => {
-                    drop(future_factory);
-                    return self.reject_after_hook_failure(error);
-                }
-            }
-        };
-        let (future_factory, join_handle) = prepare_remote_fallback(&self.remote_results, future_factory, options);
-        Self::send_prepared(worker, future_factory);
-        join_handle
-    }
-
-    #[cold]
-    fn build_remote_options_in(&self, ctx: &ThreadContext, mut observed: ObservedSubmission) -> Result<SpawnOptions, hook::Error> {
+    fn build_remote_options(&self, ctx: Option<&ThreadContext>, mut observed: ObservedSubmission) -> Result<SpawnOptions, hook::Error> {
         if let Some(task) = &mut observed.task {
             task.spawned(|| {
-                let parent = if observed.capture_parent { ctx.current_task() } else { None };
+                let parent = if observed.capture_parent {
+                    ctx.and_then(ThreadContext::current_task)
+                } else {
+                    None
+                };
                 SpawnOptions::context(observed.future_size, parent)
             });
         }
         let observers = if observed.has_hooks {
-            self.submission_observers_in(ctx, observed.identity)?
+            if let Some(result) = ctx.and_then(|ctx| ctx.try_on_spawn_if_owned(self, observed.identity)) {
+                result?
+            } else {
+                self.retained_hooks.execute_task_spawn(|| TaskSpawn::new(None, observed.identity))?
+            }
         } else {
             None
         };
         Ok(SpawnOptions::from_parts(observed.identity, observed.task, observers))
-    }
-
-    #[cold]
-    fn build_remote_options_without_context(&self, mut observed: ObservedSubmission) -> Result<SpawnOptions, hook::Error> {
-        if let Some(task) = &mut observed.task {
-            task.spawned(|| SpawnOptions::context(observed.future_size, None));
-        }
-        let observers = if observed.has_hooks {
-            self.retained_hooks.execute_task_spawn(|| TaskSpawn::new(None, observed.identity))?
-        } else {
-            None
-        };
-        Ok(SpawnOptions::from_parts(observed.identity, observed.task, observers))
-    }
-
-    /// Runs the `TaskSpawn` hooks on the submitting thread, until one of them returns an error.
-    fn submission_observers_in(&self, ctx: &ThreadContext, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
-        if let Some(result) = ctx.try_on_spawn_if_owned(self, identity) {
-            return result;
-        }
-        self.retained_hooks.execute_task_spawn(|| TaskSpawn::new(None, identity))
     }
 
     /// Stops the runtime after a `TaskSpawn` hook returned `error`, and rejects the task.
@@ -1160,7 +1068,12 @@ mod tests {
         );
 
         let worker = dispatcher.worker(threads[1].id()).unwrap();
-        dispatcher.spawn_on_worker(&worker, |_| async {}, TaskIdentity::from_location(std::panic::Location::caller()));
+        dispatcher.spawn_on_worker(
+            None,
+            &worker,
+            |_| async {},
+            TaskIdentity::from_location(std::panic::Location::caller()),
+        );
 
         assert_eq!((drain_spawn(&first_rx).len(), drain_spawn(&second_rx).len()), (0, 1),);
     }
@@ -1175,7 +1088,7 @@ mod tests {
         dispatcher.shutdown().begin(ShutdownCause::default());
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
-        let spawned = dispatcher.spawn_on_worker(&worker, |_| async {}, identity);
+        let spawned = dispatcher.spawn_on_worker(None, &worker, |_| async {}, identity);
         let relocating = dispatcher.spawn_at_worker_relocating(&worker, |_| async {}, identity);
 
         assert!(spawned.join().unwrap_err().is_shutdown());

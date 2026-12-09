@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::any::TypeId;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -16,11 +15,6 @@ use crate::{ExecutorShared, PanicPolicy, WakeShared};
 /// Return the same key on every call. On each thread, return the same
 /// [`ExecutorSlot`] for the lifetime of that thread. A runtime can store
 /// its own worker state beside the executor state.
-///
-/// The first executor built on a thread permanently selects its context type
-/// for that thread. Replacement executors must use the same type and slot.
-/// Executor metrics register each event name once per thread, so switching to
-/// another slot can panic when it tries to register the same names again.
 ///
 /// Task wakes call [`key`](Self::key) on any calling thread, including threads
 /// that do not run an executor. Keep the thread-local initializer cheap and
@@ -67,7 +61,7 @@ pub trait ExecutorContext: Sized + 'static {
 /// An external thread can receive a wake without allocating executor storage.
 #[derive(Default)]
 pub struct ExecutorSlot {
-    state: OnceCell<Rc<ThreadState>>,
+    current: RefCell<Option<ExecutorShared>>,
 }
 
 impl std::fmt::Debug for ExecutorSlot {
@@ -80,26 +74,16 @@ impl ExecutorSlot {
     /// Creates empty thread-local storage.
     #[must_use]
     pub const fn new() -> Self {
-        Self { state: OnceCell::new() }
+        Self {
+            current: RefCell::new(None),
+        }
     }
 }
 
-#[derive(Debug, Default)]
-struct ThreadState {
-    current: RefCell<Option<ExecutorShared>>,
-    metrics: ExecutorMetrics,
-}
-
-// Unlike the host context, this key has no destructor. Do not consult it on a wake or a cycle.
+// Unlike the host context, CLAIMED has no destructor. Neither key is consulted on a wake or a cycle.
 thread_local! {
-    static REGISTRATION: ThreadRegistrationState = const {
-        ThreadRegistrationState { provider: Cell::new(None), claimed: Cell::new(false) }
-    };
-}
-
-struct ThreadRegistrationState {
-    provider: Cell<Option<TypeId>>,
-    claimed: Cell<bool>,
+    static CLAIMED: Cell<bool> = const { Cell::new(false) };
+    static METRICS: OnceCell<Rc<ExecutorMetrics>> = const { OnceCell::new() };
 }
 
 #[derive(Debug)]
@@ -107,13 +91,13 @@ struct RegistrationClaim;
 
 impl Drop for RegistrationClaim {
     fn drop(&mut self) {
-        REGISTRATION.with(|state| state.claimed.set(false));
+        CLAIMED.with(|claimed| claimed.set(false));
     }
 }
 
 #[derive(derive_more::Debug)]
-pub(crate) struct ThreadRegistration<C> {
-    state: Rc<ThreadState>,
+pub(crate) struct ThreadRegistration<C: ExecutorContext> {
+    metrics: Rc<ExecutorMetrics>,
     _claim: RegistrationClaim,
     #[debug(ignore)]
     _context: PhantomData<fn() -> C>,
@@ -125,34 +109,18 @@ impl<C: ExecutorContext> ThreadRegistration<C> {
         panic_policy: PanicPolicy,
         monitoring: Option<seismograph_runtime::Runtime>,
     ) -> (Self, ExecutorShared) {
-        let provider = TypeId::of::<C>();
-        let replacement = REGISTRATION.with(|state| {
-            assert!(!state.claimed.get(), "only one live executor may exist on a thread");
-            let previous = state.provider.get();
-            assert!(
-                previous.is_none_or(|previous| previous == provider),
-                "a replacement executor must use the same context provider on this thread"
-            );
-            state.claimed.set(true);
-            previous.is_some()
+        CLAIMED.with(|claimed| {
+            assert!(!claimed.replace(true), "only one live executor may exist on a thread");
         });
         // Release the claim even if the host panics or its TLS has already been destroyed.
         let claim = RegistrationClaim;
         let shared = ExecutorShared::new::<C>(owner_waker, panic_policy, monitoring);
-        let state = C::key().with(|context| {
-            let slot = context.executor_slot();
-            assert!(
-                !replacement || slot.state.get().is_some(),
-                "a replacement executor must use the same executor slot on this thread"
-            );
-            Rc::clone(slot.state.get_or_init(Rc::default))
-        });
-        state.metrics.initialize_abort_event();
-        state.current.replace(Some(shared.clone()));
-        REGISTRATION.with(|registration| registration.provider.set(Some(provider)));
+        let metrics = METRICS.with(|metrics| Rc::clone(metrics.get_or_init(Rc::default)));
+        metrics.initialize_abort_event();
+        C::key().with(|context| context.executor_slot().current.replace(Some(shared.clone())));
         (
             Self {
-                state,
+                metrics,
                 _claim: claim,
                 _context: PhantomData,
             },
@@ -161,13 +129,13 @@ impl<C: ExecutorContext> ThreadRegistration<C> {
     }
 
     pub(crate) fn metrics(&self) -> &ExecutorMetrics {
-        &self.state.metrics
+        &self.metrics
     }
 
     pub(crate) fn with_owner<R>(wake: &WakeShared, f: impl FnOnce(&ExecutorShared) -> R) -> Option<R> {
         C::key()
             .try_with(|context| {
-                let current = context.executor_slot().state.get()?.current.borrow();
+                let current = context.executor_slot().current.borrow();
                 // Only registration installs a handle here. It cannot leave its OS thread (Rc).
                 // Matching the executor's own wake allocation also rules out a replacement.
                 let owner = current.as_ref().filter(|owner| owner.wake().same_executor(wake))?;
@@ -178,11 +146,12 @@ impl<C: ExecutorContext> ThreadRegistration<C> {
     }
 }
 
-impl<C> Drop for ThreadRegistration<C> {
+impl<C: ExecutorContext> Drop for ThreadRegistration<C> {
     fn drop(&mut self) {
-        // The slot outlives host TLS if the executor itself lives in a TLS destructor.
-        // Drop its owner outside the borrow, before releasing the lifecycle claim.
-        drop(self.state.current.take());
+        // Drop the taken owner outside the borrow, before releasing the lifecycle claim.
+        // If host TLS was already destroyed, it already dropped its slot.
+        let current = C::key().try_with(|context| context.executor_slot().current.take()).ok().flatten();
+        drop(current);
     }
 }
 
@@ -215,11 +184,11 @@ mod tests {
     fn registration_and_execution_guards_cannot_modify_a_replacement() {
         let (first, old) = ThreadRegistration::<TestContext>::new(Waker::noop().clone(), PanicPolicy::default(), None);
         let old_guard = old.enter_execution();
-        let state = Rc::clone(&first.state);
+        let metrics = Rc::clone(&first.metrics);
         drop(first);
 
         let (second, current) = ThreadRegistration::<TestContext>::new(Waker::noop().clone(), PanicPolicy::default(), None);
-        assert!(Rc::ptr_eq(&state, &second.state));
+        assert!(Rc::ptr_eq(&metrics, &second.metrics));
         assert!(!current.is_executing());
         let current_guard = current.enter_execution();
         drop(old_guard);
@@ -254,7 +223,7 @@ mod tests {
         let wake = owner.wake().clone();
         std::thread::spawn(move || {
             assert!(ThreadRegistration::<TestContext>::with_owner(&wake, ExecutorShared::has_wakes).is_none());
-            TestContext::key().with(|context| assert!(context.executor_slot().state.get().is_none()));
+            TestContext::key().with(|context| assert!(context.executor_slot().current.borrow().is_none()));
         })
         .join()
         .unwrap();

@@ -23,5 +23,5 @@ mod tests;
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) use blocking::{PoolMonitoring, PoolWorker};
+pub(crate) use blocking::PoolMonitoring;
 pub(crate) use runtime::{LateWorkers, Monitoring};

@@ -121,12 +121,15 @@ impl Scheduler {
                 }
             }
             let factory = future_factory.take().expect("remote fallback consumes the factory once");
-            self.dispatcher.spawn_on_worker_in(ctx, &self.binding.worker, factory, identity)
+            self.dispatcher
+                .core()
+                .spawn_on_worker(Some(ctx), &self.binding.worker, factory, identity)
         })
         .unwrap_or_else(|_| {
             let factory = future_factory.take().expect("unavailable TLS did not invoke the callback");
             self.dispatcher
-                .spawn_on_worker_without_context(&self.binding.worker, factory, identity)
+                .core()
+                .spawn_on_worker(None, &self.binding.worker, factory, identity)
         })
     }
 

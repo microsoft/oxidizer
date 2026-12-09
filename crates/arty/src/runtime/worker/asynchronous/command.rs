@@ -218,7 +218,7 @@ mod tests {
         let executor = WorkerExecutor::builder().build();
         let invoked = Arc::new(AtomicBool::new(false));
         let factory_invoked = Arc::clone(&invoked);
-        let factory = RemoteFutureFactory::new(move |_, _| {
+        let factory = RemoteFutureFactory::new(None, move |_, _| {
             factory_invoked.store(true, Ordering::Release);
         });
 
@@ -232,6 +232,7 @@ mod tests {
     fn queued_factory_disposal_contains_join_notification_panic() {
         let result_pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
         let (factory, join) = prepare_remote(
+            None,
             &result_pool,
             |_| std::future::ready(42),
             spawn_options(size_of::<std::future::Ready<i32>>()),
@@ -254,7 +255,7 @@ mod tests {
     fn queued_factory_disposal_contains_captured_destructor_panic() {
         let drops = Arc::new(AtomicUsize::new(0));
         let capture = PanicOnDrop(Arc::clone(&drops));
-        let factory = RemoteFutureFactory::new(move |_, _| {
+        let factory = RemoteFutureFactory::new(None, move |_, _| {
             let _ = &capture;
         });
 

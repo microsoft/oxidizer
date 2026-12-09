@@ -15,10 +15,7 @@ mod spawn_options;
 pub(crate) use blocking::{BlockingJob, prepare_blocking};
 pub(crate) use cleanup::discard_panicking_drop;
 pub(crate) use deferred_task::DeferredTaskFactory;
-pub(crate) use remote::{
-    RemoteFutureFactory, prepare_remote, prepare_remote_fallback, prepare_remote_in, prepare_remote_relocating,
-    prepare_remote_relocating_fallback, prepare_remote_relocating_in,
-};
+pub(crate) use remote::{RemoteFutureFactory, prepare_remote, prepare_remote_relocating};
 pub(crate) use spawn_options::SpawnOptions;
 
 #[cfg(test)]
