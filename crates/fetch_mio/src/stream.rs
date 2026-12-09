@@ -369,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_errors_propagate_without_retrying_io() {
+    fn read_readiness_errors_propagate_without_retrying_io() {
         let readable = ScriptedIo::new(vec![ReadStep::WouldBlock], vec![]);
         readable.readable.fail(io::ErrorKind::BrokenPipe);
         let mut reader = StreamCore::new(readable.clone());
@@ -378,7 +378,10 @@ mod tests {
         let read_error = poll_read(&mut reader, Waker::noop(), buffer.unfilled()).unwrap_ready().unwrap_err();
         assert_eq!(read_error.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(readable.read_calls(), 1);
+    }
 
+    #[test]
+    fn write_readiness_errors_propagate_without_retrying_io() {
         let writable = ScriptedIo::new(vec![], vec![WriteStep::WouldBlock]);
         writable.writable.fail(io::ErrorKind::BrokenPipe);
         let mut writer = StreamCore::new(writable);
@@ -399,6 +402,7 @@ mod tests {
         let registration = context.register(source, mio::Interest::READABLE | mio::Interest::WRITABLE).unwrap();
         let mut stream = MioStream::new(registration);
 
+        assert!(format!("{stream:?}").contains("MioStream"));
         assert!(Pin::new(&stream).is_write_vectored());
         let first_payload = b"first";
         let mut first_written = 0;

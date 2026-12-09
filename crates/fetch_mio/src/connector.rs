@@ -755,19 +755,23 @@ pub mod benchmark {
             );
             // Stack-pin to keep benchmark allocations limited to the connector.
             let mut future = pin!(future);
-            match poll(future.as_mut()) {
-                Poll::Ready(output) => output,
-                // #[gamma::skip(match_guard.always_true, reason = "DelayedSecondLaunch is the only scenario that can remain pending on its first poll.")]
-                Poll::Pending if harness.scenario.needs_delay_advance() => {
-                    harness.control.advance(HAPPY_EYEBALLS_DELAY);
-                    expect_ready(scenario, poll(future.as_mut()))
-                }
-                Poll::Pending => unexpected_pending(scenario),
-            }
+            poll_benchmark(scenario, &harness.control, future.as_mut())
         };
 
         let launches = harness.dialer.launches.load(Ordering::Relaxed);
         Output { harness, result, launches }
+    }
+
+    /// Completes a benchmark future by advancing its deterministic clock when the scenario requires it.
+    pub(super) fn poll_benchmark<T>(scenario: Scenario, control: &ClockControl, mut future: Pin<&mut impl Future<Output = T>>) -> T {
+        match poll(future.as_mut()) {
+            Poll::Ready(output) => output,
+            Poll::Pending if scenario.needs_delay_advance() => {
+                control.advance(HAPPY_EYEBALLS_DELAY);
+                expect_ready(scenario, poll(future.as_mut()))
+            }
+            Poll::Pending => unexpected_pending(scenario),
+        }
     }
 
     fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
@@ -898,6 +902,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::error::Error as _;
     use std::net::{TcpListener, TcpStream as StdTcpStream};
+    #[cfg(feature = "benchmark")]
+    use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::task::Waker;
@@ -912,6 +918,29 @@ mod tests {
     use tick::ClockControl;
 
     use super::*;
+
+    #[cfg(feature = "benchmark")]
+    #[test]
+    #[should_panic(expected = "remained pending")]
+    fn benchmark_poll_rejects_unexpected_pending() {
+        let control = ClockControl::new();
+
+        benchmark::poll_benchmark(benchmark::Scenario::OneAddress, &control, pin!(std::future::pending::<()>()));
+    }
+
+    #[cfg(feature = "benchmark")]
+    #[test]
+    #[should_panic(expected = "remained pending")]
+    fn benchmark_poll_does_not_advance_clock_for_immediate_scenario() {
+        let control = ClockControl::new();
+        let mut polls = 0;
+        let future = std::future::poll_fn(move |_| {
+            polls += 1;
+            if polls == 1 { Poll::Pending } else { Poll::Ready(()) }
+        });
+
+        benchmark::poll_benchmark(benchmark::Scenario::OneAddress, &control, pin!(future));
+    }
 
     #[test]
     fn connector_options_preserve_socket_settings() {
