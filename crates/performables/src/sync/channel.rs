@@ -596,6 +596,24 @@ impl<T> QueueShared<T> {
         }
     }
 
+    /// Removes one sender. The last sender closes the receive side and wakes
+    /// the waiting receivers.
+    fn release_sender(&self) {
+        let receivers = {
+            let mut state = self.state();
+            state.senders -= 1;
+            if state.senders != 0 {
+                return;
+            }
+            self.publish(&mut state);
+            let mut receivers = WakeList::new();
+            drain_waiters(&mut state.receive_waiters, &mut receivers);
+            receivers
+        };
+        self.record_without_location(EventKind::ChannelClose);
+        receivers.wake();
+    }
+
     #[track_caller]
     fn close(&self) -> bool {
         let wakers = {
@@ -626,21 +644,30 @@ fn drain_waiters(waiters: &mut SlotList<Waker>, wakers: &mut WakeList) {
 ///
 /// With the `futures-sink` feature, `Sender` implements [`futures_sink::Sink`].
 /// Its `poll_ready` reserves capacity in a bounded queue, so the following
-/// `start_send` cannot find the queue full. Flushing has nothing to wait for,
-/// and closing only releases a reservation: the channel closes when its last
-/// sender is dropped or [`close`](Self::close) is called.
+/// `start_send` cannot find the queue full. Flushing has nothing to wait for.
+/// Closing the sink releases a reservation and disconnects this sender. Later
+/// sends through it fail, and so do sends through clones made from it after
+/// the close. Other senders, including clones made before the close, stay
+/// connected.
+///
+/// The channel closes when its last connected sender is dropped or closed as a
+/// sink, or when [`close`](Self::close) is called. Receivers then get the
+/// buffered values first, and then see that the channel is closed.
 pub struct Sender<T> {
     shared: Arc<QueueShared<T>>,
     #[cfg(any(test, feature = "futures-sink"))]
     sink: SinkState,
 }
 
-/// A sender's `Sink` progress: its send registration and whether it holds a reservation.
+/// A sender's `Sink` progress: its send registration, whether it holds a
+/// reservation, and whether `poll_close` disconnected it.
 #[cfg(any(test, feature = "futures-sink"))]
 #[derive(Debug, Default)]
 struct SinkState {
     registration: Option<Key>,
     reserved: bool,
+    // The sender no longer counts as an open sender, so its sends fail.
+    disconnected: bool,
 }
 
 /// Prevents duplicate contention events when a readiness probe hands off to waiting.
@@ -658,11 +685,33 @@ impl<T> Sender<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] with `value` if all receivers are gone or the
-    /// channel was closed.
+    /// Returns [`Error`] with `value` if all receivers are gone, the channel
+    /// was closed, or closing this sender as a sink disconnected it.
     #[track_caller]
     pub fn send_async(&self, value: T) -> impl Future<Output = Result<(), Error<T>>> {
-        SendFuture::new(&self.shared, value, ContentionRecording::Pending, Location::caller())
+        self.send_future(value, Location::caller())
+    }
+
+    #[cfg(any(test, feature = "futures-sink"))]
+    fn send_future(&self, value: T, location: &'static Location<'static>) -> SendFuture<'_, T> {
+        SendFuture::new(&self.shared, value, ContentionRecording::Pending, location).disconnected(self.sink.disconnected)
+    }
+
+    #[cfg(not(any(test, feature = "futures-sink")))]
+    fn send_future(&self, value: T, location: &'static Location<'static>) -> SendFuture<'_, T> {
+        SendFuture::new(&self.shared, value, ContentionRecording::Pending, location)
+    }
+
+    // Returns whether `Sink::poll_close` disconnected this sender.
+    #[cfg(any(test, feature = "futures-sink"))]
+    const fn is_disconnected(&self) -> bool {
+        self.sink.disconnected
+    }
+
+    #[cfg(not(any(test, feature = "futures-sink")))]
+    #[expect(clippy::unused_self, reason = "only the Sink implementation can disconnect a sender")]
+    const fn is_disconnected(&self) -> bool {
+        false
     }
 
     /// Sends `value`, blocking the current thread while a bounded channel is full.
@@ -675,11 +724,14 @@ impl<T> Sender<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] with `value` if all receivers are gone or the
-    /// channel was closed.
+    /// Returns [`Error`] with `value` if all receivers are gone, the channel
+    /// was closed, or closing this sender as a sink disconnected it.
     #[track_caller]
     pub fn send(&self, value: T) -> Result<(), Error<T>> {
         let location = Location::caller();
+        if self.is_disconnected() {
+            return Err(Error::with_value(ERROR_CLOSED, value));
+        }
         match self.shared.try_send(value, location) {
             Ok(()) => Ok(()),
             Err((ERROR_CLOSED, value)) => Err(Error::with_value(ERROR_CLOSED, value)),
@@ -707,11 +759,14 @@ impl<T> Sender<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error when a bounded channel has no capacity or receivers no
-    /// longer accept values.
+    /// Returns an error when a bounded channel has no capacity, receivers no
+    /// longer accept values, or closing this sender as a sink disconnected it.
     #[track_caller]
     pub fn try_send(&self, value: T) -> Result<(), Error<T>> {
         let location = Location::caller();
+        if self.is_disconnected() {
+            return Err(Error::with_value(ERROR_CLOSED, value));
+        }
         let result = self
             .shared
             .try_send(value, location)
@@ -732,10 +787,11 @@ impl<T> Sender<T> {
         self.shared.close()
     }
 
-    /// Returns whether receivers no longer accept new values.
+    /// Returns whether this sender can no longer send: receivers no longer
+    /// accept new values, or closing it as a sink disconnected it.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.shared.status() & STATUS_SEND_CLOSED != 0
+        self.is_disconnected() || self.shared.status() & STATUS_SEND_CLOSED != 0
     }
 
     /// Returns the number of buffered values.
@@ -759,6 +815,17 @@ impl<T> Sender<T> {
 
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
+        // A clone of a disconnected sender is disconnected too and does not count.
+        #[cfg(any(test, feature = "futures-sink"))]
+        if self.sink.disconnected {
+            return Self {
+                shared: Arc::clone(&self.shared),
+                sink: SinkState {
+                    disconnected: true,
+                    ..SinkState::default()
+                },
+            };
+        }
         // The count only changes away from zero, so the published closure state holds.
         self.shared.state().senders += 1;
         Self {
@@ -772,20 +839,14 @@ impl<T> Clone for Sender<T> {
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         #[cfg(any(test, feature = "futures-sink"))]
-        self.release_sink();
-        let receivers = {
-            let mut state = self.shared.state();
-            state.senders -= 1;
-            if state.senders != 0 {
+        {
+            self.release_sink();
+            // `poll_close` already removed a disconnected sender from the count.
+            if self.sink.disconnected {
                 return;
             }
-            self.shared.publish(&mut state);
-            let mut receivers = WakeList::new();
-            drain_waiters(&mut state.receive_waiters, &mut receivers);
-            receivers
-        };
-        self.shared.record_without_location(EventKind::ChannelClose);
-        receivers.wake();
+        }
+        self.shared.release_sender();
     }
 }
 
@@ -1046,6 +1107,9 @@ impl<T> futures_sink::Sink<T> for Sender<T> {
     #[track_caller]
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         let this = self.get_mut();
+        if this.sink.disconnected {
+            return Poll::Ready(Err(Error::without_value(ERROR_CLOSED)));
+        }
         if this.sink.reserved {
             return Poll::Ready(Ok(()));
         }
@@ -1087,6 +1151,9 @@ impl<T> futures_sink::Sink<T> for Sender<T> {
     fn start_send(self: Pin<&mut Self>, item: T) -> Result<(), Error> {
         let location = Location::caller();
         let this = self.get_mut();
+        if this.sink.disconnected {
+            return Err(Error::without_value(ERROR_CLOSED));
+        }
         let reserved = std::mem::take(&mut this.sink.reserved);
         let shared = &*this.shared;
         let mut state = shared.state();
@@ -1117,9 +1184,16 @@ impl<T> futures_sink::Sink<T> for Sender<T> {
         Poll::Ready(Ok(()))
     }
 
-    /// Releases an unused reservation. The channel stays open for other senders.
+    /// Releases an unused reservation and disconnects this sender.
+    ///
+    /// Other senders stay connected. If this was the last connected sender,
+    /// receivers get the buffered values and then see the channel close.
     fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        self.get_mut().release_sink();
+        let this = self.get_mut();
+        this.release_sink();
+        if !std::mem::replace(&mut this.sink.disconnected, true) {
+            this.shared.release_sender();
+        }
         Poll::Ready(Ok(()))
     }
 }
@@ -1144,6 +1218,9 @@ struct SendFuture<'a, T> {
     registration: Option<Key>,
     contention: ContentionRecording,
     location: &'static Location<'static>,
+    // Set when `Sink::poll_close` disconnected the sender, so the send fails.
+    #[cfg(any(test, feature = "futures-sink"))]
+    disconnected: bool,
 }
 
 impl<'a, T> SendFuture<'a, T> {
@@ -1154,7 +1231,15 @@ impl<'a, T> SendFuture<'a, T> {
             registration: None,
             contention,
             location,
+            #[cfg(any(test, feature = "futures-sink"))]
+            disconnected: false,
         }
+    }
+
+    #[cfg(any(test, feature = "futures-sink"))]
+    const fn disconnected(mut self, disconnected: bool) -> Self {
+        self.disconnected = disconnected;
+        self
     }
 }
 
@@ -1166,6 +1251,11 @@ impl<T> Future for SendFuture<'_, T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        #[cfg(any(test, feature = "futures-sink"))]
+        if this.disconnected {
+            let value = this.value.take().expect("a send future completes once and then holds no value");
+            return Poll::Ready(Err(Error::with_value(ERROR_CLOSED, value)));
+        }
         let result = this
             .shared
             .poll_send(&mut this.value, &mut this.registration, cx.waker(), this.location);

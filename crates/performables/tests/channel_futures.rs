@@ -213,6 +213,48 @@ fn a_sink_reports_closed_channels_and_unreserved_full_queues() {
 }
 
 #[test]
+fn closing_the_only_sink_ends_the_stream_while_the_sender_lives() {
+    let (mut sink, mut receiver) = bounded(1);
+    assert_eq!(Pin::new(&mut sink).poll_ready(&mut noop()), Poll::Ready(Ok(())));
+    Pin::new(&mut sink).start_send(1).unwrap();
+    assert_eq!(Pin::new(&mut sink).poll_close(&mut noop()), Poll::Ready(Ok(())));
+    assert!(sink.is_closed());
+    assert!(receiver.is_closed());
+    let task = Task::new();
+    assert_eq!(next(&mut receiver, &task), Poll::Ready(Some(1)));
+    assert_eq!(next(&mut receiver, &task), Poll::Ready(None));
+    drop(sink);
+}
+
+#[test]
+fn closing_a_sink_disconnects_it_and_its_later_clones_but_not_other_senders() {
+    let (mut closed, mut receiver) = unbounded();
+    let mut open = closed.clone();
+    assert_eq!(Pin::new(&mut closed).poll_close(&mut noop()), Poll::Ready(Ok(())));
+    assert_eq!(Pin::new(&mut closed).poll_close(&mut noop()), Poll::Ready(Ok(())));
+    let mut clone = closed.clone();
+    for sender in [&mut closed, &mut clone] {
+        assert!(sender.is_closed());
+        assert!(sender.try_send(1).unwrap_err().is_closed());
+        assert!(sender.send(2).unwrap_err().is_closed());
+        assert!(matches!(pin!(sender.send_async(3)).poll(&mut noop()), Poll::Ready(Err(error)) if error.is_closed()));
+        assert!(matches!(Pin::new(&mut *sender).poll_ready(&mut noop()), Poll::Ready(Err(error)) if error.is_closed()));
+        assert!(Pin::new(&mut *sender).start_send(4).unwrap_err().is_closed());
+    }
+    drop(clone);
+    drop(closed);
+    assert!(!open.is_closed());
+    assert!(!receiver.is_closed());
+    open.try_send(5).unwrap();
+    let task = Task::new();
+    assert_eq!(next(&mut receiver, &task), Poll::Ready(Some(5)));
+    assert!(next(&mut receiver, &task).is_pending());
+    assert_eq!(Pin::new(&mut open).poll_close(&mut noop()), Poll::Ready(Ok(())));
+    assert_eq!(task.wakes(), 1);
+    assert_eq!(next(&mut receiver, &task), Poll::Ready(None));
+}
+
+#[test]
 fn an_unbounded_sink_is_ready_until_the_channel_closes() {
     let (mut sender, mut receiver) = unbounded();
     for value in 0..3 {
