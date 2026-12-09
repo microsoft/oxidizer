@@ -14,13 +14,14 @@ fn numeric_records_keep_the_requested_measurement_and_object() {
             .general_events(Policy::enabled())
             .event_capacity_per_thread(EventBufferCapacity::new(64)),
     );
-    for (object, measurement) in [(31, 0), (37, 0x0102_0304_0506_0708), (41, u64::MAX)] {
+    for (kind, object, measurement) in [
+        (EventKind::ChannelHighWatermark, 31, 0),
+        (EventKind::ChannelHighWatermark, 37, 0x0102_0304_0506_0708),
+        (EventKind::ChannelHighWatermark, 41, u64::MAX),
+        (EventKind::SemaphoreRelease, 43, 3),
+    ] {
         seismograph::record(EventClass::General, || {
-            Some(Record::object_measurement(
-                EventKind::ChannelHighWatermark,
-                ObjectId::new(object),
-                measurement,
-            ))
+            Some(Record::object_measurement(kind, ObjectId::new(object), measurement))
         });
     }
     let bytes = seismograph::snapshot(SnapshotOptions::new().event_buffers(EventBufferDisposition::Stop)).unwrap();
@@ -42,6 +43,7 @@ fn numeric_records_keep_the_requested_measurement_and_object() {
             (EventKind::ChannelHighWatermark, 31, 0),
             (EventKind::ChannelHighWatermark, 37, 0x0102_0304_0506_0708),
             (EventKind::ChannelHighWatermark, 41, u64::MAX),
+            (EventKind::SemaphoreRelease, 43, 3),
         ]
     );
 }

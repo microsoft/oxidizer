@@ -309,7 +309,6 @@ dependencies = [
  "seismograph",
  "seismograph_runtime",
  "static_assertions",
- "thread_aware",
  "thread_aware_core",
  "tick",
 ]
@@ -3906,7 +3905,6 @@ dependencies = [
  "data_privacy",
  "observed",
  "opentelemetry",
- "tick",
 ]
 
 [[package]]
@@ -4225,6 +4223,8 @@ dependencies = [
  "alloc_tracker",
  "criterion",
  "derive_more",
+ "futures-core",
+ "futures-sink",
  "libc",
  "loom",
  "many_cpus",

@@ -36,7 +36,7 @@ impl EventPayload {
             matches!(self, Self::Reallocation(_))
         } else if matches!(kind, EventKind::Allocation | EventKind::Deallocation) {
             matches!(self, Self::Allocation(_))
-        } else if kind == EventKind::ChannelHighWatermark || kind.class() == EventClass::Cache {
+        } else if matches!(kind, EventKind::ChannelHighWatermark | EventKind::SemaphoreRelease) || kind.class() == EventClass::Cache {
             matches!(self, Self::Numeric(_))
         } else if kind.is_runtime() {
             matches!(self, Self::Runtime(_))
@@ -516,6 +516,21 @@ pub enum EventKind {
     /// - `value_0`: Execution duration in nanoseconds.
     /// - `value_1`: Zero.
     BlockingTaskPanicked,
+    /// A semaphore acquisition took a permit.
+    SemaphoreAccess,
+    /// A semaphore acquisition found no free permit.
+    SemaphoreContention,
+    /// Permits went back to a semaphore.
+    ///
+    /// The numeric measurement is the number of permits that went back: one
+    /// for a dropped permit, or the number of permits that a caller added.
+    SemaphoreRelease,
+    /// A single-waker slot stored a waker, which a later wake can use.
+    WakerRegister,
+    /// A single-waker slot woke its stored waker.
+    WakerWake,
+    /// A single-waker slot gave its stored waker to the caller without waking it.
+    WakerTake,
     /// An asynchronous worker began one executor cycle.
     ///
     /// Values:
@@ -626,8 +641,14 @@ impl EventKind {
             Self::BlockingTaskCompleted => 91,
             Self::BlockingTaskCanceled => 92,
             Self::BlockingTaskPanicked => 93,
-            Self::WorkerCycleStarted => 94,
-            Self::WorkerCycleFinished => 95,
+            Self::SemaphoreAccess => 94,
+            Self::SemaphoreContention => 95,
+            Self::SemaphoreRelease => 96,
+            Self::WakerRegister => 97,
+            Self::WakerWake => 98,
+            Self::WakerTake => 99,
+            Self::WorkerCycleStarted => 100,
+            Self::WorkerCycleFinished => 101,
         }
     }
 
@@ -720,8 +741,14 @@ impl EventKind {
             91 => Some(Self::BlockingTaskCompleted),
             92 => Some(Self::BlockingTaskCanceled),
             93 => Some(Self::BlockingTaskPanicked),
-            94 => Some(Self::WorkerCycleStarted),
-            95 => Some(Self::WorkerCycleFinished),
+            94 => Some(Self::SemaphoreAccess),
+            95 => Some(Self::SemaphoreContention),
+            96 => Some(Self::SemaphoreRelease),
+            97 => Some(Self::WakerRegister),
+            98 => Some(Self::WakerWake),
+            99 => Some(Self::WakerTake),
+            100 => Some(Self::WorkerCycleStarted),
+            101 => Some(Self::WorkerCycleFinished),
             _ => None,
         }
     }
@@ -1333,17 +1360,29 @@ mod tests {
 
     #[test]
     fn every_event_kind_round_trips_its_stable_wire_value() {
-        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=95) {
+        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=101) {
             let kind = EventKind::from_wire_value(value).unwrap();
             assert_eq!(kind.wire_value(), value);
         }
-        for value in [0, 40, 41, 50, 51, 52, 53, 89, 96] {
+        for value in [0, 40, 41, 50, 51, 52, 53, 89, 102] {
             assert_eq!(EventKind::from_wire_value(value), None);
         }
         for kind in [EventKind::WorkerCycleStarted, EventKind::WorkerCycleFinished] {
             assert!(kind.is_runtime());
             assert_eq!(kind.class(), EventClass::RuntimeTask);
         }
+    }
+
+    #[test]
+    fn numeric_payloads_are_valid_only_for_measurement_kinds() {
+        let numeric = EventPayload::Numeric(NumericEvent::new(ObjectId::new(1)).value(2));
+        let object = EventPayload::Object(ObjectId::new(1));
+        for kind in [EventKind::ChannelHighWatermark, EventKind::SemaphoreRelease, EventKind::CacheHit] {
+            assert!(numeric.is_valid_for(kind), "{kind:?} carries a measurement");
+            assert!(!object.is_valid_for(kind), "{kind:?} requires a measurement");
+        }
+        assert!(object.is_valid_for(EventKind::MutexAccess));
+        assert!(!numeric.is_valid_for(EventKind::MutexAccess));
     }
 
     #[test]

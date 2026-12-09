@@ -71,6 +71,8 @@ pub(super) const fn relationship_label(operation: Operation) -> &'static str {
             Family::Barrier => "Threads (including self) observed on the same Barrier objects",
             Family::Condvar => "Threads (including self) observed on the same Condvar objects",
             Family::Notify => "Threads (including self) observed on the same Notify objects",
+            Family::Semaphore => "Threads (including self) observed on the same Semaphore objects",
+            Family::AtomicWaker => "Threads (including self) observed on the same AtomicWaker objects",
             Family::Once => "Threads (including self) observed on the same once-initialized objects",
             Family::Channel => "Threads (including self) observed on the same Channel objects",
             Family::UnknownLock => "Threads (including self) observed on the same Mutex or RwLock objects",
