@@ -212,8 +212,16 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
     .unwrap()
     .into_bytes();
 
-    for length in 0..valid.len() {
-        decode(&valid[..length]).unwrap_err();
+    if cfg!(miri) {
+        for length in [0, 1, 4, 8, HEADER_LEN.saturating_sub(1), valid.len() / 2, valid.len() - 1] {
+            if length < valid.len() {
+                decode(&valid[..length]).unwrap_err();
+            }
+        }
+    } else {
+        for length in 0..valid.len() {
+            decode(&valid[..length]).unwrap_err();
+        }
     }
 
     for (offset, value) in [(0, 0), (8, 0), (9, 1), (10, 1), (11, 1)] {

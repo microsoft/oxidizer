@@ -947,21 +947,27 @@ mod arena_box_str {
 
     #[test]
     fn many_arena_box_str_allocations_force_chunk_rotation() {
-        let arena = Arena::builder().build();
+        let count = if cfg!(miri) { 32 } else { 200 };
+        let arena = if cfg!(miri) {
+            Arena::builder().max_normal_alloc(4096).build()
+        } else {
+            Arena::builder().build()
+        };
         let mut handles = std::vec::Vec::new();
-        for i in 0..200 {
+        for i in 0..count {
             handles.push(arena.alloc_str_box(format!("item{i}")));
         }
         assert_eq!(&*handles[0], "item0");
-        assert_eq!(&*handles[199], "item199");
+        assert_eq!(&*handles[count - 1], format!("item{}", count - 1));
     }
 
     #[test]
     fn arena_box_str_round_trip_through_drop_does_not_corrupt() {
         let arena = Arena::new();
-        // 256 transient boxes still exercise repeated alloc/drop teardown on
-        // the same arena without paying for 1000 interpreted drops under miri.
-        for i in 0..256 {
+        // Bound transient boxes under Miri so repeated alloc/drop teardown runs
+        // quickly while native tests keep the 256-iteration sweep.
+        let count = if cfg!(miri) { 32 } else { 256 };
+        for i in 0..count {
             let s = arena.alloc_str_box(format!("transient-{i}"));
             // Each iteration: alloc, mutate, drop. The dec_ref + teardown
             // must keep the arena healthy across many iterations.

@@ -221,6 +221,9 @@ mod tests {
         let lengths = (0..80).collect::<alloc::vec::Vec<_>>();
         for length in lengths {
             for position in 0..=length {
+                if cfg!(miri) && !matches!(position, 0 | 1 | 15 | 16 | 31 | 32) && position + 1 < length {
+                    continue;
+                }
                 let mut bytes = vec![b'a'; length];
                 if position < length {
                     bytes[position] = b'&';

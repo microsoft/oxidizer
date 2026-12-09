@@ -4,13 +4,16 @@
 //! Verifies the OpenAPI 3.1 document emitted by `rest_over_grpc::build` at build
 //! time (step 4 of `build.rs`) describes the example service's REST surface.
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 
 /// The spec generated into `OUT_DIR` alongside `library.rest.rs`.
 const SPEC: &str = include_str!(concat!(env!("OUT_DIR"), "/custom/library.openapi.json"));
 
-fn spec() -> Value {
-    serde_json::from_str(SPEC).expect("generated OpenAPI is valid JSON")
+fn spec() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| serde_json::from_str(SPEC).expect("generated OpenAPI is valid JSON"))
 }
 
 #[test]

@@ -170,6 +170,10 @@ fn io_event(kind: EventKind, operation: u64, outcome: IoOutcome) -> Event {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe hotspot analyzer threshold assertion is covered natively; other Miri tests in this target exercise Analyzer"
+)]
 fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     let model = contention_model(49);
     assert!(Analyzer::default().analyze(&model).findings.is_empty());
@@ -429,6 +433,10 @@ fn repeated_large_allocations_report_traffic_separately_from_live_bytes() {
     clippy::too_many_lines,
     reason = "one table-driven scenario verifies all allocation threshold, title, score, and severity combinations"
 )]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe hotspot allocation-threshold boundary sweep is covered natively; other Miri tests in this target exercise Analyzer"
+)]
 fn allocation_thresholds_titles_severity_and_scores_use_exact_boundaries() {
     let analyze = |events, config| {
         let model = Model::from_snapshot({
@@ -643,6 +651,10 @@ fn missing_stacks_do_not_hide_contention_or_claim_a_call_site_for_all_events() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe filtered-model hotspot analysis is covered natively; other Miri tests in this target exercise Analyzer"
+)]
 fn analyzer_accepts_complete_and_filtered_models() {
     let model = contention_model(50);
     let filtered = model
@@ -890,6 +902,10 @@ fn analyzer_enforces_category_caps_independently() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe cache/io event classification analysis is covered natively; other Miri tests in this target exercise Analyzer"
+)]
 fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_errors() {
     let mut events = Vec::new();
     events.extend((0..60).map(|index| {
@@ -1670,6 +1686,10 @@ fn slow_poll_classification_is_strict_at_the_duration_boundary() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe slow-poll severity threshold sweep is covered natively; other Miri tests in this target exercise Analyzer"
+)]
 fn slow_poll_severity_requires_both_half_the_polls_and_a_long_duration() {
     let severity = |durations: &[u64]| {
         let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0])];
@@ -1979,6 +1999,10 @@ fn runtime_analysis_ignores_tasks_without_analyzable_samples() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe runtime hotspot snapshot assertion is covered natively; other Miri tests in this target exercise Analyzer"
+)]
 fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
     let model = runtime_hotspot_model();
     let report = Analyzer::default().analyze(&model);
