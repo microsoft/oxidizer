@@ -351,7 +351,6 @@ pub enum EventKind {
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
-    ///   Consumers derive poll duration from event timestamps.
     /// - `value_1`: Zero.
     TaskPollFinished,
     /// An asynchronous task completed successfully.
