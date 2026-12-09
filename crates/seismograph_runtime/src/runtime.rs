@@ -229,9 +229,11 @@ impl Runtime {
     }
 
     /// Records that the current runtime thread started an executor cycle.
+    ///
+    /// The properties are reserved for future use and are not recorded.
     #[inline]
     #[track_caller]
-    pub fn cycle_started(&self) {
+    pub fn cycle_started(&self, _properties: CycleProperties) {
         self.owner.handle.thread_event(EventKind::WorkerCycleStarted);
     }
 

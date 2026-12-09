@@ -575,9 +575,9 @@ fn runtime_cycle_events_record_start_and_task_counts_on_finish() {
     let runtime = Runtime::builder("cycle-events").build();
     let disabled = Runtime::disabled("disabled-cycle-events");
 
-    runtime.cycle_started();
+    runtime.cycle_started(CycleProperties::new().new_tasks(7).woken_tasks(11));
     runtime.cycle_finished(CycleProperties::new().new_tasks(3).woken_tasks(5));
-    disabled.cycle_started();
+    disabled.cycle_started(CycleProperties::new().new_tasks(1).woken_tasks(2));
     disabled.cycle_finished(CycleProperties::new().new_tasks(1).woken_tasks(2));
 
     let events = runtime_events(runtime.id())

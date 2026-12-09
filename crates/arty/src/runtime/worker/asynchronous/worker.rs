@@ -90,7 +90,9 @@ impl ActiveCycle {
             self.started = true;
             self.new_tasks = 0;
             self.woken_tasks = 0;
-            LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::cycle_started));
+            LocalWorker::with_monitoring(|runtime| {
+                runtime.map(|runtime| runtime.cycle_started(seismograph_runtime::CycleProperties::new()))
+            });
         }
     }
 
