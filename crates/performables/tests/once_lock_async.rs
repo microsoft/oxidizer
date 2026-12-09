@@ -231,6 +231,19 @@ fn set_wins_over_a_running_initializer_whose_result_is_dropped() {
 }
 
 #[test]
+fn an_initializer_that_fails_after_set_stored_a_value_returns_its_error() {
+    let cell = OnceLock::<_, Async>::new();
+    let gate = Rc::new(Cell::new(false));
+    let task = Task::new();
+    let mut failing = pin!(cell.get_or_try_init_async(|| Gated::new(&gate, Err("unavailable"))));
+    assert!(task.poll(failing.as_mut()).is_pending());
+    cell.set(2).unwrap();
+    gate.set(true);
+    assert_eq!(task.poll(failing.as_mut()), Poll::Ready(Err("unavailable")));
+    assert_eq!(cell.get(), Some(&2));
+}
+
+#[test]
 fn set_while_a_waiter_holds_the_turn_completes_every_waiter_and_leaves_the_cell_reusable() {
     let mut cell = OnceLock::<_, Async>::new();
     let gate = Rc::new(Cell::new(false));

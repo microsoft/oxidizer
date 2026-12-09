@@ -34,8 +34,10 @@ use crate::telemetry::{self, EventKind};
 /// it.
 ///
 /// If an initializer of an `Async` cell returns an error or panics, or if its
-/// caller drops the future, the cell stays empty. The earliest waiting caller
-/// then runs its own initializer. A panic does not make the cell unusable.
+/// caller drops the future, the initializer stores no value. If the cell is
+/// still empty, the earliest waiting caller then runs its own initializer. A
+/// panic does not make the cell unusable. [`set`](OnceLock::set) can store a
+/// value while an initializer runs. The first stored value wins.
 ///
 /// A read of a stored value does not lock or allocate. An initialization
 /// without waiting callers does not allocate, apart from what the initializer
@@ -146,8 +148,10 @@ impl<T, M: Mode> OnceLock<T, M> {
     /// initializer. It stores `value` only if that initializer did not store a
     /// value. In an `Async` cell, this method does not wait for a running
     /// initializer. The initializer continues if `set` stores its value first.
-    /// When it completes, the cell drops its result, and its caller returns the
-    /// value that `set` stored. Waiting callers also wake and return that value.
+    /// If the initializer then produces a value, the cell drops that value, and
+    /// its caller returns the value that `set` stored. If a fallible
+    /// initializer fails instead, its caller receives the error. Waiting
+    /// callers wake and return the value that `set` stored.
     ///
     /// # Errors
     ///
@@ -172,8 +176,9 @@ impl<T, M: Mode> OnceLock<T, M> {
     ///
     /// # Panics
     ///
-    /// Panics if `initialize` panics. The cell stays empty. In an `Async` cell,
-    /// the earliest waiting call then runs its own initializer.
+    /// Panics if `initialize` panics. The initializer stores no value. In an
+    /// `Async` cell, if the cell is still empty, the earliest waiting call then
+    /// runs its own initializer.
     #[track_caller]
     pub fn get_or_init<F>(&self, initialize: F) -> &T
     where
@@ -373,11 +378,12 @@ impl<T> OnceLock<T, Async> {
     /// waits without blocking the thread. It then returns the stored value and
     /// does not run `initialize`.
     ///
-    /// If you drop the returned future while its initializer runs, the cell
-    /// stays empty. The earliest waiting call then runs its own initializer. If
-    /// you drop the returned future while it waits, it leaves the queue, and the
-    /// other waiting calls keep their order. [`set`](OnceLock::set) can store a
-    /// value while an initializer runs. The first stored value wins.
+    /// If you drop the returned future while its initializer runs, the
+    /// initializer stores no value. If the cell is still empty, the earliest
+    /// waiting call then runs its own initializer. If you drop the returned
+    /// future while it waits, it leaves the queue, and the other waiting calls
+    /// keep their order. [`set`](OnceLock::set) can store a value while an
+    /// initializer runs. The first stored value wins.
     ///
     /// Do not call this method for the same cell from inside `initialize`. The
     /// inner call waits for the outer call, so neither call completes.
@@ -385,8 +391,8 @@ impl<T> OnceLock<T, Async> {
     /// # Panics
     ///
     /// Panics if `initialize` or its future panics. The panic does not reach
-    /// other callers. The cell stays empty, and the earliest waiting call runs
-    /// its own initializer.
+    /// other callers. The initializer stores no value. If the cell is still
+    /// empty, the earliest waiting call runs its own initializer.
     #[expect(
         clippy::future_not_send,
         reason = "the future is Send for Send + Sync values and Send initializers, and local executors can use others"
@@ -407,19 +413,20 @@ impl<T> OnceLock<T, Async> {
     /// Returns the stored value, initializing it with the fallible `initialize` if needed.
     ///
     /// This method works like [`get_or_init_async`](Self::get_or_init_async). If
-    /// the initializer future returns an error, the cell stays empty. The
-    /// earliest waiting call then runs its own initializer.
+    /// the initializer future returns an error, it stores no value. If the cell
+    /// is still empty, the earliest waiting call then runs its own initializer.
     ///
     /// # Errors
     ///
     /// Returns the error of the initializer future. Only the call that ran the
-    /// initializer receives the error.
+    /// initializer receives the error. It receives the error even if
+    /// [`set`](OnceLock::set) stored a value while the initializer ran.
     ///
     /// # Panics
     ///
     /// Panics if `initialize` or its future panics. The panic does not reach
-    /// other callers. The cell stays empty, and the earliest waiting call runs
-    /// its own initializer.
+    /// other callers. The initializer stores no value. If the cell is still
+    /// empty, the earliest waiting call runs its own initializer.
     #[expect(
         clippy::future_not_send,
         reason = "the future is Send for Send + Sync values and Send initializers, and local executors can use others"

@@ -42,10 +42,12 @@ callers do not block threads. Its blocking `get_or_init` waits in the same
 queue as the async initializers, so at most one initializer runs at a time.
 
 If an initializer of an `Async` cell returns an error or panics, or if its
-caller drops the future, the cell stays empty. The earliest waiting caller then
-runs its own initializer, and a new caller cannot start one first. `set` can
-store a value while an initializer runs. The first stored value wins, and every
-waiting caller returns it.
+caller drops the future, the initializer stores no value. If the cell is still
+empty, the earliest waiting caller then runs its own initializer, and a new
+caller cannot start one first. `set` can store a value while an initializer
+runs. The first stored value wins, and every waiting caller returns it. An
+initializer that fails after `set` stored a value still returns its error to
+its own caller.
 
 ## Semaphores
 
