@@ -650,11 +650,8 @@ impl<'a, T> Future for Wait<'a, T> {
             // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "A queued caller gets here only on its first pass with a new waker. With an empty cell the turn is never Idle while callers queue, so the block falls through to the clone. With a stored value, wake_all still wakes this caller, so returning now only ends its wait one poll sooner.")]
             this.key.is_none() {
                 if let Some(value) = this.cell.value.get() {
-                    // Once a value is stored, any woken caller can end a granted turn.
-                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "While the cell holds a value, every caller returns it whatever the turn is, and each turn becomes Idle when its holder finishes. A turn that a leaked future holds ends when take empties the cell, so an early reset does not show.")]
-                    if granted {
-                        initialization.turn = Turn::Idle;
-                    }
+                    // The turn no longer matters: callers return the value, and
+                    // only `take` can empty the cell, which starts a fresh turn.
                     return Poll::Ready(Waited::Stored(value));
                 }
                 if granted || initialization.turn == Turn::Idle {
