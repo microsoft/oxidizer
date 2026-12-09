@@ -29,6 +29,10 @@ pub enum Family {
     Condvar,
     /// Permit notifications.
     Notify,
+    /// Counting semaphores.
+    Semaphore,
+    /// Single-waker slots.
+    AtomicWaker,
     /// Once-initialized values.
     Once,
     /// Channels.
@@ -39,13 +43,15 @@ pub enum Family {
 
 impl Family {
     /// Primitive families in stable analysis order.
-    pub const PRIMITIVES: [Self; 8] = [
+    pub const PRIMITIVES: [Self; 10] = [
         Self::Arc,
         Self::Mutex,
         Self::RwLock,
         Self::Barrier,
         Self::Condvar,
         Self::Notify,
+        Self::Semaphore,
+        Self::AtomicWaker,
         Self::Once,
         Self::Channel,
     ];
@@ -82,6 +88,8 @@ impl Family {
             Self::Barrier => &[O::BarrierAccess, O::BarrierContention, O::BarrierRelease],
             Self::Condvar => &[O::CondvarAccess, O::CondvarContention, O::CondvarNotify],
             Self::Notify => &[O::NotifyAccess, O::NotifyContention, O::NotifySignal],
+            Self::Semaphore => &[O::SemaphoreAccess, O::SemaphoreContention, O::SemaphoreRelease],
+            Self::AtomicWaker => &[O::WakerRegister, O::WakerWake, O::WakerTake],
             Self::Once => &[O::OnceAccess, O::OnceContention, O::OnceInitialize],
             Self::Channel => &[
                 O::ChannelSend,
@@ -160,6 +168,18 @@ pub enum Operation {
     NotifyContention,
     /// Notify notification.
     NotifySignal,
+    /// Semaphore permit acquisition.
+    SemaphoreAccess,
+    /// Semaphore acquisition without a free permit.
+    SemaphoreContention,
+    /// Semaphore permit release.
+    SemaphoreRelease,
+    /// `AtomicWaker` registration.
+    WakerRegister,
+    /// `AtomicWaker` wake.
+    WakerWake,
+    /// `AtomicWaker` take without a wake.
+    WakerTake,
     /// Once value access.
     OnceAccess,
     /// Once initialization contention.
@@ -190,7 +210,7 @@ macro_rules! operation_catalog {
     ($($kind:ident => $family:ident,)+) => {
         impl Operation {
             /// Supported operations in stable analysis order.
-            pub const ALL: [Self; 38] = [$(Self::$kind,)+];
+            pub const ALL: [Self; 44] = [$(Self::$kind,)+];
 
             /// Returns this operation's object family.
             #[must_use]
@@ -243,6 +263,12 @@ operation_catalog!(
     NotifyAccess => Notify,
     NotifyContention => Notify,
     NotifySignal => Notify,
+    SemaphoreAccess => Semaphore,
+    SemaphoreContention => Semaphore,
+    SemaphoreRelease => Semaphore,
+    WakerRegister => AtomicWaker,
+    WakerWake => AtomicWaker,
+    WakerTake => AtomicWaker,
     OnceAccess => Once,
     OnceContention => Once,
     OnceInitialize => Once,
@@ -277,6 +303,7 @@ impl Operation {
                 | Self::BarrierContention
                 | Self::CondvarContention
                 | Self::NotifyContention
+                | Self::SemaphoreContention
                 | Self::OnceContention
                 | Self::ChannelSendContention
         )

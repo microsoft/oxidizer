@@ -4223,6 +4223,8 @@ dependencies = [
  "alloc_tracker",
  "criterion",
  "derive_more",
+ "futures-core",
+ "futures-sink",
  "libc",
  "loom",
  "many_cpus",

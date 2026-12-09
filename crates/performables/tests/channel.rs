@@ -161,7 +161,7 @@ fn queue_endpoints_report_state_and_format_errors() {
         ),
         (
             "channel has no available capacity".to_owned(),
-            "Error { .. }".to_owned(),
+            "Error { kind: Full, .. }".to_owned(),
             "Sender { len: 2, capacity: Some(2), closed: false, .. }".to_owned(),
             "Receiver { len: 2, capacity: Some(2), closed: false, .. }".to_owned(),
             2,
