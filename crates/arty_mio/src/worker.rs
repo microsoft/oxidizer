@@ -445,6 +445,49 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn registration_cleanup_allows_another_active_operation_to_finish() {
+        let poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+
+        let first = Arc::new(RegistrationEntry::default());
+        let second = Arc::new(RegistrationEntry::default());
+        let first_token = worker.allocate_token().unwrap();
+        let second_token = worker.allocate_token().unwrap();
+        worker.begin_registration(first_token, Arc::clone(&first)).unwrap();
+        worker.begin_registration(second_token, Arc::clone(&second)).unwrap();
+        worker.rollback_registration(first_token, &first);
+        assert_eq!(worker.registrations.lock().active_operations, 1);
+        worker.rollback_registration(second_token, &second);
+
+        let first = Arc::new(RegistrationEntry::default());
+        let second = Arc::new(RegistrationEntry::default());
+        let first_token = worker.allocate_token().unwrap();
+        let second_token = worker.allocate_token().unwrap();
+        worker.begin_registration(first_token, Arc::clone(&first)).unwrap();
+        worker.begin_registration(second_token, Arc::clone(&second)).unwrap();
+        assert!(worker.finish_registration(first_token, &first, true));
+        assert!(worker.finish_registration(second_token, &second, true));
+        worker.commit_registration();
+        assert_eq!(worker.registrations.lock().active_operations, 1);
+        worker.commit_registration();
+
+        assert!(worker.begin_deregistration(first_token, &first));
+        assert!(worker.begin_deregistration(second_token, &second));
+        worker.finish_registry_operation();
+        assert_eq!(worker.registrations.lock().active_operations, 1);
+        worker.finish_registry_operation();
+
+        worker.close_registrations();
+        assert!(worker.registrations_are_closed());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn failed_and_closed_registration_transitions_reject_active_state() {
         let poll = Poll::new().unwrap();
         let worker = WorkerState::new(

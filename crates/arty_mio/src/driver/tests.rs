@@ -15,7 +15,8 @@ use performables::arc::Arc;
 use super::poll_wake::PollWake;
 use super::primary::{PrimaryDriver, poll_timeout, poll_with};
 use super::secondary::{
-    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, start_secondary, wait_for_finished,
+    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, run_secondary_thread,
+    start_secondary, wait_for_finished,
 };
 use super::{COMPLETION_BUDGET, DriverMode, EVENT_CAPACITY, PollWakeDeactivation, ShutdownCleanup};
 use crate::registration::RegistrationEntry;
@@ -146,6 +147,27 @@ fn secondary_startup_reports_creation_and_send_failures() {
         .is_none()
     );
     finished_rx.recv().unwrap();
+}
+
+#[test]
+fn secondary_thread_reports_creation_failure_without_spawning() {
+    let shared = Arc::new(SecondaryShared::default());
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let (finished_tx, finished_rx) = mpsc::channel();
+
+    run_secondary_thread(
+        Err(std::io::Error::other("injected creation failure")),
+        &shared,
+        &started_tx,
+        &finished_tx,
+    );
+
+    let started = started_rx.recv().unwrap();
+    let Err(error) = started else {
+        panic!("injected creation failure must be reported through the startup channel");
+    };
+    assert!(error.to_string().starts_with("injected creation failure"));
+    assert_eq!(finished_rx.recv(), Ok(()));
 }
 
 #[test]
@@ -487,6 +509,35 @@ fn secondary_shutdown_without_a_worker_releases_the_worker_waiter() {
     let result = completed_rx.recv().unwrap();
     waiter.join().unwrap();
     assert!(result.is_err());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn secondary_worker_waits_for_attachment() {
+    let shared = Arc::new(SecondaryShared::default());
+    let poll = Poll::new().unwrap();
+    let worker = Arc::new(WorkerState::new(
+        std::thread::current().id(),
+        poll.registry().try_clone().unwrap(),
+        Waker::noop().clone(),
+        Sink::noop(),
+    ));
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (completed_tx, completed_rx) = mpsc::channel();
+    let waiter_shared = Arc::clone(&shared);
+    let waiter = std::thread::spawn(move || {
+        let result = waiter_shared.worker(|| {
+            waiting_tx.send(()).unwrap();
+        });
+        completed_tx.send(result).unwrap();
+    });
+    waiting_rx.recv().unwrap();
+
+    shared.set_worker_for_test(Arc::clone(&worker));
+
+    let returned_worker = completed_rx.recv().unwrap().unwrap();
+    waiter.join().unwrap();
+    assert!(Arc::ptr_eq(&returned_worker, &worker));
 }
 
 #[test]
