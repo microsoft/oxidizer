@@ -844,7 +844,7 @@ impl<T> OneshotSender<T> {
         state.value = Some(value);
         drop(state);
         telemetry::record(EventKind::ChannelSend, std::ptr::from_ref(&*self.shared).cast::<()>());
-        self.shared.receiver_waiters.wake_all();
+        self.shared.receiver_waiters.wake_one();
         Ok(())
     }
 
@@ -862,7 +862,7 @@ impl<T> Drop for OneshotSender<T> {
         }
         self.shared.state().sender_alive = false;
         telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
-        self.shared.receiver_waiters.wake_all();
+        self.shared.receiver_waiters.wake_one();
     }
 }
 
