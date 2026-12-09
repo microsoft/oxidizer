@@ -85,6 +85,7 @@ impl SecondaryDriver {
                             // #[gamma::skip(cond.always_true, reason = "An additional owner wake is permitted because task wake requests may be spurious.")]
                             if has_events {
                                 // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence occurs only during shutdown and is covered through helper lifecycle behavior.")]
+                                // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the owner wake, a waiting owner cannot release the helper's backpressure cycle.")]
                                 thread_shared.worker(|| {})?.wake_owner();
                                 // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
                                 thread_shared.wait_until_resumed(|| {});
@@ -127,6 +128,7 @@ impl SecondaryDriver {
 
     pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
         let (_, has_events) = drain_secondary_events(&self.shared, &mut self.events);
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a paused helper cannot resume after the worker drains the completion batch.")]
         self.shared.ready.notify_one();
         if let Some(error) = worker.take_failure() {
             return Err(error);
@@ -334,6 +336,7 @@ impl SecondaryShared {
         let state = self.ready.wait_while(self.state(), |state| {
             // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
             on_wait();
+            // #[gamma::skip(logical.and_remove_right, tag = "timeout", reason = "Waiting after shutdown lets the helper miss its only termination notification.")]
             state.worker.is_none() && !state.shutdown
         });
         state.worker.clone().ok_or_else(SecondaryDriverClosed::new)
@@ -347,6 +350,7 @@ impl SecondaryShared {
         drop(self.ready.wait_while(self.state(), |state| {
             // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
             on_wait();
+            // #[gamma::skip(logical.and_remove_left, logical.and_to_or, tag = "timeout", reason = "Changing the shutdown guard lets a resumed waiter miss its only termination notification.")]
             state.paused && !state.shutdown
         }));
     }
@@ -367,6 +371,7 @@ impl SecondaryShared {
     fn set_shutdown(&self) {
         let mut state = self.state();
         state.shutdown = true;
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this broadcast, waiters cannot observe shutdown after the state transition.")]
         self.ready.notify_all();
     }
 

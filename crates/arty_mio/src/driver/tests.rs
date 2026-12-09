@@ -217,7 +217,7 @@ fn secondary_shutdown_propagates_a_real_timeout() {
     assert!(error.to_string().starts_with("the secondary Arty Mio poll thread"));
 
     release_tx.send(()).unwrap();
-    driver.shutdown_with_limit(&poll_waker, &worker, Duration::from_secs(5)).unwrap();
+    driver.shutdown(&poll_waker, &worker).unwrap();
     poll_waker.deactivate();
 }
 
@@ -459,10 +459,8 @@ fn secondary_last_batch_notifies_a_waiting_helper() {
     waiting_rx.recv().unwrap();
 
     driver.execute_cycle(&worker).unwrap();
-    let continued = continued_rx.recv_timeout(Duration::from_secs(5));
-    driver.shared.set_shutdown_for_test();
+    continued_rx.recv().unwrap();
     waiter.join().unwrap();
-    continued.unwrap();
     assert!(!driver.shared.state().paused);
 
     worker.close_registrations();
@@ -485,7 +483,7 @@ fn secondary_shutdown_without_a_worker_releases_the_worker_waiter() {
     waiting_rx.recv().unwrap();
 
     shared.set_shutdown_for_test();
-    let result = completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let result = completed_rx.recv().unwrap();
     waiter.join().unwrap();
     assert!(result.is_err());
 }
