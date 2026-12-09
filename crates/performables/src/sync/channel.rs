@@ -1111,7 +1111,12 @@ impl<T> futures_sink::Sink<T> for Sender<T> {
             return Poll::Ready(Err(Error::without_value(ERROR_CLOSED)));
         }
         if this.sink.reserved {
-            return Poll::Ready(Ok(()));
+            // A reservation does not keep the channel open, so report a later closure.
+            return Poll::Ready(if this.shared.status() & STATUS_SEND_CLOSED == 0 {
+                Ok(())
+            } else {
+                Err(Error::without_value(ERROR_CLOSED))
+            });
         }
         let waiting = this.sink.registration.is_some();
         let shared = &*this.shared;

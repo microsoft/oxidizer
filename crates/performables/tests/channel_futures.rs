@@ -255,6 +255,15 @@ fn closing_a_sink_disconnects_it_and_its_later_clones_but_not_other_senders() {
 }
 
 #[test]
+fn a_reserved_sink_reports_a_closure_that_came_after_its_reservation() {
+    let (mut sender, receiver) = bounded(1);
+    assert_eq!(Pin::new(&mut sender).poll_ready(&mut noop()), Poll::Ready(Ok(())));
+    drop(receiver);
+    assert!(matches!(Pin::new(&mut sender).poll_ready(&mut noop()), Poll::Ready(Err(error)) if error.is_closed()));
+    assert!(Pin::new(&mut sender).start_send(1).unwrap_err().is_closed());
+}
+
+#[test]
 fn an_unbounded_sink_is_ready_until_the_channel_closes() {
     let (mut sender, mut receiver) = unbounded();
     for value in 0..3 {
