@@ -101,19 +101,21 @@ impl PollMode for RecordedPoll {
     }
 
     fn cycle_started(self, shared: &ExecutorShared) {
-        if let Some(monitoring) = shared.monitoring() {
-            monitoring.cycle_started(seismograph_runtime::CycleProperties::new());
-        }
+        shared
+            .monitoring()
+            .expect("execute_cycle selects RecordedPoll only when monitoring is present")
+            .cycle_started(seismograph_runtime::CycleProperties::new());
     }
 
     fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize) {
-        if let Some(monitoring) = shared.monitoring() {
-            monitoring.cycle_finished(
+        shared
+            .monitoring()
+            .expect("execute_cycle selects RecordedPoll only when monitoring is present")
+            .cycle_finished(
                 seismograph_runtime::CycleProperties::new()
                     .new_tasks(new_tasks)
                     .woken_tasks(woken_tasks),
             );
-        }
     }
 }
 
