@@ -235,6 +235,14 @@ mod tests {
             assert!(messages.insert(message), "{kind:?} must have a distinct diagnostic");
         }
 
+        for (kind, explanation) in [
+            (ErrorKind::ForeignOwner, "different runtime owner"),
+            (ErrorKind::Duplicate, "multiple values"),
+            (ErrorKind::MissingCurrent, "no value was supplied"),
+        ] {
+            assert!(Error::without_value(kind).to_string().contains(explanation));
+        }
+
         assert_eq!(
             Error::without_value(ErrorKind::Closed).to_string(),
             Error::with_value(ErrorKind::Closed, ()).to_string()

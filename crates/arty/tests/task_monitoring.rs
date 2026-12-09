@@ -594,8 +594,15 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
 
     let thread = runtime.scheduler().spawn_blocking(|| std::thread::current().id()).join().unwrap();
 
-    let (workers, outcomes) = blocking_runs(&capture_runtime(name));
+    let capture = capture_runtime(name);
+    let (workers, outcomes) = blocking_runs(&capture);
     assert_eq!((workers.len(), outcomes), (1, (1, 0)));
+    assert!(
+        capture
+            .events
+            .iter()
+            .any(|event| event.kind == EventKind::WorkerUnparked && workers.contains(&event.thread_id))
+    );
     assert_ne!(thread, std::thread::current().id());
 
     runtime.stop().unwrap();

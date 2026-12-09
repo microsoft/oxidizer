@@ -352,14 +352,8 @@ pub(super) fn draw(
         selected
     };
     let Some(group_index) = group_index else {
-        // #[gamma::skip(cond.always_true, reason = "Rendering this selection message into an empty rectangle is a no-op.")]
-        if !areas[3].is_empty() {
-            grid::draw_message(frame, areas[3], " Tasks ".into(), "Select a task type.", false);
-        }
-        // #[gamma::skip(cond.always_true, reason = "Rendering this selection message into an empty rectangle is a no-op.")]
-        if !areas[4].is_empty() {
-            grid::draw_message(frame, areas[4], " Task Type Details ".into(), "Select a task type.", false);
-        }
+        grid::draw_message(frame, areas[3], " Tasks ".into(), "Select a task type.", false);
+        grid::draw_message(frame, areas[4], " Task Type Details ".into(), "Select a task type.", false);
         return;
     };
     let group = &worker.task_groups()[group_index];

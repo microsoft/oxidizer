@@ -56,6 +56,29 @@ mod tests {
     }
 
     #[test]
+    fn an_allocator_name_without_a_file_keeps_the_shared_location() {
+        let allocator = AddressLookup::from_fields(AddressLookupFields {
+            address: 16,
+            symbol: Some("allocator::allocate".into()),
+            filename: None,
+            line: None,
+            column: None,
+        });
+        let shared = Symbol::new(Address::new(16)).filename("shared.rs").line(24).column(3);
+
+        assert_eq!(
+            merge(vec![allocator], vec![shared]),
+            [AddressLookup::from_fields(AddressLookupFields {
+                address: 16,
+                symbol: Some("allocator::allocate".into()),
+                filename: Some("shared.rs".into()),
+                line: Some(24),
+                column: Some(3),
+            })]
+        );
+    }
+
+    #[test]
     fn a_source_filename_without_coordinates_clears_the_previous_coordinates() {
         let allocator = AddressLookup::from_fields(AddressLookupFields {
             address: 16,

@@ -515,11 +515,16 @@ impl App {
                 }
                 let scroll_limit = self.panels.rows.native_scroll_limit.get();
                 let handled_by_tab = match *tab {
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The heap handler still runs. Its only key with a global action is Escape, which native_back already handles before this dispatch.")]
                     MonitorTab::Heaps => handle_heap_key(code, &mut self.heap_view, snapshot.as_deref(), scroll_limit),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The allocation handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Allocations => handle_allocation_key(code, &mut self.allocation_view, snapshot.as_deref()),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The primitive handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Primitives => handle_primitive_key(code, &mut self.primitive_view, snapshot.as_deref()),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The thread handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Threads => handle_thread_key(code, &mut self.thread_view, snapshot.as_deref()),
                     MonitorTab::Runtime => {
+                        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The runtime handler runs before its result is replaced, and none of its handled keys has a global action.")]
                         let handled =
                             handle_runtime_key_with_rows(code, &mut self.runtime_view, snapshot.as_deref(), Some(&self.panels.rows));
                         if matches!(code, KeyCode::Char('{' | '}' | 'r')) {
@@ -529,9 +534,13 @@ impl App {
                         handled
                     }
                     MonitorTab::RuntimeTask => handle_runtime_task_key(code, modifiers, &mut self.runtime_view, snapshot.as_deref()),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The I/O handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Io => handle_io_key(code, &mut self.io_view, snapshot.as_deref()),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The cache handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Cache => handle_cache_key(code, &mut self.cache_view, snapshot.as_deref()),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The hotspot handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Hotspots => handle_hotspot_key(code, &mut self.hotspot_view, snapshot.as_deref()),
+                    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The info handler runs before its result is replaced, and none of its handled keys has a global action.")]
                     MonitorTab::Info => handle_info_key(code, &mut self.info_thread_selected, self.live_activity.threads.len()),
                 };
                 if handled_by_tab {
@@ -540,6 +549,7 @@ impl App {
                 match code {
                     KeyCode::Esc => {
                         self.filters.invalidate();
+                        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Workers only compare generations for equality. Steps of one or two both invalidate all earlier generations for any feasible number of disconnects.")]
                         self.connection_generation += 1;
                         self.statistics_receiver = None;
                         self.screen = Screen::Browse;

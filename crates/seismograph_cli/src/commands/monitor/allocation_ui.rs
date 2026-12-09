@@ -195,8 +195,10 @@ fn hotspot_columns(width: u16) -> Vec<Column<HotspotRow>> {
             allocations as fn(&HotspotRow) -> String,
         ),
         ("Allocated", 12, AllocationSort::AllocatedBytes, allocated),
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The extra cell overcommits the grid, and Ratatui shortens this column back to its original width.")]
         ("Average", 12, AllocationSort::AverageBytes, average),
         ("Maximum", 12, AllocationSort::MaximumBytes, maximum),
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The extra cell overcommits the grid, and Ratatui shortens this column back to its original width.")]
         ("Unmatched", 13, AllocationSort::LiveAllocations, unmatched),
         ("Unmatched B", 12, AllocationSort::LiveBytes, unmatched_bytes),
     ]
@@ -870,6 +872,29 @@ mod tests {
             "allocation_without_snapshot_detail_only",
             render(None, None, [Rect::ZERO, Rect::new(0, 0, 110, 8)], view(false))
         );
+    }
+
+    #[test]
+    fn hotspot_header_edges_target_the_displayed_metric() {
+        let snapshot = snapshot();
+        let mouse = MouseRows::default();
+        let bounds = Rect::new(0, 0, 110, 8);
+        let mut terminal = Terminal::new(TestBackend::new(bounds.width, bounds.height)).unwrap();
+        terminal
+            .draw(|frame| {
+                mouse.begin(frame.area());
+                draw(frame, &mouse, [bounds, Rect::ZERO], Some(&snapshot), None, view(false));
+            })
+            .unwrap();
+
+        for (x, sort) in [
+            (13, AllocationSort::Allocations),
+            (52, AllocationSort::MaximumBytes),
+            (66, AllocationSort::LiveAllocations),
+        ] {
+            assert_eq!(mouse.at(bounds, x, 1), Some((ListTarget::AllocationHeader(sort), 0)));
+            assert_eq!(mouse.at(bounds, x + 1, 1), None);
+        }
     }
 
     #[test]

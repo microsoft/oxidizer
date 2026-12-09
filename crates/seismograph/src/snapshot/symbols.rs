@@ -204,6 +204,26 @@ mod tests {
         assert_eq!((calls, lookup), (vec![expected], unresolved(17)));
     }
 
+    #[cfg(all(any(target_os = "linux", target_os = "macos", target_os = "windows"), not(miri)))]
+    #[test]
+    fn native_resolution_finds_a_function_in_the_current_binary() {
+        let address = native_resolution_finds_a_function_in_the_current_binary as *const ();
+        // Use an address inside the function even after the resolver adjusts the return address.
+        let address = address.addr() as u64 + 1 + u64::from(cfg!(windows));
+        let mut lookup = unresolved(address);
+
+        resolve_native(&mut lookup);
+
+        assert_eq!(lookup.address, Address::new(address));
+        assert!(
+            lookup
+                .name
+                .as_deref()
+                .is_some_and(|name| name.contains("native_resolution_finds_a_function_in_the_current_binary")),
+            "{lookup:?}"
+        );
+    }
+
     #[test]
     fn resolution_retains_the_first_known_value_and_fills_missing_fields() {
         let mut lookup = unresolved(17);

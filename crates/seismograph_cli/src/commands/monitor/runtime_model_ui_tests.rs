@@ -674,6 +674,8 @@ fn draw_capture_reports_missing_workers_groups_and_gated_details() {
         assert!(buffer_text(&terminal).contains("Select a worker."), "panel {index}");
     }
 
+    assert!(detail_task(&snapshot, view).is_none());
+
     let snapshot = capture();
     view = RuntimeViewState::new();
     let mut task_view = view;
@@ -692,6 +694,39 @@ fn draw_capture_reports_missing_workers_groups_and_gated_details() {
                 .group_detail
                 .is_none()
         );
+    }
+}
+
+#[test]
+fn a_worker_without_retained_task_types_shows_each_empty_panel() {
+    let snapshot = prepare(vec![runtime_event(1, 1, EventKind::WorkerStarted, 1, Some(1), 0, 1, 0)]);
+    let view = RuntimeViewState::new();
+    let areas = [
+        Rect::default(),
+        Rect::default(),
+        Rect::new(0, 0, 80, 5),
+        Rect::new(0, 5, 80, 5),
+        Rect::new(0, 10, 80, 5),
+    ];
+    let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
+
+    terminal
+        .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view))
+        .unwrap();
+
+    insta::assert_snapshot!("runtime_worker_without_task_types", buffer_text(&terminal));
+    assert!(
+        detail_task(
+            &snapshot,
+            RuntimeViewState {
+                task_selected_explicitly: true,
+                ..view
+            }
+        )
+        .is_none()
+    );
+    for area in [areas[3], areas[4]] {
+        assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
     }
 }
 
@@ -1221,6 +1256,8 @@ fn blocking_worker_classification_uses_recorded_execution() {
         .iter()
         .find(|worker| worker.key().thread_id().is_some_and(|id| id.get() == 1))
         .unwrap();
+    assert_eq!(worker.kind(), &WorkerKind::Unknown);
+    assert!(is_blocking(worker));
     assert_eq!(groups(worker, RuntimeWorkersFocus::Asynchronous).count(), 1);
     assert_eq!(groups(worker, RuntimeWorkersFocus::Blocking).count(), 1);
     assert_eq!(workers(runtime, RuntimeWorkersFocus::Asynchronous).count(), 1);

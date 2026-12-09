@@ -2079,12 +2079,18 @@ mod tests {
             ClientError::Stopped,
         ];
         let messages: Vec<_> = client_cases.iter().map(ToString::to_string).collect();
-        assert_eq!(messages[0], io_error().to_string());
-        assert_eq!(messages[1], protocol_error().to_string());
-        for (index, message) in messages.iter().enumerate() {
-            assert!(!message.is_empty());
-            assert!(!messages[..index].contains(message));
-        }
+        assert_eq!(
+            messages,
+            [
+                io_error().to_string(),
+                protocol_error().to_string(),
+                "monitor handshake is required".to_owned(),
+                "monitor handshake timed out".to_owned(),
+                "monitor client idle timeout expired".to_owned(),
+                "monitor client disconnected".to_owned(),
+                "monitor stopped".to_owned(),
+            ]
+        );
 
         let startup_cases = [
             StartupFailure::InvalidIdentity,

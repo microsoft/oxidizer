@@ -2750,6 +2750,18 @@ files:
     killer: 2
   - id: f28139877a97
     killer: 2
+- path: crates/arty/src/runtime/thread_pool.rs
+  killers:
+  - package: arty
+    target: lib:arty
+    test: runtime::thread_pool::tests::submitting_to_a_slot_wakes_the_worker_unless_it_submitted_the_task_itself
+  mutants:
+  - id: 8c83510627c4
+    killer: 0
+  - id: 917a9c787084
+    killer: 0
+  - id: 96645ebf2b78
+    killer: 0
 - path: crates/arty/src/runtime/worker/asynchronous/command.rs
   killers:
   - package: arty
@@ -4832,17 +4844,24 @@ files:
   - package: arty
     target: test:runtime_hooks
     test: detached_scheduler_relocates_and_starts_observer_before_factory
+  - package: arty
+    target: test:runtime_hooks
+    test: task_observer_receives_each_poll_outcome
   mutants:
   - id: 209e0ab011b1
     killer: 1
   - id: 25d90802d5b5
     killer: 1
+  - id: 27e89096a5f6
+    killer: 3
   - id: 3214e1019826
     killer: 1
   - id: 7c991c9888be
     killer: 1
   - id: abac02c5d84a
     killer: 0
+  - id: c6dbd32efb2d
+    killer: 3
   - id: d6afc916de79
     killer: 2
   - id: fa4c6ab49d25
