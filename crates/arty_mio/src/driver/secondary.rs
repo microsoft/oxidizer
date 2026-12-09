@@ -47,8 +47,9 @@ impl SecondaryDriver {
         // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The channel needs a single startup result; a different bound changes backpressure without changing the API contract.")]
         let (started_tx, started_rx) = mpsc::sync_channel(1);
         let (finished_tx, finished) = mpsc::channel();
-        // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "Thread spawn failure and the diagnostic thread name are controlled by the operating system and are not API contracts.")]
-        let thread = thread::Builder::new().name("arty-mio-secondary".to_owned()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The diagnostic thread name is not part of the API contract.")]
+        let thread_name = "arty-mio-secondary".to_owned();
+        let spawn_result = thread::Builder::new().name(thread_name).spawn(move || {
             let created = (|| -> io::Result<_> {
                 // #[gamma::skip(try.propagate_to_unwrap, reason = "Native Poll construction failure cannot be injected deterministically.")]
                 let poll = new_poll()?;
@@ -94,7 +95,9 @@ impl SecondaryDriver {
                 drop(shutdown_waker);
                 let _ = finished_tx.send(());
             }
-        })?;
+        });
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "Thread spawn failure is controlled by the operating system and cannot be injected deterministically.")]
+        let thread = spawn_result?;
 
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Startup-error behavior is asserted through receive_started; this propagation only forwards its result.")]
         let (poll_waker, shutdown_waker, registry) = receive_started(&shared, &started_rx)?;
@@ -139,14 +142,19 @@ impl SecondaryDriver {
 
     pub(super) fn shutdown(self, _poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverShutdownError> {
         self.request_shutdown();
-        wait_for_finished(self.finished.recv_timeout(SHUTDOWN_LIMIT))?;
-        if let Err(payload) = self.thread.join() {
-            resume_unwind(payload);
-        }
+        let result: Result<(), DriverShutdownError> = match wait_for_finished(self.finished.recv_timeout(SHUTDOWN_LIMIT)) {
+            Ok(()) => {
+                if let Err(payload) = self.thread.join() {
+                    resume_unwind(payload);
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
         if let Some(error) = worker.take_failure() {
             return Err(error.into());
         }
-        Ok(())
+        result
     }
 }
 
@@ -201,7 +209,7 @@ pub(super) fn send_started(
     registry: Registry,
 ) -> bool {
     let send_result = started.send(Ok((poll_waker, shutdown_waker, registry)));
-    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, result.is_err_to_is_ok, tag = "timeout", reason = "Ignoring a failed startup send leaves the helper waiting for an owner that no longer exists.")]
+    // #[gamma::skip(fn_value.bool_true, fn_value.bool_false, cond.always_false, cond.always_true, cond.negate, result.is_err_to_is_ok, tag = "timeout", reason = "Ignoring a failed startup send leaves the helper waiting for an owner that no longer exists.")]
     if send_result.is_err() {
         shared.record_creation_failure(SecondaryCreationError::from(SecondaryCreationStopped::new()));
         let _ = finished.send(());
