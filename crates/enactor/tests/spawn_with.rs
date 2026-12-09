@@ -10,6 +10,7 @@ use std::thread;
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply};
+use futures::StreamExt;
 use performables::sync::channel;
 use static_assertions::assert_not_impl_any;
 use thread_aware::unaware;
@@ -121,6 +122,16 @@ async fn spawn_with_and_a_stream_gets_the_stream_items(cx: TaskContext) {
     assert_eq!(received, [1, 3, 6]);
 }
 
+/// Closes a channel when it is dropped. Values already in the channel stay readable.
+struct CloseOnDrop(channel::Sender<u32>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        // `false` only means that the channel was already closed.
+        _ = self.0.close();
+    }
+}
+
 #[arty::test(workers = 2)]
 async fn explicit_thread_and_stream_work_in_either_order(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
@@ -128,7 +139,14 @@ async fn explicit_thread_and_stream_work_in_either_order(cx: TaskContext) {
 
     for thread_first in [true, false] {
         let (totals_tx, totals) = channel::unbounded();
-        let stream = futures::stream::iter([1_u32, 2, 3]);
+        // The actor drops the stream after its last item, and the drop closes
+        // the totals channel. An actor that drops the stream unread makes the
+        // receive below fail at once instead of waiting forever.
+        let close_totals = CloseOnDrop(totals_tx.clone());
+        let stream = futures::stream::iter([1_u32, 2, 3]).map(move |value| {
+            let _ = &close_totals;
+            value
+        });
         let builder = if thread_first {
             system.builder().thread(cx.thread().clone()).thread(other.clone()).stream(stream)
         } else {
@@ -143,7 +161,7 @@ async fn explicit_thread_and_stream_work_in_either_order(cx: TaskContext) {
 
         assert_eq!(summer.thread(), &other);
         for expected in [1, 3, 6] {
-            assert_eq!(within_turns(totals.recv_async()).await.unwrap(), expected);
+            assert_eq!(totals.recv_async().await.unwrap(), expected);
         }
         summer.stop().await.unwrap();
         summer.exit().await;
