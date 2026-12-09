@@ -233,7 +233,6 @@ impl RegistrationEntry {
             if inner.closed {
                 return Poll::Ready(Err(ClosedRegistration::new().into()));
             }
-            // #[gamma::skip(unary.remove_not, reason = "Replacing a waiter with a different waker is permitted by the poll contract and still returns Pending.")]
             inner.write_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
         };
         // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
@@ -712,6 +711,19 @@ mod tests {
         assert!(state.poll_read(&read).is_pending());
         assert!(state.poll_write(&write).is_pending());
         assert!(state.poll_write(&write).is_pending());
+    }
+
+    #[test]
+    fn polling_for_write_with_a_different_waker_replaces_the_waiter() {
+        let state = RegistrationEntry::default();
+        let first = std::sync::Arc::new(WakeCount::default());
+        let second = std::sync::Arc::new(WakeCount::default());
+
+        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&first))).is_pending());
+        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&second))).is_pending());
+        state.notify_signals(WRITABLE);
+
+        assert_eq!((first.count(), second.count()), (0, 1));
     }
 
     #[test]
