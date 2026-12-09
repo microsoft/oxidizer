@@ -208,8 +208,8 @@ mod tests {
     #[test]
     fn native_resolution_finds_a_function_in_the_current_binary() {
         let address = native_resolution_finds_a_function_in_the_current_binary as *const ();
-        // Use an address inside the function even after the resolver adjusts the return address.
-        let address = address.addr() as u64 + 1 + u64::from(cfg!(windows));
+        // Leave room for both Seismograph and backtrace to adjust the return address.
+        let address = address.addr() as u64 + 4;
         let mut lookup = unresolved(address);
 
         resolve_native(&mut lookup);
