@@ -572,8 +572,9 @@ default.
 
 The client supports two TLS backends:
 
-* `rustls` is the default. It uses [`rustls`][__link76] with the
-  [`aws-lc-rs`][__link77] crypto provider. The `tls` feature enables it.
+* `rustls` is the default backend. The `tls` feature provides the
+  [`aws-lc-rs`][__link76] crypto provider as a fallback.
+  An application-installed [`rustls`][__link77] provider takes priority over that fallback.
 * `native-tls` uses `SChannel` on Windows, Security Framework on `macOS`, and `OpenSSL` on
   Linux. It is selected when `native-tls` is enabled without `rustls`.
 
@@ -606,6 +607,30 @@ Enable `tls` and `tokio` to use the default rustls transport:
 fetch = { version = "*", features = ["tls", "tokio"] }
 ```
 
+The `rustls` feature alone does not select a crypto provider. If your application previously
+used `tokio,rustls` for automatic `aws-lc-rs` defaults, change its features to `tokio,tls`.
+
+To use ring without `aws-lc-rs` dependencies, enable `tokio,rustls` and select ring on a direct rustls dependency:
+
+```toml
+fetch = { version = "*", default-features = false, features = ["tokio", "rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+```
+
+At application startup, install ring before you build a Tokio client.
+This snippet requires the direct dependency with the `ring` feature shown above:
+
+```rust
+rustls::crypto::ring::default_provider()
+    .install_default()
+    .expect("install the application crypto provider only once, before building clients");
+```
+
+The transport does not install a process-wide provider. Without an installed provider or the
+`tls` fallback, supply complete configuration through [`TlsOptions::builder_rustls()`][__link79].
+Set both its crypto provider and certificate verifier, or convert a pre-built `rustls::ClientConfig` into `TlsOptions`.
+Complete per-client configuration does not require a process-wide provider.
+
 Enable `native-tls` and `tokio` to use native TLS:
 
 ```toml
@@ -613,14 +638,14 @@ fetch = { version = "*", features = ["native-tls", "tokio"] }
 ```
 
 If both backends are enabled, use
-[`TlsOptions::builder_rustls()`][__link79] or
+[`TlsOptions::builder_rustls()`][__link80] or
 `TlsOptions::builder_native_tls()` to select a backend for each client.
 
 ## Automatic Response Decompression
 
 Automatic response decompression is off by default. Enable the required `compression-*`
 features, or enable `compression-all`. Then select the formats through
-[`DecompressionOptions`][__link80]:
+[`DecompressionOptions`][__link81]:
 
 ```rust
 let client = builder.decompression(&[DecompressionFormat::Gzip]).build();
@@ -631,7 +656,7 @@ client returns a response that uses a selected format, it removes `Content-Encod
 `Content-Length`. It decodes the body lazily as the caller reads it. If the response uses a
 format that was not selected, the client returns it without changes.
 
-[`DecompressionFormat::ALL`][__link81] asks for everything the build can
+[`DecompressionFormat::ALL`][__link82] asks for everything the build can
 decompress.
 
 A malformed body fails when code reads it, not when the response arrives. This failure does not
@@ -639,17 +664,17 @@ trigger a retry. The client uses the `http_compression` defaults. The decompress
 is 64 MiB. Each decompression stage accepts at most 1,024 concatenated streams. `fetch` does not
 override these defaults.
 
-[`DecompressionOptions`][__link82] sets limits for decompressed output and
+[`DecompressionOptions`][__link83] sets limits for decompressed output and
 compressed streams. Pass `None` to
-[`max_output_len`][__link83] to remove the output limit.
+[`max_output_len`][__link84] to remove the output limit.
 The limits also apply to streamed bodies. Exceeding a limit returns the
 `compression_limit_exceeded` error label.
 
-[`response_body_options`][__link84] separately limits memory
+[`response_body_options`][__link85] separately limits memory
 used to buffer a body. Its default limit is 2 GiB.
 
 For server-side compression and decompression, use the
-[`http_compression`][__link85] crate directly.
+[`http_compression`][__link86] crate directly.
 
 ## Features
 
@@ -661,17 +686,17 @@ fetch = { version = "*", features = ["json", "tokio", "tls", "compression-gzip"]
 ```
 
 * `tokio` enables the Tokio runtime integration. Combine it with `rustls`, `native-tls`, or the
-  `tls` alias to provide `HttpClient::builder_tokio`,
+  `tls` feature to provide `HttpClient::builder_tokio`,
   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
   TLS feature even when the client permits HTTP.
 
 * `json` enables JSON serialization and deserialization. It provides methods such as
   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
 
-* `tls` enables HTTPS through `rustls` and the `aws-lc-rs` crypto provider. It is an alias for
-  `rustls`.
+* `tls` enables `rustls` and an `aws-lc-rs` fallback when no process-wide provider is installed.
 
-* `rustls` enables the default TLS backend with `aws-lc-rs`.
+* `rustls` enables the provider-neutral rustls backend. Install a provider or supply complete
+  per-client TLS configuration.
 
 * `native-tls` enables `SChannel` on Windows, Security Framework on `macOS`, and `OpenSSL` on
   Linux. If both TLS backends are enabled, `rustls` is the default. Use
@@ -683,26 +708,26 @@ The `compression-*` features select formats for
 [automatic response decompression](#automatic-response-decompression). They are off by default.
 A build without them links no compression implementation. Enabling a feature makes its format
 available. The client does not decompress a response until
-[`DecompressionOptions::formats`][__link86]
+[`DecompressionOptions::formats`][__link87]
 selects it and the client applies the options with
-[`decompression`][__link87].
+[`decompression`][__link88].
 
 * `compression-gzip` links `gzip` compression (RFC 1952) and adds
-  [`DecompressionFormat::Gzip`][__link88]. The legacy `x-gzip` token also
+  [`DecompressionFormat::Gzip`][__link89]. The legacy `x-gzip` token also
   selects it.
 
 * `compression-deflate` links `deflate` compression and adds
-  [`DecompressionFormat::Deflate`][__link89]. Despite the token, the HTTP
+  [`DecompressionFormat::Deflate`][__link90]. Despite the token, the HTTP
   `deflate` format is zlib-wrapped DEFLATE (RFC 1950), not raw DEFLATE (RFC 1951).
 
 * `compression-brotli` links Brotli compression (`br`, RFC 7932) and adds
-  [`DecompressionFormat::Brotli`][__link90].
+  [`DecompressionFormat::Brotli`][__link91].
 
 * `compression-zstd` links Zstandard compression (`zstd`, RFC 8878) and adds
-  [`DecompressionFormat::Zstd`][__link91].
+  [`DecompressionFormat::Zstd`][__link92].
 
 * `compression-all` enables all four compression features. Use
-  [`DecompressionFormat::ALL`][__link92] to request decompression with all of them.
+  [`DecompressionFormat::ALL`][__link93] to request decompression with all of them.
 
  > 
  > **Note**: Enable `tokio` and `tls` for HTTPS with the bundled transport. Enable `json` for JSON APIs.
@@ -713,7 +738,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbw1OXuGgssbsbCbsA0KhADugb64rfl7LUF9IbDa87pp_6XWJhZIaCaGJ5dGVzYnVmZjAuMTUuMIJlZmV0Y2hmMC4yMi4wgm9odHRwX2V4dGVuc2lvbnNmMC4xNi4wgmdsYXllcmVkZjAuMy4xMIJoc2VhdGJlbHRmMC4xMy4wgm10ZW1wbGF0ZWRfdXJpZTAuNy4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbhz8ZQYpqZFYbFZuI1qE8Qe0bcnlgoGlHQdobap38Da0ZWg5hZIaCaGJ5dGVzYnVmZjAuMTUuMIJlZmV0Y2hmMC4yMi4wgm9odHRwX2V4dGVuc2lvbnNmMC4xNi4wgmdsYXllcmVkZjAuMy4xMIJoc2VhdGJlbHRmMC4xMy4wgm10ZW1wbGF0ZWRfdXJpZTAuNy4y
  [__link0]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient::post
@@ -788,22 +813,23 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link73]: https://crates.io/crates/seatbelt/0.13.0
  [__link74]: https://docs.rs/layered/0.3.10/layered/?search=Service
  [__link75]: https://docs.rs/fetch/0.22.0/fetch/?search=pipeline::StandardRequestPipeline
- [__link76]: https://docs.rs/rustls
- [__link77]: https://docs.rs/aws-lc-rs
+ [__link76]: https://docs.rs/aws-lc-rs
+ [__link77]: https://docs.rs/rustls
  [__link78]: https://docs.rs/rustls-platform-verifier
  [__link79]: https://docs.rs/fetch/0.22.0/fetch/?search=tls::TlsOptions::builder_rustls
  [__link8]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient::builder_tokio
- [__link80]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions
- [__link81]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat::ALL
- [__link82]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions
- [__link83]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions::max_output_len
- [__link84]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClientBuilder::response_body_options
- [__link85]: https://docs.rs/http_compression
- [__link86]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions::formats
- [__link87]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClientBuilder::decompression
- [__link88]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat
+ [__link80]: https://docs.rs/fetch/0.22.0/fetch/?search=tls::TlsOptions::builder_rustls
+ [__link81]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions
+ [__link82]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat::ALL
+ [__link83]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions
+ [__link84]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions::max_output_len
+ [__link85]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClientBuilder::response_body_options
+ [__link86]: https://docs.rs/http_compression
+ [__link87]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionOptions::formats
+ [__link88]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClientBuilder::decompression
  [__link89]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat
  [__link9]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient::get
  [__link90]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat
  [__link91]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat
- [__link92]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat::ALL
+ [__link92]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat
+ [__link93]: https://docs.rs/fetch/0.22.0/fetch/?search=options::DecompressionFormat::ALL
