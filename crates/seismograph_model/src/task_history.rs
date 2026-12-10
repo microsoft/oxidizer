@@ -734,8 +734,8 @@ fn task_histories(histories: &[ObjectHistory], events: &EventCollection) -> BTre
                             (ev_a.thread_id, ev_a.sequence, id_a).cmp(&(ev_b.thread_id, ev_b.sequence, id_b))
                         })
                     };
-                    // #[gamma::skip(cond.always_true, relational.ne_to_eq, ordering.greater_to_less, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when entries are already ordered.")]
-                    if !entries.is_sorted_by(|a, b| cmp_occ(a, b) != std::cmp::Ordering::Greater) {
+                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when entries are already ordered.")]
+                    if !entries.is_sorted_by(|a, b| cmp_occ(a, b).is_le()) {
                         entries.sort_unstable_by(cmp_occ);
                     }
                 } else {

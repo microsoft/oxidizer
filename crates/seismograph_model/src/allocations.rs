@@ -513,8 +513,8 @@ fn chronological_positions(event_indices: &[u32], storage: &Storage) -> Vec<u32>
                     .then_with(|| pos_a.cmp(&pos_b))
             })
         };
-        // #[gamma::skip(cond.always_true, relational.ne_to_eq, ordering.greater_to_less, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when chronological is already ordered.")]
-        if !chronological.is_sorted_by(|a, b| cmp_key(a, b) != std::cmp::Ordering::Greater) {
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when chronological is already ordered.")]
+        if !chronological.is_sorted_by(|a, b| cmp_key(a, b).is_le()) {
             chronological.sort_unstable_by(cmp_key);
         }
         chronological.into_iter().map(|(_, pos)| pos).collect()
