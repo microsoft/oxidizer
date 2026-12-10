@@ -1,0 +1,14 @@
+{
+    "excluded_paths": ["/health/"],
+    "request_header_data_classes": {
+        "x-request-id": "example/public"
+    },
+    "log_request_bodies": {
+        "media_types": ["application/json"],
+        "data_class": "example/public"
+    },
+    "log_response_bodies": {
+        "media_types": ["application/json"],
+        "data_class": "example/public"
+    }
+}

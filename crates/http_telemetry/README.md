@@ -350,13 +350,38 @@ let response = async { service.execute(request).await }
     .await;
 ```
 
+## Configuration from files
+
+[`ServerConfig`][__link46] and [`ClientConfig`][__link47] hold the configuration of HTTP telemetry. Each field has the name of the layer
+method that sets the same option. The method `config` of [`TelemetryLayer`][__link48] replaces the options of a layer with
+the options of a configuration. The route resolver, the clock, the error labels, the body size limit and the value
+of [`report_total_duration`][__link49] stay.
+
+With the feature `serde`, a service can read the configuration from a file in any serde format. A field that the
+file does not name keeps its default. A data class is written as `taxonomy/name`.
+
+```rust
+use http_telemetry::{ServerConfig, Telemetry};
+use observed::Sink;
+
+let config: ServerConfig = serde_json::from_str(
+    r#"{
+        "excluded_paths": ["/health/"],
+        "request_header_data_classes": { "x-request-id": "example/public" },
+        "log_request_bodies": { "media_types": ["application/json"], "data_class": "example/public" }
+    }"#,
+)
+.expect("the text holds a valid configuration");
+let layer = Telemetry::server(Sink::noop()).config(&config);
+```
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbtK-eEvEBMQ4bH3cTPZohKdUb0Tre2okgmwcbCUXo1I4JnyJhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC44LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbhFR94jLRahsbH8xtdsbNzpQbtCfsDukKcucbZH14gxCd2shhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC44LjA
  [__link0]: https://crates.io/crates/observed/0.32.0
  [__link1]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
@@ -398,6 +423,10 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link43]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::error_labels_with
  [__link44]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=templated
  [__link45]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=UriTemplateLabel
+ [__link46]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=ServerConfig
+ [__link47]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=ClientConfig
+ [__link48]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer
+ [__link49]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::report_total_duration
  [__link5]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::report_total_duration
  [__link6]: https://docs.rs/observed/0.32.0/observed/?search=Sink
  [__link7]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_resolver

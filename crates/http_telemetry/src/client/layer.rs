@@ -15,6 +15,7 @@ use observed::{Sink, Text};
 use ohno::ErrorLabel;
 
 use crate::body_buffer::{DEFAULT_BODY_SIZE_LIMIT, MAX_BODY_SIZE_LIMIT};
+use crate::config::{ClientConfig, body_options};
 use crate::header_fields::{HeaderField, REQUEST_HEADER_PREFIX, RESPONSE_HEADER_PREFIX, header_fields};
 use crate::media_types::{MediaTypeError, MediaTypes};
 use crate::shared::collect_error_labels;
@@ -42,6 +43,38 @@ pub struct Client {
     pub(crate) log_exception_messages: bool,
 }
 
+impl Client {
+    fn new(
+        config: &ClientConfig,
+        report_total_duration: bool,
+        error_labels: fn(&(dyn Error + 'static)) -> ErrorLabel,
+        dimensions: Vec<(FieldDescriptor, Text)>,
+        body_size_limit: usize,
+    ) -> Self {
+        let request_header_data_classes: HeaderMap<DataClass> = config.request_header_data_classes.clone().into_iter().collect();
+        let request_header_fields = header_fields(&request_header_data_classes, REQUEST_HEADER_PREFIX);
+        let response_header_data_classes: HeaderMap<DataClass> = config.response_header_data_classes.clone().into_iter().collect();
+        let response_header_fields = header_fields(&response_header_data_classes, RESPONSE_HEADER_PREFIX);
+        let (request_body_media_types, request_body_data_class) = body_options(config.log_request_bodies.as_ref());
+        let (response_body_media_types, response_body_data_class) = body_options(config.log_response_bodies.as_ref());
+        Self {
+            report_total_duration,
+            error_labels,
+            dimensions,
+            request_header_data_classes,
+            request_header_fields,
+            response_header_data_classes,
+            response_header_fields,
+            request_body_media_types,
+            request_body_data_class,
+            response_body_media_types,
+            response_body_data_class,
+            body_size_limit,
+            log_exception_messages: config.log_exception_messages,
+        }
+    }
+}
+
 impl Telemetry<()> {
     /// Creates a [`Layer::layer`](layered::Layer::layer) whose middleware produces telemetry about outgoing HTTP
     /// requests.
@@ -49,21 +82,13 @@ impl Telemetry<()> {
     pub fn client(sink: Sink) -> TelemetryLayer<Client> {
         TelemetryLayer::new(
             sink,
-            Client {
-                report_total_duration: false,
-                error_labels: collect_error_labels,
-                dimensions: Vec::new(),
-                request_header_data_classes: HeaderMap::default(),
-                request_header_fields: None,
-                response_header_data_classes: HeaderMap::default(),
-                response_header_fields: None,
-                request_body_media_types: MediaTypes::default(),
-                request_body_data_class: None,
-                response_body_media_types: MediaTypes::default(),
-                response_body_data_class: None,
-                body_size_limit: DEFAULT_BODY_SIZE_LIMIT,
-                log_exception_messages: false,
-            },
+            Client::new(
+                &ClientConfig::default(),
+                false,
+                collect_error_labels,
+                Vec::new(),
+                DEFAULT_BODY_SIZE_LIMIT,
+            ),
         )
     }
 }
@@ -141,7 +166,7 @@ impl TelemetryLayer<Client> {
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
     pub fn log_request_bodies(
         mut self,
-        media_types: impl IntoIterator<Item = &'static str>,
+        media_types: impl IntoIterator<Item = impl AsRef<str>>,
         data_class: impl IntoDataClass,
     ) -> std::result::Result<Self, MediaTypeError> {
         self.role.request_body_media_types = MediaTypes::parse(media_types)?;
@@ -161,7 +186,7 @@ impl TelemetryLayer<Client> {
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
     pub fn log_response_bodies(
         mut self,
-        media_types: impl IntoIterator<Item = &'static str>,
+        media_types: impl IntoIterator<Item = impl AsRef<str>>,
         data_class: impl IntoDataClass,
     ) -> std::result::Result<Self, MediaTypeError> {
         self.role.response_body_media_types = MediaTypes::parse(media_types)?;
@@ -186,6 +211,25 @@ impl TelemetryLayer<Client> {
     pub fn log_exception_messages(mut self, enabled: bool) -> Self {
         self.role.log_exception_messages = enabled;
         self
+    }
+
+    /// Replaces the options of the layer with the options of `config`.
+    ///
+    /// The clock, the function of [`error_labels_with`](Self::error_labels_with), the value of
+    /// [`report_total_duration`](Self::report_total_duration) and the body size limit stay. Entries that earlier calls
+    /// of the methods added, and that `config` does not name, are removed.
+    #[must_use]
+    pub fn config(self, config: &ClientConfig) -> Self {
+        Self {
+            role: Client::new(
+                config,
+                self.role.report_total_duration,
+                self.role.error_labels,
+                self.role.dimensions,
+                self.role.body_size_limit,
+            ),
+            ..self
+        }
     }
 
     /// Adds the field `key` with `value` to each event of the layer, as a log field and as a metric dimension.

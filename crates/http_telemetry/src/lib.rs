@@ -354,10 +354,41 @@
 //! # let _ = response;
 //! # }
 //! ```
+//!
+//! # Configuration from files
+//!
+//! [`ServerConfig`] and [`ClientConfig`] hold the configuration of HTTP telemetry. Each field has the name of the layer
+//! method that sets the same option. The method `config` of [`TelemetryLayer`] replaces the options of a layer with
+//! the options of a configuration. The route resolver, the clock, the error labels, the body size limit and the value
+//! of [`report_total_duration`](TelemetryLayer::report_total_duration) stay.
+//!
+//! With the feature `serde`, a service can read the configuration from a file in any serde format. A field that the
+//! file does not name keeps its default. A data class is written as `taxonomy/name`.
+//!
+//! ```
+//! # fn main() {
+//! # #[cfg(feature = "serde")] {
+//! use http_telemetry::{ServerConfig, Telemetry};
+//! use observed::Sink;
+//!
+//! let config: ServerConfig = serde_json::from_str(
+//!     r#"{
+//!         "excluded_paths": ["/health/"],
+//!         "request_header_data_classes": { "x-request-id": "example/public" },
+//!         "log_request_bodies": { "media_types": ["application/json"], "data_class": "example/public" }
+//!     }"#,
+//! )
+//! .expect("the text holds a valid configuration");
+//! let layer = Telemetry::server(Sink::noop()).config(&config);
+//! # let _ = layer;
+//! # }
+//! # }
+//! ```
 
 mod body_buffer;
 mod body_field;
 mod client;
+mod config;
 mod drop_guard;
 mod header_fields;
 mod interner;
@@ -368,6 +399,7 @@ mod shared;
 mod telemetry;
 
 pub use client::Client;
-pub use media_types::MediaTypeError;
+pub use config::{BodyLoggingConfig, ClientConfig, ServerConfig};
+pub use media_types::{MediaType, MediaTypeError};
 pub use server::Server;
 pub use telemetry::{Telemetry, TelemetryLayer};

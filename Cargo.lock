@@ -2693,6 +2693,8 @@ dependencies = [
  "ohno 0.5.4",
  "parking_lot 0.13.0",
  "routerama",
+ "serde",
+ "serde_json",
  "smallvec",
  "templated_uri",
  "tick",

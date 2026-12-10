@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! The store of the field names that the client and the server layers build when they are set up.
+//! The store of the text that the client and the server layers keep from their setup: field names and media types.
 
 use std::collections::BTreeSet;
 
 use parking_lot::Mutex;
 
-/// Each name stays in memory until the process ends, so this set must get only names from the setup of a layer, never
+/// Each text stays in memory until the process ends, so this set must get only text from the setup of a layer, never
 /// data from a request.
 static INTERNED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 
