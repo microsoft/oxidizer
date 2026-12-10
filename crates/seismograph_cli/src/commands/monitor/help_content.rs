@@ -316,7 +316,7 @@ const STACK: &Section = section!("STACK TRACE";
 );
 
 const PRIMITIVE_TYPES: &Section = section!("PRIMITIVE TYPES";
-    "Type" => "Arc: shared reference-counted ownership. Mutex: exclusive access. RwLock: shared readers/exclusive writer. Barrier: group synchronization. Condvar: notification wait. OnceLock / LazyLock: one-time initialization. Channel: message passing.",
+    "Type" => "Arc: shared reference-counted ownership. Mutex: exclusive access. RwLock: shared readers/exclusive writer. Barrier: group synchronization. Condvar: notification wait. Notify: retained notification wait. Semaphore: counted permits. AtomicWaker: one stored task waker. OnceLock / LazyLock: one-time initialization. Channel: message passing.",
     "Events" => "Retained primitive-event count.",
     "Objects" => "Distinct recorded object identities in this family.",
     "Contentions" => "Count of event kinds classified as contention, not nanoseconds blocked. Channel receive wait is normal waiting for a producer and is excluded.",
@@ -356,6 +356,8 @@ const PRIMITIVE_VALUES: &Section = section!("OPERATION VALUES";
     "RwLock: Write acquisition / Write release / Write contention" => "Acquiring exclusive access / releasing it / waiting for it.",
     "Barrier / Condvar: Completed wait / Blocked wait" => "A wait returning / a wait that blocked.",
     "Generation release / Notification" => "Barrier generation released / Condvar waiters signaled.",
+    "Semaphore: Acquisition / Release / Contention" => "Taking a permit / returning or adding permits, with the permit count as the event value / an acquisition that found no free permit.",
+    "AtomicWaker: Registration / Wake / Take" => "Storing a task waker for a later wake / waking the stored waker / taking the stored waker without waking it. A repeated registration by the same task is not recorded.",
     "Once: Access / Initialization / Contention" => "Using the value / initializing it / waiting for initialization.",
     "Channel: Send / Receive" => "Recorded message-transfer operations.",
     "Send contention / Receive wait (empty)" => "Blocked send / normal waiting for a message. Receive waiting is excluded from Contentions.",
@@ -925,6 +927,9 @@ mod tests {
                     "RwLock",
                     "Barrier",
                     "Condvar",
+                    "Notify",
+                    "Semaphore",
+                    "AtomicWaker",
                     "OnceLock / LazyLock",
                 ][..],
             ),
@@ -944,6 +949,9 @@ mod tests {
                     "Blocked wait",
                     "Generation release",
                     "Notification",
+                    "Registration",
+                    "Wake",
+                    "Take",
                     "Initialization",
                     "Send contention",
                     "Receive wait (empty)",
