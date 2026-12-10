@@ -39,9 +39,11 @@ impl Instrument {
 /// The identifying properties of an instrument.
 ///
 /// Copied from `opentelemetry_sdk` 0.31.0 (`metrics::instrument::InstrumentId`),
-/// which is not exported from the crate. Keying the cache the same way the SDK
-/// does internally means two `MetricDescription`s the SDK would treat as the
-/// same instrument also share a cache entry.
+/// which is not exported from the crate. The SDK lowercases the name before it
+/// compares two keys, because instrument names are case-insensitive. This key
+/// keeps the name as declared, so that the lookup on every recording does not
+/// allocate. Names that differ only in case get separate cache entries, and the
+/// SDK records both into the instrument that it created first.
 ///
 /// Source: <https://github.com/open-telemetry/opentelemetry-rust/blob/v0.31.0/opentelemetry-sdk/src/metrics/instrument.rs#L331-L358>
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -59,22 +61,7 @@ struct InstrumentId {
 }
 
 impl InstrumentId {
-    /// Instrument names are considered case-insensitive ASCII.
-    ///
-    /// Standardize the instrument name to always be lowercase so it can be
-    /// compared via hash.
-    ///
-    /// See [naming syntax] for full requirements.
-    ///
-    /// [naming syntax]: https://github.com/open-telemetry/opentelemetry-specification/blob/v1.21.0/specification/metrics/api.md#instrument-name-syntax
-    fn normalize(&mut self) {
-        if self.name.chars().any(|c| c.is_ascii_uppercase()) {
-            self.name = self.name.to_ascii_lowercase().into();
-        }
-    }
-
-    /// Builds an `InstrumentId` from a `MetricDescription`, normalizing the
-    /// name.
+    /// Builds an `InstrumentId` from a `MetricDescription`.
     /// `number` is hardcoded to `"f64"` because [`Instrument`] only
     /// builds `f64` instruments.
     fn from_metric(metric: &MetricDescription) -> Self {
@@ -86,16 +73,14 @@ impl InstrumentId {
             // future variant both fall back to `Counter`.
             InstrumentKind::Counter | _ => OtelInstrumentKind::Counter,
         };
-        let mut id = Self {
+        Self {
             name: Cow::Borrowed(metric.instrument_name()),
             description: Cow::Borrowed(metric.description()),
             kind,
             unit: Cow::Borrowed(metric.unit()),
             // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "equivalent", reason = "Instrument only builds f64 instruments, so every key carries the same number and it never distinguishes cache entries.")]
             number: Cow::Borrowed("f64"),
-        };
-        id.normalize();
-        id
+        }
     }
 }
 
@@ -179,9 +164,6 @@ impl std::fmt::Debug for InstrumentCache {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
     use opentelemetry::metrics::MeterProvider;
     use opentelemetry::metrics::noop::NoopMeterProvider;
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
@@ -192,12 +174,6 @@ mod tests {
 
     fn md(name: &'static str, kind: InstrumentKind) -> MetricDescription {
         MetricDescription::new(name, kind, "", "")
-    }
-
-    fn hash_of<T: Hash>(v: &T) -> u64 {
-        let mut h = DefaultHasher::new();
-        v.hash(&mut h);
-        h.finish()
     }
 
     fn record_samples(description: &MetricDescription, values: &[f64]) -> Vec<ResourceMetrics> {
@@ -214,26 +190,40 @@ mod tests {
     }
 
     #[test]
-    fn name_is_lowercased_when_mixed_case() {
-        let id = InstrumentId::from_metric(&md("Foo.Bar", InstrumentKind::Gauge));
-        assert_eq!(id.name, "foo.bar");
+    fn mixed_case_name_is_borrowed_not_allocated() {
+        // Every recording builds this key, so it must not copy the name.
+        let id = InstrumentId::from_metric(&md("Foo.Bar", InstrumentKind::Histogram));
+        assert!(matches!(id.name, Cow::Borrowed("Foo.Bar")));
     }
 
     #[test]
-    fn already_lowercase_name_is_borrowed_not_allocated() {
-        let id = InstrumentId::from_metric(&md("foo.bar", InstrumentKind::Histogram));
-        assert!(matches!(id.name, Cow::Borrowed(_)));
-    }
+    #[cfg_attr(
+        miri,
+        ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
+    fn names_that_differ_only_in_case_record_into_one_metric() {
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder().with_reader(flushed_reader(exporter.clone())).build();
+        let cache = InstrumentCache::new(provider.meter("cache"));
 
-    #[test]
-    fn case_insensitive_names_are_equal_and_hash_equal() {
-        let a = InstrumentId::from_metric(&md("Foo.Bar", InstrumentKind::Histogram));
-        let b = InstrumentId::from_metric(&md("foo.bar", InstrumentKind::Histogram));
-        let c = InstrumentId::from_metric(&md("FOO.BAR", InstrumentKind::Histogram));
-        assert_eq!(a, b);
-        assert_eq!(a, c);
-        assert_eq!(hash_of(&a), hash_of(&b));
-        assert_eq!(hash_of(&a), hash_of(&c));
+        // The cache keeps separate entries for the two spellings and relies on the SDK to merge them.
+        cache.record(&md("Foo.Bar", InstrumentKind::Counter), 3.0, &[]);
+        cache.record(&md("foo.bar", InstrumentKind::Counter), 7.0, &[]);
+        provider.force_flush().unwrap();
+
+        let batches = exporter.get_finished_metrics().unwrap();
+        let metrics: Vec<_> = batches
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .collect();
+        assert_eq!(metrics.len(), 1);
+        // The first spelling names the merged instrument.
+        assert_eq!(metrics[0].name(), "Foo.Bar");
+        let AggregatedMetrics::F64(MetricData::Sum(sum)) = metrics[0].data() else {
+            panic!("expected counter");
+        };
+        assert!((sum.data_points().next().unwrap().value() - 10.0).abs() < 1e-9);
     }
 
     #[test]

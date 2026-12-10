@@ -33,6 +33,7 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMe
 use performables::arc::{Arc, Arc as PerformablesArc};
 use performables::sync::channel as mpsc;
 use performables::sync::mutex::Mutex;
+use testing_aids::execute_or_abandon;
 use tick::SimpleClock;
 
 use crate::support::FlushedMetrics;
@@ -874,9 +875,16 @@ fn sample_runs_while_sampler_flush_runs() {
     thread::scope(|scope| {
         let flush = scope.spawn(|| sink.flush());
         paused_receiver.recv_timeout(Duration::from_secs(10)).unwrap();
-        emit!(sink, Message { value: 2 });
+
+        // A time limit turns sampling that waits for the paused flush into a test failure instead of a hang.
+        let emitting_sink = sink.clone();
+        let emitted = execute_or_abandon(move || {
+            emit!(emitting_sink, Message { value: 2 });
+        });
+
         resume_sender.send(()).unwrap();
         flush.join().unwrap().unwrap();
+        assert!(emitted.is_some(), "sampling waited for the paused flush");
     });
     sink.flush().unwrap();
 
