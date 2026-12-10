@@ -345,14 +345,12 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     let same = RepollState::new();
     read.bench_function(READ_REPOLL_SAME_WAKER.benchmark_name(), |bencher| {
         bencher.iter_custom(|iterations| {
-            let mut elapsed = Duration::ZERO;
+            let start = Instant::now();
             for _ in 0..iterations {
-                let start = Instant::now();
                 let result = poll_read(&same.registration, &same.first);
-                elapsed += start.elapsed();
                 assert!(matches!(black_box(result), Poll::Pending));
             }
-            elapsed
+            start.elapsed()
         });
     });
     drop(same);
@@ -360,15 +358,14 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     let different = RepollState::new();
     read.bench_function(READ_REPOLL_DIFFERENT_WAKER.benchmark_name(), |bencher| {
         bencher.iter_custom(|iterations| {
-            let mut elapsed = Duration::ZERO;
-            for _ in 0..iterations {
-                assert!(poll_read(&different.registration, &different.first).is_pending());
-                let start = Instant::now();
-                let result = poll_read(&different.registration, &different.second);
-                elapsed += start.elapsed();
+            assert!(poll_read(&different.registration, &different.second).is_pending());
+            let start = Instant::now();
+            for i in 0..iterations {
+                let waker = if i % 2 == 0 { &different.first } else { &different.second };
+                let result = poll_read(&different.registration, waker);
                 assert!(matches!(black_box(result), Poll::Pending));
             }
-            elapsed
+            start.elapsed()
         });
     });
     drop(different);

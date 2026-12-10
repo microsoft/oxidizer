@@ -26,7 +26,8 @@ use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
-const WAKER_WAKE_GROUP: &str = "arty_mio_driver/waker_wake";
+const WAKER_PRIMARY_GROUP: &str = "arty_mio_driver/waker/primary";
+const WAKER_SECONDARY_GROUP: &str = "arty_mio_driver/waker/secondary";
 const WAKEUP_PRIMARY_GROUP: &str = "arty_mio_driver/execute_cycle_wakeup/primary";
 const WAKEUP_SECONDARY_GROUP: &str = "arty_mio_driver/execute_cycle_wakeup/secondary";
 const UDP_READY_PRIMARY_GROUP: &str = "arty_mio_driver/execute_cycle_udp_ready/primary";
@@ -68,6 +69,8 @@ impl Wake for ChannelWake {
 struct DriverState {
     /// Keeps the fixed registration table alive.
     registrations: Vec<Registered<BenchSource>>,
+    /// Supplies a cached waker for comparison with driver waker reacquisition.
+    waker: Waker,
     /// Executes the measured driver operation.
     driver: Option<MioDriver>,
 }
@@ -78,8 +81,10 @@ impl DriverState {
         let registrations = (0..active_count)
             .map(|_| io.register(BenchSource, Interest::READABLE).unwrap())
             .collect();
+        let waker = driver.waker();
         Self {
             registrations,
+            waker,
             driver: Some(driver),
         }
     }
@@ -340,6 +345,22 @@ fn time_waker_wake(state: &mut DriverState, iterations: u64) -> Duration {
     elapsed
 }
 
+fn time_waker_wake_cached(state: &mut DriverState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        let start = Instant::now();
+        state.waker.wake_by_ref();
+        elapsed += start.elapsed();
+        state
+            .driver
+            .as_mut()
+            .unwrap()
+            .execute_cycle(&mut Cycle::new(Duration::ZERO))
+            .unwrap();
+    }
+    elapsed
+}
+
 fn time_udp_ready(state: &mut UdpReadyState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -353,17 +374,31 @@ fn time_udp_ready(state: &mut UdpReadyState, iterations: u64) -> Duration {
     elapsed
 }
 
-#[metabench::benchmark(WAKER_WAKE_PRIMARY, WAKER_WAKE_GROUP, "primary")]
+#[metabench::benchmark(WAKER_REACQUIRE_PRIMARY, WAKER_PRIMARY_GROUP, "reacquire")]
 #[bench::state(Box::new(DriverState::new(DriverRole::Primary, 0)))]
-fn waker_wake_primary<S: Borrow<DriverState>>(state: S) -> ((), S) {
+fn waker_reacquire_primary<S: Borrow<DriverState>>(state: S) -> ((), S) {
     state.borrow().driver.as_ref().unwrap().waker().wake_by_ref();
     ((), state)
 }
 
-#[metabench::benchmark(WAKER_WAKE_SECONDARY, WAKER_WAKE_GROUP, "secondary")]
+#[metabench::benchmark(WAKER_CACHED_PRIMARY, WAKER_PRIMARY_GROUP, "cached")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Primary, 0)))]
+fn waker_cached_primary<S: Borrow<DriverState>>(state: S) -> ((), S) {
+    state.borrow().waker.wake_by_ref();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKER_REACQUIRE_SECONDARY, WAKER_SECONDARY_GROUP, "reacquire")]
 #[bench::state(Box::new(DriverState::new(DriverRole::Secondary, 0)))]
-fn waker_wake_secondary<S: Borrow<DriverState>>(state: S) -> ((), S) {
+fn waker_reacquire_secondary<S: Borrow<DriverState>>(state: S) -> ((), S) {
     state.borrow().driver.as_ref().unwrap().waker().wake_by_ref();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKER_CACHED_SECONDARY, WAKER_SECONDARY_GROUP, "cached")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Secondary, 0)))]
+fn waker_cached_secondary<S: Borrow<DriverState>>(state: S) -> ((), S) {
+    state.borrow().waker.wake_by_ref();
     ((), state)
 }
 
@@ -450,18 +485,34 @@ fn udp_ready_state(role: DriverRole, active_count: usize) -> Box<UdpReadyState> 
 }
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
-    let mut waker = criterion.benchmark_group(WAKER_WAKE_GROUP);
-    for (role, identity) in [
-        (DriverRole::Primary, WAKER_WAKE_PRIMARY),
-        (DriverRole::Secondary, WAKER_WAKE_SECONDARY),
+    for (group_name, role, cases) in [
+        (
+            WAKER_PRIMARY_GROUP,
+            DriverRole::Primary,
+            [
+                (WAKER_REACQUIRE_PRIMARY, time_waker_wake as fn(&mut DriverState, u64) -> Duration),
+                (WAKER_CACHED_PRIMARY, time_waker_wake_cached),
+            ],
+        ),
+        (
+            WAKER_SECONDARY_GROUP,
+            DriverRole::Secondary,
+            [
+                (WAKER_REACQUIRE_SECONDARY, time_waker_wake as fn(&mut DriverState, u64) -> Duration),
+                (WAKER_CACHED_SECONDARY, time_waker_wake_cached),
+            ],
+        ),
     ] {
-        let mut state = DriverState::new(role, 0);
-        waker.bench_function(identity.benchmark_name(), |bencher| {
-            bencher.iter_custom(|iterations| time_waker_wake(black_box(&mut state), iterations));
-        });
-        drop(state);
+        let mut waker = criterion.benchmark_group(group_name);
+        for (identity, time_operation) in cases {
+            let mut state = DriverState::new(role, 0);
+            waker.bench_function(identity.benchmark_name(), |bencher| {
+                bencher.iter_custom(|iterations| time_operation(black_box(&mut state), iterations));
+            });
+            drop(state);
+        }
+        waker.finish();
     }
-    waker.finish();
 
     for (group_name, role, cases) in [
         (
@@ -527,8 +578,10 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 metabench::main!(
     criterion = criterion_benchmarks,
     benchmarks = [
-        WAKER_WAKE_PRIMARY,
-        WAKER_WAKE_SECONDARY,
+        WAKER_REACQUIRE_PRIMARY,
+        WAKER_CACHED_PRIMARY,
+        WAKER_REACQUIRE_SECONDARY,
+        WAKER_CACHED_SECONDARY,
         WAKEUP_PRIMARY_LOW,
         WAKEUP_PRIMARY_HIGH,
         WAKEUP_SECONDARY_LOW,

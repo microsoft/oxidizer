@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Waker;
 use std::thread::ThreadId;
@@ -215,19 +216,26 @@ impl WorkerState {
 
     pub(crate) fn begin_deregistration(&self, token: Token, entry: &Arc<RegistrationEntry>) -> bool {
         let mut registrations = self.registrations.lock();
-        if registrations.closed || !registrations.values.get(&token).is_some_and(|current| Arc::ptr_eq(current, entry)) {
+        if registrations.closed {
             return false;
         }
-        let active_operations = registrations
-            .active_operations
-            // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "An incorrect permit increment prevents shutdown from reaching zero active operations.")]
-            .checked_add(1)
-            .expect("each active registry operation owns an existing registration lock permit");
-        let removed = registrations.values.remove(&token);
-        registrations.active_operations = active_operations;
-        drop(registrations);
-        drop(removed);
-        true
+        let Registrations {
+            active_operations, values, ..
+        } = &mut *registrations;
+        match values.entry(token) {
+            Entry::Occupied(occupied) if Arc::ptr_eq(occupied.get(), entry) => {
+                let next_active_operations = active_operations
+                    // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "An incorrect permit increment prevents shutdown from reaching zero active operations.")]
+                    .checked_add(1)
+                    .expect("each active registry operation owns an existing registration lock permit");
+                let removed = occupied.remove();
+                *active_operations = next_active_operations;
+                drop(registrations);
+                drop(removed);
+                true
+            }
+            _ => false,
+        }
     }
 
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping completion leaks the registry-operation permit and blocks shutdown indefinitely.")]
