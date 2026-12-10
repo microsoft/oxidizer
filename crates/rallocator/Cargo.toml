@@ -48,6 +48,11 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32
 [dev-dependencies]
 criterion = { workspace = true }
 
+[[example]]
+name = "mimalloc_collect_validation"
+path = "validation/mimalloc_collect.rs"
+test = false
+
 [[bench]]
 name = "rallocator_telemetry"
 harness = false
