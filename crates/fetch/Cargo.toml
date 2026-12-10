@@ -99,7 +99,6 @@ compressors = { workspace = true, optional = true }
 http_compression = { workspace = true, optional = true }
 
 # external
-bytes = { workspace = true }
 bytesbuf = { workspace = true, features = ["std"] }
 fetch_hyper = { workspace = true, optional = true }
 fetch_options = { workspace = true }
@@ -127,7 +126,7 @@ rustls = { workspace = true, features = [
     "std",
 ], default-features = false, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
-seatbelt = { workspace = true, features = ["timeout", "retry", "breaker", "hedging", "logs"] }
+seatbelt = { workspace = true, features = ["timeout", "retry", "breaker", "hedging"] }
 seatbelt_http = { workspace = true, features = ["timeout", "retry", "breaker", "hedging"] }
 templated_uri = { workspace = true, features = ["uuid"] }
 thread_aware = { workspace = true, features = ["derive", "std"] }
@@ -144,6 +143,7 @@ alloc_tracker = { workspace = true }
 anyspawn = { path = "../anyspawn", features = ["tokio"] }
 argh = { workspace = true }
 benchmarking = { path = "../benchmarking" }
+bytes = { workspace = true }
 compressors = { path = "../compressors", features = [
     "brotli",
     "futures-stream",

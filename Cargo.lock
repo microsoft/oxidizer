@@ -309,7 +309,6 @@ dependencies = [
  "seismograph",
  "seismograph_runtime",
  "static_assertions",
- "thread_aware",
  "thread_aware_core",
  "tick",
 ]
@@ -3896,7 +3895,6 @@ dependencies = [
  "data_privacy",
  "observed",
  "opentelemetry",
- "tick",
 ]
 
 [[package]]
@@ -4216,6 +4214,8 @@ dependencies = [
  "bolero",
  "criterion",
  "derive_more",
+ "futures-core",
+ "futures-sink",
  "libc",
  "loom",
  "many_cpus",
@@ -5266,7 +5266,7 @@ dependencies = [
  "alloc_tracker",
  "benchmarking",
  "criterion",
- "ctor",
+ "data_privacy",
  "fastrand",
  "futures",
  "futures-util",
@@ -5275,24 +5275,19 @@ dependencies = [
  "insta",
  "jiff",
  "layered",
- "observed_destination_core",
- "observed_destination_stdout",
+ "observed",
+ "observed_testing",
  "ohno 0.5.4",
- "opentelemetry",
- "opentelemetry_sdk",
  "recoverable",
  "rstest",
  "serde",
  "serde_json",
  "static_assertions",
- "testing_aids",
  "thread_aware",
  "tick",
  "tokio",
  "tower",
  "tower-service",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

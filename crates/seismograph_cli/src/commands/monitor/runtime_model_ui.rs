@@ -331,6 +331,8 @@ pub(super) fn draw(
                         poll_delay: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
                         poll_delay_samples: scheduling,
                         ready_time: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
+                        cycles: worker.summary().cycles.clone(),
+                        busy_periods: worker.summary().busy_periods.clone(),
                         window,
                     },
                 )
@@ -513,6 +515,21 @@ pub(super) fn draw(
             }
         }
     }
+}
+
+pub(super) fn selected_async_worker(
+    snapshot: &CapturedSnapshot,
+    view: RuntimeViewState,
+) -> Option<(&seismograph_model::runtime::Runtime, &Worker, String)> {
+    let runtime = selected_runtime(snapshot, view)?;
+    let async_view = RuntimeViewState {
+        focus: RuntimeWorkersFocus::Asynchronous,
+        ..view
+    };
+    let mut queries = snapshot.ui.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let page = load_workers(&mut queries.workers, snapshot, runtime, async_view);
+    let row = page.selected(worker_selected(async_view))?;
+    Some((runtime, &runtime.workers()[row.worker_index], row.display_name.clone()))
 }
 
 fn selected_runtime(snapshot: &CapturedSnapshot, view: RuntimeViewState) -> Option<&seismograph_model::runtime::Runtime> {
@@ -1815,7 +1832,7 @@ mod tests {
                 task,
                 Some(1),
                 17,
-                1,
+                0,
                 0,
             ));
             sequence += 3;
@@ -1848,7 +1865,7 @@ mod tests {
             full_width,
             Some(1),
             17,
-            1,
+            0,
             0,
         ));
         super::super::snapshot::prepare({
@@ -2073,7 +2090,7 @@ mod tests {
                 task,
                 Some(1),
                 descriptor,
-                1,
+                0,
                 0,
             ));
             sequence += 3;
@@ -3202,14 +3219,14 @@ mod tests {
                         4,
                         5,
                     )),
-                    runtime_event(4, 4, EventKind::TaskPollFinished, 1, None, 17, 1, 0).location(seismograph::Location::new(
+                    runtime_event(4, 4, EventKind::TaskPollFinished, 1, None, 17, 0, 0).location(seismograph::Location::new(
                         "src/task.rs",
                         4,
                         5,
                     )),
                     runtime_event(5, 5, EventKind::TaskSpawned, 2, None, 1, 18, 0),
                     runtime_event(6, 6, EventKind::TaskPollStarted, 2, Some(1), 18, 0, 0),
-                    runtime_event(7, 7, EventKind::TaskPollFinished, 2, Some(1), 18, 1, 0),
+                    runtime_event(7, 7, EventKind::TaskPollFinished, 2, Some(1), 18, 0, 0),
                 ];
                 value
             };
@@ -4109,5 +4126,19 @@ mod tests {
             .draw(|frame| draw(frame, &mouse, areas, Some(&long_snapshot), None, RuntimeViewState::new()))
             .unwrap();
         insta::assert_snapshot!("runtime_long_task_location", buffer_text(&terminal));
+    }
+
+    #[test]
+    fn async_worker_activity_shows_average_cycle_length_and_tasks() {
+        let snapshot = prepare(vec![
+            runtime_event(1, 1, EventKind::WorkerStarted, 1, Some(1), 0, 1, 0),
+            runtime_event(2, 10, EventKind::WorkerCycleStarted, 0, None, 0, 0, 0),
+            runtime_event(3, 40, EventKind::WorkerCycleFinished, 0, None, 0, 2, 1),
+            runtime_event(4, 50, EventKind::WorkerCycleStarted, 0, None, 0, 0, 0),
+            runtime_event(5, 100, EventKind::WorkerCycleFinished, 0, None, 0, 1, 3),
+        ]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        draw_panel(&mut terminal, &MouseRows::default(), 1, &snapshot, RuntimeViewState::new());
+        insta::assert_snapshot!("runtime_async_worker_activity_cycles", buffer_text(&terminal));
     }
 }

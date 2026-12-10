@@ -992,7 +992,7 @@ fn condvar_timeout_reacquires_the_mutex() {
 fn once_lock_and_lazy_lock_initialize_once() {
     static LAZY: LazyLock<String> = LazyLock::new(|| "ready".to_owned());
 
-    let once = OnceLock::new();
+    let once = OnceLock::<_>::new();
     assert_eq!(once.get_or_init(|| 7), &7);
     assert_eq!(once.get_or_init(|| 9), &7);
     let cloned = once.clone();
@@ -1004,17 +1004,17 @@ fn once_lock_and_lazy_lock_initialize_once() {
 
 #[test]
 fn once_lock_supports_mutation_set_take_wait_and_owned_access() {
-    let mut once = OnceLock::default();
+    let mut once = OnceLock::<_>::default();
     assert_eq!(once.get_mut(), None);
     assert_eq!(once.set(7), Ok(()));
     assert_eq!(once.set(9), Err(9));
     *once.get_mut().unwrap() = 8;
     assert_eq!(once.wait(), &8);
-    assert_eq!(format!("{once:?}"), "OnceLock(OnceLock(8))");
+    assert_eq!(format!("{once:?}"), "OnceLock(8)");
     assert_eq!(once.take(), Some(8));
     assert_eq!(once.into_inner(), None);
 
-    assert_eq!(OnceLock::from(11).into_inner(), Some(11));
+    assert_eq!(OnceLock::<_>::from(11).into_inner(), Some(11));
     let empty = OnceLock::<usize>::new();
     let empty_clone = empty.clone();
     assert_eq!((empty.get(), empty_clone.get()), (None, None));
@@ -1022,7 +1022,7 @@ fn once_lock_supports_mutation_set_take_wait_and_owned_access() {
 
 #[test]
 fn once_lock_waits_for_concurrent_initialization() {
-    let once = Arc::new(OnceLock::new());
+    let once = Arc::new(OnceLock::<_>::new());
     let waiter_once = Arc::clone(&once);
     let (started_sender, started_receiver) = std::sync::mpsc::channel();
     let waiter = std::thread::spawn(move || {
@@ -1039,7 +1039,7 @@ fn once_lock_waits_for_concurrent_initialization() {
 
 #[test]
 fn once_lock_records_concurrent_get_or_init_contention() {
-    let once = Arc::new(OnceLock::new());
+    let once = Arc::new(OnceLock::<_>::new());
     let initializer_once = Arc::clone(&once);
     let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
     let (release_sender, release_receiver) = std::sync::mpsc::channel();
@@ -1141,10 +1141,10 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     condition.notify_one();
     assert!(condition_wait.as_mut().poll(&mut condition_context).is_ready());
 
-    let once = OnceLock::new();
+    let once = OnceLock::<_>::new();
     let once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&once).cast::<()>());
     assert_eq!(once.get_or_init(|| 17), &17);
-    let waiting_once = Arc::new(OnceLock::new());
+    let waiting_once = Arc::new(OnceLock::<_>::new());
     let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*waiting_once).cast::<()>());
     let setter_once = Arc::clone(&waiting_once);
     let once_setter = std::thread::spawn(move || {

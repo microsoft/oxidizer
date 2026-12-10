@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use layered::Service;
+use observed::emit;
 
+use super::telemetry::InjectionEvent;
 use crate::ResilienceContext;
 use crate::chaos::injection::*;
 use crate::rnd::Rnd;
@@ -44,7 +46,6 @@ pub(crate) struct InjectionShared<In, Out> {
     pub(crate) enable_if: EnableIf<In>,
     pub(crate) injection_output: InjectionOutput<In, Out>,
     pub(crate) rnd: Rnd,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
     pub(crate) telemetry: crate::utils::TelemetryHelper,
 }
 
@@ -188,26 +189,7 @@ impl<In: Send + 'static, Out: Send + 'static> InjectionShared<In, Out> {
     fn handle_injection(&self, input: In) -> Out {
         let output = self.injection_output.call(input, InjectionOutputArgs {});
 
-        #[cfg(any(feature = "metrics", test))]
-        if self.telemetry.metrics_enabled() {
-            use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-            self.telemetry.report_metrics(&[
-                opentelemetry::KeyValue::new(PIPELINE_NAME, self.telemetry.pipeline_name.clone()),
-                opentelemetry::KeyValue::new(STRATEGY_NAME, self.telemetry.strategy_name.clone()),
-                opentelemetry::KeyValue::new(EVENT_NAME, super::telemetry::INJECTION_EVENT_NAME),
-            ]);
-        }
-
-        #[cfg(any(feature = "logs", test))]
-        if self.telemetry.logs_enabled {
-            tracing::event!(
-                name: "seatbelt.chaos.injection",
-                tracing::Level::WARN,
-                pipeline.name = %self.telemetry.pipeline_name,
-                strategy.name = %self.telemetry.strategy_name,
-            );
-        }
+        emit!(self.telemetry.sink, InjectionEvent::new(&self.telemetry));
 
         output
     }
@@ -220,23 +202,19 @@ mod tests {
     use std::future::poll_fn;
 
     use layered::{Execute, Layer, Stack};
+    use observed::Severity;
+    use observed_testing::{TEST_ID, test_emitter};
 
     use super::*;
-    use crate::testing::FailReadyService;
+    use crate::testing::{FailReadyService, expected_event};
 
     #[tokio::test]
-    async fn injection_emits_log() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
-        let clock = tick::Clock::new_frozen();
-        let context = ResilienceContext::new(clock).use_logs().name("log_test_pipeline");
+    async fn injection_emits_event() {
+        let (sink, processor) = test_emitter(TEST_ID);
+        let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
 
         let stack = (
-            Injection::layer("log_test_injection", &context)
+            Injection::layer("test_injection", &context)
                 .rate(1.0)
                 .output_with(|_input, _args| "injected".to_string()),
             Execute::new(|_input: String| async { "normal".to_string() }),
@@ -245,41 +223,16 @@ mod tests {
         let service = stack.into_service();
         let _ = service.execute("test".to_string()).await;
 
-        log_capture.assert_contains("seatbelt::chaos::injection");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_injection");
-    }
-
-    #[tokio::test]
-    async fn injection_emits_metrics() {
-        use opentelemetry::KeyValue;
-
-        use crate::testing::MetricTester;
-        use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-        let metrics = MetricTester::new();
-        let clock = tick::Clock::new_frozen();
-        let context = ResilienceContext::new(clock)
-            .use_metrics(metrics.meter_provider())
-            .name("metrics_pipeline");
-
-        let stack = (
-            Injection::layer("metrics_injection", &context)
-                .rate(1.0)
-                .output_with(|_input, _args| "injected".to_string()),
-            Execute::new(|_input: String| async { "normal".to_string() }),
-        );
-
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
-
-        metrics.assert_attributes(
-            &[
-                KeyValue::new(PIPELINE_NAME, "metrics_pipeline"),
-                KeyValue::new(STRATEGY_NAME, "metrics_injection"),
-                KeyValue::new(EVENT_NAME, "chaos_injection"),
-            ],
-            Some(3),
+        assert_eq!(
+            processor.events(),
+            [expected_event(
+                "seatbelt.chaos.injection",
+                Severity::Warn,
+                "chaos injection returned an output without calling the service",
+                "test_pipeline",
+                "test_injection",
+                "chaos_injection"
+            )]
         );
     }
 

@@ -28,6 +28,12 @@ CondvarNotify: Threads (including self) observed on the same Condvar objects
 NotifyAccess: Threads (including self) observed on the same Notify objects
 NotifyContention: Threads (including self) observed on the same Notify objects
 NotifySignal: Threads (including self) observed on the same Notify objects
+SemaphoreAccess: Threads (including self) observed on the same Semaphore objects
+SemaphoreContention: Threads (including self) observed on the same Semaphore objects
+SemaphoreRelease: Threads (including self) observed on the same Semaphore objects
+WakerRegister: Threads (including self) observed on the same AtomicWaker objects
+WakerWake: Threads (including self) observed on the same AtomicWaker objects
+WakerTake: Threads (including self) observed on the same AtomicWaker objects
 OnceAccess: Threads (including self) observed on the same once-initialized objects
 OnceContention: Threads (including self) observed on the same once-initialized objects
 OnceInitialize: Threads (including self) observed on the same once-initialized objects

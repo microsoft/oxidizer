@@ -3,7 +3,8 @@
 
 //! Telemetry emitted by the [`fetch`](crate) crate.
 //!
-//! `fetch` emits its [request telemetry](#request-telemetry), and the
+//! `fetch` emits its [request telemetry](#request-telemetry), the
+//! [resilience telemetry](#resilience-telemetry) of its resilience layers, and the
 //! [connection telemetry](#connection-telemetry) of its Tokio transport, as `observed` events
 //! through the sink of its deps. A custom transport gets the same sink in
 //! [`CustomContext::sink`](crate::custom::CustomContext::sink).
@@ -39,6 +40,13 @@
 //! A custom pipeline emits request events only if it stacks the layer of
 //! [`PipelineContext::telemetry_layer`](crate::pipeline::PipelineContext::telemetry_layer). A
 //! minimal pipeline emits no request events.
+//!
+//! # Resilience telemetry
+//!
+//! The resilience layers emit the [events of `seatbelt`](seatbelt#telemetry), such as
+//! `seatbelt.retry`, through the sink of the deps. A layer that a custom pipeline creates from
+//! [`PipelineContext::resilience_context`](crate::pipeline::PipelineContext::resilience_context)
+//! uses the same sink. The `resilience.pipeline.name` field of each event is the client name.
 //!
 //! # Connection telemetry
 //!

@@ -83,6 +83,9 @@ thread_aware = { workspace = true, features = ["std", "derive"], optional = true
 thread_aware_core = { workspace = true, features = ["std"] }
 tick = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gungraun = { workspace = true, features = ["default"] }
+
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 arc-swap = { workspace = true }
@@ -95,8 +98,6 @@ derive_more = { workspace = true, features = ["debug"] }
 events_once = { workspace = true }
 foldhash = { workspace = true, features = ["std"] }
 futures = { workspace = true, features = ["executor", "async-await"] }
-
-gungraun = { workspace = true, features = ["default"] }
 many_cpus = { workspace = true, features = ["test-util"] }
 metabench = { path = "../metabench" }
 nonempty = { workspace = true }
@@ -106,7 +107,7 @@ performables = { path = "../performables", features = ["seismograph"] }
 pin-project = { workspace = true }
 plurality = { workspace = true, features = ["std"] }
 rallocator = { path = "../rallocator" }
-seismograph = { path = "../seismograph", features = ["monitor"] }
+seismograph = { path = "../seismograph", features = ["monitor", "test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_runtime = { path = "../seismograph_runtime", features = ["test-util"] }
 smallvec = { workspace = true }

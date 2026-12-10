@@ -4,19 +4,19 @@ expression: buffer_text(&terminal)
 ---
 180x60
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 Runtime: runtime #1 (#1) | Async workers | Blocking workers                                                 ┌ Async Worker Activity ───────────────────────────────────────────────┐
-┌ Async Workers · 1-1 of 1 · 0 live tasks ─────────────────────────────────────────────────────────────────┐│Thread       : producer                                               │
-│Thread▲            State    Tasks  Polls   Max poll  Avg delay  Max delay                                 ││Current task : -                                                      │
-│producer           Unknown      1      0          -      100ns      100ns                                 ││Park events  : 0                                                      │
-│                                                                                                          ││Unpark events: 0                                                      │
+┌ Async Workers · 1-1 of 1 · 0 live tasks ─────────────────────────────────────────────────────────────────┐│Thread         : producer                                             │
+│Thread▲            State    Tasks  Polls   Max poll  Avg delay  Max delay                                 ││Current task   : -                                                    │
+│producer           Unknown      1      0          -      100ns      100ns                                 ││Park events    : 0                                                    │
+│                                                                                                          ││Unpark events  : 0                                                    │
+│                                                                                                          ││Avg busy period: -                                                    │
+│                                                                                                          ││Avg cycle      : -                                                    │
+│                                                                                                          ││Avg cycle tasks: -                                                    │
 │                                                                                                          │└──────────────────────────────────────────────────────────────────────┘
 │                                                                                                          │┌ Poll duration ───────────────────┐┌ Poll delay ──────────────────────┐
 │                                                                                                          ││No completed duration samples.    ││█████                             │
-│                                                                                                          ││                                  ││█████                             │
-│                                                                                                          ││                                  ││█████                             │
-│                                                                                                          ││                                  ││█████                             │
 │                                                                                                          ││                                  ││█████                             │
 │                                                                                                          ││                                  ││█████                             │
 │                                                                                                          ││                                  ││█████                             │

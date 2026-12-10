@@ -4424,3 +4424,324 @@ fn keyboard_sorting_routes_to_each_focused_typed_grid() {
         &capture
     ));
 }
+
+fn worker_detail_capture() -> Box<CapturedSnapshot> {
+    use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::recorder::{Policies, Policy};
+
+    let event = |thread, sequence, ticks, kind, v0, v1| {
+        Event::new(
+            ThreadId::new(thread),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).value_0(v0).value_1(v1)),
+        )
+        .timestamp(EventTimestamp::from_ticks(ticks))
+    };
+    let events = vec![
+        // Worker 1: period 0 (100ns, 2 cycles, avg 30ns, new 4, woken 1), period 1 (300ns, 1 cycle, avg 100ns, new 1, woken 5), period 2 (open, 0 cycles).
+        event(1, 1, 100, EventKind::WorkerStarted, 0, 0),
+        event(1, 2, 110, EventKind::WorkerCycleStarted, 0, 0),
+        event(1, 3, 130, EventKind::WorkerCycleFinished, 4, 0),
+        event(1, 4, 140, EventKind::WorkerCycleStarted, 0, 0),
+        event(1, 5, 180, EventKind::WorkerCycleFinished, 0, 1),
+        event(1, 6, 200, EventKind::WorkerParked, 0, 0),
+        event(1, 7, 300, EventKind::WorkerUnparked, 0, 0),
+        event(1, 8, 350, EventKind::WorkerCycleStarted, 0, 0),
+        event(1, 9, 450, EventKind::WorkerCycleFinished, 1, 5),
+        event(1, 10, 600, EventKind::WorkerParked, 0, 0),
+        event(1, 11, 700, EventKind::WorkerUnparked, 0, 0),
+        // Worker 2: async worker with no busy periods (only incomplete cycle).
+        event(2, 1, 100, EventKind::WorkerCycleStarted, 0, 0),
+        event(2, 2, 110, EventKind::WorkerStopped, 0, 0),
+    ];
+    super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.recording = Policies::new().runtime_tasks(Policy::enabled());
+            value.events = events;
+            value
+        };
+        value
+    })
+    .unwrap()
+}
+
+fn blocking_only_capture() -> Box<CapturedSnapshot> {
+    use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::recorder::{Policies, Policy};
+
+    let events = vec![
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            EventKind::BlockingTaskStarted,
+            EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1)),
+        )
+        .timestamp(EventTimestamp::from_ticks(10)),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(2),
+            EventKind::BlockingTaskCompleted,
+            EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1).value_0(5)),
+        )
+        .timestamp(EventTimestamp::from_ticks(15)),
+    ];
+    super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = 2;
+            value.recording = Policies::new().runtime_tasks(Policy::enabled());
+            value.events = events;
+            value
+        };
+        value
+    })
+    .unwrap()
+}
+
+#[test]
+fn busy_period_sorting_orders_all_columns_and_places_missing_durations_last() {
+    let capture = worker_detail_capture();
+    let periods = capture.model().runtime().runtimes()[0].workers()[0].busy_periods();
+    assert_eq!(periods.len(), 3);
+
+    let cases = [
+        (BusyPeriodSort::Order, false, [0, 1, 2]),
+        (BusyPeriodSort::Order, true, [2, 1, 0]),
+        (BusyPeriodSort::Duration, false, [0, 1, 2]),
+        (BusyPeriodSort::Duration, true, [1, 0, 2]),
+        (BusyPeriodSort::Cycles, false, [2, 1, 0]),
+        (BusyPeriodSort::Cycles, true, [0, 1, 2]),
+        (BusyPeriodSort::AverageCycle, false, [0, 1, 2]),
+        (BusyPeriodSort::AverageCycle, true, [1, 0, 2]),
+        (BusyPeriodSort::NewTasks, false, [2, 1, 0]),
+        (BusyPeriodSort::NewTasks, true, [0, 1, 2]),
+        (BusyPeriodSort::WokenTasks, false, [2, 0, 1]),
+        (BusyPeriodSort::WokenTasks, true, [1, 0, 2]),
+    ];
+    for (sort, descending, expected) in cases {
+        let mut view = RuntimeViewState::new();
+        view.busy_period_sort = sort;
+        view.busy_period_descending = descending;
+        assert_eq!(sorted_busy_period_indices(periods, view), expected, "{sort:?} desc={descending}");
+    }
+    assert_eq!(
+        compare_optional_duration(None, Some(Duration::from_nanos(1)), false),
+        std::cmp::Ordering::Greater
+    );
+    assert_eq!(
+        compare_optional_duration(Some(Duration::from_nanos(1)), None, true),
+        std::cmp::Ordering::Less
+    );
+    assert_eq!(compare_optional_duration(None, None, false), std::cmp::Ordering::Equal);
+    assert_eq!(selected_period_index(&[], 0), None);
+    assert_eq!(selected_period_index(&[2, 0], 0), Some(2));
+    assert_eq!(selected_period_index(&[2, 0], 1), Some(0));
+    assert_eq!(selected_period_index(&[2, 0], 99), Some(0));
+}
+
+#[test]
+fn worker_detail_keyboard_navigation_and_selection_resets_cover_all_paths() {
+    let capture = worker_detail_capture();
+    assert!(super::super::runtime_model_ui::selected_async_worker(&empty_capture(), RuntimeViewState::new()).is_none());
+    assert!(super::super::runtime_model_ui::selected_async_worker(&blocking_only_capture(), RuntimeViewState::new()).is_none());
+
+    let mut second_worker_view = RuntimeViewState::new();
+    second_worker_view.focus = RuntimeWorkersFocus::Blocking;
+    second_worker_view.asynchronous_selected = 1;
+    let (_, second_worker, _) = super::super::runtime_model_ui::selected_async_worker(&capture, second_worker_view).unwrap();
+    assert_eq!(second_worker.thread_id().map(seismograph::recorder::thread::ThreadId::get), Some(2));
+
+    let mut view = RuntimeViewState::new();
+    view.detail_mode = RuntimeDetailMode::Worker;
+    assert!(!handle_runtime_task_key(KeyCode::Down, KeyModifiers::NONE, &mut view, None));
+    assert!(!handle_runtime_task_key(
+        KeyCode::Left,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+
+    view.cycle_selected = 1;
+    assert!(handle_runtime_task_key(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!((view.busy_period_selected, view.cycle_selected), (1, 0));
+
+    view.cycle_selected = 1;
+    assert!(handle_runtime_task_key(
+        KeyCode::Char(']'),
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!(
+        (
+            view.busy_period_sort,
+            view.busy_period_descending,
+            view.busy_period_selected,
+            view.cycle_selected
+        ),
+        (BusyPeriodSort::Duration, true, 0, 0)
+    );
+
+    view.busy_period_selected = 1;
+    view.cycle_selected = 1;
+    assert!(handle_runtime_task_key(
+        KeyCode::Char('r'),
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!(
+        (view.busy_period_descending, view.busy_period_selected, view.cycle_selected),
+        (false, 0, 0)
+    );
+
+    // Period 0 has 2 cycles: Enter enters WorkerCycles and resets cycle_selected.
+    view.cycle_selected = 1;
+    assert!(handle_runtime_task_key(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!((view.detail_mode, view.cycle_selected), (RuntimeDetailMode::WorkerCycles, 0));
+    assert!(handle_runtime_task_key(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!(view.cycle_selected, 1);
+    assert!(!handle_runtime_task_key(
+        KeyCode::Left,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert!(handle_runtime_task_key(
+        KeyCode::Backspace,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!(view.detail_mode, RuntimeDetailMode::Worker);
+
+    // Period 2 has 0 cycles: End lands on index 2 and Enter is ignored.
+    assert!(handle_runtime_task_key(KeyCode::End, KeyModifiers::NONE, &mut view, Some(&capture)));
+    assert_eq!(view.busy_period_selected, 2);
+    assert!(!handle_runtime_task_key(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    // Worker 2 has no busy periods: WorkerCycles returns false on Down.
+    view.asynchronous_selected = 1;
+    view.detail_mode = RuntimeDetailMode::WorkerCycles;
+    assert!(!handle_runtime_task_key(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+}
+
+#[test]
+fn runtime_worker_detail_shortcut_and_task_search_status_enforce_preconditions() {
+    let mut app = App::new();
+    app.open_task_search();
+    assert_eq!(app.status, "Task ID search is available in Detail after a snapshot is loaded.");
+
+    let mut blocking_app = connected_app(MonitorTab::Runtime);
+    blocking_app.screen = Screen::Connected {
+        descriptor: descriptor(1),
+        recording: RecordingConfiguration::default(),
+        tab: MonitorTab::Runtime,
+        snapshot: Some(blocking_only_capture()),
+    };
+    blocking_app.handle_key(KeyCode::Char('w'));
+    assert!(matches!(
+        blocking_app.screen,
+        Screen::Connected {
+            tab: MonitorTab::Runtime,
+            ..
+        }
+    ));
+    blocking_app.runtime_view.focus = RuntimeWorkersFocus::Blocking;
+    blocking_app.handle_key(KeyCode::Char('w'));
+    assert!(matches!(
+        blocking_app.screen,
+        Screen::Connected {
+            tab: MonitorTab::Runtime,
+            ..
+        }
+    ));
+
+    let mut info_app = connected_app(MonitorTab::Info);
+    info_app.screen = Screen::Connected {
+        descriptor: descriptor(1),
+        recording: RecordingConfiguration::default(),
+        tab: MonitorTab::Info,
+        snapshot: Some(worker_detail_capture()),
+    };
+    info_app.handle_key(KeyCode::Char('w'));
+    assert!(matches!(info_app.screen, Screen::Connected { tab: MonitorTab::Info, .. }));
+
+    let mut app = connected_app(MonitorTab::Runtime);
+    app.screen = Screen::Connected {
+        descriptor: descriptor(1),
+        recording: RecordingConfiguration::default(),
+        tab: MonitorTab::Runtime,
+        snapshot: Some(worker_detail_capture()),
+    };
+    app.runtime_view.focus = RuntimeWorkersFocus::Asynchronous;
+    app.runtime_view.section = RuntimeSectionFocus::TaskTypes;
+    app.runtime_view.busy_period_selected = 2;
+    app.runtime_view.cycle_selected = 3;
+    assert!(!app.handle_key(KeyCode::Char('w')));
+    assert!(matches!(
+        app.screen,
+        Screen::Connected {
+            tab: MonitorTab::RuntimeTask,
+            ..
+        }
+    ));
+    assert_eq!(
+        (
+            app.runtime_view.section,
+            app.runtime_view.detail_mode,
+            app.runtime_view.busy_period_selected,
+            app.runtime_view.cycle_selected,
+        ),
+        (RuntimeSectionFocus::Workers, RuntimeDetailMode::Worker, 0, 0)
+    );
+
+    let mut view = RuntimeViewState::new();
+    view.busy_period_selected = 2;
+    view.cycle_selected = 3;
+    view.reset();
+    assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
+
+    view.busy_period_selected = 2;
+    view.cycle_selected = 3;
+    reset_runtime_selections(&mut view);
+    assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
+
+    view.busy_period_selected = 2;
+    view.cycle_selected = 3;
+    reset_runtime_group_selection(&mut view);
+    assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
+}

@@ -36,16 +36,94 @@ fn notification_coalescing_and_ready_waits_do_not_allocate() {
     assert_eq!(measured, ((), 0));
 }
 
-#[expect(clippy::unwrap_used, reason = "a missing allocation measurement is a test harness failure")]
+#[test]
+fn closing_a_queue_wakes_its_waiting_receives_with_at_most_one_allocation() {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    // One waiter wakes from inline storage, and more waiters share one exact allocation.
+    for (waiters, allocations) in [(1, 0), (8, 1)] {
+        let (sender, receiver) = unbounded::<u64>();
+        let mut waits = (0..waiters).map(|_| Box::pin(receiver.recv_async())).collect::<Vec<_>>();
+        for wait in &mut waits {
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(measure_allocations(|| drop(sender)), ((), allocations));
+    }
+}
+
 fn measure_allocations<T>(operation: impl FnOnce() -> T) -> (T, u64) {
+    let (output, allocations, _bytes) = measure_heap(operation);
+    (output, allocations)
+}
+
+#[expect(clippy::unwrap_used, reason = "a missing allocation measurement is a test harness failure")]
+fn measure_heap<T>(operation: impl FnOnce() -> T) -> (T, u64, u64) {
     let session = Session::new().no_stdout().no_file();
     let measurement = session.operation("ready_blocking");
     let output = {
         let _span = measurement.measure_thread().iterations(1);
         operation()
     };
-    let allocations = session.to_report().operations().next().unwrap().1.total_allocations_count();
-    (output, allocations)
+    let report = session.to_report();
+    let statistics = report.operations().next().unwrap().1;
+    (output, statistics.total_allocations_count(), statistics.total_bytes_allocated())
+}
+
+#[test]
+fn lazy_bounded_queue_creation_reserves_no_buffer() {
+    let (channel, allocations, bytes) = measure_heap(|| bounded_lazy::<u64>(NonZeroUsize::new(1024).unwrap()));
+    assert_eq!(allocations, 1);
+    assert!(bytes <= 200, "a lazy bounded queue's shared state needs {bytes} bytes");
+    drop(channel);
+}
+
+#[test]
+fn warmed_queue_waits_reuse_their_slot_without_allocating() {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let (sender, receiver) = bounded::<u64>(1);
+    let mut cycle = |value: u64| {
+        let mut receive = std::pin::pin!(receiver.recv_async());
+        assert!(receive.as_mut().poll(&mut context).is_pending());
+        sender.try_send(value).unwrap();
+        assert_eq!(receive.as_mut().poll(&mut context), std::task::Poll::Ready(Ok(value)));
+        sender.try_send(value).unwrap();
+        let mut send = std::pin::pin!(sender.send_async(value + 1));
+        assert!(send.as_mut().poll(&mut context).is_pending());
+        assert_eq!(receiver.try_recv(), Ok(value));
+        assert!(send.as_mut().poll(&mut context).is_ready());
+        assert_eq!(receiver.try_recv(), Ok(value + 1));
+    };
+    cycle(0);
+    let measured = measure_allocations(|| {
+        for value in 1..1_000 {
+            cycle(value);
+        }
+    });
+    assert_eq!(measured, ((), 0));
+}
+
+#[test]
+fn oneshot_round_trip_allocates_one_small_block() {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let (result, allocations, bytes) = measure_heap(|| {
+        let (sender, mut receiver) = oneshot::<u64>();
+        assert!(std::pin::Pin::new(&mut receiver).poll(&mut context).is_pending());
+        sender.send(7).unwrap();
+        std::pin::Pin::new(&mut receiver).poll(&mut context)
+    });
+    assert_eq!(result, std::task::Poll::Ready(Ok(7)));
+    assert_eq!(allocations, 1);
+    assert!(bytes <= 64, "a oneshot allocation needs {bytes} bytes");
+}
+
+#[test]
+fn warmed_blocking_timeouts_do_not_allocate() {
+    let (_sender, receiver) = unbounded::<u64>();
+    assert!(receiver.recv_timeout(Duration::from_millis(1)).unwrap_err().is_timeout());
+    let queue = measure_allocations(|| receiver.recv_timeout(Duration::from_millis(1)).unwrap_err().is_timeout());
+    let (_sender, oneshot_receiver) = oneshot::<u64>();
+    let single = measure_allocations(|| oneshot_receiver.recv_timeout(Duration::from_millis(1)).unwrap_err().is_timeout());
+
+    assert_eq!((queue, single), ((true, 0), (true, 0)));
 }
 
 #[test]

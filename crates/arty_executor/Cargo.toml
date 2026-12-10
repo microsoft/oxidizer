@@ -46,7 +46,6 @@ gungraun = { workspace = true, features = ["default"] }
 metabench = { path = "../metabench", default-features = false }
 seismograph = { path = "../seismograph", features = ["test-util"] }
 static_assertions = { workspace = true }
-thread_aware = { path = "../thread_aware", default-features = false, features = ["std"] }
 tick = { path = "../tick", default-features = false, features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints

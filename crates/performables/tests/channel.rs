@@ -163,7 +163,7 @@ fn queue_endpoints_report_state_and_format_errors() {
         ),
         (
             "channel has no available capacity".to_owned(),
-            "Error { .. }".to_owned(),
+            "Error { kind: Full, .. }".to_owned(),
             "Sender { len: 2, capacity: Some(2), closed: false, .. }".to_owned(),
             "Receiver { len: 2, capacity: Some(2), closed: false, .. }".to_owned(),
             2,
@@ -562,6 +562,30 @@ fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
 
     assert!(dropped.is_err());
     assert!(sender.is_closed());
+}
+
+#[cfg(feature = "futures-sink")]
+#[test]
+fn dropping_the_final_receiver_wakes_senders_before_its_waker_panics() {
+    use futures_sink::Sink;
+
+    let (mut reserving_sender, mut receiver) = bounded::<u32>(1);
+    let sender = reserving_sender.clone();
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(Pin::new(&mut reserving_sender).poll_ready(&mut context).is_ready());
+
+    let receive_waker = Waker::from(Arc::new(PanicOnDrop));
+    assert!(receiver.poll_recv(&mut Context::from_waker(&receive_waker)).is_pending());
+    drop(receive_waker);
+
+    let counter = Arc::new(WakeCounter::default());
+    let send_waker = test_waker(&counter);
+    let mut send = pin!(sender.send_async(7));
+    assert!(send.as_mut().poll(&mut Context::from_waker(&send_waker)).is_pending());
+
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver))).is_err());
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(send.as_mut().poll(&mut Context::from_waker(&send_waker)), Poll::Ready(Err(error)) if error.is_closed()));
 }
 
 #[test]

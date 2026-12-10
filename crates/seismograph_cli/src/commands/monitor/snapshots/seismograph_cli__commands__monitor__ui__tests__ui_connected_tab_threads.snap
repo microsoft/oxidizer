@@ -4,7 +4,7 @@ expression: buffer_text(&terminal)
 ---
 180x60
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Threads · 1-3 of 3 ───────────────────────────────────────────────────────────┐┌ Operations · 1-4 of 4 ──────────────────────────────────────────────────────────────────────────┐
 │ID         Name                                           Retained▼ Overwritten││Operation▲                       Events    Objects       Threads                                 │
