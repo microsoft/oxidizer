@@ -212,6 +212,7 @@ observed_destination_memory = { path = "crates/observed_destination_memory", def
 observed_destination_stdout = { path = "crates/observed_destination_stdout", default-features = false, version = "0.2.0" }
 observed_macros = { path = "crates/observed_macros", default-features = false, version = "=0.31.0" }
 observed_macros_impl = { path = "crates/observed_macros_impl", default-features = false, version = "=0.31.0" }
+observed_otel = { path = "crates/observed_otel", default-features = false, version = "0.1.0" }
 observed_testing = { path = "crates/observed_testing", default-features = false }
 observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.7.0" }
 # Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
