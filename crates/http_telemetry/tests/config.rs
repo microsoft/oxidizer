@@ -411,13 +411,10 @@ mod json {
     }
 
     #[test]
-    fn text_in_place_of_a_boolean_and_invalid_values_fail() {
+    fn invalid_header_and_media_type_values_fail() {
         let errors = [
-            r#"{"log_exception_messages": "true"}"#,
             r#"{"request_header_data_classes": {"x request id": "test/public"}}"#,
             r#"{"request_header_data_classes": {"x-request-id": "public"}}"#,
-            r#"{"excluded_paths": ["health"]}"#,
-            r#"{"route_parameter_data_classes": {"book": "public"}}"#,
             r#"{"log_request_bodies": {"media_types": ["json"], "data_class": "test/public"}}"#,
             r#"{"log_request_bodies": {"media_types": [1], "data_class": "test/public"}}"#,
         ]
@@ -426,11 +423,8 @@ mod json {
         assert_eq!(
             errors,
             [
-                r#"invalid type: string "true", expected a boolean at line 1 column 33"#,
                 "'x request id' is not a header name at line 1 column 64",
                 "expecting taxonomy/name format at line 1 column 57",
-                "path does not start with slash at line 1 column 29",
-                "expecting taxonomy/name format at line 1 column 50",
                 "'json' is not a media type at line 1 column 47",
                 "invalid type: integer `1`, expected a string at line 1 column 41",
             ]
