@@ -65,9 +65,16 @@ name = "arty_mio_registration"
 harness = false
 
 [[bench]]
-name = "arty_mio_event_delivery"
+name = "arty_mio_source_access"
 harness = false
 
 [[bench]]
-name = "arty_mio_source_access"
+name = "arty_mio_readiness"
 harness = false
+
+[[bench]]
+name = "arty_mio_driver"
+harness = false
+
+[[example]]
+name = "arty_mio_tcp_echo"
