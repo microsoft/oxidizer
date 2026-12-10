@@ -3,8 +3,9 @@
 
 //! Task-attributed operations and canonical related object histories.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
+use foldhash::{HashMap, HashMapExt};
 use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
@@ -112,14 +113,12 @@ struct Actor {
 }
 
 struct Draft {
-    key: (Family, ObjectIdentity),
-    event_id: EventId,
     timestamp: EventTimestamp,
     thread_id: ThreadId,
     sequence: EventSequence,
+    event_index: u32,
+    selection: ActorSelection,
     operation: Operation,
-    actor: Option<usize>,
-    ambiguous: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -133,14 +132,15 @@ struct ActorIndex {
 #[derive(Debug)]
 enum HistoryEvents {
     One(HistoryEvent),
+    Two([HistoryEvent; 2]),
     Many(Box<[HistoryEvent]>),
 }
 
 impl Model {
     pub(crate) fn new(events: &EventCollection, runtime: &RuntimeModel, allocations: &Allocations) -> Self {
         let actors = actors(runtime, events.storage.events.len());
-        let (mut drafts, summary) = collect_drafts(events, allocations, &actors);
-        let histories = object_histories(&mut drafts, &actors);
+        let (primitive_groups, summary) = collect_primitive_drafts(events, &actors);
+        let histories = build_object_histories(events, allocations, primitive_groups, &actors);
         let tasks = task_histories(&histories, events);
         Self {
             summary,
@@ -149,43 +149,96 @@ impl Model {
         }
     }
 
-    pub(crate) fn project(events: &EventCollection, capture: &Self) -> Self {
-        let mut summary = Summary::default();
-        let mut histories = Vec::new();
-        for history in &capture.histories {
-            let projected = history
-                .events()
-                .iter()
-                .filter(|event| events.get(&event.event_id).is_some())
-                .map(|event| {
-                    if event.ambiguous {
-                        summary.ambiguous = summary.ambiguous.saturating_add(1);
-                    } else if event.actor.is_some() {
-                        summary.attributed = summary.attributed.saturating_add(1);
-                    } else {
-                        summary.unassigned = summary.unassigned.saturating_add(1);
-                    }
-                    HistoryEvent {
-                        event_id: event.event_id.clone(),
-                        operation: event.operation,
-                        actor: event.actor.clone(),
-                        poll_id: event.poll_id.clone(),
-                        ambiguous: event.ambiguous,
-                        boundary_start: event.boundary_start.as_ref().filter(|id| events.get(id).is_some()).cloned(),
-                        boundary_finish: event.boundary_finish.as_ref().filter(|id| events.get(id).is_some()).cloned(),
-                    }
-                })
-                .collect::<Vec<_>>();
-            if projected.is_empty() {
-                continue;
+    pub(crate) fn project(events: &EventCollection, capture: &Self, history_by_event: &[u32]) -> Self {
+        // #[gamma::skip(literal.int_decrement, literal.int_to_one, tag = "equivalent", reason = "Dividing by a smaller positive divisor only allocates extra trailing zero words in selected_bits without affecting any bitset read or write.")]
+        let word_count = events.storage.events.len().div_ceil(64);
+        let mut selected_bits = vec![0_u64; word_count];
+        // #[gamma::skip(relational.lt_to_gt, relational.lt_to_le, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "equivalent", reason = "sparse vs dense projection visit the exact same matching histories in HistoryId order; the threshold only chooses the faster strategy.")]
+        let sparse = events.len().saturating_mul(4) < capture.histories.len();
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "equivalent", reason = "Initial Vec capacity does not affect projected histories.")]
+        let mut touched_histories = if sparse { Vec::with_capacity(events.len()) } else { Vec::new() };
+        for index in events.index_iter() {
+            selected_bits[index >> 6] |= 1_u64 << (index & 63);
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Collecting touched_histories eagerly is unused when dense projection runs.")]
+            if sparse {
+                let history_idx = history_by_event[index];
+                if history_idx != u32::MAX {
+                    touched_histories.push(history_idx);
+                }
             }
+        }
+        let is_selected = |id: &EventId| {
+            let index = usize::try_from(id.get()).expect("validated event identities fit the platform index");
+            (selected_bits[index >> 6] & (1_u64 << (index & 63))) != 0
+        };
+        let project_event = |event: &HistoryEvent, summary: &mut Summary| {
+            if event.ambiguous {
+                summary.ambiguous = summary.ambiguous.saturating_add(1);
+            } else if event.actor.is_some() {
+                summary.attributed = summary.attributed.saturating_add(1);
+            } else {
+                summary.unassigned = summary.unassigned.saturating_add(1);
+            }
+            HistoryEvent {
+                event_id: event.event_id.clone(),
+                operation: event.operation,
+                actor: event.actor.clone(),
+                poll_id: event.poll_id.clone(),
+                ambiguous: event.ambiguous,
+                boundary_start: event.boundary_start.as_ref().filter(|id| is_selected(id)).cloned(),
+                boundary_finish: event.boundary_finish.as_ref().filter(|id| is_selected(id)).cloned(),
+            }
+        };
+        let project_history = |history: &ObjectHistory, summary: &mut Summary, histories: &mut Vec<ObjectHistory>| {
+            let projected_events = match &history.events {
+                HistoryEvents::One(event) => {
+                    if !is_selected(&event.event_id) {
+                        return;
+                    }
+                    HistoryEvents::One(project_event(event, summary))
+                }
+                HistoryEvents::Two([first, second]) => match (is_selected(&first.event_id), is_selected(&second.event_id)) {
+                    (false, false) => return,
+                    (true, false) => HistoryEvents::One(project_event(first, summary)),
+                    (false, true) => HistoryEvents::One(project_event(second, summary)),
+                    (true, true) => HistoryEvents::Two([project_event(first, summary), project_event(second, summary)]),
+                },
+                HistoryEvents::Many(slice) => {
+                    if !slice.iter().any(|event| is_selected(&event.event_id)) {
+                        return;
+                    }
+                    let projected = slice
+                        .iter()
+                        .filter(|event| is_selected(&event.event_id))
+                        .map(|event| project_event(event, summary))
+                        .collect::<Vec<_>>();
+                    HistoryEvents::from_vec(projected)
+                }
+            };
             histories.push(ObjectHistory {
                 // #[gamma::skip(expr.decrement, reason = "A usize history count always fits in u64 on supported Rust targets.")]
                 id: HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX)),
                 family: history.family,
                 identity: history.identity.clone(),
-                events: HistoryEvents::from_vec(projected),
+                events: projected_events,
             });
+        };
+        let mut summary = Summary::default();
+        let mut histories = Vec::new();
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Both sparse and dense loops project the exact same matching histories in capture HistoryId order.")]
+        if sparse {
+            touched_histories.sort_unstable();
+            touched_histories.dedup();
+            // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Vec::reserve only pre-allocates capacity and does not change the projected histories.")]
+            histories.reserve(touched_histories.len());
+            for history_idx in touched_histories {
+                let history = &capture.histories[usize::try_from(history_idx).expect("u32 fits in usize")];
+                project_history(history, &mut summary, &mut histories);
+            }
+        } else {
+            for history in &capture.histories {
+                project_history(history, &mut summary, &mut histories);
+            }
         }
         let tasks = task_histories(&histories, events);
         Self {
@@ -354,171 +407,367 @@ impl HistoryEvent {
     }
 }
 
-fn collect_drafts(events: &EventCollection, allocations: &Allocations, actors: &ActorIndex) -> (Vec<Draft>, Summary) {
-    let mut allocation_lifetimes = vec![None; events.storage.events.len()];
-    for record in allocations.records() {
-        let index = usize::try_from(record.event_id().get()).expect("validated event identities fit the platform index");
-        allocation_lifetimes[index] = Some(record.lifetime_id());
-    }
-    let concrete_lock_families = events
-        .iter()
-        .filter_map(|event| {
-            let operation = Operation::from_event_kind(event.kind())?;
-            let family = operation.family();
-            matches!(family, Family::Mutex | Family::RwLock)
-                .then(|| object_id(event.payload()).map(|id| (id.get(), family)))
-                .flatten()
-        })
-        .collect::<HashMap<_, _>>();
-    let mut drafts = Vec::with_capacity(events.len());
+fn collect_primitive_drafts(events: &EventCollection, actors: &ActorIndex) -> ([HashMap<ObjectId, Vec<Draft>>; Family::COUNT], Summary) {
+    let mut concrete_lock_families: Option<HashMap<u64, Family>> = None;
+    let mut by_family: [HashMap<ObjectId, Vec<Draft>>; Family::COUNT] = std::array::from_fn(|_| HashMap::new());
     let mut summary = Summary::default();
-    for event in events.iter() {
-        let Some(operation) = Operation::from_event_kind(event.kind()) else {
+    let storage_events = &events.storage.events;
+    for index in events.index_iter() {
+        let event = &storage_events[index];
+        let Some(operation) = Operation::from_event_kind(event.kind) else {
             continue;
         };
-        let event_id = event.id();
-        let selection = actors.selection(&event_id);
-        let (actor, ambiguous) = if selection == ActorSelection::UNASSIGNED {
+        let selection = actors.by_event.get(index).copied().unwrap_or(ActorSelection::UNASSIGNED);
+        if selection == ActorSelection::UNASSIGNED {
             summary.unassigned = summary.unassigned.saturating_add(1);
-            (None, false)
         } else if selection == ActorSelection::AMBIGUOUS {
             summary.ambiguous = summary.ambiguous.saturating_add(1);
-            (None, true)
         } else {
-            let actor = selection.index().expect("all non-reserved actor selections contain an index");
             summary.attributed = summary.attributed.saturating_add(1);
-            (Some(actor), false)
-        };
+        }
 
-        let key = if operation.family() == Family::Allocation {
-            let Some(lifetime) = usize::try_from(event_id.get())
-                .ok()
-                .and_then(|index| allocation_lifetimes.get(index))
-                .and_then(Option::as_ref)
-            else {
-                continue;
-            };
-            (Family::Allocation, ObjectIdentity::Allocation(lifetime.clone()))
-        } else {
-            let Some(object_id) = object_id(event.payload()) else {
-                continue;
-            };
-            let family = if operation.family() == Family::UnknownLock {
-                concrete_lock_families.get(&object_id.get()).copied().unwrap_or(Family::UnknownLock)
-            } else {
-                operation.family()
-            };
-            (family, ObjectIdentity::Address(object_id))
+        if operation.family() == Family::Allocation {
+            continue;
+        }
+        let Some(object_id) = self::object_id(event.payload) else {
+            continue;
         };
-        drafts.push(Draft {
-            key,
-            event_id,
-            timestamp: event.timestamp(),
-            thread_id: event.thread_id(),
-            sequence: event.sequence(),
+        let family = if operation.family() == Family::UnknownLock {
+            let lock_families = concrete_lock_families.get_or_insert_with(|| {
+                events
+                    .index_iter()
+                    .filter_map(|event_idx| {
+                        let ev = &storage_events[event_idx];
+                        let operation = Operation::from_event_kind(ev.kind)?;
+                        let family = operation.family();
+                        matches!(family, Family::Mutex | Family::RwLock)
+                            .then(|| self::object_id(ev.payload).map(|id| (id.get(), family)))
+                            .flatten()
+                    })
+                    .collect()
+            });
+            lock_families.get(&object_id.get()).copied().unwrap_or(Family::UnknownLock)
+        } else {
+            operation.family()
+        };
+        by_family[family as usize].entry(object_id).or_default().push(Draft {
+            timestamp: event.timestamp,
+            thread_id: event.thread_id,
+            sequence: event.sequence,
+            event_index: u32::try_from(index).expect("event indexes were validated to fit in 32 bits"),
+            selection,
             operation,
-            actor,
-            ambiguous,
         });
     }
-    (drafts, summary)
+    (by_family, summary)
 }
 
-fn object_histories(drafts: &mut [Draft], actors: &ActorIndex) -> Vec<ObjectHistory> {
-    drafts.sort_unstable_by(|left, right| {
-        left.key.cmp(&right.key).then_with(|| {
-            (left.timestamp, left.thread_id, left.sequence, left.event_id.get()).cmp(&(
-                right.timestamp,
-                right.thread_id,
-                right.sequence,
-                right.event_id.get(),
-            ))
-        })
-    });
-    // #[gamma::skip(arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, reason = "This value changes only the initial allocation capacity.")]
-    let mut histories = Vec::with_capacity(drafts.len() / 2);
-    let mut group_start = 0;
-    while group_start < drafts.len() {
-        // #[gamma::skip(arith.add_to_mul, literal.int_decrement, reason = "Starting at group_start instead of group_start + 1 only rechecks the first equal key before advancing.")]
-        let mut group_end = group_start + 1;
-        // #[gamma::skip(cond.negate, reason = "Negating the condition keeps incrementing after the group ends because the out-of-range comparison remains false before negation.")]
-        while group_end < drafts.len() && drafts[group_end].key == drafts[group_start].key {
-            // #[gamma::skip(stmt.delete_assign, literal.int_decrement, reason = "Without a positive increment, the loop repeats the same group member forever.")]
-            group_end += 1;
+fn history_event_for_selection(event_id: EventId, operation: Operation, selection: ActorSelection, actors: &ActorIndex) -> HistoryEvent {
+    if selection == ActorSelection::UNASSIGNED {
+        HistoryEvent {
+            event_id,
+            operation,
+            actor: None,
+            poll_id: None,
+            ambiguous: false,
+            boundary_start: None,
+            boundary_finish: None,
         }
-        let group = &drafts[group_start..group_end];
-        let (family, identity) = &group[0].key;
-        for range in history_ranges(*family, group) {
-            // #[gamma::skip(expr.decrement, reason = "A usize history count always fits in u64 on supported Rust targets.")]
-            let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
-            let mut history_events = Vec::with_capacity(range.len());
-            for draft in &group[range] {
-                let actor = draft.actor.map(|actor| &actors.facts[actor]);
-                history_events.push(HistoryEvent {
-                    event_id: draft.event_id.clone(),
-                    operation: draft.operation,
-                    actor: actor.map(|actor| actor.task.clone()),
-                    poll_id: actor.and_then(|actor| actor.poll_id.clone()),
-                    ambiguous: draft.ambiguous,
-                    boundary_start: actor.and_then(|actor| actor.boundary_start.clone()),
-                    boundary_finish: actor.and_then(|actor| actor.boundary_finish.clone()),
-                });
-            }
-            histories.push(ObjectHistory {
-                id,
-                family: *family,
-                identity: identity.clone(),
-                events: HistoryEvents::from_vec(history_events),
-            });
+    } else if selection == ActorSelection::AMBIGUOUS {
+        HistoryEvent {
+            event_id,
+            operation,
+            actor: None,
+            poll_id: None,
+            ambiguous: true,
+            boundary_start: None,
+            boundary_finish: None,
         }
-        // #[gamma::skip(stmt.delete_assign, reason = "Deleting this update repeats the same object group forever.")]
-        group_start = group_end;
+    } else {
+        let actor = &actors.facts[selection.index().expect("all non-reserved actor selections contain an index")];
+        HistoryEvent {
+            event_id,
+            operation,
+            actor: Some(actor.task.clone()),
+            poll_id: actor.poll_id.clone(),
+            ambiguous: false,
+            boundary_start: actor.boundary_start.clone(),
+            boundary_finish: actor.boundary_finish.clone(),
+        }
     }
+}
+
+fn draft_to_history_event(draft: &Draft, actors: &ActorIndex) -> HistoryEvent {
+    let event_id = EventId::from_index(usize::try_from(draft.event_index).expect("u32 fits in usize"))
+        .expect("event indexes were validated while the model was built");
+    history_event_for_selection(event_id, draft.operation, draft.selection, actors)
+}
+
+fn build_object_histories(
+    events: &EventCollection,
+    allocations: &Allocations,
+    primitive_groups: [HashMap<ObjectId, Vec<Draft>>; Family::COUNT],
+    actors: &ActorIndex,
+) -> Vec<ObjectHistory> {
+    let primitive_count: usize = primitive_groups.iter().map(HashMap::len).sum();
+    // #[gamma::skip(expr.increment, tag = "equivalent", reason = "primitive_count only provides an initial Vec capacity hint.")]
+    let mut histories = Vec::with_capacity(allocations.lifetimes().len().saturating_add(primitive_count));
+    append_allocation_histories(&mut histories, &events.storage.events, allocations, actors);
+    append_primitive_histories(&mut histories, primitive_groups, actors);
     histories
 }
 
+fn append_allocation_histories(
+    histories: &mut Vec<ObjectHistory>,
+    storage_events: &[crate::capture::CompactEvent],
+    allocations: &Allocations,
+    actors: &ActorIndex,
+) {
+    // Family::Allocation precedes all primitive families in Family order, and lifetimes are
+    // already grouped and sorted by LifetimeId.
+    for lifetime in allocations.lifetimes() {
+        let mut records = lifetime.records();
+        let records_chronological = lifetime.records_are_chronological();
+        // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "One, Two, and Many expose the exact same chronological event slice; specialized arms avoid heap allocation.")]
+        let history_events = match records.len() {
+            1 => {
+                let record = records.next().expect("length was checked to be one");
+                let event_id = record.event_id();
+                let index = usize::try_from(event_id.get()).expect("validated event identities fit the platform index");
+                let selection = actors.by_event.get(index).copied().unwrap_or(ActorSelection::UNASSIGNED);
+                HistoryEvents::One(history_event_for_selection(event_id, record.operation(), selection, actors))
+            }
+            2 => {
+                let first = records.next().expect("length was checked to be two");
+                let second = records.next().expect("length was checked to be two");
+                let first_id = first.event_id();
+                let second_id = second.event_id();
+                let first_index = usize::try_from(first_id.get()).expect("validated event identities fit the platform index");
+                let second_index = usize::try_from(second_id.get()).expect("validated event identities fit the platform index");
+                // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "records_chronological only skips comparing the two events when the allocation builder already verified source order matches chronological order.")]
+                let ordered = if records_chronological {
+                    true
+                } else {
+                    let first_ev = &storage_events[first_index];
+                    let second_ev = &storage_events[second_index];
+                    // #[gamma::skip(relational.le_to_lt, tag = "equivalent", reason = "first_id and second_id are distinct event identities in the same lifetime, so the two tuples are never equal.")]
+                    (first_ev.timestamp, first_ev.thread_id, first_ev.sequence, first_id.get())
+                        <= (second_ev.timestamp, second_ev.thread_id, second_ev.sequence, second_id.get())
+                };
+                let first_item = history_event_for_selection(
+                    first_id,
+                    first.operation(),
+                    actors.by_event.get(first_index).copied().unwrap_or(ActorSelection::UNASSIGNED),
+                    actors,
+                );
+                let second_item = history_event_for_selection(
+                    second_id,
+                    second.operation(),
+                    actors.by_event.get(second_index).copied().unwrap_or(ActorSelection::UNASSIGNED),
+                    actors,
+                );
+                if ordered {
+                    HistoryEvents::Two([first_item, second_item])
+                } else {
+                    HistoryEvents::Two([second_item, first_item])
+                }
+            }
+            // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "records_chronological only skips sorting when the allocation builder already verified chronological order.")]
+            len if records_chronological => {
+                let mut items = Vec::with_capacity(len);
+                for record in records {
+                    let event_id = record.event_id();
+                    let index = usize::try_from(event_id.get()).expect("validated event identities fit the platform index");
+                    items.push(history_event_for_selection(
+                        event_id,
+                        record.operation(),
+                        actors.by_event.get(index).copied().unwrap_or(ActorSelection::UNASSIGNED),
+                        actors,
+                    ));
+                }
+                HistoryEvents::from_vec(items)
+            }
+            len => {
+                let mut keyed = Vec::with_capacity(len);
+                for record in records {
+                    let event_id = record.event_id();
+                    let index = usize::try_from(event_id.get()).expect("validated event identities fit the platform index");
+                    let ev = &storage_events[index];
+                    keyed.push((
+                        (ev.timestamp, ev.thread_id, ev.sequence, event_id.get()),
+                        history_event_for_selection(
+                            event_id,
+                            record.operation(),
+                            actors.by_event.get(index).copied().unwrap_or(ActorSelection::UNASSIGNED),
+                            actors,
+                        ),
+                    ));
+                }
+                keyed.sort_unstable_by_key(|(key, _)| *key);
+                HistoryEvents::from_vec(keyed.into_iter().map(|(_, item)| item).collect())
+            }
+        };
+        // #[gamma::skip(expr.decrement, reason = "A usize history count always fits in u64 on supported Rust targets.")]
+        let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
+        histories.push(ObjectHistory {
+            id,
+            family: Family::Allocation,
+            identity: ObjectIdentity::Allocation(lifetime.id()),
+            events: history_events,
+        });
+    }
+}
+
+fn append_primitive_histories(
+    histories: &mut Vec<ObjectHistory>,
+    mut primitive_groups: [HashMap<ObjectId, Vec<Draft>>; Family::COUNT],
+    actors: &ActorIndex,
+) {
+    for family in Family::PRIMITIVES.into_iter().chain(std::iter::once(Family::UnknownLock)) {
+        let map = std::mem::take(&mut primitive_groups[family as usize]);
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Iterating an empty map produces zero object histories.")]
+        if map.is_empty() {
+            // #[gamma::skip(loop.delete_continue, tag = "equivalent", reason = "Iterating an empty map produces zero object histories.")]
+            continue;
+        }
+        let mut sorted_objects = map.into_iter().collect::<Vec<_>>();
+        sorted_objects.sort_unstable_by_key(|(object_id, _)| *object_id);
+        for (object_id, mut group) in sorted_objects {
+            // #[gamma::skip(cond.always_true, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, literal.int_decrement, relational.gt_to_ge, tag = "equivalent", reason = "Sorting an already-sorted or 1-element group is a no-op.")]
+            if group.len() > 1 && !group.is_sorted_by_key(|draft| (draft.timestamp, draft.thread_id, draft.sequence, draft.event_index)) {
+                group.sort_unstable_by_key(|draft| (draft.timestamp, draft.thread_id, draft.sequence, draft.event_index));
+            }
+            let identity = ObjectIdentity::Address(object_id);
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "history_ranges returns a single full-slice range for every non-Arc family, producing the exact same single ObjectHistory.")]
+            if family == Family::Arc {
+                for range in history_ranges(family, &group) {
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "A usize history count always fits in u64 on supported Rust targets.")]
+                    let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
+                    histories.push(ObjectHistory {
+                        id,
+                        family,
+                        identity: identity.clone(),
+                        events: history_events_from_drafts(&group[range], actors),
+                    });
+                }
+            } else {
+                // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "A usize history count always fits in u64 on supported Rust targets.")]
+                let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
+                histories.push(ObjectHistory {
+                    id,
+                    family,
+                    identity,
+                    events: history_events_from_drafts(&group, actors),
+                });
+            }
+        }
+    }
+}
+
+fn history_events_from_drafts(slice: &[Draft], actors: &ActorIndex) -> HistoryEvents {
+    // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "One, Two, and Many expose the exact same slice; specialized arms only avoid heap allocation.")]
+    match slice {
+        [only] => HistoryEvents::One(draft_to_history_event(only, actors)),
+        [first, second] => HistoryEvents::Two([draft_to_history_event(first, actors), draft_to_history_event(second, actors)]),
+        _ => HistoryEvents::from_vec(slice.iter().map(|draft| draft_to_history_event(draft, actors)).collect()),
+    }
+}
+
 fn task_histories(histories: &[ObjectHistory], events: &EventCollection) -> BTreeMap<TaskKey, TaskHistory> {
-    let mut tasks = BTreeMap::<TaskKey, BTreeMap<Operation, Vec<Occurrence>>>::new();
+    let storage_events = &events.storage.events;
+    // #[gamma::skip(option.is_some_to_is_none, tag = "equivalent", reason = "has_clock only selects the sorting representation; both branches sort by the exact same (operation, timestamp, thread_id, sequence, event_id) key.")]
+    let has_clock = events.storage.clock.ticks_per_second().is_some();
+    let mut task_slots = HashMap::<TaskKey, usize>::new();
+    let mut last_task: Option<(TaskKey, usize)> = None;
+    let mut tasks = Vec::<(TaskKey, Vec<(u8, u64, Occurrence)>)>::new();
     for history in histories {
         for event in history.events.as_slice() {
             let Some(task) = event.actor.as_ref().filter(|_| !event.ambiguous) else {
                 continue;
             };
-            tasks
-                .entry(task.clone())
-                .or_default()
-                .entry(event.operation)
-                .or_default()
-                .push(Occurrence {
+            let slot = if let Some((last_key, last_slot)) = &last_task
+                && last_key == task
+            {
+                *last_slot
+            } else if let Some(&slot) = task_slots.get(task) {
+                // #[gamma::skip(stmt.delete_assign, assign_value.default, option.some_to_none, tag = "equivalent", reason = "last_task is a single-entry cache avoiding repeated HashMap lookups for consecutive events on the same task.")]
+                last_task = Some((task.clone(), slot));
+                slot
+            } else {
+                let slot = tasks.len();
+                task_slots.insert(task.clone(), slot);
+                tasks.push((task.clone(), Vec::new()));
+                // #[gamma::skip(stmt.delete_assign, assign_value.default, option.some_to_none, tag = "equivalent", reason = "last_task is a single-entry cache avoiding repeated HashMap lookups for consecutive events on the same task.")]
+                last_task = Some((task.clone(), slot));
+                slot
+            };
+            let index = usize::try_from(event.event_id.get()).expect("validated event identities fit the platform index");
+            let ticks = storage_events[index].timestamp.ticks();
+            tasks[slot].1.push((
+                event.operation as u8,
+                ticks,
+                Occurrence {
                     event_id: event.event_id.clone(),
                     history_id: history.id.clone(),
                     identity: history.identity.clone(),
                     poll_id: event.poll_id.clone(),
-                });
+                },
+            ));
         }
     }
     tasks
         .into_iter()
-        .map(|(key, operations)| {
-            let operations = operations
-                .into_iter()
-                .map(|(operation, mut occurrences)| {
-                    occurrences.sort_unstable_by_key(|occurrence| {
-                        let index = usize::try_from(occurrence.event_id.get()).expect("validated event identities fit the platform index");
-                        let event = &events.storage.events[index];
-                        (event.timestamp, event.thread_id, event.sequence, occurrence.event_id.get())
-                    });
-                    TaskOperation {
-                        operation,
-                        occurrences: occurrences.into_boxed_slice(),
+        .map(|(key, mut entries)| {
+            // #[gamma::skip(expr.decrement, reason = "A usize occurrence count always fits in u64 on supported Rust targets.")]
+            let events = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+            // #[gamma::skip(cond.always_true, relational.gt_to_ge, literal.int_decrement, tag = "equivalent", reason = "Sorting a 0- or 1-element vector is a no-op.")]
+            if entries.len() > 1 {
+                // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "equivalent", reason = "Both clock and fallback branches sort by the exact same (operation, timestamp, thread_id, sequence, event_id) order.")]
+                if has_clock {
+                    let cmp_occ = |&(op_a, ticks_a, ref occ_a): &(u8, u64, Occurrence),
+                                   &(op_b, ticks_b, ref occ_b): &(u8, u64, Occurrence)| {
+                        op_a.cmp(&op_b).then_with(|| ticks_a.cmp(&ticks_b)).then_with(|| {
+                            let id_a = occ_a.event_id.get();
+                            let id_b = occ_b.event_id.get();
+                            let ev_a = &storage_events[usize::try_from(id_a).expect("validated event identities fit the platform index")];
+                            let ev_b = &storage_events[usize::try_from(id_b).expect("validated event identities fit the platform index")];
+                            (ev_a.thread_id, ev_a.sequence, id_a).cmp(&(ev_b.thread_id, ev_b.sequence, id_b))
+                        })
+                    };
+                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when entries are already ordered.")]
+                    if !entries.is_sorted_by(|a, b| cmp_occ(a, b).is_le()) {
+                        entries.sort_unstable_by(cmp_occ);
                     }
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice();
-            let events = operations.iter().fold(0_u64, |total, operation| {
-                // #[gamma::skip(expr.decrement, reason = "A usize occurrence count always fits in u64 on supported Rust targets.")]
-                total.saturating_add(u64::try_from(operation.occurrences.len()).unwrap_or(u64::MAX))
-            });
+                } else {
+                    let mut full_keyed = entries
+                        .into_iter()
+                        .map(|(op, ticks, occ)| {
+                            let id = occ.event_id.get();
+                            let ev = &storage_events[usize::try_from(id).expect("validated event identities fit the platform index")];
+                            ((op, ticks, ev.thread_id, ev.sequence, id), occ)
+                        })
+                        .collect::<Vec<_>>();
+                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when full_keyed is already ordered.")]
+                    if !full_keyed.is_sorted_by_key(|(key, _)| *key) {
+                        full_keyed.sort_unstable_by_key(|(key, _)| *key);
+                    }
+                    entries = full_keyed.into_iter().map(|((op, ticks, _, _, _), occ)| (op, ticks, occ)).collect();
+                }
+            }
+            let mut operations = Vec::new();
+            for group in entries.chunk_by(|left, right| left.0 == right.0) {
+                let op = group[0].0;
+                let occurrences = group
+                    .iter()
+                    .map(|(_, _, occurrence)| occurrence.clone())
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
+                operations.push(TaskOperation {
+                    operation: Operation::ALL[usize::from(op)],
+                    occurrences,
+                });
+            }
+            let operations = operations.into_boxed_slice();
             (key.clone(), TaskHistory { key, events, operations })
         })
         .collect()
@@ -532,8 +781,9 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
     for runtime in runtime.runtimes() {
         for task in runtime.tasks() {
             for poll in task.polls() {
-                let boundary_start = poll.events().iter().next().map(|event| event.id());
-                let boundary_finish = poll.events().iter().last().map(|event| event.id());
+                let poll_events = poll.events();
+                let boundary_start = poll_events.first_id();
+                let boundary_finish = poll_events.last_id();
                 let actor = actors.facts.len();
                 actors.facts.push(Actor {
                     task: task.key().clone(),
@@ -541,17 +791,18 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
                     boundary_start,
                     boundary_finish,
                 });
-                for event in poll
-                    .events()
-                    .iter()
-                    .filter(|event| Operation::from_event_kind(event.kind()).is_some())
-                {
-                    insert_actor(&mut actors, &event.id(), actor);
+                let storage_events = &poll_events.storage.events;
+                for index in poll_events.index_iter() {
+                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Non-operation events are ignored by collect_primitive_drafts and allocation histories, so recording an actor for them is never read.")]
+                    if Operation::from_event_kind(storage_events[index].kind).is_some() {
+                        insert_actor_index(&mut actors, index, actor);
+                    }
                 }
             }
             if let Some(execution) = task.execution() {
-                let boundary_start = execution.events().iter().next().map(|event| event.id());
-                let boundary_finish = execution.events().iter().last().map(|event| event.id());
+                let execution_events = execution.events();
+                let boundary_start = execution_events.first_id();
+                let boundary_finish = execution_events.last_id();
                 let actor = actors.facts.len();
                 actors.facts.push(Actor {
                     task: task.key().clone(),
@@ -559,12 +810,12 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
                     boundary_start,
                     boundary_finish,
                 });
-                for event in execution
-                    .events()
-                    .iter()
-                    .filter(|event| Operation::from_event_kind(event.kind()).is_some())
-                {
-                    insert_actor(&mut actors, &event.id(), actor);
+                let storage_events = &execution_events.storage.events;
+                for index in execution_events.index_iter() {
+                    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Non-operation events are ignored by collect_primitive_drafts and allocation histories, so recording an actor for them is never read.")]
+                    if Operation::from_event_kind(storage_events[index].kind).is_some() {
+                        insert_actor_index(&mut actors, index, actor);
+                    }
                 }
             }
         }
@@ -572,8 +823,13 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
     actors
 }
 
+#[cfg(test)]
 fn insert_actor(actors: &mut ActorIndex, event_id: &EventId, actor: usize) {
     let index = usize::try_from(event_id.get()).expect("validated event identities fit the platform index");
+    insert_actor_index(actors, index, actor);
+}
+
+fn insert_actor_index(actors: &mut ActorIndex, index: usize, actor: usize) {
     let selection = actors
         .by_event
         .get_mut(index)
@@ -589,6 +845,7 @@ fn insert_actor(actors: &mut ActorIndex, event_id: &EventId, actor: usize) {
 }
 
 impl ActorIndex {
+    #[cfg(test)]
     fn selection(&self, event_id: &EventId) -> ActorSelection {
         usize::try_from(event_id.get())
             .ok()
@@ -613,17 +870,22 @@ impl ActorSelection {
 
 impl HistoryEvents {
     fn from_vec(mut events: Vec<HistoryEvent>) -> Self {
-        // #[gamma::skip(cond.always_false, literal.int_decrement, reason = "The One and one-element Many variants expose the same event slice. This branch is a storage optimization.")]
-        if events.len() == 1 {
-            Self::One(events.pop().expect("the length was checked to be one"))
-        } else {
-            Self::Many(events.into_boxed_slice())
+        // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "The One, Two, and Many variants expose the same event slice; these branches are storage optimizations.")]
+        match events.len() {
+            1 => Self::One(events.pop().expect("the length was checked to be one")),
+            2 => {
+                let second = events.pop().expect("the length was checked to be two");
+                let first = events.pop().expect("the length was checked to be two");
+                Self::Two([first, second])
+            }
+            _ => Self::Many(events.into_boxed_slice()),
         }
     }
 
     fn as_slice(&self) -> &[HistoryEvent] {
         match self {
             Self::One(event) => std::slice::from_ref(event),
+            Self::Two(events) => events.as_slice(),
             Self::Many(events) => events,
         }
     }
@@ -728,14 +990,12 @@ mod tests {
     #[test]
     fn arc_history_ranges_split_lifetimes_and_cross_thread_ties() {
         let draft = |index, timestamp, thread, operation| Draft {
-            key: (Family::Arc, ObjectIdentity::Address(ObjectId::new(1))),
-            event_id: EventId::from_index(index).unwrap(),
             timestamp: EventTimestamp::from_ticks(timestamp),
             thread_id: ThreadId::new(thread),
             sequence: EventSequence::new(u64::try_from(index).unwrap()),
+            event_index: u32::try_from(index).unwrap(),
+            selection: ActorSelection::UNASSIGNED,
             operation,
-            actor: None,
-            ambiguous: false,
         };
         let sequential = [
             draft(0, 0, 1, Operation::ArcClone),
@@ -782,9 +1042,9 @@ mod tests {
             facts: Vec::new(),
             by_event: vec![ActorSelection::UNASSIGNED; 3],
         };
-        let (drafts, summary) = collect_drafts(model.capture().events(), model.allocations(), &actors);
-        assert_eq!(drafts.len(), 1);
-        assert_eq!(drafts[0].key.0, Family::Mutex);
+        let (drafts, summary) = collect_primitive_drafts(model.capture().events(), &actors);
+        assert_eq!(drafts.iter().map(HashMap::len).sum::<usize>(), 1);
+        assert_eq!(drafts[Family::Mutex as usize].len(), 1);
         assert_eq!(summary.unassigned(), 3);
 
         let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(1).unwrap());
