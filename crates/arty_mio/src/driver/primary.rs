@@ -33,7 +33,7 @@ impl PrimaryDriver {
         Self {
             poll,
             events: Events::with_capacity(EVENT_CAPACITY),
-            pending: VecDeque::new(),
+            pending: VecDeque::with_capacity(EVENT_CAPACITY),
             batch: Vec::with_capacity(COMPLETION_BUDGET),
             resolved: Vec::with_capacity(COMPLETION_BUDGET),
         }
