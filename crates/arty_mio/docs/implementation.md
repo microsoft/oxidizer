@@ -34,12 +34,20 @@ worker thread's idle wait) or `DriverRole::Secondary` (which must never block
 `execute_cycle`). `MioDriver` delegates to `PrimaryDriver` or `SecondaryDriver`
 accordingly while exposing one uniform lifecycle.
 
-Both modes share two sizing constants: a native `Events` buffer of
-`EVENT_CAPACITY` (`1_024`) to amortize OS poll syscalls, and a per-pass
-`COMPLETION_BUDGET` (`256`) to bound how much wake work runs before control
-returns to the Arty executor. Both modes also filter out `DRIVER_WAKE_TOKEN`
-(`Token(usize::MAX)`) before enqueuing readiness events so internal driver
-wakeups never enter registration dispatch.
+Both modes use `COMPLETION_BUDGET` (`256`) to bound how much wake work runs in
+one pass before control returns to the Arty executor. `PrimaryDriver` uses this
+same budget to size its native `Events` buffer and `pending` queue. This makes
+the poll match the per-cycle dispatch limit. Mio's Windows poller clears the
+full `Events` buffer on each call, so a matching buffer avoids clearing unused
+slots during sparse wakeups.
+
+`SecondaryDriver` instead uses `EVENT_CAPACITY` (`1_024`) for its native poll
+buffer and shared event queue. Its dedicated helper thread can amortize OS poll
+syscalls and cross-thread handoffs across larger bursts.
+
+Both modes filter out `DRIVER_WAKE_TOKEN` (`Token(usize::MAX)`) before they
+enqueue readiness events. Internal driver wakeups therefore never enter
+registration dispatch.
 
 ### Primary driver cycle
 

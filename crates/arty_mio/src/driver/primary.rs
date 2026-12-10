@@ -9,7 +9,7 @@ use mio::event::Event;
 use mio::{Events, Poll};
 use performables::arc::Arc;
 
-use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
+use super::COMPLETION_BUDGET;
 use crate::error::WorkerFailure;
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
@@ -32,8 +32,8 @@ impl PrimaryDriver {
     pub(super) fn new(poll: Poll) -> Self {
         Self {
             poll,
-            events: Events::with_capacity(EVENT_CAPACITY),
-            pending: VecDeque::with_capacity(EVENT_CAPACITY),
+            events: Events::with_capacity(COMPLETION_BUDGET),
+            pending: VecDeque::with_capacity(COMPLETION_BUDGET),
             batch: Vec::with_capacity(COMPLETION_BUDGET),
             resolved: Vec::with_capacity(COMPLETION_BUDGET),
         }

@@ -21,8 +21,26 @@ mod poll_wake;
 mod primary;
 mod secondary;
 
+/// Limits each driver dispatch pass to keep worker control responsive under load.
+///
+/// The value is an unmeasured balance between dispatch throughput and executor
+/// responsiveness. Primary polling and pending storage also use this budget
+/// because the Windows implementation of `mio::Poll::poll` clears the full
+/// `Events` buffer on each poll.
+/// Matching the buffer to the dispatch limit avoids clearing unused slots when
+/// a sparse wake interrupts a primary worker.
 const COMPLETION_BUDGET: usize = 256;
+
+/// Sizes the native poll and event queue used by the secondary helper thread.
+///
+/// This unmeasured throughput value lets the dedicated helper amortize native
+/// poll calls and cross-thread queue transfers across readiness bursts.
 const EVENT_CAPACITY: usize = 1_024;
+
+/// Bounds how long secondary shutdown waits for its helper to finish.
+///
+/// This unmeasured value allows ordinary scheduler delay before returning a
+/// timeout, while avoiding an unbounded join during shutdown.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 /// A Mio poll driver for one Arty worker.
