@@ -76,12 +76,22 @@ fn has_backing(address: usize) -> bool {
 
 #[cfg(target_os = "linux")]
 fn has_backing(address: usize) -> bool {
-    let mut state = 0_u8;
-    // SAFETY: Supported Linux targets use 4-KiB pages. mincore inspects one
-    // aligned numeric address without reading it and writes one residency byte.
-    let result = unsafe { libc::mincore(std::ptr::with_exposed_provenance_mut(address & !4095), 4096, &raw mut state) };
-    assert_eq!(result, 0, "mincore failed: {}", std::io::Error::last_os_error());
-    state & 1 != 0
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+
+    // SAFETY: sysconf reads the OS page-size constant and takes no pointers.
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    assert!(page_size > 0, "sysconf(_SC_PAGESIZE) returned {page_size}");
+    let page_size = usize::try_from(page_size).expect("the OS page size must fit usize");
+    let offset = u64::try_from(address / page_size).expect("the page index must fit u64") * 8;
+    let pagemap = File::open("/proc/self/pagemap").expect("the native test must be able to inspect its own pagemap");
+    let mut entry = [0; 8];
+    pagemap
+        .read_exact_at(&mut entry, offset)
+        .expect("pagemap must provide the complete sampled entry");
+    // These private-anonymous pages retain backing while present or swapped.
+    // Swapping must not impersonate the collector's actual discard.
+    u64::from_ne_bytes(entry) & ((1_u64 << 63) | (1_u64 << 62)) != 0
 }
 
 fn backed_samples(addresses: &[usize]) -> usize {
