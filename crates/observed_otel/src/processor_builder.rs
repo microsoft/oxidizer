@@ -118,12 +118,11 @@ impl ProcessorBuilder {
     ///
     /// # Instrumentation scope
     ///
-    /// - **Loggers**: always constructed with the default empty `OTel`
-    ///   instrumentation scope.
-    /// - **Meters**: per-destination — if a metric destination was wrapped via
-    ///   [`crate::MetricDestinationExt::with_scope`], its `InstrumentationScope` is
-    ///   passed to `provider.meter_with_scope(...)`; otherwise the default
-    ///   empty scope is used.
+    /// - **Loggers**: always use the `observed_logger` instrumentation scope.
+    /// - **Meters**: use the per-destination scope set through
+    ///   [`crate::MetricDestinationExt::with_scope`], passed to
+    ///   `provider.meter_with_scope(...)`. Without an override, they use
+    ///   the `observed_meter` instrumentation scope.
     ///
     /// # Errors
     ///
