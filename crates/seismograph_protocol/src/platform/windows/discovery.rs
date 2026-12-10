@@ -383,7 +383,7 @@ fn registry_value_path(kind: u32, bytes: usize, data: &[u16], expand: bool) -> i
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov6_registry_adapter_preserves_both_expansion_modes_without_registry_io() {
+    fn registry_adapter_preserves_both_expansion_modes_without_registry_io() {
         thread_local! {
             static EXPECTED_FLAGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
@@ -413,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn november_current_directory_completion_preserves_preparation_error_and_moves_owned_resource_once() {
+    fn current_directory_completion_preserves_preparation_error_and_moves_owned_resource_once() {
         let error = finish_current_directory(Err::<(PathBuf, ()), _>(io::Error::from_raw_os_error(5)), |_, ()| -> PathBuf {
             panic!("failed preparation must not construct a directory")
         })
@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn november_registry_entry_routing_preserves_query_order_elevation_and_each_exact_error() {
+    fn registry_entry_routing_preserves_query_order_elevation_and_each_exact_error() {
         for elevated in [false, true] {
             for case in ["owner", "base", "elevation", "success"] {
                 let events = std::cell::RefCell::new(Vec::new());
@@ -500,7 +500,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_owned_registry_keys_close_once_and_report_exactly_nonzero_close_statuses() {
+    fn owned_registry_keys_close_once_and_report_exactly_nonzero_close_statuses() {
         thread_local! {
             static CLOSE: std::cell::Cell<(HKEY, u32, usize)> = const { std::cell::Cell::new((ptr::null_mut(), 0, 0)) };
             static ERRORS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn november_known_folder_request_scans_exact_utf16_and_releases_ownership_on_all_statuses() {
+    fn known_folder_request_scans_exact_utf16_and_releases_ownership_on_all_statuses() {
         for path in ["", r"C:\Users\one\AppData\Local", r"C:\Δ\🚀"] {
             let units = path.encode_utf16().chain([0]).collect::<Vec<_>>();
             let text = units.as_ptr().cast_mut();
@@ -592,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_current_directory_pipeline_keeps_names_order_and_each_injected_failure() {
+    fn current_directory_pipeline_keeps_names_order_and_each_injected_failure() {
         let owner: MonitorOwner = "S-1-5-18".parse().unwrap();
         let parent = PathBuf::from(r"C:\profile\Seismograph");
         let child = PathBuf::from(r"C:\profile\Seismograph\monitor");
@@ -633,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_registry_enumeration_filters_invalid_names_and_preserves_distinct_owners() {
+    fn registry_enumeration_filters_invalid_names_and_preserves_distinct_owners() {
         let owner: MonitorOwner = "S-1-5-18".parse().unwrap();
         let other: MonitorOwner = "S-1-5-19".parse().unwrap();
         let base = PathBuf::from(r"C:\profile");
@@ -693,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_registry_enumeration_preserves_open_and_query_errors_without_retrying() {
+    fn registry_enumeration_preserves_open_and_query_errors_without_retrying() {
         let owner: MonitorOwner = "S-1-5-18".parse().unwrap();
         let entries = registry_directories_with(
             owner.clone(),
@@ -729,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_non_elevated_registry_discovery_preserves_base_paths_and_failures() {
+    fn non_elevated_registry_discovery_preserves_base_paths_and_failures() {
         let owner: MonitorOwner = "S-1-5-18".parse().unwrap();
         let entries = registry_directories_for(owner.clone(), Ok(PathBuf::from(r"C:\profile")), false).unwrap();
         assert_eq!(entries.len(), 1);
@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_profile_lookup_preserves_names_expansion_fallback_and_errors() {
+    fn profile_lookup_preserves_names_expansion_fallback_and_errors() {
         for (result, expected) in [
             (Ok(PathBuf::from(r"D:\Redirected")), Ok(PathBuf::from(r"D:\Redirected"))),
             (
@@ -787,11 +787,11 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_registry_queries_preserve_flags_lengths_and_reported_results() {
+    fn registry_queries_preserve_flags_lengths_and_reported_results() {
         for (expand, path, expected_flags) in [
             (true, r"C:\Profiles\Alice".to_owned(), 0x0000_ffff),
             (false, "relative".to_owned(), 0x1000_ffff),
-            (false, "x".repeat(20_000), 0x1000_ffff),
+            (false, "x".repeat(if cfg!(miri) { 256 } else { 20_000 }), 0x1000_ffff),
         ] {
             let data = path.encode_utf16().chain([0]).collect::<Vec<_>>();
             let result = registry_string_with("round2-key", "round2-value", expand, |key, value, flags, kind, output, bytes| {
@@ -830,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_registry_names_reject_nul_before_querying() {
+    fn registry_names_reject_nul_before_querying() {
         for (key, value) in [("bad\0key", "value"), ("key", "bad\0value")] {
             let error = registry_string_with(key, value, false, |_, _, _, _, _, _| {
                 panic!("invalid names must not query the registry")
@@ -842,7 +842,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_profile_placeholder_requires_the_exact_case_insensitive_prefix() {
+    fn profile_placeholder_requires_the_exact_case_insensitive_prefix() {
         let profile = Path::new(r"C:\Users\Alice");
         for value in [r"%OTHERTHINGX%\AppData", r"notuserprofile\AppData", r"%USERPROFILX%\AppData"] {
             assert_eq!(
@@ -857,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_profile_paths_keep_user_relative_resolution_and_error_text() {
+    fn profile_paths_keep_user_relative_resolution_and_error_text() {
         let profile = Path::new(r"C:\Users\Alice");
         assert_eq!(
             profile_relative_path(Path::new(r"D:\Absolute\Local"), profile).unwrap(),

@@ -1,0 +1,59 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "seismograph_model"
+version = "0.1.0"
+description = "Immutable in-memory models for one Seismograph snapshot."
+readme = "README.md"
+keywords = ["telemetry", "diagnostics", "profiling"]
+categories = ["development-tools::debugging", "data-structures"]
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_model"
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "jiff::*",
+    "serde_core::de::Deserialize",
+    "serde_core::ser::Serialize",
+    "seismograph::location::Location",
+    "seismograph::recorder::*",
+    "seismograph::snapshot::*",
+    "seismograph_rallocator::mimalloc::ClassState",
+    "seismograph_rallocator::mimalloc::GlobalState",
+    "seismograph_rallocator::mimalloc::ObservationSource",
+    "seismograph_rallocator::native::ClassState",
+    "seismograph_rallocator::native::Freshness",
+    "seismograph_rallocator::native::GlobalState",
+    "seismograph_rallocator::native::LocalState",
+    "seismograph_rallocator::native::ObservationSource",
+    "seismograph_rallocator::native::Ranges",
+    "seismograph_rallocator::native::RemoteState",
+    "seismograph_runtime::*",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+foldhash = { workspace = true, features = ["std"] }
+jiff = { workspace = true, features = ["serde"] }
+seismograph.workspace = true
+seismograph_rallocator.workspace = true
+seismograph_runtime.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+insta.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

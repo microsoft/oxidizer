@@ -544,9 +544,9 @@ impl<T: AsRef<str>> FromIterator<T> for LocalLexicon {
 mod tests {
     use super::LocalLexicon;
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
-    fn gamma_survivor_deserialize_hints_reserve_entries_but_not_string_bytes() {
+    fn deserialize_hints_reserve_entries_but_not_string_bytes() {
         struct EmptyHint;
 
         impl<'de> serde::de::SeqAccess<'de> for EmptyHint {
@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_capacity_hints_preserve_empty_sentinel_and_requested_storage() {
+    fn capacity_hints_preserve_empty_sentinel_and_requested_storage() {
         for (strings, bytes) in [(0, 0), (14, 17)] {
             let lexicon = LocalLexicon::with_capacity(strings, bytes);
             assert_eq!(lexicon.offsets, [0]);

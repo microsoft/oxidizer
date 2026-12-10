@@ -12,7 +12,9 @@
 //! `Mutex::<u64, Async>::new(0)` selects asynchronous support.
 //! A type annotation such as `let mutex: Mutex<u64> = Mutex::new(0);` also
 //! supplies the default. Without either, Rust cannot infer the strategy from
-//! the protected value alone.
+//! the protected value alone. The same applies to
+//! [`OnceLock`](once::OnceLock) and to [`Semaphore`](semaphore::Semaphore),
+//! for example `let limit: Semaphore = Semaphore::new(4);`.
 
 use crate::Error;
 
@@ -30,11 +32,18 @@ pub mod lock;
 pub mod mutex;
 /// Retained, coalescing notifications.
 pub mod notify;
-/// One-time and lazy initialization.
+/// One-time, lazy, and asynchronous initialization.
 pub mod once;
 mod raw_mutex;
+/// Counting semaphores.
+pub mod semaphore;
 mod slot_list;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod test_waker;
 mod wait_queue;
+/// Single-waker registration for custom futures.
+pub mod waker;
 
 /// Compact native synchronization with blocking and non-blocking operations.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -84,6 +93,18 @@ pub trait Mode: sealed::Sealed {
     /// Initial notification state without a permit.
     #[doc(hidden)]
     const NOTIFY_INIT: Self::NotifyState;
+    /// Internal storage of semaphore acquisitions that wait for a permit.
+    #[doc(hidden)]
+    type SemaphoreWaiters: Send + std::marker::Sync + std::fmt::Debug;
+    /// Initial semaphore wait storage without waiting acquisitions.
+    #[doc(hidden)]
+    const SEMAPHORE_WAITERS_INIT: Self::SemaphoreWaiters;
+    /// Internal state of a one-time initialization cell.
+    #[doc(hidden)]
+    type OnceState: Send + std::marker::Sync + std::fmt::Debug;
+    /// Initial state of an empty one-time initialization cell.
+    #[doc(hidden)]
+    const ONCE_INIT: Self::OnceState;
 }
 
 #[expect(
@@ -103,6 +124,10 @@ impl Mode for Sync {
     type BarrierState = barrier::StateSync;
     type NotifyState = notify::State;
     const NOTIFY_INIT: Self::NotifyState = notify::State::new();
+    type SemaphoreWaiters = semaphore::WaitersSync;
+    const SEMAPHORE_WAITERS_INIT: Self::SemaphoreWaiters = semaphore::WaitersSync::new();
+    type OnceState = once::StateSync;
+    const ONCE_INIT: Self::OnceState = once::StateSync::new();
 }
 
 #[expect(
@@ -122,6 +147,10 @@ impl Mode for Async {
     type BarrierState = barrier::StateAsync;
     type NotifyState = notify::State;
     const NOTIFY_INIT: Self::NotifyState = notify::State::new();
+    type SemaphoreWaiters = semaphore::WaitersAsync;
+    const SEMAPHORE_WAITERS_INIT: Self::SemaphoreWaiters = semaphore::WaitersAsync::new();
+    type OnceState = once::StateAsync;
+    const ONCE_INIT: Self::OnceState = once::StateAsync::new();
 }
 
 #[cold]
@@ -162,11 +191,13 @@ mod sealed {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State
         where
             Self: Mode;
+        #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<mutex::MutexGuard<'_, T, Self>, Error<mutex::MutexGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<Option<mutex::MutexGuard<'_, T, Self>>, Error<mutex::MutexGuard<'_, T, Self>>>
@@ -175,6 +206,7 @@ mod sealed {
         fn mutex_is_poisoned<T: ?Sized>(mutex: &mutex::Mutex<T, Self>) -> bool
         where
             Self: Mode;
+        #[track_caller]
         fn mutex_clear_poison<T: ?Sized>(mutex: &mutex::Mutex<T, Self>)
         where
             Self: Mode;
@@ -182,21 +214,25 @@ mod sealed {
         where
             Self: Mode;
 
+        #[track_caller]
         fn rwlock_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockReadGuard<'_, T, Self>, Error<lock::RwLockReadGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_try_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockReadGuard<'_, T, Self>>, Error<lock::RwLockReadGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockWriteGuard<'_, T, Self>, Error<lock::RwLockWriteGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_try_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockWriteGuard<'_, T, Self>>, Error<lock::RwLockWriteGuard<'_, T, Self>>>
@@ -205,6 +241,7 @@ mod sealed {
         fn rwlock_is_poisoned<T: ?Sized>(lock: &lock::RwLock<T, Self>) -> bool
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_clear_poison<T: ?Sized>(lock: &lock::RwLock<T, Self>)
         where
             Self: Mode;
@@ -218,18 +255,39 @@ mod sealed {
         fn barrier_new(parties: u32) -> <Self as Mode>::BarrierState
         where
             Self: Mode;
+
+        /// Blocks until the caller takes a permit after a failed attempt, and records the access.
+        #[track_caller]
+        fn semaphore_wait(semaphore: &semaphore::Semaphore<Self>)
+        where
+            Self: Mode;
+        fn semaphore_release(semaphore: &semaphore::Semaphore<Self>, permits: usize)
+        where
+            Self: Mode;
+
+        /// Runs `initialize` for an empty cell after the lock-free read missed.
+        #[track_caller]
+        fn once_initialize<T, F: FnOnce() -> T>(cell: &once::OnceLock<T, Self>, initialize: F) -> &T
+        where
+            Self: Mode;
+        /// Wakes the callers that wait for a value that `set` stored.
+        fn once_stored<T>(cell: &once::OnceLock<T, Self>)
+        where
+            Self: Mode;
     }
 
     impl Sealed for Sync {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State {
             state
         }
+        #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<mutex::MutexGuard<'_, T, Self>, Error<mutex::MutexGuard<'_, T, Self>>> {
             mutex.lock_result_native()
         }
 
+        #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<Option<mutex::MutexGuard<'_, T, Self>>, Error<mutex::MutexGuard<'_, T, Self>>> {
@@ -240,6 +298,7 @@ mod sealed {
             mutex.is_poisoned_native()
         }
 
+        #[track_caller]
         fn mutex_clear_poison<T: ?Sized>(mutex: &mutex::Mutex<T, Self>) {
             mutex.clear_poison_native();
         }
@@ -248,24 +307,28 @@ mod sealed {
             guard.release_native();
         }
 
+        #[track_caller]
         fn rwlock_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockReadGuard<'_, T, Self>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.read_result_native()
         }
 
+        #[track_caller]
         fn rwlock_try_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockReadGuard<'_, T, Self>>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.try_read_result_native()
         }
 
+        #[track_caller]
         fn rwlock_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockWriteGuard<'_, T, Self>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
             lock.write_result_native()
         }
 
+        #[track_caller]
         fn rwlock_try_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockWriteGuard<'_, T, Self>>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
@@ -276,6 +339,7 @@ mod sealed {
             lock.is_poisoned_native()
         }
 
+        #[track_caller]
         fn rwlock_clear_poison<T: ?Sized>(lock: &lock::RwLock<T, Self>) {
             lock.clear_poison_native();
         }
@@ -295,18 +359,40 @@ mod sealed {
                 parties,
             )
         }
+
+        #[track_caller]
+        fn semaphore_wait(semaphore: &semaphore::Semaphore<Self>) {
+            semaphore.wait_native();
+        }
+
+        // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Without the release, the permits never come back, so a thread that waits for them never wakes. Gamma reports the hang as a timeout.")]
+        #[inline]
+        fn semaphore_release(semaphore: &semaphore::Semaphore<Self>, permits: usize) {
+            // #[gamma::skip(stmt.delete_call, expr.decrement, tag = "timeout", reason = "Without the release, or with one permit fewer, a thread that waits for the permit never wakes. Gamma reports the hang as a timeout.")]
+            semaphore.release_native(permits);
+        }
+
+        #[track_caller]
+        fn once_initialize<T, F: FnOnce() -> T>(cell: &once::OnceLock<T, Self>, initialize: F) -> &T {
+            cell.initialize_native(initialize)
+        }
+
+        // Blocked callers wait in the standard library cell, which wakes them itself.
+        fn once_stored<T>(_cell: &once::OnceLock<T, Self>) {}
     }
 
     impl Sealed for Async {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State {
             state
         }
+        #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<mutex::MutexGuard<'_, T, Self>, Error<mutex::MutexGuard<'_, T, Self>>> {
             mutex.lock_result_inner()
         }
 
+        #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<Option<mutex::MutexGuard<'_, T, Self>>, Error<mutex::MutexGuard<'_, T, Self>>> {
@@ -317,6 +403,7 @@ mod sealed {
             mutex.is_poisoned_inner()
         }
 
+        #[track_caller]
         fn mutex_clear_poison<T: ?Sized>(mutex: &mutex::Mutex<T, Self>) {
             mutex.clear_poison_inner();
         }
@@ -325,24 +412,28 @@ mod sealed {
             guard.release_inner();
         }
 
+        #[track_caller]
         fn rwlock_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockReadGuard<'_, T, Self>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.read_result_inner()
         }
 
+        #[track_caller]
         fn rwlock_try_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockReadGuard<'_, T, Self>>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.try_read_result_inner()
         }
 
+        #[track_caller]
         fn rwlock_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockWriteGuard<'_, T, Self>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
             lock.write_result_inner()
         }
 
+        #[track_caller]
         fn rwlock_try_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockWriteGuard<'_, T, Self>>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
@@ -353,6 +444,7 @@ mod sealed {
             lock.is_poisoned_inner()
         }
 
+        #[track_caller]
         fn rwlock_clear_poison<T: ?Sized>(lock: &lock::RwLock<T, Self>) {
             lock.clear_poison_inner();
         }
@@ -367,6 +459,25 @@ mod sealed {
 
         fn barrier_new(parties: u32) -> barrier::StateAsync {
             barrier::StateAsync::new(parties)
+        }
+
+        #[track_caller]
+        fn semaphore_wait(semaphore: &semaphore::Semaphore<Self>) {
+            semaphore.wait_in_queue();
+        }
+
+        #[inline]
+        fn semaphore_release(semaphore: &semaphore::Semaphore<Self>, permits: usize) {
+            semaphore.release_async(permits);
+        }
+
+        #[track_caller]
+        fn once_initialize<T, F: FnOnce() -> T>(cell: &once::OnceLock<T, Self>, initialize: F) -> &T {
+            cell.initialize_in_turn(initialize)
+        }
+
+        fn once_stored<T>(cell: &once::OnceLock<T, Self>) {
+            cell.wake_waiters();
         }
     }
 }

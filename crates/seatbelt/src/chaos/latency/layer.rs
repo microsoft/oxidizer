@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::sync::Arc;
@@ -8,11 +9,11 @@ use std::time::Duration;
 
 use layered::Layer;
 
+use crate::ResilienceContext;
 use crate::chaos::latency::*;
 use crate::rnd::Rnd;
 use crate::typestates::{NotSet, Set};
 use crate::utils::{EnableIf, TelemetryHelper};
-use crate::{ResilienceContext, TelemetryString};
 
 /// Configures latency injection middleware.
 ///
@@ -44,7 +45,7 @@ pub struct LatencyLayer<In, Out, S1 = Set, S2 = Set> {
 
 impl<In, Out> LatencyLayer<In, Out, NotSet, NotSet> {
     #[must_use]
-    pub(crate) fn new(name: TelemetryString, context: &ResilienceContext<In, Out>) -> Self {
+    pub(crate) fn new(name: Cow<'static, str>, context: &ResilienceContext<In, Out>) -> Self {
         Self {
             context: context.clone(),
             rate: None,
@@ -175,7 +176,6 @@ impl<In, Out, S> Layer<S> for LatencyLayer<In, Out, Set, Set> {
             self.enable_if.clone(),
             self.latency_duration.clone().expect("enforced by the type state pattern"),
             self.rnd.clone(),
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             self.telemetry.clone(),
         );
 
@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_equal_latency_bounds_do_not_consume_random_stream() {
+    fn equal_latency_bounds_do_not_consume_random_stream() {
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let captured = std::sync::Arc::clone(&count);
         let context = create_test_context();

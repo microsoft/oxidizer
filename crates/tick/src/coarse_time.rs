@@ -33,7 +33,7 @@ impl Timestamp {
 }
 
 #[cfg(all(target_os = "linux", not(miri), not(test)))]
-fn platform_time() -> Duration {
+fn platform_time() -> Timestamp {
     let mut timestamp = std::mem::MaybeUninit::<libc::timespec>::uninit();
 
     // SAFETY: `as_mut_ptr` is non-null, aligned, and writable for one `timespec`.
@@ -45,14 +45,15 @@ fn platform_time() -> Duration {
     let seconds = u64::try_from(timestamp.tv_sec).expect("CLOCK_MONOTONIC_COARSE seconds are guaranteed to be nonnegative");
     let nanoseconds = u32::try_from(timestamp.tv_nsec).expect("clock_gettime guarantees tv_nsec is between 0 and 999,999,999");
 
-    Duration::new(seconds, nanoseconds)
+    Timestamp(Duration::new(seconds, nanoseconds))
 }
 
 #[cfg(all(windows, not(miri), not(test)))]
-// #[gamma::skip(fn_value.default, tag = "adapter", reason = "This thin adapter reads the real monotonic platform clock; deterministic tests cover elapsed subtraction, and live-clock assertions violate the test policy.")]
-fn platform_time() -> Duration {
+fn platform_time() -> Timestamp {
     // SAFETY: GetTickCount64 has no safety requirements.
-    Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() })
+    Timestamp(Duration::from_millis(unsafe {
+        windows_sys::Win32::System::SystemInformation::GetTickCount64()
+    }))
 }
 
 #[must_use]
@@ -60,7 +61,7 @@ fn platform_time() -> Duration {
 pub(crate) fn now() -> Timestamp {
     #[cfg(all(any(target_os = "linux", windows), not(miri)))]
     {
-        Timestamp(platform_time())
+        platform_time()
     }
 
     #[cfg(any(miri, not(any(target_os = "linux", windows))))]

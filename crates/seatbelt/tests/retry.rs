@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use layered::{Execute, Service, Stack};
+use observed::Severity;
+use observed_testing::{ExpectedEvent, TEST_ID, test_emitter};
 use rstest::rstest;
 use seatbelt::retry::{Backoff, OnRetryArgs, RecoveryArgs, Retry};
 use seatbelt::{RecoveryInfo, ResilienceContext};
@@ -127,6 +129,7 @@ async fn retry_recovery_ensure_retries_exhausted(#[case] use_tower: bool) {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     let counter = Arc::new(AtomicU32::new(0));
     let counter_clone = Arc::clone(&counter);
+    let recoveries = Arc::clone(&counter);
 
     let context: ResilienceContext<String, Result<String, String>> = ResilienceContext::new(&clock).name("test_pipeline");
     let stack = (
@@ -135,7 +138,13 @@ async fn retry_recovery_ensure_retries_exhausted(#[case] use_tower: bool) {
                 counter_clone.fetch_add(1, Ordering::SeqCst);
                 Some(input.clone())
             })
-            .recovery_with(move |_input: &Result<String, String>, _args| RecoveryInfo::retry())
+            .recovery_with(move |_input: &Result<String, String>, _args| {
+                if recoveries.load(Ordering::SeqCst) <= 5 {
+                    RecoveryInfo::retry()
+                } else {
+                    RecoveryInfo::never()
+                }
+            })
             .max_retry_attempts(4),
         Execute::new(move |v: String| async move { Ok::<_, String>(v) }),
     );
@@ -202,7 +211,9 @@ async fn retry_recovery_ensure_correct_attempts(#[case] use_tower: bool) {
     let stack = (
         Retry::layer("test_retry", &context)
             .clone_input_with(move |input: &mut String, args| {
-                attempts_for_clone_clone.lock().unwrap().push(args.attempt());
+                let mut history = attempts_for_clone_clone.lock().unwrap();
+                assert!(history.len() < 5, "the retry budget permits five calls");
+                history.push((args.attempt(), args.previous_recovery().cloned()));
                 Some(input.clone())
             })
             .recovery_with(move |_input: &Result<String, String>, _args| RecoveryInfo::retry())
@@ -219,11 +230,11 @@ async fn retry_recovery_ensure_correct_attempts(#[case] use_tower: bool) {
     assert_eq!(
         attempts_for_clone.lock().unwrap().to_vec(),
         vec![
-            Attempt::new(0, false),
-            Attempt::new(1, false),
-            Attempt::new(2, false),
-            Attempt::new(3, false),
-            Attempt::new(4, true),
+            (Attempt::new(0, false), None),
+            (Attempt::new(1, false), Some(RecoveryInfo::retry())),
+            (Attempt::new(2, false), Some(RecoveryInfo::retry())),
+            (Attempt::new(3, false), Some(RecoveryInfo::retry())),
+            (Attempt::new(4, true), Some(RecoveryInfo::retry())),
         ]
     );
 
@@ -412,6 +423,7 @@ async fn clone_service_works_independently(#[case] use_tower: bool) {
             .max_retry_attempts(2),
         Execute::new(move |input: String| {
             let count = call_count_clone.fetch_add(1, Ordering::SeqCst);
+            assert!(count < 6, "each service permits three calls");
             async move {
                 if count < 2 {
                     Ok::<_, String>(format!("attempt_{count}:{input}"))
@@ -435,47 +447,14 @@ async fn clone_service_works_independently(#[case] use_tower: bool) {
     assert_eq!(call_count.load(Ordering::SeqCst), 6);
 }
 
-#[cfg(feature = "metrics")]
 #[rstest]
 #[case::layered(false)]
 #[case::tower(true)]
 #[tokio::test]
 async fn one_retry_reports_one_resilience_event(#[case] use_tower: bool) {
-    use opentelemetry::KeyValue;
-    use opentelemetry_sdk::error::OTelSdkResult;
-    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
-    use opentelemetry_sdk::metrics::reader::MetricReader;
-    use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality};
-
-    #[derive(Debug)]
-    struct SharedReader(Arc<ManualReader>);
-
-    impl MetricReader for SharedReader {
-        fn register_pipeline(&self, pipeline: std::sync::Weak<Pipeline>) {
-            self.0.register_pipeline(pipeline);
-        }
-
-        fn collect(&self, rm: &mut ResourceMetrics) -> OTelSdkResult {
-            self.0.collect(rm)
-        }
-
-        fn force_flush(&self) -> OTelSdkResult {
-            self.0.force_flush()
-        }
-
-        fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-            self.0.shutdown_with_timeout(timeout)
-        }
-
-        fn temporality(&self, kind: InstrumentKind) -> Temporality {
-            self.0.temporality(kind)
-        }
-    }
-
-    let reader = Arc::new(ManualReader::builder().build());
-    let provider = SdkMeterProvider::builder().with_reader(SharedReader(Arc::clone(&reader))).build();
+    let (sink, processor) = test_emitter(TEST_ID);
     let clock = Clock::new_frozen();
-    let context = ResilienceContext::new(&clock).name("test_pipeline").use_metrics(&provider);
+    let context = ResilienceContext::new(&clock).name("test_pipeline").sink(sink);
     let attempts = Arc::new(AtomicU32::new(0));
     let inner_attempts = Arc::clone(&attempts);
     let stack = (
@@ -507,27 +486,17 @@ async fn one_retry_reports_one_resilience_event(#[case] use_tower: bool) {
     );
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 
-    let mut metrics = ResourceMetrics::default();
-    reader.collect(&mut metrics).unwrap();
-    let events: Vec<_> = metrics
-        .scope_metrics()
-        .flat_map(ScopeMetrics::metrics)
-        .filter(|metric| metric.name() == "resilience.event")
-        .collect();
-    assert_eq!(events.len(), 1);
-    let AggregatedMetrics::U64(MetricData::Sum(sum)) = events[0].data() else {
-        panic!("resilience events must be a u64 counter");
-    };
-    let points: Vec<_> = sum.data_points().collect();
-    assert_eq!(points.len(), 1);
-    assert_eq!(points[0].value(), 1);
-    for attribute in [
-        KeyValue::new("resilience.pipeline.name", "test_pipeline"),
-        KeyValue::new("resilience.strategy.name", "test_retry"),
-        KeyValue::new("resilience.event.name", "retry"),
-    ] {
-        assert!(points[0].attributes().any(|actual| *actual == attribute));
-    }
+    assert_eq!(
+        processor.events(),
+        [ExpectedEvent::new("seatbelt.retry", Severity::Warn)
+            .body("attempt failed")
+            .dimension("resilience.pipeline.name", "test_pipeline")
+            .dimension("resilience.strategy.name", "test_retry")
+            .dimension("resilience.event.name", "retry")
+            .dimension("resilience.attempt.index", 0_u32)
+            .dimension("resilience.attempt.is_last", false)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.retry.delay", 0.0_f64)
+            .metric()]
+    );
 }
-
-testing_aids::init_tracing!();

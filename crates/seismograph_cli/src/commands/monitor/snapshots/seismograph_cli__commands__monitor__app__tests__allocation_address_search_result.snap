@@ -1,0 +1,33 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/app_tests.rs
+expression: render(&app)
+---
+120x28
+┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Retained allocation/resize/free records · e hotspots · 1-4 of 4 · source 0 accepted / 0 overwritten ─────────────────┐
+│Record                                                                                                                │
+│alloc · - #1 · 16 B @ 0x1 · selection #1 · unmatched allocation evidence (NOT proven live)                            │
+│alloc · - #1 · 64 B @ 0x1a · selection #2 · unmatched allocation evidence (NOT proven live)                           │
+│free · - #1 · 16 B @ 0x3 · selection #3 · orphan free (no retained allocation)                                        │
+│free · - #1 · 16 B @ 0x4 · selection #4 · orphan free (no retained allocation)                                        │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ────────────────────────────────┘
+┌ Operation detail / stack ────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                │
+│Operation: alloc · actor recorder thread 1 (-) · sequence 2                                                           │
+│Selection lifetime #2 · origin recorder log 1 · unmatched allocation evidence (NOT proven live)                       │
+│Address 0x1a · requested 64 B · alignment 8 B · recorded heap key 1                                                   │
+│Addresses and source correlation keys may repeat. Pairing uses timestamp, recorder thread, then sequence order, not   │
+│global lifetime identity.                                                                                             │
+│Captured operation stack:                                                                                             │
+│0x0000000000000002                                                                                                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Loading snapshot…

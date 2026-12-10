@@ -4,11 +4,9 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::thread;
-#[cfg(test)]
-use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use performables::sync::channel::{Receiver, Sender, unbounded};
 use seismograph_protocol::io::MonitorIo;
 use seismograph_protocol::message::{RecorderStatistics, RecordingConfiguration, SnapshotOptions};
@@ -18,7 +16,7 @@ use super::client::{
     Discovery, capture_snapshot, capture_snapshot_and_stop, clear_event_buffers, discover, handshake, recorder_activity, save_snapshot,
     set_recording,
 };
-use super::data::{AllocationSort, AllocationStackFilter, CapturedSnapshot, MemoryTier, MemoryTierData, PrimitiveSort, RuntimeTaskSort};
+use super::data::{AllocationSort, AllocationStackFilter, CapturedSnapshot, PrimitiveSort};
 use super::live_activity::{LiveActivity, RecorderUpdate};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -103,7 +101,10 @@ impl RecordingMode {
     }
 
     fn adjusted(self, direction: isize) -> Self {
-        let index = Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0);
+        let index = Self::ALL
+            .iter()
+            .position(|mode| *mode == self)
+            .expect("ALL contains every recording mode");
         Self::ALL[index.saturating_add_signed(direction).min(Self::ALL.len() - 1)]
     }
 }
@@ -292,6 +293,7 @@ impl RecordingConfigurationPopup {
     }
 
     pub(super) fn fields(self) -> Vec<RecordingConfigurationField> {
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "equivalent", reason = "This is only the initial allocation size; the list grows as fields are added.")]
         let mut fields = Vec::with_capacity(19);
         for (recorder, mode, group) in [
             (
@@ -447,6 +449,15 @@ fn advance_selection(selected: usize, item_count: usize) -> usize {
     selected.saturating_add(1).min(item_count.saturating_sub(1))
 }
 
+pub(super) fn cycle<T: Copy + Eq>(current: T, values: &[T], forward: bool) -> T {
+    let index = values
+        .iter()
+        .position(|value| *value == current)
+        .expect("the active sort column belongs to its table");
+    let offset = if forward { 1 } else { values.len().saturating_sub(1) };
+    values[(index + offset) % values.len()]
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct AllocationViewState {
     pub(super) events: bool,
@@ -469,7 +480,7 @@ impl AllocationViewState {
         }
     }
 
-    fn reset_position(&mut self) {
+    pub(super) fn reset_position(&mut self) {
         self.selected = 0;
         self.stack_scroll = 0;
     }
@@ -479,8 +490,12 @@ impl AllocationViewState {
 pub(super) struct PrimitiveViewState {
     pub(super) focus: PrimitiveFocus,
     pub(super) primitive_selected: usize,
+    pub(super) type_sort: PrimitiveTypeSort,
+    pub(super) type_descending: bool,
     pub(super) operation_selected: usize,
     pub(super) hotspot_selected: usize,
+    pub(super) hotspot_sort: PrimitiveHotspotSort,
+    pub(super) hotspot_descending: bool,
     pub(super) stack_scroll: usize,
     pub(super) sort: PrimitiveSort,
     pub(super) descending: bool,
@@ -492,8 +507,12 @@ impl PrimitiveViewState {
         Self {
             focus: PrimitiveFocus::Types,
             primitive_selected: 0,
+            type_sort: PrimitiveTypeSort::Contentions,
+            type_descending: true,
             operation_selected: 0,
             hotspot_selected: 0,
+            hotspot_sort: PrimitiveHotspotSort::Events,
+            hotspot_descending: true,
             stack_scroll: 0,
             sort: PrimitiveSort::Events,
             descending: true,
@@ -501,7 +520,7 @@ impl PrimitiveViewState {
         }
     }
 
-    fn reset_operations(&mut self) {
+    pub(super) fn reset_operations(&mut self) {
         self.operation_selected = 0;
         self.reset_hotspots();
     }
@@ -520,6 +539,20 @@ pub(super) enum PrimitiveFocus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PrimitiveTypeSort {
+    Type,
+    Events,
+    Objects,
+    Contentions,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PrimitiveHotspotSort {
+    Events,
+    Location,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AllocatorBackend {
     Snmalloc,
     Mimalloc,
@@ -530,11 +563,17 @@ pub(super) struct HeapViewState {
     pub(super) backend: AllocatorBackend,
     pub(super) native: super::native_ui::Navigation,
     pub(super) mimalloc: super::mimalloc_ui::Navigation,
-    pub(super) tier: MemoryTier,
+    #[cfg(test)]
+    pub(super) tier: super::data::MemoryTier,
+    #[cfg(test)]
     pub(super) focus: HeapFocus,
+    #[cfg(test)]
     pub(super) bucket_selected: usize,
+    #[cfg(test)]
     pub(super) hotspot_selected: usize,
+    #[cfg(test)]
     pub(super) stack_scroll: usize,
+    #[cfg(test)]
     pub(super) stack_filter: AllocationStackFilter,
 }
 
@@ -558,11 +597,17 @@ impl HeapViewState {
                 scroll: 0,
                 depth: super::mimalloc_ui::Depth::Root,
             },
-            tier: MemoryTier::Small,
+            #[cfg(test)]
+            tier: super::data::MemoryTier::Small,
+            #[cfg(test)]
             focus: HeapFocus::Buckets,
+            #[cfg(test)]
             bucket_selected: 0,
+            #[cfg(test)]
             hotspot_selected: 0,
+            #[cfg(test)]
             stack_scroll: 0,
+            #[cfg(test)]
             stack_filter: AllocationStackFilter::Application,
         }
     }
@@ -570,24 +615,30 @@ impl HeapViewState {
     fn reset(&mut self) {
         self.native = super::native_ui::Navigation::default();
         self.mimalloc = super::mimalloc_ui::Navigation::default();
-        self.focus = HeapFocus::Buckets;
-        self.bucket_selected = 0;
-        self.reset_hotspot();
+        #[cfg(test)]
+        {
+            self.tier = super::data::MemoryTier::Small;
+            self.focus = HeapFocus::Buckets;
+            self.bucket_selected = 0;
+            self.hotspot_selected = 0;
+            self.stack_scroll = 0;
+            self.stack_filter = AllocationStackFilter::Application;
+        }
     }
 
     pub(super) fn backend(self, snapshot: Option<&CapturedSnapshot>) -> AllocatorBackend {
         match snapshot {
-            Some(snapshot) if snapshot.native.is_none() && snapshot.mimalloc.is_some() => AllocatorBackend::Mimalloc,
-            Some(snapshot) if snapshot.mimalloc.is_none() => AllocatorBackend::Snmalloc,
+            Some(snapshot) if snapshot.native_heaps().is_none() && snapshot.mimalloc_heaps().is_some() => AllocatorBackend::Mimalloc,
+            Some(snapshot) if snapshot.mimalloc_heaps().is_none() => AllocatorBackend::Snmalloc,
             _ => self.backend,
         }
     }
 
     fn refresh_native(&mut self, snapshot: &CapturedSnapshot) {
         let mut native = self.native;
-        native.reconcile(snapshot.native.as_deref());
+        native.reconcile(snapshot.native_heaps());
         let mut mimalloc = self.mimalloc;
-        if let Some((_, state)) = snapshot.mimalloc.as_deref().and_then(crate::mimalloc_view::parts) {
+        if let Some(state) = snapshot.mimalloc_heaps() {
             mimalloc.reconcile(state);
         } else {
             // Both expressions dispatch to the same concrete Default implementation.
@@ -599,13 +650,9 @@ impl HeapViewState {
         self.native = native;
         self.mimalloc = mimalloc;
     }
-
-    fn reset_hotspot(&mut self) {
-        self.hotspot_selected = 0;
-        self.stack_scroll = 0;
-    }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HeapFocus {
     Buckets,
@@ -613,12 +660,24 @@ pub(super) enum HeapFocus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each sort direction belongs to an independently focusable thread table"
+)]
 pub(super) struct ThreadViewState {
     pub(super) focus: ThreadFocus,
     pub(super) thread_selected: usize,
+    pub(super) thread_sort: ThreadListSort,
+    pub(super) thread_descending: bool,
     pub(super) operation_selected: usize,
+    pub(super) operation_sort: ThreadOperationSort,
+    pub(super) operation_descending: bool,
     pub(super) participant_selected: usize,
+    pub(super) participant_sort: ThreadParticipantSort,
+    pub(super) participant_descending: bool,
     pub(super) object_selected: usize,
+    pub(super) object_sort: ThreadObjectSort,
+    pub(super) object_descending: bool,
     pub(super) stack_scroll: usize,
     pub(super) stack_filter: AllocationStackFilter,
 }
@@ -628,9 +687,17 @@ impl ThreadViewState {
         Self {
             focus: ThreadFocus::Threads,
             thread_selected: 0,
+            thread_sort: ThreadListSort::Retained,
+            thread_descending: true,
             operation_selected: 0,
+            operation_sort: ThreadOperationSort::Operation,
+            operation_descending: false,
             participant_selected: 0,
+            participant_sort: ThreadParticipantSort::Name,
+            participant_descending: false,
             object_selected: 0,
+            object_sort: ThreadObjectSort::Total,
+            object_descending: true,
             stack_scroll: 0,
             stack_filter: AllocationStackFilter::Application,
         }
@@ -642,17 +709,17 @@ impl ThreadViewState {
         self.reset_operation();
     }
 
-    fn reset_operation(&mut self) {
+    pub(super) fn reset_operation(&mut self) {
         self.operation_selected = 0;
         self.reset_participant();
     }
 
-    fn reset_participant(&mut self) {
+    pub(super) fn reset_participant(&mut self) {
         self.participant_selected = 0;
         self.reset_object();
     }
 
-    fn reset_object(&mut self) {
+    pub(super) fn reset_object(&mut self) {
         self.object_selected = 0;
         self.stack_scroll = 0;
     }
@@ -667,81 +734,238 @@ pub(super) enum ThreadFocus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ThreadListSort {
+    Id,
+    Name,
+    Retained,
+    Overwritten,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ThreadOperationSort {
+    Operation,
+    Events,
+    Objects,
+    Threads,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ThreadParticipantSort {
+    Id,
+    Name,
+    Objects,
+    Events,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ThreadObjectSort {
+    Object,
+    Own,
+    Related,
+    Total,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "explicit selections and independent table sort directions preserve runtime navigation state"
+)]
 pub(super) struct RuntimeViewState {
-    pub(super) focus: RuntimeFocus,
-    pub(super) worker_selected: usize,
+    pub(super) runtime_selected: usize,
+    pub(super) focus: RuntimeWorkersFocus,
+    pub(super) section: RuntimeSectionFocus,
+    pub(super) asynchronous_selected: usize,
+    pub(super) asynchronous_worker_sort: RuntimeWorkerSort,
+    pub(super) asynchronous_worker_descending: bool,
+    pub(super) blocking_selected: usize,
+    pub(super) blocking_worker_sort: RuntimeWorkerSort,
+    pub(super) blocking_worker_descending: bool,
+    pub(super) asynchronous_task_selected: usize,
+    pub(super) blocking_task_selected: usize,
+    pub(super) group_selected_explicitly: bool,
     pub(super) task_selected: usize,
+    pub(super) task_selected_explicitly: bool,
+    pub(super) busy_period_selected: usize,
+    pub(super) busy_period_sort: BusyPeriodSort,
+    pub(super) busy_period_descending: bool,
+    pub(super) cycle_selected: usize,
+    pub(super) selected_poll: Option<(u64, u64, usize)>,
+    pub(super) poll_sort: TaskPollSort,
+    pub(super) poll_descending: bool,
     pub(super) activity_scroll: usize,
-    pub(super) task_sort: RuntimeTaskSort,
+    pub(super) group_histogram: GroupHistogram,
+    pub(super) task_type_sort: RuntimeTaskTypeSort,
+    pub(super) task_type_sort_descending: bool,
+    pub(super) task_sort: RuntimeTaskRowSort,
     pub(super) task_sort_descending: bool,
-    pub(super) task_histogram: TaskHistogram,
+    pub(super) detail_mode: RuntimeDetailMode,
     pub(super) events: TaskEventsViewState,
 }
 
-/// Fits readable duration buckets in the activity panes while keeping keyboard bounds stable.
-pub(super) const RUNTIME_HISTOGRAM_BINS: usize = super::runtime_timeline::HISTOGRAM_BINS;
-
 impl RuntimeViewState {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
-            focus: RuntimeFocus::Workers,
-            worker_selected: 0,
+            runtime_selected: 0,
+            focus: RuntimeWorkersFocus::Asynchronous,
+            section: RuntimeSectionFocus::Workers,
+            asynchronous_selected: 0,
+            asynchronous_worker_sort: RuntimeWorkerSort::ThreadId,
+            asynchronous_worker_descending: false,
+            blocking_selected: 0,
+            blocking_worker_sort: RuntimeWorkerSort::ThreadId,
+            blocking_worker_descending: false,
+            asynchronous_task_selected: 0,
+            blocking_task_selected: 0,
+            group_selected_explicitly: false,
             task_selected: 0,
+            task_selected_explicitly: false,
+            busy_period_selected: 0,
+            busy_period_sort: BusyPeriodSort::Order,
+            busy_period_descending: false,
+            cycle_selected: 0,
+            selected_poll: None,
+            poll_sort: TaskPollSort::Order,
+            poll_descending: false,
             activity_scroll: 0,
-            task_sort: RuntimeTaskSort::Polls,
-            task_sort_descending: true,
-            task_histogram: TaskHistogram::Poll,
+            group_histogram: GroupHistogram::Primary,
+            task_type_sort: RuntimeTaskTypeSort::PollsOrRuns,
+            task_type_sort_descending: true,
+            task_sort: RuntimeTaskRowSort::Task,
+            task_sort_descending: false,
+            detail_mode: RuntimeDetailMode::Group,
             events: TaskEventsViewState::new(),
         }
     }
 
     fn reset(&mut self) {
-        self.focus = RuntimeFocus::Workers;
-        self.worker_selected = 0;
-        self.reset_task();
-    }
-
-    fn reset_task(&mut self) {
+        self.runtime_selected = 0;
+        self.focus = RuntimeWorkersFocus::Asynchronous;
+        self.section = RuntimeSectionFocus::Workers;
+        self.asynchronous_selected = 0;
+        self.blocking_selected = 0;
+        self.asynchronous_task_selected = 0;
+        self.blocking_task_selected = 0;
+        self.group_selected_explicitly = false;
         self.task_selected = 0;
-        self.reset_details();
-    }
-
-    fn reset_details(&mut self) {
+        self.task_selected_explicitly = false;
+        self.busy_period_selected = 0;
+        self.cycle_selected = 0;
+        self.selected_poll = None;
         self.activity_scroll = 0;
+        self.detail_mode = RuntimeDetailMode::Group;
         self.events.reset();
     }
 
-    pub(super) fn selected_task<'a>(
-        &self,
-        runtime: &'a super::data::RuntimeMonitorSnapshot,
-    ) -> Option<&'a super::data::RuntimeTaskSummary> {
-        let worker = runtime
-            .workers
-            .get(self.worker_selected.min(runtime.workers.len().saturating_sub(1)))?;
-        let tasks = worker.sorted_tasks(self.task_sort, self.task_sort_descending);
-        tasks.get(self.task_selected.min(tasks.len().saturating_sub(1))).copied()
+    pub(super) fn selected_poll(self, runtime_id: u64, task_id: u64) -> Option<usize> {
+        self.selected_poll
+            .filter(|(selected_runtime, selected_task, _)| *selected_runtime == runtime_id && *selected_task == task_id)
+            .map(|(_, _, selected)| selected)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskHistogram {
-    Poll,
-    Ready,
+pub(super) enum RuntimeWorkersFocus {
+    Asynchronous,
+    Blocking,
 }
 
-impl TaskHistogram {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuntimeWorkerSort {
+    ThreadId,
+    State,
+    Tasks,
+    Polls,
+    Parks,
+    Unparks,
+    MedianPoll,
+    MaxPoll,
+    AveragePollDelay,
+    MaximumPollDelay,
+    Runs,
+    Succeeded,
+    Canceled,
+    Panicked,
+    AverageQueue,
+    MaximumQueue,
+    AverageExecution,
+    MaximumExecution,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuntimeSectionFocus {
+    Workers,
+    TaskTypes,
+    GroupTasks,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuntimeDetailMode {
+    Worker,
+    WorkerCycles,
+    Group,
+    Task,
+    Polls,
+    Events,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BusyPeriodSort {
+    Order,
+    Duration,
+    Cycles,
+    AverageCycle,
+    NewTasks,
+    WokenTasks,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GroupHistogram {
+    Primary,
+    Secondary,
+}
+
+impl GroupHistogram {
     const fn toggle(self) -> Self {
         match self {
-            Self::Poll => Self::Ready,
-            Self::Ready => Self::Poll,
+            Self::Primary => Self::Secondary,
+            Self::Secondary => Self::Primary,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuntimeTaskTypeSort {
+    Location,
+    BodySize,
+    Total,
+    Live,
+    PollsOrRuns,
+    AverageReadyOrQueue,
+    MaximumReadyOrQueue,
+    AverageDuration,
+    MaximumDuration,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RuntimeTaskRowSort {
+    Task,
+    State,
+    Operations,
+    Polls,
+    MaximumPoll,
+    Queue,
+    Execution,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TaskPollSort {
+    Order,
+    Duration,
+    PollDelay,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TaskEventsViewState {
-    pub(super) focus: TaskEventsFocus,
-    pub(super) operation_selected: usize,
     pub(super) event_selected: usize,
     pub(super) stack_scroll: usize,
     pub(super) stack_horizontal_scroll: u16,
@@ -751,8 +975,6 @@ pub(super) struct TaskEventsViewState {
 impl TaskEventsViewState {
     const fn new() -> Self {
         Self {
-            focus: TaskEventsFocus::Operations,
-            operation_selected: 0,
             event_selected: 0,
             stack_scroll: 0,
             stack_horizontal_scroll: 0,
@@ -760,48 +982,10 @@ impl TaskEventsViewState {
         }
     }
 
-    fn reset(&mut self) {
-        self.focus = TaskEventsFocus::Operations;
-        self.operation_selected = 0;
-        self.reset_event();
-    }
-
-    fn reset_event(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.event_selected = 0;
         self.stack_scroll = 0;
         self.stack_horizontal_scroll = 0;
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskEventsFocus {
-    Operations,
-    Occurrences,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RuntimeFocus {
-    Workers,
-    Tasks,
-    Activity,
-    Events,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuntimeDashboardFocus {
-    Workers,
-    Tasks,
-    Activity,
-}
-
-impl RuntimeFocus {
-    const fn dashboard(self) -> Option<RuntimeDashboardFocus> {
-        match self {
-            Self::Workers => Some(RuntimeDashboardFocus::Workers),
-            Self::Tasks => Some(RuntimeDashboardFocus::Tasks),
-            Self::Activity => Some(RuntimeDashboardFocus::Activity),
-            Self::Events => None,
-        }
     }
 }
 
@@ -810,6 +994,10 @@ pub(super) struct IoViewState {
     pub(super) focus: IoFocus,
     pub(super) resource_selected: usize,
     pub(super) operation_selected: usize,
+    pub(super) resource_sort: IoResourceSort,
+    pub(super) resource_descending: bool,
+    pub(super) operation_sort: IoOperationSort,
+    pub(super) operation_descending: bool,
 }
 
 impl IoViewState {
@@ -818,6 +1006,10 @@ impl IoViewState {
             focus: IoFocus::Resources,
             resource_selected: 0,
             operation_selected: 0,
+            resource_sort: IoResourceSort::Completed,
+            resource_descending: true,
+            operation_sort: IoOperationSort::Duration,
+            operation_descending: true,
         }
     }
 
@@ -835,10 +1027,36 @@ pub(super) enum IoFocus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IoResourceSort {
+    Resource,
+    Kind,
+    Reads,
+    Writes,
+    Requested,
+    Completed,
+    Errors,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IoOperationSort {
+    Operation,
+    Type,
+    Outcome,
+    Thread,
+    Requested,
+    Completed,
+    Duration,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CacheViewState {
     pub(super) focus: CacheFocus,
     pub(super) tier_selected: usize,
     pub(super) operation_selected: usize,
+    pub(super) tier_sort: CacheTierSort,
+    pub(super) tier_descending: bool,
+    pub(super) operation_sort: CacheOperationSort,
+    pub(super) operation_descending: bool,
 }
 
 impl CacheViewState {
@@ -847,6 +1065,10 @@ impl CacheViewState {
             focus: CacheFocus::Tiers,
             tier_selected: 0,
             operation_selected: 0,
+            tier_sort: CacheTierSort::Events,
+            tier_descending: true,
+            operation_sort: CacheOperationSort::Events,
+            operation_descending: true,
         }
     }
 
@@ -864,6 +1086,72 @@ pub(super) enum CacheFocus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CacheTierSort {
+    Identity,
+    Role,
+    Events,
+    Hits,
+    Misses,
+    Errors,
+    HitRate,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CacheOperationSort {
+    Outcome,
+    Events,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct HotspotViewState {
+    pub(super) selected: usize,
+    pub(super) sort: HotspotSort,
+    pub(super) descending: bool,
+}
+
+impl HotspotViewState {
+    const fn new() -> Self {
+        Self {
+            selected: 0,
+            sort: HotspotSort::Severity,
+            descending: true,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.selected = 0;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HotspotSort {
+    Severity,
+    Category,
+    Finding,
+    Location,
+}
+
+impl HotspotSort {
+    const fn next(self) -> Self {
+        match self {
+            Self::Severity => Self::Category,
+            Self::Category => Self::Finding,
+            Self::Finding => Self::Location,
+            Self::Location => Self::Severity,
+        }
+    }
+
+    const fn previous(self) -> Self {
+        match self {
+            Self::Severity => Self::Location,
+            Self::Category => Self::Severity,
+            Self::Finding => Self::Category,
+            Self::Location => Self::Finding,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MonitorTab {
     Info,
     Heaps,
@@ -871,32 +1159,38 @@ pub(super) enum MonitorTab {
     Primitives,
     Threads,
     Runtime,
+    RuntimeTask,
     Io,
     Cache,
+    Hotspots,
 }
 
 impl MonitorTab {
     pub(super) const fn index(self) -> usize {
         match self {
             Self::Info => 0,
-            Self::Heaps => 1,
-            Self::Allocations => 2,
-            Self::Primitives => 3,
-            Self::Threads => 4,
-            Self::Runtime => 5,
-            Self::Io => 6,
-            Self::Cache => 7,
+            Self::Hotspots => 1,
+            Self::Heaps => 2,
+            Self::Allocations => 3,
+            Self::Primitives => 4,
+            Self::Threads => 5,
+            Self::Runtime => 6,
+            Self::RuntimeTask => 7,
+            Self::Io => 8,
+            Self::Cache => 9,
         }
     }
 
     const fn next(self) -> Self {
         match self {
-            Self::Info => Self::Heaps,
+            Self::Info => Self::Hotspots,
+            Self::Hotspots => Self::Heaps,
             Self::Heaps => Self::Allocations,
             Self::Allocations => Self::Primitives,
             Self::Primitives => Self::Threads,
             Self::Threads => Self::Runtime,
-            Self::Runtime => Self::Io,
+            Self::Runtime => Self::RuntimeTask,
+            Self::RuntimeTask => Self::Io,
             Self::Io => Self::Cache,
             Self::Cache => Self::Info,
         }
@@ -905,12 +1199,14 @@ impl MonitorTab {
     const fn previous(self) -> Self {
         match self {
             Self::Info => Self::Cache,
-            Self::Heaps => Self::Info,
+            Self::Hotspots => Self::Info,
+            Self::Heaps => Self::Hotspots,
             Self::Allocations => Self::Heaps,
             Self::Primitives => Self::Allocations,
             Self::Threads => Self::Primitives,
             Self::Runtime => Self::Threads,
-            Self::Io => Self::Runtime,
+            Self::RuntimeTask => Self::Runtime,
+            Self::Io => Self::RuntimeTask,
             Self::Cache => Self::Io,
         }
     }
@@ -945,6 +1241,7 @@ pub(super) struct App {
     pub(super) runtime_view: RuntimeViewState,
     pub(super) io_view: IoViewState,
     pub(super) cache_view: CacheViewState,
+    pub(super) hotspot_view: HotspotViewState,
     pub(super) panels: super::panels::Panels,
     pub(super) activity_samples: VecDeque<ActivitySample>,
     pub(super) recorder_statistics: Option<RecorderStatistics>,
@@ -954,6 +1251,7 @@ pub(super) struct App {
     pub(super) recording_unknown: bool,
     pub(super) snapshot_error: Option<String>,
     pub(super) recording_configuration_popup: Option<RecordingConfigurationPopup>,
+    pub(super) task_search_popup: Option<TaskSearchPopup>,
     pub(super) filters: super::filter_ui::Filters,
     pub(super) help: Option<super::help::Help>,
     activity_observed_at: Option<Instant>,
@@ -969,6 +1267,15 @@ pub(super) struct App {
     connection_generation: u64,
     recording_generation: u64,
     next_refresh: Instant,
+    pub(super) last_runtime_worker_click: Option<(usize, Instant)>,
+    pub(super) last_runtime_task_click: Option<(usize, Instant)>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct TaskSearchPopup {
+    pub(super) task_id: String,
+    pub(super) error: Option<String>,
+    pub(super) allocation_address: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1065,6 +1372,7 @@ impl App {
             runtime_view: RuntimeViewState::new(),
             io_view: IoViewState::new(),
             cache_view: CacheViewState::new(),
+            hotspot_view: HotspotViewState::new(),
             panels: super::panels::Panels::default(),
             activity_samples: VecDeque::new(),
             recorder_statistics: None,
@@ -1074,6 +1382,7 @@ impl App {
             recording_unknown: false,
             snapshot_error: None,
             recording_configuration_popup: None,
+            task_search_popup: None,
             filters: super::filter_ui::Filters::default(),
             help: None,
             activity_observed_at: None,
@@ -1089,6 +1398,8 @@ impl App {
             connection_generation: 0,
             recording_generation: 0,
             next_refresh,
+            last_runtime_worker_click: None,
+            last_runtime_task_click: None,
         }
     }
 
@@ -1097,33 +1408,34 @@ impl App {
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) -> bool {
         let discovery_io = self.io.clone();
         let activity_io = self.io.clone();
         self.refresh_with(
             move || discover(&discovery_io),
             move |descriptor| recorder_activity(&activity_io, descriptor),
-        );
+        )
     }
 
-    fn refresh_with<D, S>(&mut self, discover: D, recorder_statistics: S)
+    fn refresh_with<D, S>(&mut self, discover: D, recorder_statistics: S) -> bool
     where
         D: FnOnce() -> Result<Discovery, super::Error> + Send + 'static,
         S: FnOnce(&MonitorDescriptor) -> Result<RecorderUpdate, super::Error> + Send + 'static,
     {
         self.next_refresh = self.io.instant().checked_add(REFRESH_INTERVAL).unwrap_or_else(|| self.io.instant());
         if matches!(self.screen, Screen::Offline { .. }) {
-            return;
+            return false;
         }
         if let Screen::Connected { descriptor, .. } = &self.screen {
             if self.statistics_receiver.is_none() && self.recording_receiver.is_none() && self.capture_receiver.is_none() {
-                self.start_recorder_statistics_with(descriptor.clone(), recorder_statistics);
+                return self.start_recorder_statistics_with(descriptor.clone(), recorder_statistics);
             }
-            return;
+            return false;
         }
         if self.discovery_receiver.is_none() {
-            self.start_discovery_with(discover);
+            return self.start_discovery_with(discover);
         }
+        false
     }
 
     fn native_back(&mut self, code: KeyCode) -> bool {
@@ -1150,8 +1462,152 @@ impl App {
             }
     }
 
+    fn open_task_search(&mut self) {
+        if matches!(
+            self.screen,
+            Screen::Connected {
+                tab: MonitorTab::Allocations,
+                snapshot: Some(_),
+                ..
+            } | Screen::Offline {
+                tab: MonitorTab::Allocations,
+                snapshot: Some(_),
+                ..
+            }
+        ) {
+            self.task_search_popup = Some(TaskSearchPopup {
+                allocation_address: true,
+                ..Default::default()
+            });
+            return;
+        }
+        let available = matches!(
+            self.screen,
+            Screen::Connected {
+                tab: MonitorTab::RuntimeTask,
+                snapshot: Some(_),
+                ..
+            } | Screen::Offline {
+                tab: MonitorTab::RuntimeTask,
+                snapshot: Some(_),
+                ..
+            }
+        );
+        if available {
+            self.task_search_popup = Some(TaskSearchPopup::default());
+        } else {
+            self.status = "Task ID search is available in Detail after a snapshot is loaded.".into();
+        }
+    }
+
+    fn handle_task_search_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => {
+                self.task_search_popup = None;
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                if let Some(popup) = &mut self.task_search_popup {
+                    popup.task_id.pop();
+                    popup.error = None;
+                }
+            }
+            KeyCode::Char(digit)
+                if digit.is_ascii_digit()
+                    || self
+                        .task_search_popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.allocation_address && (digit.is_ascii_hexdigit() || digit == 'x' || digit == 'X')) =>
+            {
+                if let Some(popup) = &mut self.task_search_popup {
+                    popup.task_id.push(digit);
+                    popup.error = None;
+                }
+            }
+            KeyCode::Enter => {
+                if self.task_search_popup.as_ref().is_some_and(|popup| popup.allocation_address) {
+                    let popup = self.task_search_popup.as_ref().expect("the address-search mode was checked above");
+                    let text = popup.task_id.trim();
+                    let result = text
+                        .strip_prefix("0x")
+                        .or_else(|| text.strip_prefix("0X"))
+                        .map_or_else(|| text.parse::<u64>(), |hex| u64::from_str_radix(hex, 16))
+                        .map_err(|error| format!("Enter a decimal address or a hexadecimal address with 0x: {error}"))
+                        .and_then(|address| match &self.screen {
+                            Screen::Connected {
+                                snapshot: Some(snapshot), ..
+                            }
+                            | Screen::Offline {
+                                snapshot: Some(snapshot), ..
+                            } => super::allocation_ui::find_address(snapshot, address),
+                            _ => Err("No allocation snapshot is loaded.".into()),
+                        });
+                    match result {
+                        Ok(selected) => {
+                            self.allocation_view.events = true;
+                            self.allocation_view.selected = selected;
+                            self.allocation_view.stack_scroll = 0;
+                            self.task_search_popup = None;
+                        }
+                        Err(error) => {
+                            if let Some(popup) = &mut self.task_search_popup {
+                                popup.error = Some(error);
+                            }
+                        }
+                    }
+                    return;
+                }
+                let task_id = self.task_search_popup.as_ref().and_then(|popup| popup.task_id.parse::<u64>().ok());
+                let Some(task_id) = task_id else {
+                    if let Some(popup) = &mut self.task_search_popup {
+                        popup.error = Some("Enter a valid numeric task ID.".into());
+                    }
+                    return;
+                };
+                let result = match &self.screen {
+                    Screen::Connected {
+                        snapshot: Some(snapshot), ..
+                    }
+                    | Screen::Offline {
+                        snapshot: Some(snapshot), ..
+                    } => super::runtime_model_ui::find_task(snapshot, self.runtime_view, task_id),
+                    Screen::Browse | Screen::Connected { snapshot: None, .. } | Screen::Offline { snapshot: None, .. } => {
+                        Err("No runtime snapshot is loaded.".into())
+                    }
+                };
+                match result {
+                    Ok(view) => {
+                        self.runtime_view = view;
+                        match &mut self.screen {
+                            Screen::Connected { tab, .. } | Screen::Offline { tab, .. } => *tab = MonitorTab::RuntimeTask,
+                            Screen::Browse => {}
+                        }
+                        self.task_search_popup = None;
+                    }
+                    Err(error) => {
+                        if let Some(popup) = &mut self.task_search_popup {
+                            popup.error = Some(error);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn handle_key(&mut self, code: KeyCode) -> bool {
+        self.handle_key_with_modifiers(code, KeyModifiers::NONE)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the top-level key dispatcher enforces modal precedence before routing each monitor tab"
+    )]
+    pub(super) fn handle_key_with_modifiers(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
         if self.handle_help_key(code) || self.native_back(code) {
+            return false;
+        }
+        if self.task_search_popup.is_some() {
+            self.handle_task_search_key(code);
             return false;
         }
         if self.filters.popup.is_some() {
@@ -1172,6 +1628,10 @@ impl App {
         }
         if code == KeyCode::Char('F') {
             self.open_filter_popup();
+            return false;
+        }
+        if code == KeyCode::Char('f') && modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_task_search();
             return false;
         }
         if matches!(code, KeyCode::Char('s' | 'C')) {
@@ -1198,10 +1658,26 @@ impl App {
                     self.selected = advance_selection(self.selected, self.instances.len());
                 }
                 KeyCode::Enter => self.connect_selected_instance(),
-                KeyCode::Char('r') => self.refresh(),
+                KeyCode::Char('r') => {
+                    let _status_changed = self.refresh();
+                }
                 _ => {}
             },
             Screen::Connected { tab, snapshot, .. } | Screen::Offline { tab, snapshot, .. } => {
+                if *tab == MonitorTab::Runtime
+                    && code == KeyCode::Char('w')
+                    && self.runtime_view.focus == RuntimeWorkersFocus::Asynchronous
+                    && snapshot.as_deref().is_some_and(|snapshot| {
+                        super::runtime_model_ui::total(snapshot, self.runtime_view, RuntimeSectionFocus::Workers) > 0
+                    })
+                {
+                    self.runtime_view.section = RuntimeSectionFocus::Workers;
+                    self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                    self.runtime_view.busy_period_selected = 0;
+                    self.runtime_view.cycle_selected = 0;
+                    *tab = MonitorTab::RuntimeTask;
+                    return false;
+                }
                 let scroll_limit = self.panels.rows.native_scroll_limit.get();
                 let handled_by_tab = match *tab {
                     MonitorTab::Heaps => handle_heap_key(code, &mut self.heap_view, snapshot.as_deref(), scroll_limit),
@@ -1209,8 +1685,10 @@ impl App {
                     MonitorTab::Primitives => handle_primitive_key(code, &mut self.primitive_view, snapshot.as_deref()),
                     MonitorTab::Threads => handle_thread_key(code, &mut self.thread_view, snapshot.as_deref()),
                     MonitorTab::Runtime => handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref()),
+                    MonitorTab::RuntimeTask => handle_runtime_task_key(code, modifiers, &mut self.runtime_view, snapshot.as_deref()),
                     MonitorTab::Io => handle_io_key(code, &mut self.io_view, snapshot.as_deref()),
                     MonitorTab::Cache => handle_cache_key(code, &mut self.cache_view, snapshot.as_deref()),
+                    MonitorTab::Hotspots => handle_hotspot_key(code, &mut self.hotspot_view, snapshot.as_deref()),
                     MonitorTab::Info => handle_info_key(code, &mut self.info_thread_selected, self.live_activity.threads.len()),
                 };
                 if handled_by_tab {
@@ -1223,7 +1701,7 @@ impl App {
                         self.statistics_receiver = None;
                         self.screen = Screen::Browse;
                         self.server_version = None;
-                        self.refresh();
+                        let _status_changed = self.refresh();
                     }
                     KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => *tab = tab.previous(),
                     KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => *tab = tab.next(),
@@ -1233,8 +1711,10 @@ impl App {
                     KeyCode::Char('4') => *tab = MonitorTab::Primitives,
                     KeyCode::Char('5') => *tab = MonitorTab::Threads,
                     KeyCode::Char('6') => *tab = MonitorTab::Runtime,
-                    KeyCode::Char('7') => *tab = MonitorTab::Io,
-                    KeyCode::Char('8') => *tab = MonitorTab::Cache,
+                    KeyCode::Char('7') => *tab = MonitorTab::RuntimeTask,
+                    KeyCode::Char('8') => *tab = MonitorTab::Io,
+                    KeyCode::Char('9') => *tab = MonitorTab::Cache,
+                    KeyCode::Char('0') => *tab = MonitorTab::Hotspots,
                     KeyCode::Char('d') => {
                         self.capture_mode = self.capture_mode.next();
                         self.status = format!("{} selected (s to capture)", self.capture_mode.label());
@@ -1253,8 +1733,6 @@ impl App {
 
     fn connect_selected_instance(&mut self) {
         if let Some(instance) = self.instances.get(self.selected) {
-            self.filters.invalidate();
-            self.connection_generation += 1;
             self.statistics_receiver = None;
             self.discovery_receiver = None;
             self.next_refresh = self.io.instant();
@@ -1291,14 +1769,8 @@ impl App {
             KeyCode::Down => {
                 popup.selected = advance_selection(popup.selected, popup.fields().len());
             }
-            KeyCode::Left => {
-                popup.field().adjust(popup, -1);
-                popup.selected = popup.selected.min(popup.fields().len().saturating_sub(1));
-            }
-            KeyCode::Right | KeyCode::Char(' ') => {
-                popup.field().adjust(popup, 1);
-                popup.selected = popup.selected.min(popup.fields().len().saturating_sub(1));
-            }
+            KeyCode::Left => popup.field().adjust(popup, -1),
+            KeyCode::Right | KeyCode::Char(' ') => popup.field().adjust(popup, 1),
             KeyCode::Esc => self.recording_configuration_popup = None,
             _ => {}
         }
@@ -1328,15 +1800,15 @@ impl App {
         self.start_recording_configuration_with(descriptor, configuration, set_recording);
     }
 
-    pub(super) fn poll_recording_configuration(&mut self) {
+    pub(super) fn poll_recording_configuration(&mut self) -> bool {
         let Some(result) = receive_worker_result(self.recording_receiver.as_ref(), "Recording configuration") else {
-            return;
+            return false;
         };
         self.recording_receiver = None;
         // A failed multi-command update can still have changed part of the configuration.
         self.next_refresh = self.io.instant();
         if self.recording_generation != self.connection_generation {
-            return;
+            return false;
         }
         match result {
             Ok(update) => {
@@ -1353,52 +1825,58 @@ impl App {
             }
             Err(error) => self.status = error,
         }
+        true
     }
 
-    pub(super) fn poll_snapshot_capture(&mut self) {
+    pub(super) fn poll_snapshot_capture(&mut self) -> bool {
+        let mut changed = false;
+        // Every loop exit returns from the function, so the loop expression never yields a bool that can be negated.
+        // #[gamma::skip(bool_expr.negate, reason = "All loop exits use return; the loop expression never produces a value for the inserted negation.")]
         loop {
             let message = match receive_capture_message(self.capture_receiver.as_ref()) {
                 Ok(Some(message)) => message,
-                Ok(None) => return,
+                Ok(None) => return changed,
                 Err(error) => {
                     if self.clear_in_progress {
                         self.finish_clear_buffers(Err(error));
                     } else {
                         self.finish_snapshot_capture(Err(error));
                     }
-                    return;
+                    return true;
                 }
             };
             match message {
                 CaptureMessage::Recording(result) => {
                     if self.capture_is_current() {
                         self.reconcile_recording(result);
+                        changed = true;
                     }
                 }
                 CaptureMessage::Cleared(result) => {
                     self.finish_clear_buffers(result);
-                    return;
+                    return true;
                 }
                 CaptureMessage::Progress(step) => {
                     if self.capture_is_current() {
                         self.capture_step = Some(step);
+                        changed = true;
                     }
                 }
                 CaptureMessage::Complete(result) => {
                     self.finish_snapshot_capture(result);
-                    return;
+                    return true;
                 }
             }
         }
     }
 
-    pub(super) fn poll_discovery(&mut self) {
+    pub(super) fn poll_discovery(&mut self) -> bool {
         let Some(result) = receive_worker_result(self.discovery_receiver.as_ref(), "Monitor discovery") else {
-            return;
+            return false;
         };
         self.discovery_receiver = None;
         if !matches!(self.screen, Screen::Browse) {
-            return;
+            return false;
         }
         match result {
             Ok(discovery) => {
@@ -1406,8 +1884,7 @@ impl App {
                 self.instances = discovery.instances;
                 self.selected = selected_id
                     .and_then(|id| self.instances.iter().position(|instance| instance.descriptor.instance_id == id))
-                    .unwrap_or(0)
-                    .min(self.instances.len().saturating_sub(1));
+                    .unwrap_or(0);
                 self.status = if self.instances.is_empty() {
                     "No reachable Seismograph monitors found".into()
                 } else {
@@ -1424,15 +1901,16 @@ impl App {
             }
             Err(error) => self.status = error,
         }
+        true
     }
 
-    pub(super) fn poll_recorder_statistics(&mut self) {
+    pub(super) fn poll_recorder_statistics(&mut self) -> bool {
         let Some(result) = receive_worker_result(self.statistics_receiver.as_ref(), "Recorder statistics") else {
-            return;
+            return false;
         };
         self.statistics_receiver = None;
         if !matches!(self.screen, Screen::Connected { .. }) || self.recording_receiver.is_some() || self.capture_receiver.is_some() {
-            return;
+            return false;
         }
         match result {
             Ok(update) => {
@@ -1449,6 +1927,11 @@ impl App {
                 self.status = error;
             }
         }
+        true
+    }
+
+    pub(super) fn has_animated_status(&self) -> bool {
+        self.capture_started_at.is_some() || self.filters.is_running()
     }
 
     fn finish_snapshot_capture(&mut self, result: Result<CaptureOutcome, String>) {
@@ -1474,6 +1957,7 @@ impl App {
                     self.runtime_view.reset();
                     self.io_view.reset();
                     self.cache_view.reset();
+                    self.hotspot_view.reset();
                     self.filter_snapshot_arrived();
                 }
             }
@@ -1507,6 +1991,7 @@ impl App {
         self.runtime_view.reset();
         self.io_view.reset();
         self.cache_view.reset();
+        self.hotspot_view.reset();
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -1514,8 +1999,10 @@ impl App {
         let (sender, receiver) = unbounded();
         let instance_id = descriptor.instance_id;
         let io = self.io.clone();
-        match thread::Builder::new().name("seismograph-snapshot".into()).spawn(move || {
-            let result = capture_connected_snapshot(&io, &descriptor, mode, &sender);
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-snapshot".into());
+        match worker.spawn(move || {
+            let result = capture_connected_snapshot(&io, &descriptor, mode, |message| send_capture_progress(&sender, message));
             let _receiver_closed = sender.send(CaptureMessage::Complete(result));
         }) {
             Ok(_worker) => {
@@ -1567,12 +2054,13 @@ impl App {
         let (sender, receiver) = unbounded();
         let instance_id = descriptor.instance_id;
         let io = self.io.clone();
-        match thread::Builder::new().name("seismograph-clear".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-clear".into());
+        match worker.spawn(move || {
             let result = clear_event_buffers(&io, &descriptor).map_err(|error| error.to_string());
             let recording = handshake(&io, &descriptor).map_err(|error| error.to_string());
-            if sender.send(CaptureMessage::Recording(recording)).is_ok() {
-                let _receiver_closed = sender.send(CaptureMessage::Cleared(result));
-            }
+            let _receiver_closed = sender.send(CaptureMessage::Recording(recording));
+            let _receiver_closed = sender.send(CaptureMessage::Cleared(result));
         }) {
             Ok(_worker) => {
                 self.capture_generation = self.connection_generation;
@@ -1586,32 +2074,60 @@ impl App {
         }
     }
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn start_discovery_with<F>(&mut self, discover: F)
+    fn start_discovery_with<F>(&mut self, discover: F) -> bool
     where
         F: FnOnce() -> Result<Discovery, super::Error> + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        match thread::Builder::new().name("seismograph-discovery".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "This internal worker name is not read by the application or surfaced in CLI output; it only labels operating-system diagnostics.")]
+        let result = thread::Builder::new().name("seismograph-discovery".into()).spawn(move || {
             let result = discover().map_err(|error| error.to_string());
             let _receiver_closed = sender.send(result);
-        }) {
-            Ok(_worker) => self.discovery_receiver = Some(receiver),
-            Err(error) => self.status = format!("failed to start monitor discovery worker: {error}"),
+        });
+        self.finish_start_discovery(receiver, result.map(|_worker| ()))
+    }
+
+    fn finish_start_discovery(&mut self, receiver: Receiver<Result<Discovery, String>>, result: std::io::Result<()>) -> bool {
+        match result {
+            Ok(_worker) => {
+                self.discovery_receiver = Some(receiver);
+                false
+            }
+            Err(error) => {
+                self.status = format!("failed to start monitor discovery worker: {error}");
+                true
+            }
         }
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn start_recorder_statistics_with<F>(&mut self, descriptor: MonitorDescriptor, recorder_statistics: F)
+    fn start_recorder_statistics_with<F>(&mut self, descriptor: MonitorDescriptor, recorder_statistics: F) -> bool
     where
         F: FnOnce(&MonitorDescriptor) -> Result<RecorderUpdate, super::Error> + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        match thread::Builder::new().name("seismograph-statistics".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "This internal worker name is not read by the application or surfaced in CLI output; it only labels operating-system diagnostics.")]
+        let result = thread::Builder::new().name("seismograph-statistics".into()).spawn(move || {
             let result = recorder_statistics(&descriptor).map_err(|error| error.to_string());
             let _receiver_closed = sender.send(result);
-        }) {
-            Ok(_worker) => self.statistics_receiver = Some(receiver),
-            Err(error) => self.status = format!("failed to start recorder statistics worker: {error}"),
+        });
+        self.finish_start_recorder_statistics(receiver, result.map(|_worker| ()))
+    }
+
+    fn finish_start_recorder_statistics(
+        &mut self,
+        receiver: Receiver<Result<RecorderUpdate, String>>,
+        result: std::io::Result<()>,
+    ) -> bool {
+        match result {
+            Ok(_worker) => {
+                self.statistics_receiver = Some(receiver);
+                false
+            }
+            Err(error) => {
+                self.status = format!("failed to start recorder statistics worker: {error}");
+                true
+            }
         }
     }
 
@@ -1625,7 +2141,9 @@ impl App {
         F: FnOnce(&MonitorDescriptor, RecordingConfiguration) -> Result<RecordingConfiguration, super::Error> + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        match thread::Builder::new().name("seismograph-recording".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-recording".into());
+        match worker.spawn(move || {
             let result = set_recording(&descriptor, configuration)
                 .map(|configuration| RecordingUpdate { descriptor, configuration })
                 .map_err(|error| error.to_string());
@@ -1696,6 +2214,7 @@ fn handle_info_key(code: KeyCode, selected: &mut usize, count: usize) -> bool {
         KeyCode::Down => *selected = selected.saturating_add(1).min(last),
         KeyCode::PageUp => *selected = selected.saturating_sub(8).min(last),
         KeyCode::PageDown => *selected = selected.saturating_add(8).min(last),
+        // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "The selected index is usize and its default is zero.")]
         KeyCode::Home => *selected = 0,
         KeyCode::End => *selected = last,
         _ => return false,
@@ -1723,11 +2242,6 @@ fn receive_worker_result<T>(receiver: Option<&Receiver<Result<T, String>>>, work
     }
 }
 
-#[cfg(test)]
-const fn workers_are_idle(capturing: bool, fetching_statistics: bool, updating_recording: bool) -> bool {
-    !capturing && !fetching_statistics && !updating_recording
-}
-
 fn activity_rate(previous_total: u64, current_total: u64, elapsed: Duration) -> u64 {
     let elapsed_millis = elapsed.as_millis();
     if elapsed_millis == 0 {
@@ -1739,22 +2253,15 @@ fn activity_rate(previous_total: u64, current_total: u64, elapsed: Duration) -> 
 }
 
 fn handle_allocation_key(code: KeyCode, view: &mut AllocationViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
+    let total = snapshot.map_or(0, |snapshot| super::allocation_ui::total(snapshot, view.events));
+    if matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) {
+        super::grid::navigate(code, &mut view.selected, total);
+        view.stack_scroll = 0;
+        return true;
+    }
     match code {
-        KeyCode::Up => {
-            view.selected = view.selected.saturating_sub(1);
-            view.stack_scroll = 0;
-        }
-        KeyCode::Down => {
-            let hotspot_count = snapshot.and_then(|capture| capture.allocations.as_ref()).map_or(0, |allocations| {
-                if view.events {
-                    allocations.records.len()
-                } else {
-                    allocations.hotspots.len()
-                }
-            });
-            view.selected = advance_selection(view.selected, hotspot_count);
-            view.stack_scroll = 0;
-        }
         KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
         KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
         KeyCode::Char('[') => {
@@ -1782,13 +2289,10 @@ fn handle_allocation_key(code: KeyCode, view: &mut AllocationViewState, snapshot
     true
 }
 
-fn tier_with_kind(tiers: &[MemoryTierData], kind: MemoryTier) -> Option<&MemoryTierData> {
-    tiers.iter().find(|tier| tier.kind == kind)
-}
-
 fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&CapturedSnapshot>, scroll_limit: usize) -> bool {
     view.backend = view.backend(snapshot);
-    if code == KeyCode::Char('b') && snapshot.is_some_and(|capture| capture.native.is_some() && capture.mimalloc.is_some()) {
+    if code == KeyCode::Char('b') && snapshot.is_some_and(|capture| capture.native_heaps().is_some() && capture.mimalloc_heaps().is_some())
+    {
         view.backend = match view.backend {
             AllocatorBackend::Snmalloc => AllocatorBackend::Mimalloc,
             AllocatorBackend::Mimalloc => AllocatorBackend::Snmalloc,
@@ -1796,111 +2300,44 @@ fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&Ca
         return true;
     }
     if view.backend == AllocatorBackend::Mimalloc
-        && let Some((_, state)) = snapshot
-            .and_then(|capture| capture.mimalloc.as_deref())
-            .and_then(crate::mimalloc_view::parts)
+        && let Some(state) = snapshot.and_then(CapturedSnapshot::mimalloc_heaps)
     {
         view.mimalloc.scroll = view.mimalloc.scroll.min(scroll_limit);
         return view.mimalloc.key(code, Some(state));
     }
     view.native.scroll = view.native.scroll.min(scroll_limit);
-    if let Some(native) = snapshot.and_then(|capture| capture.native.as_deref()) {
+    if let Some(native) = snapshot.and_then(CapturedSnapshot::native_heaps) {
         return view.native.key(code, Some(native));
     }
-    let native_handled = view.native.key(code, None);
-    let memory = snapshot.and_then(|snapshot| snapshot.memory.as_ref());
-    let tier = memory.and_then(|memory| tier_with_kind(&memory.tiers, view.tier));
-    let bucket = tier.and_then(|tier| tier.buckets.get(view.bucket_selected));
-    match code {
-        KeyCode::Char('[') => {
-            view.tier = view.tier.previous();
-            view.reset();
-        }
+    view.native.key(code, None)
+}
 
-        KeyCode::Char(']') => {
-            view.tier = view.tier.next();
-            view.reset();
+fn navigate_primitive(code: KeyCode, view: &mut PrimitiveViewState, total: usize) {
+    match view.focus {
+        PrimitiveFocus::Types => {
+            super::grid::navigate(code, &mut view.primitive_selected, total);
+            view.reset_operations();
         }
-        KeyCode::Up => match view.focus {
-            HeapFocus::Buckets => {
-                view.bucket_selected = view.bucket_selected.saturating_sub(1);
-                view.reset_hotspot();
-            }
-            HeapFocus::Hotspots => {
-                view.hotspot_selected = view.hotspot_selected.saturating_sub(1);
-                view.stack_scroll = 0;
-            }
-        },
-        KeyCode::Down => match view.focus {
-            HeapFocus::Buckets => {
-                let count = tier.map_or(0, |tier| tier.buckets.len());
-                view.bucket_selected = advance_selection(view.bucket_selected, count);
-                view.reset_hotspot();
-            }
-            HeapFocus::Hotspots => {
-                let count = bucket.map_or(0, |bucket| bucket.hotspots.len());
-                view.hotspot_selected = advance_selection(view.hotspot_selected, count);
-                view.stack_scroll = 0;
-            }
-        },
-        KeyCode::Enter => view.focus = HeapFocus::Hotspots,
-        KeyCode::Backspace => {
-            if view.focus == HeapFocus::Buckets {
-                return false;
-            }
-            view.focus = HeapFocus::Buckets;
+        PrimitiveFocus::Operations => {
+            super::grid::navigate(code, &mut view.operation_selected, total);
+            view.reset_hotspots();
         }
-        KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
-        KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
-        KeyCode::Char('f') => {
-            view.stack_filter = view.stack_filter.toggle();
+        PrimitiveFocus::Hotspots => {
+            super::grid::navigate(code, &mut view.hotspot_selected, total);
             view.stack_scroll = 0;
         }
-        _ => return native_handled,
     }
-    true
 }
 
 fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let primitives = snapshot.map(|snapshot| &snapshot.primitives);
-    let group = primitives.and_then(|primitives| primitives.groups.get(view.primitive_selected));
-    let operations = group.map(|group| group.sorted_operations(view.sort, view.descending));
-    let operation = operations
-        .as_ref()
-        .and_then(|operations| operations.get(view.operation_selected))
-        .copied();
     match code {
-        KeyCode::Up => match view.focus {
-            PrimitiveFocus::Types => {
-                view.primitive_selected = view.primitive_selected.saturating_sub(1);
-                view.reset_operations();
-            }
-            PrimitiveFocus::Operations => {
-                view.operation_selected = view.operation_selected.saturating_sub(1);
-                view.reset_hotspots();
-            }
-            PrimitiveFocus::Hotspots => {
-                view.hotspot_selected = view.hotspot_selected.saturating_sub(1);
-                view.stack_scroll = 0;
-            }
-        },
-        KeyCode::Down => match view.focus {
-            PrimitiveFocus::Types => {
-                let count = primitives.map_or(0, |primitives| primitives.groups.len());
-                view.primitive_selected = advance_selection(view.primitive_selected, count);
-                view.reset_operations();
-            }
-            PrimitiveFocus::Operations => {
-                let count = operations.as_ref().map_or(0, Vec::len);
-                view.operation_selected = advance_selection(view.operation_selected, count);
-                view.reset_hotspots();
-            }
-            PrimitiveFocus::Hotspots => {
-                let count = operation.map_or(0, |operation| operation.hotspots.len());
-                view.hotspot_selected = advance_selection(view.hotspot_selected, count);
-                view.stack_scroll = 0;
-            }
-        },
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            // Grid navigation maps both zero and one row to selection index zero.
+            // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
+            let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "navigate_primitive returns unit; replacing only its result with Default preserves every selection and reset side effect.")]
+            navigate_primitive(code, view, total);
+        }
         KeyCode::Enter => {
             view.focus = match view.focus {
                 PrimitiveFocus::Types => PrimitiveFocus::Operations,
@@ -1916,18 +2353,54 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
         }
         KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
         KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
-        KeyCode::Char('[') => {
-            view.sort = view.sort.previous();
-            view.reset_operations();
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                PrimitiveFocus::Types => {
+                    view.type_sort = cycle(
+                        view.type_sort,
+                        &[
+                            PrimitiveTypeSort::Type,
+                            PrimitiveTypeSort::Events,
+                            PrimitiveTypeSort::Objects,
+                            PrimitiveTypeSort::Contentions,
+                        ],
+                        forward,
+                    );
+                    view.primitive_selected = 0;
+                    view.reset_operations();
+                }
+                PrimitiveFocus::Operations => {
+                    view.sort = if forward { view.sort.next() } else { view.sort.previous() };
+                    view.reset_operations();
+                }
+                PrimitiveFocus::Hotspots => {
+                    view.hotspot_sort = cycle(
+                        view.hotspot_sort,
+                        &[PrimitiveHotspotSort::Events, PrimitiveHotspotSort::Location],
+                        // A two-element cycle has the same next and previous value.
+                        // #[gamma::skip(bool_expr.negate, reason = "Primitive hotspot sorting has exactly two values, so reversing the cycle direction selects the same other value.")]
+                        forward,
+                    );
+                    view.reset_hotspots();
+                }
+            }
         }
-        KeyCode::Char(']') => {
-            view.sort = view.sort.next();
-            view.reset_operations();
-        }
-        KeyCode::Char('r') => {
-            view.descending = !view.descending;
-            view.reset_operations();
-        }
+        KeyCode::Char('r') => match view.focus {
+            PrimitiveFocus::Types => {
+                view.type_descending = !view.type_descending;
+                view.primitive_selected = 0;
+                view.reset_operations();
+            }
+            PrimitiveFocus::Operations => {
+                view.descending = !view.descending;
+                view.reset_operations();
+            }
+            PrimitiveFocus::Hotspots => {
+                view.hotspot_descending = !view.hotspot_descending;
+                view.reset_hotspots();
+            }
+        },
         KeyCode::Char('f') => {
             view.stack_filter = view.stack_filter.toggle();
             view.stack_scroll = 0;
@@ -1938,52 +2411,10 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
 }
 
 fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let threads = snapshot.map(|snapshot| &snapshot.threads);
-    let thread = threads.and_then(|threads| threads.threads.get(view.thread_selected));
-    let operation = thread.and_then(|thread| thread.operations.get(view.operation_selected));
-    let participant = operation.and_then(|operation| operation.participants.get(view.participant_selected));
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
+    let count = snapshot.map_or(0, |snapshot| super::thread_ui::total(snapshot, view.focus));
     match code {
-        KeyCode::Up => match view.focus {
-            ThreadFocus::Threads => {
-                view.thread_selected = view.thread_selected.saturating_sub(1);
-                view.reset_operation();
-            }
-
-            ThreadFocus::Operations => {
-                view.operation_selected = view.operation_selected.saturating_sub(1);
-                view.reset_participant();
-            }
-            ThreadFocus::Participants => {
-                view.participant_selected = view.participant_selected.saturating_sub(1);
-                view.reset_object();
-            }
-            ThreadFocus::Objects => {
-                view.object_selected = view.object_selected.saturating_sub(1);
-                view.stack_scroll = 0;
-            }
-        },
-        KeyCode::Down => match view.focus {
-            ThreadFocus::Threads => {
-                let count = threads.map_or(0, |threads| threads.threads.len());
-                view.thread_selected = advance_selection(view.thread_selected, count);
-                view.reset_operation();
-            }
-            ThreadFocus::Operations => {
-                let count = thread.map_or(0, |thread| thread.operations.len());
-                view.operation_selected = advance_selection(view.operation_selected, count);
-                view.reset_participant();
-            }
-            ThreadFocus::Participants => {
-                let count = operation.map_or(0, |operation| operation.participants.len());
-                view.participant_selected = advance_selection(view.participant_selected, count);
-                view.reset_object();
-            }
-            ThreadFocus::Objects => {
-                let count = participant.map_or(0, |participant| participant.objects.len());
-                view.object_selected = advance_selection(view.object_selected, count);
-                view.stack_scroll = 0;
-            }
-        },
         KeyCode::Enter => {
             view.focus = match view.focus {
                 ThreadFocus::Threads => ThreadFocus::Operations,
@@ -2001,174 +2432,659 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
         }
         KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
         KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            let selected = match view.focus {
+                ThreadFocus::Threads => &mut view.thread_selected,
+                ThreadFocus::Operations => &mut view.operation_selected,
+                ThreadFocus::Participants => &mut view.participant_selected,
+                ThreadFocus::Objects => &mut view.object_selected,
+            };
+            super::grid::navigate(code, selected, count);
+            match view.focus {
+                ThreadFocus::Threads => view.reset_operation(),
+                ThreadFocus::Operations => view.reset_participant(),
+                ThreadFocus::Participants => view.reset_object(),
+                ThreadFocus::Objects => view.stack_scroll = 0,
+            }
+        }
         KeyCode::Char('f') => {
             view.stack_filter = view.stack_filter.toggle();
             view.stack_scroll = 0;
         }
-        _ => return false,
-    }
-    true
-}
-
-fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let runtime = snapshot.map(|snapshot| &snapshot.runtime);
-    let worker = runtime.and_then(|runtime| runtime.workers.get(view.worker_selected));
-    if code == KeyCode::Char('e') {
-        view.focus = RuntimeFocus::Events;
-        return true;
-    }
-    if code == KeyCode::Char('t') {
-        view.task_histogram = view.task_histogram.toggle();
-        view.focus = RuntimeFocus::Activity;
-        return true;
-    }
-    if view.focus == RuntimeFocus::Events {
-        let task = runtime.and_then(|runtime| view.selected_task(runtime));
-        let events = snapshot.and_then(|snapshot| task.and_then(|task| snapshot.task_events.tasks.get(&(task.runtime_id, task.task_id))));
-        if code == KeyCode::Backspace && view.events.focus == TaskEventsFocus::Operations {
-            view.focus = RuntimeFocus::Activity;
-            return true;
-        }
-        return handle_task_events_key(code, &mut view.events, events);
-    }
-    let focus = view.focus.dashboard().expect("event focus returns above");
-    match code {
-        KeyCode::Left if focus == RuntimeDashboardFocus::Activity => view.activity_scroll = view.activity_scroll.saturating_sub(1),
-        KeyCode::Right if focus == RuntimeDashboardFocus::Activity => {
-            view.activity_scroll = view.activity_scroll.saturating_add(1).min(RUNTIME_HISTOGRAM_BINS - 1);
-        }
-        KeyCode::Up => match focus {
-            RuntimeDashboardFocus::Workers => {
-                view.worker_selected = view.worker_selected.saturating_sub(1);
-                view.reset_task();
-            }
-            RuntimeDashboardFocus::Tasks => {
-                view.task_selected = view.task_selected.saturating_sub(1);
-                view.reset_details();
-            }
-            RuntimeDashboardFocus::Activity => view.activity_scroll = view.activity_scroll.saturating_sub(1),
-        },
-        KeyCode::Down => match focus {
-            RuntimeDashboardFocus::Workers => {
-                let count = runtime.map_or(0, |runtime| runtime.workers.len());
-                view.worker_selected = advance_selection(view.worker_selected, count);
-                view.reset_task();
-            }
-            RuntimeDashboardFocus::Tasks => {
-                let count = worker.map_or(0, |worker| worker.tasks.len());
-                view.task_selected = advance_selection(view.task_selected, count);
-                view.reset_details();
-            }
-            RuntimeDashboardFocus::Activity => {
-                view.activity_scroll = view.activity_scroll.saturating_add(1).min(RUNTIME_HISTOGRAM_BINS - 1);
-            }
-        },
-        KeyCode::Enter => {
-            view.focus = match focus {
-                RuntimeDashboardFocus::Workers => RuntimeFocus::Tasks,
-                RuntimeDashboardFocus::Tasks => RuntimeFocus::Activity,
-                RuntimeDashboardFocus::Activity => RuntimeFocus::Events,
-            };
-        }
-        KeyCode::Backspace => {
-            view.focus = match focus {
-                RuntimeDashboardFocus::Workers => return false,
-                RuntimeDashboardFocus::Tasks => RuntimeFocus::Workers,
-                RuntimeDashboardFocus::Activity => RuntimeFocus::Tasks,
-            };
-        }
-        KeyCode::PageUp if focus == RuntimeDashboardFocus::Activity => view.activity_scroll = view.activity_scroll.saturating_sub(5),
-        KeyCode::PageDown if focus == RuntimeDashboardFocus::Activity => {
-            view.activity_scroll = view.activity_scroll.saturating_add(5).min(RUNTIME_HISTOGRAM_BINS - 1);
-        }
-        KeyCode::Char('[') => {
-            view.task_sort = view.task_sort.previous();
-            view.reset_task();
-        }
-        KeyCode::Char(']') => {
-            view.task_sort = view.task_sort.next();
-            view.reset_task();
+        KeyCode::Char('[' | ']') => {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cycle_thread_sort returns unit; replacing only its result with Default preserves every sort and selection mutation.")]
+            cycle_thread_sort(view, code == KeyCode::Char(']'));
         }
         KeyCode::Char('r') => {
-            view.task_sort_descending = !view.task_sort_descending;
-            view.reset_task();
+            match view.focus {
+                ThreadFocus::Threads => view.thread_descending = !view.thread_descending,
+                ThreadFocus::Operations => view.operation_descending = !view.operation_descending,
+                ThreadFocus::Participants => view.participant_descending = !view.participant_descending,
+                ThreadFocus::Objects => view.object_descending = !view.object_descending,
+            }
+            match view.focus {
+                ThreadFocus::Threads => {
+                    view.thread_selected = 0;
+                    view.reset_operation();
+                }
+                ThreadFocus::Operations => view.reset_operation(),
+                ThreadFocus::Participants => view.reset_participant(),
+                ThreadFocus::Objects => view.reset_object(),
+            }
         }
         _ => return false,
     }
     true
 }
 
-fn handle_task_events_key(code: KeyCode, view: &mut TaskEventsViewState, task: Option<&super::task_events::TaskEventSummary>) -> bool {
-    let operation = task.and_then(|task| {
-        task.operations
-            .get(view.operation_selected.min(task.operations.len().saturating_sub(1)))
-    });
+fn cycle_thread_sort(view: &mut ThreadViewState, forward: bool) {
+    match view.focus {
+        ThreadFocus::Threads => {
+            view.thread_sort = cycle(
+                view.thread_sort,
+                &[
+                    ThreadListSort::Id,
+                    ThreadListSort::Name,
+                    ThreadListSort::Retained,
+                    ThreadListSort::Overwritten,
+                ],
+                forward,
+            );
+            view.thread_selected = 0;
+            view.reset_operation();
+        }
+        ThreadFocus::Operations => {
+            view.operation_sort = cycle(
+                view.operation_sort,
+                &[
+                    ThreadOperationSort::Operation,
+                    ThreadOperationSort::Events,
+                    ThreadOperationSort::Objects,
+                    ThreadOperationSort::Threads,
+                ],
+                forward,
+            );
+            view.reset_operation();
+        }
+        ThreadFocus::Participants => {
+            view.participant_sort = cycle(
+                view.participant_sort,
+                &[
+                    ThreadParticipantSort::Id,
+                    ThreadParticipantSort::Name,
+                    ThreadParticipantSort::Objects,
+                    ThreadParticipantSort::Events,
+                ],
+                forward,
+            );
+            view.reset_participant();
+        }
+        ThreadFocus::Objects => {
+            view.object_sort = cycle(
+                view.object_sort,
+                &[
+                    ThreadObjectSort::Object,
+                    ThreadObjectSort::Own,
+                    ThreadObjectSort::Related,
+                    ThreadObjectSort::Total,
+                ],
+                forward,
+            );
+            view.reset_object();
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one key dispatcher keeps dependent runtime selections and drilldown resets atomic"
+)]
+fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Runtime selection maps both zero and one runtime to index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot enable runtime cycling because the guard still requires more than one runtime.")]
+    let runtime_count = snapshot.map_or(0, super::runtime_model_ui::runtime_count);
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any selection because both have last index zero after saturating_sub.")]
+    let count = snapshot.map_or(0, |snapshot| super::runtime_model_ui::total(snapshot, *view, view.section));
     match code {
-        KeyCode::Up | KeyCode::Down => {
-            let next = |selected, count| {
-                if code == KeyCode::Up {
-                    usize::saturating_sub(selected, 1)
-                } else {
-                    advance_selection(selected, count)
-                }
-            };
-            match view.focus {
-                TaskEventsFocus::Operations => {
-                    view.operation_selected = next(view.operation_selected, task.map_or(0, |task| task.operations.len()));
-                    view.reset_event();
-                }
-                TaskEventsFocus::Occurrences => {
-                    view.event_selected = next(view.event_selected, operation.map_or(0, |operation| operation.occurrences().len()));
-                    view.stack_scroll = 0;
-                    view.stack_horizontal_scroll = 0;
-                }
-            }
+        KeyCode::Char('[') if runtime_count > 1 => {
+            view.runtime_selected = view.runtime_selected.saturating_sub(1);
+            reset_runtime_selections(view);
+        }
+        KeyCode::Char(']') if runtime_count > 1 => {
+            view.runtime_selected = advance_selection(view.runtime_selected, runtime_count);
+            reset_runtime_selections(view);
+        }
+        KeyCode::Char('{' | '}') => {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cycle_runtime_sort returns unit; replacing only its result with Default preserves every sort and selection mutation.")]
+            cycle_runtime_sort(view, code == KeyCode::Char('}'));
+        }
+        KeyCode::Char('r') => {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "toggle_runtime_sort_direction returns unit; replacing only its result with Default preserves every direction and selection mutation.")]
+            toggle_runtime_sort_direction(view);
+        }
+        KeyCode::Char('a') => {
+            view.focus = RuntimeWorkersFocus::Asynchronous;
+            reset_runtime_group_selection(view);
+        }
+        KeyCode::Char('b') => {
+            view.focus = RuntimeWorkersFocus::Blocking;
+            reset_runtime_group_selection(view);
         }
         KeyCode::Enter => {
-            view.focus = TaskEventsFocus::Occurrences;
-        }
-        KeyCode::Backspace => {
-            view.focus = match view.focus {
-                TaskEventsFocus::Operations => return false,
-                TaskEventsFocus::Occurrences => TaskEventsFocus::Operations,
+            view.activity_scroll = 0;
+            view.section = match view.section {
+                RuntimeSectionFocus::Workers => RuntimeSectionFocus::TaskTypes,
+                RuntimeSectionFocus::TaskTypes => {
+                    view.task_selected = 0;
+                    view.selected_poll = None;
+                    view.group_selected_explicitly = count != 0;
+                    view.task_selected_explicitly = false;
+                    view.detail_mode = RuntimeDetailMode::Group;
+                    RuntimeSectionFocus::GroupTasks
+                }
+                RuntimeSectionFocus::GroupTasks => {
+                    if count == 0 {
+                        return true;
+                    }
+                    view.task_selected_explicitly = true;
+                    view.selected_poll = None;
+                    view.detail_mode = RuntimeDetailMode::Task;
+                    RuntimeSectionFocus::GroupTasks
+                }
             };
         }
-        KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(5),
-        KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(5),
-        KeyCode::Left => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_sub(8),
-        KeyCode::Right => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_add(8),
-        KeyCode::Char('f') => {
-            view.stack_filter = view.stack_filter.toggle();
-            view.stack_scroll = 0;
-            view.stack_horizontal_scroll = 0;
+        KeyCode::Backspace => {
+            view.section = match view.section {
+                RuntimeSectionFocus::Workers => return false,
+                RuntimeSectionFocus::TaskTypes => RuntimeSectionFocus::Workers,
+                RuntimeSectionFocus::GroupTasks => RuntimeSectionFocus::TaskTypes,
+            };
+        }
+        KeyCode::Up => {
+            view.activity_scroll = 0;
+            let group_tasks = view.section == RuntimeSectionFocus::GroupTasks;
+            {
+                let selected = runtime_selection(view);
+                *selected = selected.saturating_sub(1);
+            }
+            if group_tasks {
+                view.task_selected_explicitly = true;
+                view.selected_poll = None;
+                view.detail_mode = RuntimeDetailMode::Task;
+            } else if view.section == RuntimeSectionFocus::TaskTypes {
+                view.group_selected_explicitly = count != 0;
+                view.task_selected_explicitly = false;
+                view.detail_mode = RuntimeDetailMode::Group;
+            } else if view.section == RuntimeSectionFocus::Workers {
+                reset_runtime_group_selection(view);
+            }
+        }
+        KeyCode::Down => {
+            view.activity_scroll = 0;
+            let group_tasks = view.section == RuntimeSectionFocus::GroupTasks;
+            {
+                let selected = runtime_selection(view);
+                *selected = advance_selection(*selected, count);
+            }
+            if group_tasks && count != 0 {
+                view.task_selected_explicitly = true;
+                view.selected_poll = None;
+                view.detail_mode = RuntimeDetailMode::Task;
+            } else if view.section == RuntimeSectionFocus::TaskTypes {
+                view.group_selected_explicitly = count != 0;
+                view.task_selected_explicitly = false;
+                view.detail_mode = RuntimeDetailMode::Group;
+            } else if view.section == RuntimeSectionFocus::Workers {
+                reset_runtime_group_selection(view);
+            }
+        }
+        KeyCode::Home => {
+            view.activity_scroll = 0;
+            *runtime_selection(view) = 0;
+            if view.section == RuntimeSectionFocus::TaskTypes {
+                view.group_selected_explicitly = count != 0;
+                view.task_selected_explicitly = false;
+                view.detail_mode = RuntimeDetailMode::Group;
+            } else if view.section == RuntimeSectionFocus::Workers {
+                reset_runtime_group_selection(view);
+            }
+        }
+        KeyCode::End => {
+            view.activity_scroll = 0;
+            *runtime_selection(view) = count.saturating_sub(1);
+            if view.section == RuntimeSectionFocus::TaskTypes {
+                view.group_selected_explicitly = count != 0;
+                view.task_selected_explicitly = false;
+                view.detail_mode = RuntimeDetailMode::Group;
+            } else if view.section == RuntimeSectionFocus::Workers {
+                reset_runtime_group_selection(view);
+            }
+        }
+        KeyCode::PageUp => view.activity_scroll = view.activity_scroll.saturating_sub(5),
+        KeyCode::PageDown => view.activity_scroll = view.activity_scroll.saturating_add(5).min(usize::from(u16::MAX)),
+        KeyCode::Char('t') if view.detail_mode != RuntimeDetailMode::Task && view.focus == RuntimeWorkersFocus::Blocking => {
+            view.group_histogram = view.group_histogram.toggle();
         }
         _ => return false,
     }
     true
+}
+
+fn reset_runtime_selections(view: &mut RuntimeViewState) {
+    view.section = RuntimeSectionFocus::Workers;
+    view.asynchronous_selected = 0;
+    view.blocking_selected = 0;
+    view.asynchronous_task_selected = 0;
+    view.blocking_task_selected = 0;
+    view.group_selected_explicitly = false;
+    view.task_selected = 0;
+    view.task_selected_explicitly = false;
+    view.busy_period_selected = 0;
+    view.cycle_selected = 0;
+    view.selected_poll = None;
+    view.activity_scroll = 0;
+    view.events.reset();
+}
+
+fn reset_runtime_group_selection(view: &mut RuntimeViewState) {
+    view.asynchronous_task_selected = 0;
+    view.blocking_task_selected = 0;
+    view.group_selected_explicitly = false;
+    view.task_selected = 0;
+    view.task_selected_explicitly = false;
+    view.busy_period_selected = 0;
+    view.cycle_selected = 0;
+    view.selected_poll = None;
+    view.detail_mode = RuntimeDetailMode::Group;
+    view.events.reset();
+}
+
+fn runtime_selection(view: &mut RuntimeViewState) -> &mut usize {
+    match (view.focus, view.section) {
+        (RuntimeWorkersFocus::Asynchronous, RuntimeSectionFocus::Workers) => &mut view.asynchronous_selected,
+        (RuntimeWorkersFocus::Blocking, RuntimeSectionFocus::Workers) => &mut view.blocking_selected,
+        (RuntimeWorkersFocus::Asynchronous, RuntimeSectionFocus::TaskTypes) => &mut view.asynchronous_task_selected,
+        (RuntimeWorkersFocus::Blocking, RuntimeSectionFocus::TaskTypes) => &mut view.blocking_task_selected,
+        (_, RuntimeSectionFocus::GroupTasks) => &mut view.task_selected,
+    }
+}
+
+fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
+    match view.section {
+        RuntimeSectionFocus::Workers => {
+            let current = if view.focus == RuntimeWorkersFocus::Asynchronous {
+                &mut view.asynchronous_worker_sort
+            } else {
+                &mut view.blocking_worker_sort
+            };
+            *current = cycle(
+                *current,
+                &[
+                    RuntimeWorkerSort::ThreadId,
+                    RuntimeWorkerSort::State,
+                    RuntimeWorkerSort::Tasks,
+                    RuntimeWorkerSort::Polls,
+                    RuntimeWorkerSort::Parks,
+                    RuntimeWorkerSort::Unparks,
+                    RuntimeWorkerSort::MedianPoll,
+                    RuntimeWorkerSort::MaxPoll,
+                    RuntimeWorkerSort::AveragePollDelay,
+                    RuntimeWorkerSort::MaximumPollDelay,
+                    RuntimeWorkerSort::Runs,
+                    RuntimeWorkerSort::Succeeded,
+                    RuntimeWorkerSort::Canceled,
+                    RuntimeWorkerSort::Panicked,
+                    RuntimeWorkerSort::AverageQueue,
+                    RuntimeWorkerSort::MaximumQueue,
+                    RuntimeWorkerSort::AverageExecution,
+                    RuntimeWorkerSort::MaximumExecution,
+                ],
+                forward,
+            );
+        }
+        RuntimeSectionFocus::TaskTypes => {
+            view.task_type_sort = cycle(
+                view.task_type_sort,
+                &[
+                    RuntimeTaskTypeSort::Location,
+                    RuntimeTaskTypeSort::BodySize,
+                    RuntimeTaskTypeSort::Total,
+                    RuntimeTaskTypeSort::Live,
+                    RuntimeTaskTypeSort::PollsOrRuns,
+                    RuntimeTaskTypeSort::AverageReadyOrQueue,
+                    RuntimeTaskTypeSort::MaximumReadyOrQueue,
+                    RuntimeTaskTypeSort::AverageDuration,
+                    RuntimeTaskTypeSort::MaximumDuration,
+                ],
+                forward,
+            );
+        }
+        RuntimeSectionFocus::GroupTasks => {
+            view.task_sort = cycle(
+                view.task_sort,
+                &[
+                    RuntimeTaskRowSort::Task,
+                    RuntimeTaskRowSort::State,
+                    RuntimeTaskRowSort::Operations,
+                    RuntimeTaskRowSort::Polls,
+                    RuntimeTaskRowSort::MaximumPoll,
+                    RuntimeTaskRowSort::Queue,
+                    RuntimeTaskRowSort::Execution,
+                ],
+                forward,
+            );
+        }
+    }
+    *runtime_selection(view) = 0;
+    view.activity_scroll = 0;
+    view.selected_poll = None;
+}
+
+fn toggle_runtime_sort_direction(view: &mut RuntimeViewState) {
+    match view.section {
+        RuntimeSectionFocus::Workers if view.focus == RuntimeWorkersFocus::Asynchronous => {
+            view.asynchronous_worker_descending = !view.asynchronous_worker_descending;
+        }
+        RuntimeSectionFocus::Workers => {
+            view.blocking_worker_descending = !view.blocking_worker_descending;
+        }
+        RuntimeSectionFocus::TaskTypes => {
+            view.task_type_sort_descending = !view.task_type_sort_descending;
+        }
+        RuntimeSectionFocus::GroupTasks => {
+            view.task_sort_descending = !view.task_sort_descending;
+        }
+    }
+    *runtime_selection(view) = 0;
+    view.activity_scroll = 0;
+    view.selected_poll = None;
+}
+
+pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, view: RuntimeViewState) -> Vec<usize> {
+    let mut polls = task.metrics.poll_executions.iter().enumerate().collect::<Vec<_>>();
+    polls.sort_unstable_by(|(left_order, left), (right_order, right)| {
+        let ordering = match view.poll_sort {
+            TaskPollSort::Order => left_order.cmp(right_order),
+            TaskPollSort::Duration => left
+                .interval
+                .end
+                .saturating_sub(left.interval.start)
+                .cmp(&right.interval.end.saturating_sub(right.interval.start)),
+            TaskPollSort::PollDelay => compare_poll_delays(left.poll_delay, right.poll_delay),
+        };
+        let ordering = if view.poll_descending { ordering.reverse() } else { ordering };
+        ordering.then_with(|| left_order.cmp(right_order))
+    });
+    polls.into_iter().map(|(order, _)| order).collect()
+}
+
+fn compare_poll_delays(left: Option<std::time::Duration>, right: Option<std::time::Duration>) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn handle_runtime_task_key(
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    view: &mut RuntimeViewState,
+    snapshot: Option<&CapturedSnapshot>,
+) -> bool {
+    if matches!(view.detail_mode, RuntimeDetailMode::Worker | RuntimeDetailMode::WorkerCycles) {
+        return handle_runtime_worker_detail_key(code, view, snapshot);
+    }
+    if code == KeyCode::Char('g') && view.group_selected_explicitly {
+        view.detail_mode = RuntimeDetailMode::Group;
+        if view.focus == RuntimeWorkersFocus::Blocking {
+            view.group_histogram = view.group_histogram.toggle();
+        }
+        view.activity_scroll = 0;
+        return true;
+    }
+    if view.detail_mode == RuntimeDetailMode::Events {
+        if code == KeyCode::Backspace {
+            view.detail_mode = RuntimeDetailMode::Polls;
+            return true;
+        }
+        return snapshot.is_some_and(|snapshot| super::task_events_model_ui::handle_key(code, modifiers, &mut view.events, snapshot));
+    }
+    // Group scrolling does not need task details or formatted event histories.
+    // In Group mode, every path except `e` ignores the task value; skipping this lookup changes only unused work.
+    // #[gamma::skip(cond.always_false, reason = "For Group keys other than e, all later task-dependent branches are bypassed and the task value is unused; e already makes this predicate false.")]
+    let task = if view.detail_mode == RuntimeDetailMode::Group && code != KeyCode::Char('e') {
+        None
+    } else {
+        snapshot.and_then(|snapshot| super::runtime_model_ui::detail_task(snapshot, *view))
+    };
+    let task = task.as_ref().map(|detail| &detail.task);
+    if view.detail_mode == RuntimeDetailMode::Group && !view.group_selected_explicitly {
+        return false;
+    }
+    if view.detail_mode == RuntimeDetailMode::Polls
+        && let Some(task) = task
+        && handle_task_polls_key(code, view, task)
+    {
+        return true;
+    }
+    if task.is_none() && view.detail_mode != RuntimeDetailMode::Group {
+        return false;
+    }
+    if view.detail_mode == RuntimeDetailMode::Task
+        && matches!(code, KeyCode::Enter | KeyCode::Down)
+        && let Some(task) = task
+        && handle_task_polls_key(KeyCode::Home, view, task)
+    {
+        view.detail_mode = RuntimeDetailMode::Polls;
+        return true;
+    }
+    match code {
+        KeyCode::Char('t') if view.detail_mode == RuntimeDetailMode::Group && view.focus == RuntimeWorkersFocus::Blocking => {
+            view.group_histogram = view.group_histogram.toggle();
+        }
+        KeyCode::Char('e') | KeyCode::Enter if task.is_some_and(|task| view.selected_poll(task.runtime_id, task.task_id).is_some()) => {
+            view.detail_mode = RuntimeDetailMode::Events;
+            view.events.reset();
+        }
+        KeyCode::Left => view.activity_scroll = view.activity_scroll.saturating_sub(1),
+        KeyCode::Right => view.activity_scroll = view.activity_scroll.saturating_add(1).min(usize::from(u16::MAX)),
+        KeyCode::PageUp => view.activity_scroll = view.activity_scroll.saturating_sub(5),
+        KeyCode::PageDown => view.activity_scroll = view.activity_scroll.saturating_add(5).min(usize::from(u16::MAX)),
+        _ => return false,
+    }
+    true
+}
+
+fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &super::data::RuntimeTaskSummary) -> bool {
+    if code == KeyCode::Backspace {
+        view.selected_poll = None;
+        view.detail_mode = RuntimeDetailMode::Task;
+        view.events.reset();
+        return true;
+    }
+    let orders = sorted_task_poll_orders(task, *view);
+    if orders.is_empty() {
+        return false;
+    }
+    if matches!(code, KeyCode::Char('[' | ']')) {
+        view.poll_sort = cycle(
+            view.poll_sort,
+            &[TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::PollDelay],
+            code == KeyCode::Char(']'),
+        );
+        view.poll_descending = false;
+        view.selected_poll = None;
+        view.events.reset();
+        return true;
+    }
+    if code == KeyCode::Char('r') {
+        view.poll_descending = !view.poll_descending;
+        view.selected_poll = None;
+        view.events.reset();
+        return true;
+    }
+    let selected = view
+        .selected_poll(task.runtime_id, task.task_id)
+        .and_then(|selected| orders.iter().position(|order| *order == selected));
+    let position = match code {
+        KeyCode::Up => selected.unwrap_or(0).saturating_sub(1),
+        KeyCode::Down => selected.map_or(0, |selected| advance_selection(selected, orders.len())),
+        // Both zero and one saturate to zero after subtracting the multi-row page size.
+        // #[gamma::skip(literal.int_increment, reason = "PAGE_SIZE is greater than one, so changing the None fallback from zero to one still saturates to position zero.")]
+        KeyCode::PageUp => selected.unwrap_or(0).saturating_sub(super::grid::PAGE_SIZE),
+        KeyCode::PageDown => selected.unwrap_or(0).saturating_add(super::grid::PAGE_SIZE).min(orders.len() - 1),
+        KeyCode::Home => 0,
+        KeyCode::End => orders.len() - 1,
+        _ => return false,
+    };
+    view.selected_poll = Some((task.runtime_id, task.task_id, orders[position]));
+    view.events.reset();
+    true
+}
+
+pub(super) fn sorted_busy_period_indices(periods: &[seismograph_model::runtime::BusyPeriod], view: RuntimeViewState) -> Vec<usize> {
+    let mut indices = (0..periods.len()).collect::<Vec<_>>();
+    indices.sort_unstable_by(|&left_index, &right_index| {
+        let left = &periods[left_index];
+        let right = &periods[right_index];
+        let ordering = match view.busy_period_sort {
+            BusyPeriodSort::Order => {
+                let ordering = left_index.cmp(&right_index);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::Duration => compare_optional_duration(left.duration(), right.duration(), view.busy_period_descending),
+            BusyPeriodSort::Cycles => {
+                let ordering = left.summary().cycles.cmp(&right.summary().cycles);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::AverageCycle => compare_optional_duration(
+                left.summary().duration.mean,
+                right.summary().duration.mean,
+                view.busy_period_descending,
+            ),
+            BusyPeriodSort::NewTasks => {
+                let ordering = left.summary().new_tasks.total.cmp(&right.summary().new_tasks.total);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::WokenTasks => {
+                let ordering = left.summary().woken_tasks.total.cmp(&right.summary().woken_tasks.total);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+        };
+        ordering.then_with(|| left_index.cmp(&right_index))
+    });
+    indices
+}
+
+fn compare_optional_duration(
+    left: Option<std::time::Duration>,
+    right: Option<std::time::Duration>,
+    descending: bool,
+) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            let ordering = left.cmp(&right);
+            if descending { ordering.reverse() } else { ordering }
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn selected_period_index(order: &[usize], selected: usize) -> Option<usize> {
+    (!order.is_empty()).then(|| order[selected.min(order.len() - 1)])
+}
+
+fn handle_runtime_worker_detail_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    let Some((_, worker, _)) = snapshot.and_then(|snapshot| super::runtime_model_ui::selected_async_worker(snapshot, *view)) else {
+        return false;
+    };
+    let periods = worker.busy_periods();
+    let order = sorted_busy_period_indices(periods, *view);
+    if view.detail_mode == RuntimeDetailMode::WorkerCycles {
+        if code == KeyCode::Backspace {
+            view.detail_mode = RuntimeDetailMode::Worker;
+            return true;
+        }
+        let Some(period_index) = selected_period_index(&order, view.busy_period_selected) else {
+            return false;
+        };
+        return super::grid::navigate(code, &mut view.cycle_selected, periods[period_index].cycles().len());
+    }
+    if matches!(code, KeyCode::Char('[' | ']')) {
+        view.busy_period_sort = cycle(
+            view.busy_period_sort,
+            &[
+                BusyPeriodSort::Order,
+                BusyPeriodSort::Duration,
+                BusyPeriodSort::Cycles,
+                BusyPeriodSort::AverageCycle,
+                BusyPeriodSort::NewTasks,
+                BusyPeriodSort::WokenTasks,
+            ],
+            code == KeyCode::Char(']'),
+        );
+        view.busy_period_descending = view.busy_period_sort != BusyPeriodSort::Order;
+        view.busy_period_selected = 0;
+        view.cycle_selected = 0;
+        return true;
+    }
+    if code == KeyCode::Char('r') {
+        view.busy_period_descending = !view.busy_period_descending;
+        view.busy_period_selected = 0;
+        view.cycle_selected = 0;
+        return true;
+    }
+    if super::grid::navigate(code, &mut view.busy_period_selected, order.len()) {
+        view.cycle_selected = 0;
+        return true;
+    }
+    if code == KeyCode::Enter
+        && let Some(period_index) = selected_period_index(&order, view.busy_period_selected)
+        && !periods[period_index].cycles().is_empty()
+    {
+        view.detail_mode = RuntimeDetailMode::WorkerCycles;
+        view.cycle_selected = 0;
+        return true;
+    }
+    false
 }
 
 fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let io = snapshot.map(|snapshot| &snapshot.io);
-    let resource = io.and_then(|io| io.resources.get(view.resource_selected));
+    let selected = match view.focus {
+        IoFocus::Resources => &mut view.resource_selected,
+        IoFocus::Operations => &mut view.operation_selected,
+    };
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
+    let count = snapshot.map_or(0, |snapshot| super::io_ui::total(snapshot, view.focus));
+    if super::grid::navigate(code, selected, count) {
+        if view.focus == IoFocus::Resources {
+            view.operation_selected = 0;
+        }
+        return true;
+    }
     match code {
-        KeyCode::Up => match view.focus {
-            IoFocus::Resources => {
-                view.resource_selected = view.resource_selected.saturating_sub(1);
-                view.operation_selected = 0;
-            }
-            IoFocus::Operations => view.operation_selected = view.operation_selected.saturating_sub(1),
-        },
-        KeyCode::Down => match view.focus {
-            IoFocus::Resources => {
-                let count = io.map_or(0, |io| io.resources.len());
-                view.resource_selected = advance_selection(view.resource_selected, count);
-                view.operation_selected = 0;
-            }
-            IoFocus::Operations => {
-                let count = resource.map_or(0, |resource| resource.operations.len());
-                view.operation_selected = advance_selection(view.operation_selected, count);
-            }
-        },
         KeyCode::Enter => view.focus = IoFocus::Operations,
         KeyCode::Backspace => {
             if view.focus == IoFocus::Resources {
@@ -2176,39 +3092,149 @@ fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&Captur
             }
             view.focus = IoFocus::Resources;
         }
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                IoFocus::Resources => {
+                    view.resource_sort = cycle(
+                        view.resource_sort,
+                        &[
+                            IoResourceSort::Resource,
+                            IoResourceSort::Kind,
+                            IoResourceSort::Reads,
+                            IoResourceSort::Writes,
+                            IoResourceSort::Requested,
+                            IoResourceSort::Completed,
+                            IoResourceSort::Errors,
+                        ],
+                        forward,
+                    );
+                    view.resource_selected = 0;
+                    view.operation_selected = 0;
+                }
+                IoFocus::Operations => {
+                    view.operation_sort = cycle(
+                        view.operation_sort,
+                        &[
+                            IoOperationSort::Operation,
+                            IoOperationSort::Type,
+                            IoOperationSort::Outcome,
+                            IoOperationSort::Thread,
+                            IoOperationSort::Requested,
+                            IoOperationSort::Completed,
+                            IoOperationSort::Duration,
+                        ],
+                        forward,
+                    );
+                    view.operation_selected = 0;
+                }
+            }
+        }
+        KeyCode::Char('r') => match view.focus {
+            IoFocus::Resources => {
+                view.resource_descending = !view.resource_descending;
+                view.resource_selected = 0;
+                view.operation_selected = 0;
+            }
+            IoFocus::Operations => {
+                view.operation_descending = !view.operation_descending;
+                view.operation_selected = 0;
+            }
+        },
         _ => return false,
     }
     true
 }
 
 fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let cache = snapshot.map(|snapshot| &snapshot.cache);
-    let tier = cache.and_then(|cache| cache.tiers.get(view.tier_selected));
+    let selected = match view.focus {
+        CacheFocus::Tiers => &mut view.tier_selected,
+        CacheFocus::Operations => &mut view.operation_selected,
+    };
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
+    let count = snapshot.map_or(0, |snapshot| super::cache_ui::total(snapshot, view.focus));
+    if super::grid::navigate(code, selected, count) {
+        if view.focus == CacheFocus::Tiers {
+            view.operation_selected = 0;
+        }
+        return true;
+    }
     match code {
-        KeyCode::Up => match view.focus {
-            CacheFocus::Tiers => {
-                view.tier_selected = view.tier_selected.saturating_sub(1);
-                view.operation_selected = 0;
-            }
-            CacheFocus::Operations => view.operation_selected = view.operation_selected.saturating_sub(1),
-        },
-        KeyCode::Down => match view.focus {
-            CacheFocus::Tiers => {
-                let count = cache.map_or(0, |cache| cache.tiers.len());
-                view.tier_selected = advance_selection(view.tier_selected, count);
-                view.operation_selected = 0;
-            }
-            CacheFocus::Operations => {
-                let count = tier.map_or(0, |tier| tier.operations.len());
-                view.operation_selected = advance_selection(view.operation_selected, count);
-            }
-        },
         KeyCode::Enter => view.focus = CacheFocus::Operations,
         KeyCode::Backspace => {
             if view.focus == CacheFocus::Tiers {
                 return false;
             }
             view.focus = CacheFocus::Tiers;
+        }
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                CacheFocus::Tiers => {
+                    view.tier_sort = cycle(
+                        view.tier_sort,
+                        &[
+                            CacheTierSort::Identity,
+                            CacheTierSort::Role,
+                            CacheTierSort::Events,
+                            CacheTierSort::Hits,
+                            CacheTierSort::Misses,
+                            CacheTierSort::Errors,
+                            CacheTierSort::HitRate,
+                        ],
+                        forward,
+                    );
+                    view.tier_selected = 0;
+                    view.operation_selected = 0;
+                }
+                CacheFocus::Operations => {
+                    view.operation_sort = cycle(
+                        view.operation_sort,
+                        &[CacheOperationSort::Outcome, CacheOperationSort::Events],
+                        // A two-element cycle has the same next and previous value.
+                        // #[gamma::skip(bool_expr.negate, reason = "Cache outcome sorting has exactly two values, so reversing the cycle direction selects the same other value.")]
+                        forward,
+                    );
+                    view.operation_selected = 0;
+                }
+            }
+        }
+        KeyCode::Char('r') => match view.focus {
+            CacheFocus::Tiers => {
+                view.tier_descending = !view.tier_descending;
+                view.tier_selected = 0;
+                view.operation_selected = 0;
+            }
+            CacheFocus::Operations => {
+                view.operation_descending = !view.operation_descending;
+                view.operation_selected = 0;
+            }
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn handle_hotspot_key(code: KeyCode, view: &mut HotspotViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing either empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
+    let count = snapshot.map_or(0, |snapshot| snapshot.hotspots().map_or(0, |report| report.findings.len()));
+    if super::grid::navigate(code, &mut view.selected, count) {
+        return true;
+    }
+    match code {
+        KeyCode::Char('[') => {
+            view.sort = view.sort.previous();
+            view.selected = 0;
+        }
+        KeyCode::Char(']') => {
+            view.sort = view.sort.next();
+            view.selected = 0;
+        }
+        KeyCode::Char('r') => {
+            view.descending = !view.descending;
+            view.selected = 0;
         }
         _ => return false,
     }
@@ -2221,9 +3247,9 @@ fn capture_connected_snapshot(
     io: &MonitorIo,
     descriptor: &MonitorDescriptor,
     mode: CaptureMode,
-    progress: &Sender<CaptureMessage>,
+    mut report: impl FnMut(CaptureMessage) -> Result<(), String>,
 ) -> Result<CaptureOutcome, String> {
-    report_capture_step(progress, CaptureStep::Capture)?;
+    report(CaptureMessage::Progress(CaptureStep::Capture))?;
     let captured = match mode {
         CaptureMode::Continue => capture_snapshot(io, descriptor, SnapshotOptions::default()),
         CaptureMode::Stop => {
@@ -2231,14 +3257,12 @@ fn capture_connected_snapshot(
             // Cleanup can succeed even when subsequent source capture/encoding fails.
             // Always reconcile, including after a lost response or remote error.
             let recording = handshake(io, descriptor).map_err(|error| error.to_string());
-            progress
-                .send(CaptureMessage::Recording(recording))
-                .map_err(|_send_error| "snapshot progress receiver closed".to_owned())?;
+            report(CaptureMessage::Recording(recording))?;
             result
         }
     };
     let bytes = captured.map_err(|error| error.to_string())?;
-    report_capture_step(progress, CaptureStep::Decode)?;
+    report(CaptureMessage::Progress(CaptureStep::Decode))?;
     let decoded = seismograph::snapshot::decode(&bytes).map_err(|error| format!("invalid Seismograph snapshot: {error}"))?;
     let mut snapshot = super::snapshot::prepare(decoded)?;
     snapshot.captured_at = Some(io.system_time());
@@ -2247,21 +3271,22 @@ fn capture_connected_snapshot(
         CaptureMode::Continue => "Captured; server buffers and recording policy preserved".into(),
         CaptureMode::Stop => "Captured; recording stopped and server ring buffers deallocated".into(),
     });
-    report_capture_step(progress, CaptureStep::Save)?;
+    report(CaptureMessage::Progress(CaptureStep::Save))?;
     if let Err(error) = save_snapshot(io, descriptor, &bytes) {
         status = error.to_string();
     }
     Ok(CaptureOutcome { snapshot, status })
 }
 
-fn report_capture_step(progress: &Sender<CaptureMessage>, step: CaptureStep) -> Result<(), String> {
+fn send_capture_progress(progress: &Sender<CaptureMessage>, message: CaptureMessage) -> Result<(), String> {
     progress
-        .send(CaptureMessage::Progress(step))
+        .send(message)
         .map_err(|_send_error| "snapshot progress receiver closed".to_owned())
 }
 
 pub(super) fn format_sampling_percentage(sampling_one_in: u32) -> String {
     let percentage = 100.0 / f64::from(sampling_one_in.max(1));
+    // #[gamma::skip(relational.ge_to_gt, tag = "equivalent", reason = "At each exact threshold, both precisions render the same percentage after trimming trailing zeros.")]
     let precision = if percentage >= 10.0 {
         1
     } else if percentage >= 1.0 {
@@ -2278,2896 +3303,5 @@ pub(super) fn format_sampling_percentage(sampling_one_in: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::data::{CacheMonitorSnapshot, IoMonitorSnapshot, PrimitiveSnapshot, RuntimeMonitorSnapshot, ThreadSnapshot};
-    use super::*;
-
-    #[test]
-    fn gamma_survivor_sampling_percentage_uses_precision_for_each_scale() {
-        for (sampling, expected) in [
-            (0, "100%"),
-            (1, "100%"),
-            (3, "33.3%"),
-            (9, "11.1%"),
-            (11, "9.09%"),
-            (99, "1.01%"),
-            (101, "0.99%"),
-            (123, "0.813%"),
-            (143, "0.699%"),
-            (999, "0.1%"),
-            (1001, "0.0999%"),
-            (1234, "0.081%"),
-            (9999, "0.01%"),
-            (10001, "0.009999%"),
-            (1_000_000, "0.0001%"),
-        ] {
-            assert_eq!(format_sampling_percentage(sampling), expected, "{sampling}");
-        }
-    }
-
-    #[test]
-    fn gamma_survivor_runtime_key_routing_and_histogram_scrolling() {
-        let mut view = RuntimeViewState::new();
-        assert!(handle_runtime_key(KeyCode::Char('e'), &mut view, None));
-        assert_eq!(view.focus, RuntimeFocus::Events);
-        view.events.focus = TaskEventsFocus::Operations;
-        assert!(handle_runtime_key(KeyCode::Backspace, &mut view, None));
-        assert_eq!(view.focus, RuntimeFocus::Activity);
-        view.activity_scroll = 3;
-        assert!(handle_runtime_key(KeyCode::Left, &mut view, None));
-        assert_eq!(view.activity_scroll, 2);
-        assert!(handle_runtime_key(KeyCode::Right, &mut view, None));
-        assert_eq!(view.activity_scroll, 3);
-        view.activity_scroll = RUNTIME_HISTOGRAM_BINS - 1;
-        handle_runtime_key(KeyCode::Right, &mut view, None);
-        assert_eq!(view.activity_scroll, RUNTIME_HISTOGRAM_BINS - 1);
-        view.focus = RuntimeFocus::Workers;
-        view.activity_scroll = 3;
-        assert!(!handle_runtime_key(KeyCode::Left, &mut view, None));
-        assert!(!handle_runtime_key(KeyCode::Right, &mut view, None));
-        assert_eq!(view.activity_scroll, 3);
-        let before = view.task_histogram;
-        assert!(handle_runtime_key(KeyCode::Char('t'), &mut view, None));
-        assert_eq!(view.focus, RuntimeFocus::Activity);
-        assert_eq!(view.task_histogram, before.toggle());
-    }
-
-    #[test]
-    fn gamma_survivor_top_level_keys_respect_read_only_and_pending_capture() {
-        let (io, control) = MonitorIo::new_mocked();
-        let mut app = App::with_io(io);
-        app.screen = Screen::Offline {
-            path: "offline.seismograph".into(),
-            tab: MonitorTab::Info,
-            snapshot: None,
-        };
-        let mode = app.capture_mode;
-        for code in ['s', 'c', 'd', 'C'] {
-            assert!(!app.handle_key(KeyCode::Char(code)));
-            assert_eq!(app.capture_mode, mode);
-            assert!(app.capture_receiver.is_none());
-            assert!(app.recording_configuration_popup.is_none());
-        }
-        app.screen = Screen::Browse;
-        app.selected = 3;
-        assert!(!app.handle_key(KeyCode::Up));
-        assert_eq!(app.selected, 2);
-        app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-        assert!(!app.handle_key(KeyCode::Up));
-        app.recording_configuration_popup = None;
-        let (_sender, receiver) = unbounded();
-        app.capture_receiver = Some(receiver);
-        assert!(!app.handle_key(KeyCode::Char('s')));
-        assert!(app.capture_receiver.is_some());
-        let owner = seismograph_protocol::monitor::MonitorOwner::WindowsSid("S-1-5-21-1-2-3-1001".into());
-        let instance_id = seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]);
-        app.screen = Screen::Connected {
-            descriptor: MonitorDescriptor {
-                name: "worker".into(),
-                instance: None,
-                process_id: 42,
-                instance_id,
-                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                    std::path::Path::new(r"C:\registry"),
-                    &owner,
-                    42,
-                    instance_id,
-                ),
-                owner,
-            },
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Info,
-            snapshot: None,
-        };
-        app.capture_receiver = None;
-        let next = app.capture_mode.next();
-        assert!(!app.handle_key(KeyCode::Char('d')));
-        assert_eq!(app.capture_mode, next);
-        assert!(app.status.starts_with(next.label()));
-        assert_eq!(control.operations(), [seismograph_protocol::io::IoOperation::Instant]);
-    }
-
-    #[test]
-    fn gamma_survivor_nested_navigation_resets_only_dependent_selection() {
-        let mut primitive = PrimitiveViewState {
-            primitive_selected: 3,
-            operation_selected: 4,
-            hotspot_selected: 5,
-            stack_scroll: 6,
-            ..PrimitiveViewState::new()
-        };
-        handle_primitive_key(KeyCode::Up, &mut primitive, None);
-        assert_eq!(
-            (
-                primitive.primitive_selected,
-                primitive.operation_selected,
-                primitive.hotspot_selected,
-                primitive.stack_scroll
-            ),
-            (2, 0, 0, 0)
-        );
-        primitive.focus = PrimitiveFocus::Operations;
-        primitive.operation_selected = 3;
-        primitive.hotspot_selected = 4;
-        primitive.stack_scroll = 6;
-        handle_primitive_key(KeyCode::Up, &mut primitive, None);
-        assert_eq!(
-            (primitive.operation_selected, primitive.hotspot_selected, primitive.stack_scroll),
-            (2, 0, 0)
-        );
-        primitive.focus = PrimitiveFocus::Hotspots;
-        primitive.hotspot_selected = 3;
-        primitive.stack_scroll = 6;
-        handle_primitive_key(KeyCode::Up, &mut primitive, None);
-        assert_eq!((primitive.hotspot_selected, primitive.stack_scroll), (2, 0));
-        let mut thread = ThreadViewState {
-            thread_selected: 3,
-            operation_selected: 4,
-            participant_selected: 5,
-            object_selected: 6,
-            stack_scroll: 7,
-            ..ThreadViewState::new()
-        };
-        handle_thread_key(KeyCode::Up, &mut thread, None);
-        assert_eq!(
-            (
-                thread.thread_selected,
-                thread.operation_selected,
-                thread.participant_selected,
-                thread.object_selected,
-                thread.stack_scroll
-            ),
-            (2, 0, 0, 0, 0)
-        );
-        thread.focus = ThreadFocus::Operations;
-        thread.operation_selected = 3;
-        thread.participant_selected = 4;
-        thread.object_selected = 5;
-        thread.stack_scroll = 6;
-        handle_thread_key(KeyCode::Up, &mut thread, None);
-        assert_eq!(
-            (
-                thread.operation_selected,
-                thread.participant_selected,
-                thread.object_selected,
-                thread.stack_scroll
-            ),
-            (2, 0, 0, 0)
-        );
-        thread.focus = ThreadFocus::Participants;
-        thread.participant_selected = 3;
-        thread.object_selected = 4;
-        thread.stack_scroll = 5;
-        handle_thread_key(KeyCode::Up, &mut thread, None);
-        assert_eq!(
-            (thread.participant_selected, thread.object_selected, thread.stack_scroll),
-            (2, 0, 0)
-        );
-        assert!(handle_thread_key(KeyCode::Enter, &mut thread, None));
-        assert_eq!(thread.focus, ThreadFocus::Objects);
-        thread.focus = ThreadFocus::Objects;
-        thread.stack_scroll = 3;
-        handle_thread_key(KeyCode::PageUp, &mut thread, None);
-        assert_eq!(thread.stack_scroll, 2);
-        let mut allocation = AllocationViewState {
-            selected: 3,
-            stack_scroll: 4,
-            ..AllocationViewState::new()
-        };
-        handle_allocation_key(KeyCode::Up, &mut allocation, None);
-        assert_eq!((allocation.selected, allocation.stack_scroll), (2, 0));
-    }
-
-    fn populated_navigation_fixture() -> (crate::allocator_view::Snapshot, CapturedSnapshot) {
-        use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
-        use seismograph::recorder::thread::ThreadId;
-        use seismograph_rallocator::callers::{Callers, CallersFields, EventFields};
-        let decoded = seismograph::snapshot::DecodedSnapshot {
-            capture_duration_nanos: 0,
-            sources: Vec::new(),
-            symbols: Vec::new(),
-            events: Events {
-                events: (1..=4)
-                    .map(|id| Event {
-                        thread_id: ThreadId::new(id),
-                        sequence: EventSequence::new(1),
-                        timestamp: EventTimestamp::from_ticks(id),
-                        kind: EventKind::ArcDeref,
-                        payload: EventPayload::Object(ObjectId::new(42)),
-                        call_stack: vec![Address::new(id)],
-                    })
-                    .collect(),
-                ..Events::default()
-            },
-        };
-        let runtime = super::super::data::RuntimeSnapshot::from_events(&decoded, &[], None);
-        let mut source = crate::allocator_view::Snapshot::event_only();
-        source.callers = Some(Callers::from_fields(CallersFields {
-            session_id: 1,
-            total_events: 4,
-            lost_events: 0,
-            threads: Vec::new(),
-            thread_names: Vec::new(),
-            events: (1..=4)
-                .map(|id| {
-                    seismograph_rallocator::callers::Event::from_fields(EventFields {
-                        thread_log_id: 1,
-                        event_thread_id: 1,
-                        sequence: id,
-                        allocation_id: id,
-                        kind: if id <= 2 {
-                            seismograph_rallocator::callers::EventKind::Allocated
-                        } else {
-                            seismograph_rallocator::callers::EventKind::Deallocated
-                        },
-                        heap_id: 1,
-                        heap_kind: seismograph_rallocator::callers::HeapKind::General,
-                        freed_after_heap_release: false,
-                        address: id,
-                        size: if id == 2 { 64 } else { 16 },
-                        align: 8,
-                        call_stack: vec![id],
-                    })
-                })
-                .collect(),
-        }));
-        let capture = CapturedSnapshot {
-            native: None,
-            mimalloc: None,
-            memory: None,
-            allocations: Some(super::super::data::AllocationSnapshot::from_snapshot(&source)),
-            heap_error: None,
-            primitives: runtime.primitives,
-            runtime: runtime.runtime,
-            io: runtime.io,
-            cache: runtime.cache,
-            threads: runtime.threads,
-            task_events: runtime.task_events,
-            captured_at: None,
-            captured_instant: None,
-            filter_index: None,
-            filter_summary: super::super::filter_index::FilterSummary::default(),
-        };
-        (source, capture)
-    }
-
-    #[test]
-    fn gamma_survivor_populated_navigation_counts_rows_and_clears_dependent_state() {
-        let (_, capture) = populated_navigation_fixture();
-        assert_eq!(
-            (
-                capture.allocations.as_ref().unwrap().records.len(),
-                capture.allocations.as_ref().unwrap().hotspots.len()
-            ),
-            (4, 2)
-        );
-        for (events, expected) in [(false, 1), (true, 2)] {
-            let mut view = AllocationViewState {
-                events,
-                ..AllocationViewState::new()
-            };
-            assert!(handle_allocation_key(KeyCode::Down, &mut view, Some(&capture)));
-            assert!(handle_allocation_key(KeyCode::Down, &mut view, Some(&capture)));
-            assert_eq!(view.selected, expected);
-        }
-        let mut primitive = PrimitiveViewState {
-            focus: PrimitiveFocus::Hotspots,
-            hotspot_selected: 1,
-            stack_scroll: 4,
-            ..PrimitiveViewState::new()
-        };
-        assert!(handle_primitive_key(KeyCode::Down, &mut primitive, Some(&capture)));
-        assert_eq!((primitive.hotspot_selected, primitive.stack_scroll), (2, 0));
-        for focus in [PrimitiveFocus::Types, PrimitiveFocus::Operations] {
-            primitive.focus = focus;
-            primitive.primitive_selected = 0;
-            primitive.operation_selected = 0;
-            primitive.hotspot_selected = 4;
-            primitive.stack_scroll = 5;
-            assert!(handle_primitive_key(KeyCode::Down, &mut primitive, Some(&capture)));
-            assert_eq!((primitive.hotspot_selected, primitive.stack_scroll), (0, 0));
-            match focus {
-                PrimitiveFocus::Types => assert_eq!((primitive.primitive_selected, primitive.operation_selected), (1, 0)),
-                PrimitiveFocus::Operations => assert_eq!(primitive.operation_selected, 1),
-                PrimitiveFocus::Hotspots => unreachable!(),
-            }
-        }
-    }
-
-    #[test]
-    fn gamma_survivor_populated_thread_and_heap_navigation_counts_and_resets() {
-        use std::sync::Arc;
-
-        let (source, mut capture) = populated_navigation_fixture();
-        let operation_index = capture.threads.threads[0]
-            .operations
-            .iter()
-            .position(|operation| operation.events > 0)
-            .unwrap();
-        let mut thread = ThreadViewState {
-            focus: ThreadFocus::Participants,
-            operation_selected: operation_index,
-            participant_selected: 1,
-            object_selected: 4,
-            stack_scroll: 5,
-            ..ThreadViewState::new()
-        };
-        assert!(handle_thread_key(KeyCode::Down, &mut thread, Some(&capture)));
-        assert_eq!(
-            (thread.participant_selected, thread.object_selected, thread.stack_scroll),
-            (2, 0, 0)
-        );
-        for focus in [ThreadFocus::Threads, ThreadFocus::Operations] {
-            thread.focus = focus;
-            thread.thread_selected = 0;
-            thread.operation_selected = 0;
-            thread.participant_selected = 3;
-            thread.object_selected = 4;
-            thread.stack_scroll = 5;
-            assert!(handle_thread_key(KeyCode::Down, &mut thread, Some(&capture)));
-            assert_eq!(
-                (thread.participant_selected, thread.object_selected, thread.stack_scroll),
-                (0, 0, 0)
-            );
-            match focus {
-                ThreadFocus::Threads => assert_eq!((thread.thread_selected, thread.operation_selected), (1, 0)),
-                ThreadFocus::Operations => assert_eq!(thread.operation_selected, 1),
-                _ => unreachable!(),
-            }
-        }
-        capture.native = Some(Arc::new(crate::native_view::fixture::snapshot()));
-        let mut heap = HeapViewState::new();
-        assert!(handle_heap_key(KeyCode::Down, &mut heap, Some(&capture), usize::MAX));
-        assert_eq!(heap.native.root, 1);
-        heap.bucket_selected = 3;
-        heap.hotspot_selected = 4;
-        heap.stack_scroll = 5;
-        capture.native = None;
-        assert!(handle_heap_key(KeyCode::Char(']'), &mut heap, Some(&capture), usize::MAX));
-        assert_eq!(
-            (heap.tier, heap.bucket_selected, heap.hotspot_selected, heap.stack_scroll),
-            (MemoryTier::Medium, 0, 0, 0)
-        );
-        capture.memory = Some(super::super::data::MemorySnapshot::from_snapshot(&source));
-        assert!(handle_heap_key(KeyCode::Down, &mut heap, Some(&capture), usize::MAX));
-        assert_eq!(heap.bucket_selected, 1);
-    }
-
-    #[test]
-    fn gamma_survivor_task_occurrence_navigation_clamps_to_the_actual_last_operation() {
-        use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
-        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
-        use seismograph::recorder::thread::{ThreadId, ThreadLog};
-        use seismograph::recorder::{Policies, Policy};
-        let kinds = [
-            EventKind::TaskPollStarted,
-            EventKind::ArcClone,
-            EventKind::ArcClone,
-            EventKind::ArcClone,
-            EventKind::ArcDeref,
-            EventKind::MutexAccess,
-            EventKind::MutexRelease,
-            EventKind::MutexRelease,
-            EventKind::MutexRelease,
-            EventKind::TaskPollFinished,
-        ];
-        let events = Events {
-            clock: EventClock::ProcessMonotonic,
-            total_events: 10,
-            recording: Policies {
-                runtime_tasks: Policy::all(true),
-                general_events: Policy::all(true),
-                arc_dereferences: Policy::all(true),
-                ..Policies::default()
-            },
-            threads: vec![ThreadLog {
-                thread_id: ThreadId::new(1),
-                total_events: 10,
-                ..ThreadLog::default()
-            }],
-            events: kinds
-                .into_iter()
-                .enumerate()
-                .map(|(index, kind)| {
-                    let sequence = u64::try_from(index + 1).unwrap();
-                    Event {
-                        thread_id: ThreadId::new(1),
-                        sequence: EventSequence::new(sequence),
-                        timestamp: EventTimestamp::from_ticks(sequence * 10),
-                        kind,
-                        payload: if matches!(kind, EventKind::TaskPollStarted | EventKind::TaskPollFinished) {
-                            EventPayload::Runtime(RuntimeEvent {
-                                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                                worker_id: WorkerId::from_raw(1),
-                                subject_id: 1,
-                                related_id: 0,
-                                value_0: if kind == EventKind::TaskPollFinished { 90 } else { 0 },
-                                value_1: 0,
-                            })
-                        } else {
-                            EventPayload::Object(ObjectId::new(42))
-                        },
-                        call_stack: Vec::new(),
-                    }
-                })
-                .collect(),
-            ..Events::default()
-        };
-        let snapshot = super::super::task_events::TaskEventsSnapshot::from_events(&events, &[], None);
-        let task = &snapshot.tasks[&(1, 1)];
-        assert_eq!(
-            task.operations
-                .iter()
-                .map(|operation| operation.occurrences().len())
-                .collect::<Vec<_>>(),
-            [3, 1, 1, 3]
-        );
-        for (operation_selected, expected) in [(1, 0), (usize::MAX, 1)] {
-            let mut view = TaskEventsViewState {
-                focus: TaskEventsFocus::Occurrences,
-                operation_selected,
-                ..TaskEventsViewState::new()
-            };
-            assert!(handle_task_events_key(KeyCode::Down, &mut view, Some(task)));
-            assert_eq!(view.event_selected, expected);
-        }
-    }
-
-    fn descriptor(id: u8) -> MonitorDescriptor {
-        MonitorDescriptor {
-            name: format!("test-{id}"),
-            instance: None,
-            process_id: u32::from(id),
-            instance_id: seismograph_protocol::monitor::InstanceId::from_bytes([id; 16]),
-
-            owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-            endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                &std::env::temp_dir(),
-                &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                u32::from(id),
-                seismograph_protocol::monitor::InstanceId::from_bytes([id; 16]),
-            ),
-        }
-    }
-
-    fn empty_capture() -> Box<CapturedSnapshot> {
-        Box::new(CapturedSnapshot {
-            native: None,
-            mimalloc: None,
-            memory: None,
-            allocations: None,
-            heap_error: None,
-            primitives: PrimitiveSnapshot {
-                total_events: 0,
-                lost_events: 0,
-                groups: Vec::new(),
-            },
-            runtime: RuntimeMonitorSnapshot::default(),
-            task_events: super::super::task_events::TaskEventsSnapshot::default(),
-            io: IoMonitorSnapshot::default(),
-            cache: CacheMonitorSnapshot::default(),
-            threads: ThreadSnapshot { threads: Vec::new() },
-            captured_at: Some(SystemTime::UNIX_EPOCH),
-            captured_instant: Some(Instant::now()),
-            filter_index: None,
-            filter_summary: super::super::filter_index::FilterSummary::default(),
-        })
-    }
-
-    fn connected_app(tab: MonitorTab) -> App {
-        let mut app = App::new();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(1),
-            recording: RecordingConfiguration::default(),
-            tab,
-            snapshot: Some(empty_capture()),
-        };
-        app
-    }
-
-    fn connected_fields(screen: &Screen) -> Option<(seismograph_protocol::monitor::InstanceId, RecordingConfiguration, MonitorTab, bool)> {
-        match screen {
-            Screen::Browse | Screen::Offline { .. } => None,
-            Screen::Connected {
-                descriptor,
-                recording,
-                tab,
-                snapshot,
-            } => Some((descriptor.instance_id, *recording, *tab, snapshot.is_some())),
-        }
-    }
-
-    #[test]
-    fn recording_fields_have_stable_labels_and_values() {
-        let mut configuration = RecordingConfiguration::default();
-        configuration.allocations.enabled = true;
-        configuration.allocations.capture_backtraces = true;
-        configuration.allocations.sampling_one_in = 8;
-        configuration.general_events.enabled = true;
-        configuration.general_events.capture_backtraces = true;
-        configuration.general_events.sampling_one_in = 20;
-        configuration.arc_dereferences.enabled = true;
-        configuration.arc_dereferences.capture_backtraces = true;
-        configuration.arc_dereferences.sampling_one_in = 100;
-        configuration.runtime_tasks.enabled = true;
-        configuration.runtime_tasks.capture_backtraces = true;
-        configuration.io.enabled = true;
-        configuration.io.capture_backtraces = true;
-        configuration.io.sampling_one_in = 4;
-        configuration.cache.enabled = true;
-        configuration.cache.capture_backtraces = true;
-        configuration.cache.sampling_one_in = 10;
-        configuration.event_capacity_per_thread = 1_024;
-
-        let popup = RecordingConfigurationPopup::new(configuration);
-        assert_eq!(RecordingConfigurationField::RuntimeTaskBacktraces.value(popup), "on");
-        assert_eq!(
-            popup
-                .fields()
-                .into_iter()
-                .map(|field| (field.label(), field.value(popup)))
-                .collect::<Vec<_>>(),
-            vec![
-                ("Allocations", "custom".into()),
-                ("  Backtraces", "on".into()),
-                ("  Sampling", "1/8 (12.5%)".into()),
-                ("Events", "custom".into()),
-                ("  Backtraces", "on".into()),
-                ("  Sampling", "1/20 (5%)".into()),
-                ("Arc", "custom".into()),
-                ("  Backtraces", "on".into()),
-                ("  Sampling", "1/100 (1%)".into()),
-                ("Runtime tasks", "on".into()),
-                ("I/O", "custom".into()),
-                ("  Backtraces", "on".into()),
-                ("  Sampling", "1/4 (25%)".into()),
-                ("Cache", "custom".into()),
-                ("  Backtraces", "on".into()),
-                ("  Sampling", "1/10 (10%)".into()),
-                ("Event buffer capacity", "1024 events / thread".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn recording_modes_expand_custom_fields_and_normalize_on_apply() {
-        let mut popup = RecordingConfigurationPopup::new(RecordingConfiguration::default());
-        RecordingConfigurationField::AllocationRecording.adjust(&mut popup, 1);
-        let on_fields = popup.fields();
-        RecordingConfigurationField::AllocationRecording.adjust(&mut popup, 1);
-        let custom_fields = popup.fields();
-        RecordingConfigurationField::AllocationBacktraces.adjust(&mut popup, 1);
-        RecordingConfigurationField::AllocationSampling.adjust(&mut popup, 1);
-        let configuration = popup.configuration();
-        assert_eq!(
-            (on_fields, custom_fields, configuration.allocations,),
-            (
-                vec![
-                    RecordingConfigurationField::AllocationRecording,
-                    RecordingConfigurationField::GeneralRecording,
-                    RecordingConfigurationField::ArcDereferenceRecording,
-                    RecordingConfigurationField::RuntimeTaskRecording,
-                    RecordingConfigurationField::IoRecording,
-                    RecordingConfigurationField::CacheRecording,
-                    RecordingConfigurationField::EventBufferCapacity,
-                ],
-                vec![
-                    RecordingConfigurationField::AllocationRecording,
-                    RecordingConfigurationField::AllocationBacktraces,
-                    RecordingConfigurationField::AllocationSampling,
-                    RecordingConfigurationField::GeneralRecording,
-                    RecordingConfigurationField::ArcDereferenceRecording,
-                    RecordingConfigurationField::RuntimeTaskRecording,
-                    RecordingConfigurationField::IoRecording,
-                    RecordingConfigurationField::CacheRecording,
-                    RecordingConfigurationField::EventBufferCapacity,
-                ],
-                seismograph_protocol::message::RecordingPolicy {
-                    enabled: true,
-                    capture_backtraces: true,
-                    sampling_one_in: 2,
-                },
-            )
-        );
-    }
-
-    #[test]
-    fn view_state_resets_restore_navigation_origins() {
-        let mut allocation = AllocationViewState::new();
-        allocation.selected = 3;
-        allocation.stack_scroll = 4;
-        allocation.reset_position();
-        let mut primitive = PrimitiveViewState::new();
-        primitive.operation_selected = 3;
-        primitive.hotspot_selected = 4;
-        primitive.stack_scroll = 5;
-        primitive.reset_operations();
-        let mut heap = HeapViewState::new();
-        heap.focus = HeapFocus::Hotspots;
-        heap.bucket_selected = 3;
-        heap.hotspot_selected = 4;
-        heap.stack_scroll = 5;
-        heap.mimalloc.root = 2;
-        heap.mimalloc.selected_owner = Some(11);
-        heap.mimalloc.class = 73;
-        heap.mimalloc.scroll = 9;
-        heap.mimalloc.depth = super::super::mimalloc_ui::Depth::Detail;
-        heap.reset();
-        let mut thread = ThreadViewState::new();
-        thread.focus = ThreadFocus::Objects;
-        thread.thread_selected = 2;
-        thread.operation_selected = 3;
-        thread.participant_selected = 4;
-        thread.object_selected = 5;
-        thread.stack_scroll = 6;
-        thread.reset();
-        let mut runtime = RuntimeViewState::new();
-        runtime.focus = RuntimeFocus::Activity;
-        runtime.worker_selected = 2;
-        runtime.task_selected = 3;
-        runtime.activity_scroll = 4;
-        runtime.reset();
-        let mut io = IoViewState {
-            focus: IoFocus::Operations,
-            resource_selected: 2,
-            operation_selected: 3,
-        };
-        io.reset();
-        let mut cache = CacheViewState {
-            focus: CacheFocus::Operations,
-            tier_selected: 2,
-            operation_selected: 3,
-        };
-        cache.reset();
-
-        assert_eq!(
-            (allocation, primitive, heap, thread, runtime, io, cache),
-            (
-                AllocationViewState::new(),
-                PrimitiveViewState::new(),
-                HeapViewState::new(),
-                ThreadViewState::new(),
-                RuntimeViewState::new(),
-                IoViewState::new(),
-                CacheViewState::new(),
-            )
-        );
-    }
-
-    #[test]
-    fn event_buffer_capacity_is_not_associated_with_a_recorder() {
-        assert_eq!(RecordingConfigurationField::EventBufferCapacity.recorder(), None);
-    }
-
-    macro_rules! recording_configuration_regressions {
-        ($cycle:ident, $backtraces:ident, $policy:ident, $mode:ident, $trace_field:ident, $sampling:expr) => {
-            #[test]
-            fn $cycle() {
-                let mut configuration = RecordingConfiguration::default();
-                configuration.$policy.enabled = true;
-                configuration.$policy.capture_backtraces = $sampling != 1;
-                configuration.$policy.sampling_one_in = $sampling;
-                let mut app = connected_app(MonitorTab::Info);
-                let mut popup = RecordingConfigurationPopup::new(configuration);
-                popup.selected = popup
-                    .fields()
-                    .iter()
-                    .position(|field| *field == RecordingConfigurationField::$mode)
-                    .unwrap();
-                app.recording_configuration_popup = Some(popup);
-
-                app.handle_key(KeyCode::Left);
-                let on = app.recording_configuration_popup.unwrap();
-                app.handle_key(KeyCode::Left);
-                let off = app.recording_configuration_popup.unwrap();
-                app.handle_key(KeyCode::Left);
-                let lower_bound = app.recording_configuration_popup.unwrap();
-                app.handle_key(KeyCode::Char(' '));
-                app.handle_key(KeyCode::Right);
-                let restored = app.recording_configuration_popup.unwrap();
-                app.handle_key(KeyCode::Right);
-                let upper_bound = app.recording_configuration_popup.unwrap();
-
-                let mut enabled = configuration;
-                enabled.$policy.capture_backtraces = true;
-                enabled.$policy.sampling_one_in = 1;
-                let mut disabled = configuration;
-                disabled.$policy.enabled = false;
-                assert_eq!(
-                    (
-                        on.configuration(),
-                        off.configuration(),
-                        lower_bound,
-                        restored,
-                        upper_bound,
-                        on.field(),
-                        off.field(),
-                    ),
-                    (
-                        enabled,
-                        disabled,
-                        off,
-                        popup,
-                        popup,
-                        RecordingConfigurationField::$mode,
-                        RecordingConfigurationField::$mode,
-                    )
-                );
-            }
-
-            #[test]
-            fn $backtraces() {
-                let mut configuration = RecordingConfiguration::default();
-                configuration.$policy.enabled = true;
-                configuration.$policy.capture_backtraces = true;
-                let mut app = connected_app(MonitorTab::Info);
-                let mut popup = RecordingConfigurationPopup::new(configuration);
-                RecordingConfigurationField::$mode.adjust(&mut popup, 1);
-                popup.selected = popup
-                    .fields()
-                    .iter()
-                    .position(|field| *field == RecordingConfigurationField::$trace_field)
-                    .unwrap();
-                app.recording_configuration_popup = Some(popup);
-
-                app.handle_key(KeyCode::Right);
-                let toggled = app.recording_configuration_popup.unwrap();
-                app.handle_key(KeyCode::Left);
-                let restored = app.recording_configuration_popup.unwrap();
-
-                let mut expected = configuration;
-                expected.$policy.capture_backtraces = false;
-                assert_eq!(
-                    (toggled.configuration(), toggled.fields(), restored),
-                    (expected, popup.fields(), popup)
-                );
-            }
-        };
-    }
-
-    recording_configuration_regressions!(
-        allocation_modes_preserve_custom_draft,
-        allocation_backtraces_toggle_without_collapsing_custom_fields,
-        allocations,
-        AllocationRecording,
-        AllocationBacktraces,
-        8
-    );
-    recording_configuration_regressions!(
-        general_modes_preserve_custom_draft,
-        general_backtraces_toggle_without_collapsing_custom_fields,
-        general_events,
-        GeneralRecording,
-        GeneralBacktraces,
-        8
-    );
-    recording_configuration_regressions!(
-        arc_modes_preserve_custom_draft,
-        arc_backtraces_toggle_without_collapsing_custom_fields,
-        arc_dereferences,
-        ArcDereferenceRecording,
-        ArcDereferenceBacktraces,
-        8
-    );
-    recording_configuration_regressions!(
-        runtime_modes_preserve_custom_draft,
-        runtime_backtraces_toggle_without_collapsing_custom_fields,
-        runtime_tasks,
-        RuntimeTaskRecording,
-        RuntimeTaskBacktraces,
-        1
-    );
-    recording_configuration_regressions!(
-        io_modes_preserve_custom_draft,
-        io_backtraces_toggle_without_collapsing_custom_fields,
-        io,
-        IoRecording,
-        IoBacktraces,
-        8
-    );
-    recording_configuration_regressions!(
-        cache_modes_preserve_custom_draft,
-        cache_backtraces_toggle_without_collapsing_custom_fields,
-        cache,
-        CacheRecording,
-        CacheBacktraces,
-        8
-    );
-
-    macro_rules! recording_sampling_regression {
-        ($name:ident, $policy:ident, $field:ident) => {
-            #[test]
-            fn $name() {
-                let mut configuration = RecordingConfiguration::default();
-                configuration.$policy.enabled = true;
-                configuration.$policy.sampling_one_in = 8;
-                let mut app = connected_app(MonitorTab::Info);
-                let mut popup = RecordingConfigurationPopup::new(configuration);
-                popup.selected = popup
-                    .fields()
-                    .iter()
-                    .position(|field| *field == RecordingConfigurationField::$field)
-                    .unwrap();
-                app.recording_configuration_popup = Some(popup);
-
-                app.handle_key(KeyCode::Right);
-                let increased = app.recording_configuration_popup.unwrap().configuration();
-                app.handle_key(KeyCode::Left);
-                let restored = app.recording_configuration_popup.unwrap();
-                let mut expected = configuration;
-                expected.$policy.sampling_one_in = 16;
-                assert_eq!((increased, restored), (expected, popup));
-            }
-        };
-    }
-
-    recording_sampling_regression!(allocation_sampling_edits_only_allocations, allocations, AllocationSampling);
-    recording_sampling_regression!(general_sampling_edits_only_events, general_events, GeneralSampling);
-    recording_sampling_regression!(arc_sampling_edits_only_arc, arc_dereferences, ArcDereferenceSampling);
-    recording_sampling_regression!(io_sampling_edits_only_io, io, IoSampling);
-    recording_sampling_regression!(cache_sampling_edits_only_cache, cache, CacheSampling);
-
-    #[test]
-    fn configuration_keyboard_navigation_clamps_and_edits_capacity() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.handle_key(KeyCode::Char('c'));
-        let original = app.recording_configuration_popup.unwrap();
-        app.handle_key(KeyCode::Up);
-        let at_start = app.recording_configuration_popup.unwrap();
-        for _ in 0..original.fields().len() {
-            app.handle_key(KeyCode::Down);
-        }
-        app.handle_key(KeyCode::Right);
-        let increased = app.recording_configuration_popup.unwrap();
-        app.handle_key(KeyCode::Left);
-        let restored = app.recording_configuration_popup.unwrap();
-        app.handle_key(KeyCode::Up);
-        let previous = app.recording_configuration_popup.unwrap().field();
-
-        let mut expected = original.draft;
-        expected.event_capacity_per_thread = 131_072;
-        assert_eq!(
-            (
-                at_start,
-                increased.configuration(),
-                restored.configuration(),
-                restored.field(),
-                previous
-            ),
-            (
-                original,
-                expected,
-                original.draft,
-                RecordingConfigurationField::EventBufferCapacity,
-                RecordingConfigurationField::CacheRecording,
-            )
-        );
-    }
-
-    #[test]
-    fn tabs_cover_every_variant() {
-        assert_eq!(
-            [
-                MonitorTab::Info,
-                MonitorTab::Heaps,
-                MonitorTab::Allocations,
-                MonitorTab::Primitives,
-                MonitorTab::Threads,
-                MonitorTab::Runtime,
-                MonitorTab::Io,
-                MonitorTab::Cache,
-            ]
-            .map(|tab| (tab.index(), tab.next(), tab.previous())),
-            [
-                (0, MonitorTab::Heaps, MonitorTab::Cache),
-                (1, MonitorTab::Allocations, MonitorTab::Info),
-                (2, MonitorTab::Primitives, MonitorTab::Heaps),
-                (3, MonitorTab::Threads, MonitorTab::Allocations),
-                (4, MonitorTab::Runtime, MonitorTab::Primitives),
-                (5, MonitorTab::Io, MonitorTab::Threads),
-                (6, MonitorTab::Cache, MonitorTab::Runtime),
-                (7, MonitorTab::Info, MonitorTab::Io),
-            ]
-        );
-    }
-
-    #[test]
-    fn next_tab_wraps_to_info() {
-        assert_eq!(MonitorTab::Cache.next(), MonitorTab::Info);
-    }
-
-    #[test]
-    fn previous_tab_wraps_to_cache() {
-        assert_eq!(MonitorTab::Info.previous(), MonitorTab::Cache);
-    }
-
-    #[test]
-    fn recording_mode_changes_preserve_custom_values_until_apply() {
-        let mut configuration = RecordingConfiguration::default();
-        configuration.allocations.enabled = true;
-        configuration.allocations.capture_backtraces = true;
-        configuration.allocations.sampling_one_in = 8;
-        let mut popup = RecordingConfigurationPopup::new(configuration);
-        RecordingConfigurationField::AllocationRecording.adjust(&mut popup, -1);
-
-        assert_eq!(
-            (
-                popup.mode(RecorderKind::Allocations),
-                popup.draft.allocations.capture_backtraces,
-                popup.configuration().allocations,
-            ),
-            (
-                RecordingMode::On,
-                true,
-                seismograph_protocol::message::RecordingPolicy {
-                    enabled: true,
-                    capture_backtraces: true,
-                    sampling_one_in: 1,
-                }
-            )
-        );
-    }
-
-    #[test]
-    fn backtrace_toggle_preserves_recording() {
-        let mut popup = RecordingConfigurationPopup::new(RecordingConfiguration::default());
-        RecordingConfigurationField::GeneralRecording.adjust(&mut popup, 1);
-        RecordingConfigurationField::GeneralRecording.adjust(&mut popup, 1);
-        RecordingConfigurationField::GeneralBacktraces.adjust(&mut popup, 1);
-
-        assert_eq!(
-            (
-                popup.configuration().general_events.enabled,
-                popup.configuration().general_events.capture_backtraces
-            ),
-            (true, true)
-        );
-    }
-
-    #[test]
-    fn configuration_choices_cover_protocol_bounds() {
-        assert_eq!(
-            (
-                EVENT_BUFFER_CAPACITIES.first().copied(),
-                EVENT_BUFFER_CAPACITIES.last().copied(),
-                adjusted_value(1, &EVENT_BUFFER_CAPACITIES, -1),
-                adjusted_value(1_000, &EVENT_BUFFER_CAPACITIES, 0),
-                adjusted_value(u32::MAX, &EVENT_BUFFER_CAPACITIES, 1),
-                EVENT_SAMPLING_RATES.first().copied(),
-                EVENT_SAMPLING_RATES.last().copied(),
-                adjusted_value(20, &EVENT_SAMPLING_RATES, -1),
-                adjusted_value(1_000, &EVENT_SAMPLING_RATES, 0),
-                advance_selection(0, 0),
-                advance_selection(0, 3),
-                advance_selection(2, 3),
-            ),
-            (
-                Some(64),
-                Some(1_048_576),
-                64,
-                1_024,
-                1_048_576,
-                Some(1),
-                Some(65_536),
-                16,
-                1_024,
-                0,
-                1,
-                2,
-            )
-        );
-    }
-
-    #[test]
-    fn configuration_popup_uses_arrow_keys_and_escape() {
-        let mut app = App::new();
-        app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-        app.handle_key(KeyCode::Down);
-        let moved = app.recording_configuration_popup;
-        app.handle_key(KeyCode::Esc);
-
-        assert_eq!(moved.map(|popup| popup.selected), Some(1));
-        assert_eq!(app.recording_configuration_popup, None);
-    }
-
-    #[test]
-    fn idle_polling_and_popup_keys_are_noops() {
-        let mut app = App::new();
-        assert!(connected_fields(&app.screen).is_none());
-        let refresh = app.next_refresh();
-        app.handle_recording_configuration_key(KeyCode::Char('x'));
-        app.poll_snapshot_capture();
-        app.poll_discovery();
-        app.poll_recorder_statistics();
-        app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-        app.handle_recording_configuration_key(KeyCode::Char('x'));
-
-        assert_eq!((app.next_refresh(), app.status), (refresh, String::new()));
-    }
-
-    #[test]
-    fn configuration_popup_handles_modes_custom_settings_and_disconnected_apply() {
-        let mut app = App::new();
-        app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-        app.handle_key(KeyCode::Right);
-        let after_right = app.recording_configuration_popup.unwrap();
-        app.handle_key(KeyCode::Right);
-        let after_custom = app.recording_configuration_popup.unwrap();
-        app.handle_key(KeyCode::Down);
-        app.handle_key(KeyCode::Right);
-        let backtraces = app.recording_configuration_popup.unwrap().draft.allocations.capture_backtraces;
-        app.handle_key(KeyCode::Enter);
-
-        assert_eq!(
-            (
-                after_right.mode(RecorderKind::Allocations),
-                after_custom.mode(RecorderKind::Allocations),
-                backtraces,
-                app.recording_configuration_popup,
-            ),
-            (RecordingMode::On, RecordingMode::Custom, true, None)
-        );
-    }
-
-    #[test]
-    fn configuration_popup_opens_with_current_configuration() {
-        let mut app = App::new();
-        let mut recording = RecordingConfiguration::default();
-        recording.allocations.enabled = true;
-        app.screen = Screen::Connected {
-            descriptor: MonitorDescriptor {
-                name: "test".into(),
-                instance: None,
-                process_id: 1,
-                instance_id: seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]),
-
-                owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                    &std::env::temp_dir(),
-                    &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                    1,
-                    seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]),
-                ),
-            },
-            recording,
-            tab: MonitorTab::Info,
-            snapshot: None,
-        };
-
-        app.handle_key(KeyCode::Char('c'));
-
-        assert_eq!(app.recording_configuration_popup, Some(RecordingConfigurationPopup::new(recording)));
-    }
-
-    #[test]
-    fn sampling_percentages_remain_readable_across_the_picker_range() {
-        assert_eq!(
-            (
-                format_sampling_percentage(1),
-                format_sampling_percentage(20),
-                format_sampling_percentage(100),
-                format_sampling_percentage(1_000),
-                format_sampling_percentage(10_000),
-                format_sampling_percentage(65_536),
-            ),
-            (
-                "100%".into(),
-                "5%".into(),
-                "1%".into(),
-                "0.1%".into(),
-                "0.01%".into(),
-                "0.001526%".into()
-            )
-        );
-    }
-
-    #[test]
-    fn cancelling_configuration_popup_discards_draft_changes() {
-        let mut app = App::new();
-        app.screen = Screen::Connected {
-            descriptor: MonitorDescriptor {
-                name: "unreachable".into(),
-                instance: None,
-                process_id: 1,
-                instance_id: seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]),
-
-                owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                    &std::env::temp_dir(),
-                    &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                    1,
-                    seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]),
-                ),
-            },
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Info,
-            snapshot: None,
-        };
-        app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-        app.handle_key(KeyCode::Esc);
-
-        assert_eq!(
-            (connected_fields(&app.screen).unwrap().1, app.recording_configuration_popup),
-            (RecordingConfiguration::default(), None)
-        );
-    }
-
-    #[test]
-    fn capture_mode_has_two_actions_and_defaults_to_continue() {
-        assert_eq!(
-            (
-                CaptureMode::default(),
-                CaptureMode::Continue.next(),
-                CaptureMode::Stop.next(),
-                TaskHistogram::Ready.toggle(),
-            ),
-            (CaptureMode::Continue, CaptureMode::Stop, CaptureMode::Continue, TaskHistogram::Poll,)
-        );
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn browser_and_connected_keys_update_screen_state() {
-        let mut app = App::new();
-        app.instances = vec![
-            Instance {
-                descriptor: descriptor(1),
-                recording: RecordingConfiguration::default(),
-                server_version: None,
-            },
-            Instance {
-                descriptor: descriptor(2),
-                recording: RecordingConfiguration::default(),
-                server_version: None,
-            },
-        ];
-        assert!(app.handle_key(KeyCode::Char('q')));
-        assert!(app.handle_key(KeyCode::Char('Q')));
-        assert!(!app.handle_key(KeyCode::Char('x')));
-        app.handle_key(KeyCode::Down);
-        assert_eq!(app.selected, 1);
-        app.handle_key(KeyCode::Down);
-        assert_eq!(app.selected, 1);
-        app.handle_key(KeyCode::Up);
-        assert_eq!(app.selected, 0);
-        app.handle_key(KeyCode::Enter);
-        assert_eq!(connected_fields(&app.screen).unwrap().0, descriptor(1).instance_id);
-
-        for (key, expected) in [
-            (KeyCode::Char('2'), MonitorTab::Heaps),
-            (KeyCode::Char('3'), MonitorTab::Allocations),
-            (KeyCode::Char('4'), MonitorTab::Primitives),
-            (KeyCode::Char('5'), MonitorTab::Threads),
-            (KeyCode::Char('6'), MonitorTab::Runtime),
-            (KeyCode::Char('7'), MonitorTab::Io),
-            (KeyCode::Char('8'), MonitorTab::Cache),
-            (KeyCode::Char('1'), MonitorTab::Info),
-            (KeyCode::Left, MonitorTab::Cache),
-            (KeyCode::Right, MonitorTab::Info),
-            (KeyCode::Char('h'), MonitorTab::Cache),
-            (KeyCode::Char('l'), MonitorTab::Info),
-            (KeyCode::BackTab, MonitorTab::Cache),
-            (KeyCode::Tab, MonitorTab::Info),
-        ] {
-            app.handle_key(key);
-            assert_eq!(connected_fields(&app.screen).unwrap().2, expected);
-        }
-        app.handle_key(KeyCode::Char('d'));
-        assert_eq!(app.capture_mode, CaptureMode::Stop);
-        app.handle_key(KeyCode::Char('x'));
-        app.handle_key(KeyCode::Esc);
-        assert!(matches!(app.screen, Screen::Browse));
-
-        let mut browser = App::new();
-        browser.handle_key(KeyCode::Char('r'));
-        assert!(browser.discovery_receiver.is_some());
-    }
-
-    #[test]
-    fn connected_tab_dispatch_updates_only_the_active_view() {
-        let cases = [
-            (MonitorTab::Heaps, KeyCode::Char(']')),
-            (MonitorTab::Allocations, KeyCode::Char(']')),
-            (MonitorTab::Primitives, KeyCode::Char(']')),
-            (MonitorTab::Threads, KeyCode::Char('f')),
-            (MonitorTab::Runtime, KeyCode::Char(']')),
-            (MonitorTab::Io, KeyCode::Enter),
-            (MonitorTab::Cache, KeyCode::Enter),
-        ];
-
-        let actual = cases.map(|(tab, key)| {
-            let mut app = connected_app(tab);
-            app.handle_key(key);
-            (
-                app.heap_view.tier,
-                app.allocation_view.sort,
-                app.primitive_view.sort,
-                app.thread_view.stack_filter,
-                app.runtime_view.task_sort,
-                app.io_view.focus,
-                app.cache_view.focus,
-                connected_fields(&app.screen).unwrap().2,
-            )
-        });
-
-        assert_eq!(
-            actual,
-            [
-                (
-                    MemoryTier::Medium,
-                    AllocationSort::Allocations,
-                    PrimitiveSort::Events,
-                    AllocationStackFilter::Application,
-                    RuntimeTaskSort::Polls,
-                    IoFocus::Resources,
-                    CacheFocus::Tiers,
-                    MonitorTab::Heaps,
-                ),
-                (
-                    MemoryTier::Small,
-                    AllocationSort::AllocatedBytes,
-                    PrimitiveSort::Events,
-                    AllocationStackFilter::Application,
-                    RuntimeTaskSort::Polls,
-                    IoFocus::Resources,
-                    CacheFocus::Tiers,
-                    MonitorTab::Allocations,
-                ),
-                (
-                    MemoryTier::Small,
-                    AllocationSort::Allocations,
-                    PrimitiveSort::Objects,
-                    AllocationStackFilter::Application,
-                    RuntimeTaskSort::Polls,
-                    IoFocus::Resources,
-                    CacheFocus::Tiers,
-                    MonitorTab::Primitives,
-                ),
-                (
-                    MemoryTier::Small,
-                    AllocationSort::Allocations,
-                    PrimitiveSort::Events,
-                    AllocationStackFilter::All,
-                    RuntimeTaskSort::Polls,
-                    IoFocus::Resources,
-                    CacheFocus::Tiers,
-                    MonitorTab::Threads,
-                ),
-                (
-                    MemoryTier::Small,
-                    AllocationSort::Allocations,
-                    PrimitiveSort::Events,
-                    AllocationStackFilter::Application,
-                    RuntimeTaskSort::Executing,
-                    IoFocus::Resources,
-                    CacheFocus::Tiers,
-                    MonitorTab::Runtime,
-                ),
-                (
-                    MemoryTier::Small,
-                    AllocationSort::Allocations,
-                    PrimitiveSort::Events,
-                    AllocationStackFilter::Application,
-                    RuntimeTaskSort::Polls,
-                    IoFocus::Operations,
-                    CacheFocus::Tiers,
-                    MonitorTab::Io,
-                ),
-                (
-                    MemoryTier::Small,
-                    AllocationSort::Allocations,
-                    PrimitiveSort::Events,
-                    AllocationStackFilter::Application,
-                    RuntimeTaskSort::Polls,
-                    IoFocus::Resources,
-                    CacheFocus::Operations,
-                    MonitorTab::Cache,
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn recording_popup_is_blocked_during_capture_and_recording_updates() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (_capture_sender, capture_receiver) = unbounded();
-        app.capture_receiver = Some(capture_receiver);
-        app.handle_key(KeyCode::Char('c'));
-        let while_capturing = app.recording_configuration_popup;
-        app.recording_configuration_popup = None;
-        app.capture_receiver = None;
-        let (_recording_sender, recording_receiver) = unbounded();
-        app.recording_receiver = Some(recording_receiver);
-        app.handle_key(KeyCode::Char('c'));
-        let while_recording = app.recording_configuration_popup;
-        app.recording_receiver = None;
-        app.handle_key(KeyCode::Char('c'));
-
-        assert_eq!(
-            (
-                while_capturing.is_some(),
-                while_recording,
-                app.recording_configuration_popup.is_some()
-            ),
-            (false, None, true)
-        );
-    }
-
-    #[test]
-    fn refresh_schedules_the_next_worker_for_each_screen() {
-        let mut browse = App::new();
-        let before = browse.next_refresh();
-        browse.refresh_with(|| Ok(Discovery::default()), |_descriptor| Ok(RecorderUpdate::default()));
-        let browse_state = (browse.next_refresh() > before, browse.discovery_receiver.is_some());
-
-        let mut connected = connected_app(MonitorTab::Info);
-        connected.refresh_with(|| Ok(Discovery::default()), |_descriptor| Ok(RecorderUpdate::default()));
-        let connected_state = (connected.statistics_receiver.is_some(), connected.discovery_receiver.is_none());
-
-        assert_eq!((browse_state, connected_state), ((true, true), (true, true)));
-        assert_eq!(
-            [
-                workers_are_idle(false, false, false),
-                workers_are_idle(true, false, false),
-                workers_are_idle(false, true, false),
-                workers_are_idle(false, false, true),
-                workers_are_idle(true, true, false),
-                workers_are_idle(true, false, true),
-                workers_are_idle(false, true, true),
-                workers_are_idle(true, true, true),
-            ],
-            [true, false, false, false, false, false, false, false]
-        );
-    }
-
-    #[test]
-    fn capture_key_is_ignored_while_capture_is_running_or_browsing() {
-        let mut app = App::new();
-        app.handle_key(KeyCode::Char('s'));
-        let (_sender, receiver) = unbounded();
-        app.capture_receiver = Some(receiver);
-        app.screen = Screen::Connected {
-            descriptor: descriptor(1),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Info,
-            snapshot: None,
-        };
-        app.handle_key(KeyCode::Char('s'));
-
-        assert!(app.capture_receiver.is_some());
-    }
-
-    #[test]
-    fn connected_capture_key_starts_background_capture() {
-        let mut app = connected_app(MonitorTab::Info);
-
-        app.handle_key(KeyCode::Char('s'));
-
-        assert!(app.capture_receiver.is_some());
-    }
-
-    #[test]
-    fn allocation_sort_key_moves_to_next_column() {
-        let mut view = AllocationViewState::new();
-        handle_allocation_key(KeyCode::Char(']'), &mut view, None);
-
-        assert_eq!(
-            view,
-            AllocationViewState {
-                events: false,
-                sort: AllocationSort::AllocatedBytes,
-                descending: true,
-                selected: 0,
-                stack_scroll: 0,
-                stack_filter: AllocationStackFilter::Application,
-            }
-        );
-    }
-
-    #[test]
-    fn allocation_filter_key_shows_all_frames() {
-        let mut view = AllocationViewState::new();
-        handle_allocation_key(KeyCode::Char('f'), &mut view, None);
-
-        assert_eq!(view.stack_filter, AllocationStackFilter::All);
-    }
-
-    #[test]
-    fn allocation_keys_cover_navigation_sorting_and_scroll() {
-        let mut view = AllocationViewState::new();
-        view.selected = 2;
-        view.stack_scroll = 2;
-        for key in [
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::PageUp,
-            KeyCode::PageDown,
-            KeyCode::Char('['),
-            KeyCode::Char('r'),
-        ] {
-            assert!(handle_allocation_key(key, &mut view, None));
-        }
-        assert!(!handle_allocation_key(KeyCode::Char('x'), &mut view, None));
-        assert!(!view.descending);
-    }
-
-    #[test]
-    fn heap_keys_switch_tiers_and_focus_hotspots() {
-        let mut view = HeapViewState::new();
-        handle_heap_key(KeyCode::Char(']'), &mut view, None, usize::MAX);
-        handle_heap_key(KeyCode::Enter, &mut view, None, usize::MAX);
-
-        assert_eq!((view.tier, view.focus), (MemoryTier::Medium, HeapFocus::Hotspots));
-    }
-
-    #[test]
-    fn heap_keys_cover_both_focus_levels() {
-        let mut view = HeapViewState::new();
-        view.bucket_selected = 2;
-        view.stack_scroll = 2;
-        for key in [
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Char('['),
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::PageUp,
-            KeyCode::PageDown,
-            KeyCode::Char('f'),
-            KeyCode::Backspace,
-        ] {
-            assert!(handle_heap_key(key, &mut view, None, usize::MAX));
-        }
-        assert!(!handle_heap_key(KeyCode::Backspace, &mut view, None, usize::MAX));
-        assert!(!handle_heap_key(KeyCode::Char('x'), &mut view, None, usize::MAX));
-
-        let tiers = [
-            MemoryTierData {
-                kind: MemoryTier::Small,
-                current_allocations: 0,
-                current_bytes: 0,
-                buckets: Vec::new(),
-            },
-            MemoryTierData {
-                kind: MemoryTier::Medium,
-                current_allocations: 0,
-                current_bytes: 0,
-                buckets: Vec::new(),
-            },
-        ];
-        assert_eq!(
-            tier_with_kind(&tiers, MemoryTier::Medium).map(|tier| tier.kind),
-            Some(MemoryTier::Medium)
-        );
-    }
-
-    #[test]
-    fn activity_rate_uses_event_delta_over_elapsed_time() {
-        assert_eq!(activity_rate(1_000, 2_500, Duration::from_millis(500)), 3_000);
-    }
-
-    #[test]
-    fn activity_rate_handles_zero_time_counter_reset_and_overflow() {
-        assert_eq!(
-            (
-                activity_rate(10, 20, Duration::from_nanos(1)),
-                activity_rate(20, 10, Duration::from_secs(1)),
-                activity_rate(0, u64::MAX, Duration::from_millis(1)),
-            ),
-            (0, 0, u64::MAX)
-        );
-    }
-
-    #[test]
-    fn first_activity_observation_only_establishes_the_baseline() {
-        let mut app = App::new();
-        app.record_activity(recorder_statistics_with_total(10));
-
-        assert_eq!(app.activity_samples, VecDeque::new());
-    }
-
-    #[test]
-    fn zero_activity_after_the_baseline_is_retained() {
-        let mut app = App::new();
-        app.record_activity(recorder_statistics_with_total(10));
-        app.record_activity(recorder_statistics_with_total(10));
-
-        assert_eq!(
-            app.activity_samples
-                .iter()
-                .map(|sample| sample.events_per_second)
-                .collect::<Vec<_>>(),
-            vec![0]
-        );
-    }
-
-    #[test]
-    fn activity_history_is_bounded() {
-        let mut app = App::new();
-        for total in 0..=MAX_ACTIVITY_SAMPLES as u64 + 1 {
-            app.record_activity(recorder_statistics_with_total(total));
-        }
-
-        assert_eq!(
-            (
-                app.activity_samples.len(),
-                app.activity_samples.front().map(|sample| sample.total_events),
-                app.activity_samples.back().map(|sample| sample.total_events),
-            ),
-            (MAX_ACTIVITY_SAMPLES, Some(2), Some(MAX_ACTIVITY_SAMPLES as u64 + 1))
-        );
-    }
-
-    #[test]
-    fn capture_steps_advance_phase_progress() {
-        assert_eq!(
-            CaptureStep::ALL.map(|step| (step.index(), step.label(), step.progress())),
-            [
-                (0, "Capture process snapshot", 1.0 / 6.0),
-                (1, "Decode telemetry", 1.0 / 2.0),
-                (2, "Save snapshot file", 5.0 / 6.0),
-            ]
-        );
-    }
-
-    #[test]
-    fn failed_snapshot_capture_is_available_to_content_panels() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-
-        app.finish_snapshot_capture(Err("snapshot decode failed".into()));
-
-        assert_eq!(app.snapshot_error.as_deref(), Some("snapshot decode failed"));
-    }
-
-    #[test]
-    fn clear_preserves_the_captured_view_and_resets_activity_baselines() {
-        let mut app = connected_app(MonitorTab::Info);
-        assert!(connected_snapshot_ptr(&Screen::Browse).is_none());
-        let snapshot_before = connected_snapshot_ptr(&app.screen).unwrap();
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.record_activity(RecorderStatistics {
-            total_events: 100,
-            ..Default::default()
-        });
-        app.record_activity(RecorderStatistics {
-            total_events: 110,
-            ..Default::default()
-        });
-        let (sender, receiver) = unbounded();
-        app.capture_receiver = Some(receiver);
-        sender
-            .send(CaptureMessage::Recording(Ok(RecordingConfiguration::default())))
-            .unwrap();
-        sender.send(CaptureMessage::Cleared(Ok(()))).unwrap();
-        app.poll_snapshot_capture();
-        let snapshot_after = connected_snapshot_ptr(&app.screen).unwrap();
-        assert_eq!(snapshot_before, snapshot_after);
-        assert!(app.status.contains("Server buffers cleared"));
-        assert!(app.activity_samples.is_empty());
-        assert!(app.recorder_statistics.is_none());
-        assert!(app.activity_observed_at.is_none());
-        assert!(app.capture_receiver.is_none());
-        assert!(app.capture_started_at.is_none());
-    }
-
-    #[test]
-    fn stale_capture_and_clear_completions_cannot_mutate_a_new_connection() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.connection_generation += 1;
-        app.status = "new connection".into();
-        let (sender, receiver) = unbounded();
-        app.capture_receiver = Some(receiver);
-        sender.send(CaptureMessage::Recording(Err("old connection failed".into()))).unwrap();
-        sender.send(CaptureMessage::Cleared(Err("old clear failed".into()))).unwrap();
-        app.poll_snapshot_capture();
-        app.finish_snapshot_capture(Err("old capture failed".into()));
-        assert_eq!(
-            (app.status.as_str(), app.recording_unknown, app.snapshot_error),
-            ("new connection", false, None)
-        );
-    }
-
-    #[test]
-    fn failed_reconciliation_marks_state_unknown_without_claiming_deallocation() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.reconcile_recording(Err("connection lost".into()));
-        app.finish_snapshot_capture(Err("stop response lost".into()));
-        app.handle_key(KeyCode::Char('c'));
-        assert!(app.recording_unknown);
-        assert_eq!(app.status, "stop response lost");
-        assert!(app.recording_configuration_popup.is_none());
-    }
-
-    #[test]
-    fn lifecycle_keys_are_blocked_by_configuration_and_modal_drafts() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (_sender, receiver) = unbounded();
-        app.recording_receiver = Some(receiver);
-        for key in ['s', 'C'] {
-            app.handle_key(KeyCode::Char(key));
-        }
-        assert!(app.capture_receiver.is_none());
-        app.recording_receiver = None;
-        app.handle_key(KeyCode::Char('c'));
-        let draft = app.recording_configuration_popup;
-        for key in ['s', 'C', 'd'] {
-            app.handle_key(KeyCode::Char(key));
-        }
-        assert_eq!(app.recording_configuration_popup, draft);
-        assert_eq!(app.capture_mode, CaptureMode::Continue);
-        assert!(app.capture_receiver.is_none());
-        app.recording_configuration_popup = None;
-        app.handle_key(KeyCode::F(1));
-        for key in ['s', 'C', 'd'] {
-            app.handle_key(KeyCode::Char(key));
-        }
-        assert!(app.capture_receiver.is_none());
-        assert_eq!(app.capture_mode, CaptureMode::Continue);
-    }
-
-    #[test]
-    fn stop_worker_reconciles_server_policy_after_a_capture_error() {
-        use seismograph_protocol::message::{Request, Response};
-        use seismograph_protocol::monitor::MonitorEndpoint;
-        use seismograph_protocol::transport::Listener;
-        use seismograph_protocol::{read_request, write_response};
-
-        let (io, _) = MonitorIo::new_mocked();
-        let directory = seismograph_protocol::discovery::Directory::current(&io).unwrap();
-        let owner = io.current_owner().unwrap();
-        let process_id = io.process_id();
-        let instance_id = io.instance_id().unwrap();
-        let descriptor = MonitorDescriptor {
-            name: "worker".into(),
-            instance: None,
-            process_id,
-            instance_id,
-            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
-            owner,
-        };
-        let listener = Listener::bind(&io, &descriptor).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (sender, receiver) = unbounded();
-
-        thread::scope(|scope| {
-            let worker = scope.spawn(|| capture_connected_snapshot(&io, &descriptor, CaptureMode::Stop, &sender));
-            for stop in [true, false] {
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok(stream) => break stream,
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            assert!(!worker.is_finished(), "capture returned before completing policy reconciliation");
-                            thread::yield_now();
-                        }
-                        Err(error) => panic!("scripted accept failed: {error}"),
-                    }
-                };
-                assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
-                write_response(
-                    &mut stream,
-                    1,
-                    &Response::Hello {
-                        instance_id,
-                        recording: RecordingConfiguration::default(),
-                    },
-                )
-                .unwrap();
-                if stop {
-                    let request = read_request(&mut stream).unwrap();
-                    assert_eq!(request, (2, Request::CaptureSnapshotAndStop));
-                    write_response(&mut stream, 2, &Response::Error("source failed after recorder cleanup".into())).unwrap();
-                }
-            }
-            let error = worker.join().unwrap().err().unwrap();
-
-            assert_eq!(error, "monitor rejected the request: source failed after recorder cleanup");
-            assert!(matches!(
-                receiver.try_recv().unwrap(),
-                CaptureMessage::Progress(CaptureStep::Capture)
-            ));
-            assert!(matches!(receiver.try_recv().unwrap(), CaptureMessage::Recording(Ok(configuration))
-                if configuration == RecordingConfiguration::default()));
-            assert!(receiver.try_recv().err().unwrap().is_empty());
-        });
-    }
-
-    #[test]
-    fn successful_snapshot_capture_resets_views_and_installs_snapshot() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.heap_view.focus = HeapFocus::Hotspots;
-        app.allocation_view.selected = 3;
-        app.thread_view.focus = ThreadFocus::Objects;
-        app.runtime_view.focus = RuntimeFocus::Activity;
-        app.io_view.focus = IoFocus::Operations;
-        app.cache_view.focus = CacheFocus::Operations;
-        app.finish_snapshot_capture(Ok(CaptureOutcome {
-            snapshot: empty_capture(),
-            status: "saved".into(),
-        }));
-
-        assert_eq!(
-            (
-                connected_fields(&app.screen).unwrap().3,
-                app.heap_view,
-                app.allocation_view,
-                app.thread_view,
-                app.runtime_view,
-                app.io_view,
-                app.cache_view,
-                app.status.as_str(),
-            ),
-            (
-                true,
-                HeapViewState::new(),
-                AllocationViewState::new(),
-                ThreadViewState::new(),
-                RuntimeViewState::new(),
-                IoViewState::new(),
-                CacheViewState::new(),
-                "saved",
-            )
-        );
-    }
-
-    #[test]
-    fn snapshot_refresh_retains_mimalloc_heap_identity_class_and_historical_state() {
-        use super::super::mimalloc_ui::Depth;
-        use crate::mimalloc_view::{fixture, parts};
-        let mut app = connected_app(MonitorTab::Heaps);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        let mut payload = fixture::snapshot();
-        let (_, state) = parts(&payload).unwrap();
-        app.heap_view.backend = AllocatorBackend::Mimalloc;
-        for key in [KeyCode::Down, KeyCode::Enter, KeyCode::End, KeyCode::Enter] {
-            app.heap_view.mimalloc.key(key, Some(state));
-        }
-        app.heap_view.mimalloc.scroll = 7;
-        let seismograph_rallocator::snapshot::BackendState::Mimalloc(state) = &mut payload.backend else {
-            unreachable!();
-        };
-        state.owners[0].active = false;
-        state.owners.insert(
-            0,
-            seismograph_rallocator::mimalloc::Owner {
-                id: 99,
-                active: true,
-                ..Default::default()
-            },
-        );
-        let container = fixture::container(&[fixture::source(&payload)]);
-        let capture = super::super::snapshot::prepare(seismograph::snapshot::decode(&container).unwrap()).unwrap();
-
-        app.finish_snapshot_capture(Ok(CaptureOutcome {
-            snapshot: capture,
-            status: "refreshed".into(),
-        }));
-
-        assert_eq!(
-            (
-                app.heap_view.backend,
-                app.heap_view.mimalloc.root,
-                app.heap_view.mimalloc.selected_owner,
-                app.heap_view.mimalloc.class,
-                app.heap_view.mimalloc.depth,
-                app.heap_view.mimalloc.scroll,
-            ),
-            (AllocatorBackend::Mimalloc, 2, Some(11), 73, Depth::Detail, 7),
-        );
-        let Screen::Connected {
-            snapshot: Some(capture), ..
-        } = &app.screen
-        else {
-            unreachable!();
-        };
-        assert_eq!(capture.mimalloc.as_deref(), Some(&payload));
-    }
-
-    #[test]
-    fn refreshing_without_mimalloc_discards_its_previous_drilldown() {
-        let mut view = HeapViewState::new();
-        view.backend = AllocatorBackend::Mimalloc;
-        view.mimalloc.root = 2;
-        view.mimalloc.selected_owner = Some(11);
-        view.mimalloc.class = 73;
-        view.mimalloc.scroll = 9;
-        view.mimalloc.depth = super::super::mimalloc_ui::Depth::Detail;
-
-        view.refresh_native(&empty_capture());
-
-        assert_eq!(view.backend, AllocatorBackend::Snmalloc);
-        assert_eq!(view.mimalloc, super::super::mimalloc_ui::Navigation::default());
-    }
-
-    #[test]
-    fn backend_keys_switch_only_when_both_allocator_sources_are_available() {
-        let mut capture = empty_capture();
-        let native = std::sync::Arc::new(crate::native_view::fixture::snapshot());
-        capture.native = Some(std::sync::Arc::clone(&native));
-        capture.mimalloc = Some(std::sync::Arc::new(crate::mimalloc_view::fixture::snapshot()));
-        let mut view = HeapViewState::new();
-
-        assert!(!handle_heap_key(KeyCode::Null, &mut view, Some(&capture), 100));
-        assert_eq!(view.backend, AllocatorBackend::Snmalloc);
-        assert!(handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
-        assert_eq!(view.backend, AllocatorBackend::Mimalloc);
-        assert!(handle_heap_key(KeyCode::Down, &mut view, Some(&capture), 100));
-        assert_eq!(view.mimalloc.root, 1);
-        assert!(handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
-        assert_eq!(view.backend, AllocatorBackend::Snmalloc);
-
-        capture.native = None;
-        assert!(!handle_heap_key(KeyCode::Null, &mut view, Some(&capture), 100));
-        assert_eq!(view.backend, AllocatorBackend::Mimalloc);
-        assert!(!handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
-        assert_eq!(view.backend, AllocatorBackend::Mimalloc);
-
-        capture.native = Some(native);
-        capture.mimalloc = None;
-        assert!(!handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
-        assert_eq!(view.backend, AllocatorBackend::Snmalloc);
-    }
-
-    #[test]
-    fn snapshot_refresh_retains_selected_native_endpoint_and_drilldown() {
-        use super::super::native_ui::Depth;
-        let mut app = connected_app(MonitorTab::Heaps);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        let mut native = crate::native_view::fixture::snapshot();
-        for key in [
-            KeyCode::Down,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Enter,
-            KeyCode::End,
-            KeyCode::Enter,
-        ] {
-            app.heap_view.native.key(key, Some(&native));
-        }
-        let selected = app.heap_view.native.selected_owner;
-        let new_owner = seismograph_rallocator::native::Owner {
-            id: 0x00ab_cdef,
-            ..native.owners[1]
-        };
-        native.owners.insert(0, new_owner);
-        let mut captured = empty_capture();
-        captured.native = Some(std::sync::Arc::new(native));
-        app.finish_snapshot_capture(Ok(CaptureOutcome {
-            snapshot: captured,
-            status: "refreshed".into(),
-        }));
-        assert_eq!(
-            (
-                app.heap_view.native.root,
-                app.heap_view.native.selected_owner,
-                app.heap_view.native.depth,
-                app.heap_view.native.class
-            ),
-            (3, selected, Depth::Class, 43)
-        );
-    }
-
-    #[test]
-    fn snapshot_capture_messages_cover_progress_completion_and_closed_worker() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        let (sender, receiver) = unbounded();
-        app.capture_receiver = Some(receiver);
-        sender.send(CaptureMessage::Progress(CaptureStep::Decode)).unwrap();
-        sender.send(CaptureMessage::Complete(Err("decode failed".into()))).unwrap();
-        app.poll_snapshot_capture();
-        assert_eq!((app.capture_step, app.snapshot_error.as_deref()), (None, Some("decode failed")));
-
-        let (sender, receiver) = unbounded::<CaptureMessage>();
-        drop(sender);
-        app.capture_receiver = Some(receiver);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.poll_snapshot_capture();
-        assert_eq!(app.snapshot_error.as_deref(), Some("Snapshot capture worker stopped unexpectedly"));
-    }
-
-    #[test]
-    fn worker_receivers_distinguish_empty_closed_and_available_channels() {
-        let (capture_sender, capture_receiver) = unbounded();
-        assert!(matches!(receive_capture_message(Some(&capture_receiver)), Ok(None)));
-        capture_sender.send(CaptureMessage::Progress(CaptureStep::Save)).unwrap();
-        assert!(matches!(
-            receive_capture_message(Some(&capture_receiver)),
-            Ok(Some(CaptureMessage::Progress(CaptureStep::Save)))
-        ));
-        drop(capture_sender);
-        assert!(matches!(
-            receive_capture_message(Some(&capture_receiver)),
-            Err(error) if error == "Snapshot capture worker stopped unexpectedly"
-        ));
-        assert!(matches!(receive_capture_message(None), Ok(None)));
-
-        let (worker_sender, worker_receiver) = unbounded();
-        assert!(receive_worker_result::<u64>(Some(&worker_receiver), "test").is_none());
-        worker_sender.send(Ok(42)).unwrap();
-        assert_eq!(receive_worker_result(Some(&worker_receiver), "test"), Some(Ok(42)));
-        drop(worker_sender);
-        assert_eq!(
-            receive_worker_result::<u64>(Some(&worker_receiver), "test"),
-            Some(Err("test worker stopped unexpectedly".into()))
-        );
-        assert_eq!(receive_worker_result::<u64>(None, "test"), None);
-    }
-
-    #[test]
-    fn discovery_messages_preserve_selection_and_handle_errors() {
-        let mut app = App::new();
-        app.instances = vec![Instance {
-            descriptor: descriptor(2),
-            recording: RecordingConfiguration::default(),
-            server_version: None,
-        }];
-        let (sender, receiver) = unbounded();
-        sender
-            .send(Ok(vec![
-                Instance {
-                    descriptor: descriptor(1),
-                    recording: RecordingConfiguration::default(),
-                    server_version: None,
-                },
-                Instance {
-                    descriptor: descriptor(2),
-                    recording: RecordingConfiguration::default(),
-                    server_version: None,
-                },
-            ]
-            .into()))
-            .unwrap();
-        app.discovery_receiver = Some(receiver);
-        app.poll_discovery();
-        assert_eq!((app.selected, app.status.as_str()), (1, "2 application(s) available"));
-
-        let (sender, receiver) = unbounded();
-        sender.send(Ok(Discovery::default())).unwrap();
-        app.discovery_receiver = Some(receiver);
-        app.poll_discovery();
-        assert_eq!(app.status, "No reachable Seismograph monitors found");
-
-        let (sender, receiver) = unbounded();
-        sender.send(Err("discovery failed".into())).unwrap();
-        app.discovery_receiver = Some(receiver);
-        app.poll_discovery();
-        assert_eq!(app.status, "discovery failed");
-
-        let (sender, receiver) = unbounded::<Result<Discovery, String>>();
-        drop(sender);
-        app.discovery_receiver = Some(receiver);
-        app.poll_discovery();
-        assert_eq!(app.status, "Monitor discovery worker stopped unexpectedly");
-    }
-
-    #[test]
-    fn discovery_results_are_ignored_after_connecting() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (sender, receiver) = unbounded();
-        sender.send(Ok(Discovery::default())).unwrap();
-        app.discovery_receiver = Some(receiver);
-        app.poll_discovery();
-
-        assert!(matches!(app.screen, Screen::Connected { .. }));
-    }
-
-    #[test]
-    fn discovery_warnings_do_not_hide_reachable_monitors() {
-        let mut app = App::new();
-        let (sender, receiver) = unbounded();
-        sender
-            .send(Ok(Discovery {
-                instances: vec![Instance {
-                    descriptor: descriptor(1),
-                    recording: RecordingConfiguration::default(),
-                    server_version: None,
-                }],
-                warnings: vec!["invalid descriptor".into()],
-            }))
-            .unwrap();
-        app.discovery_receiver = Some(receiver);
-        app.poll_discovery();
-        assert_eq!(app.instances.len(), 1);
-        assert_eq!(app.status, "1 application(s) available; 1 discovery warning(s): invalid descriptor");
-    }
-
-    #[test]
-    fn detailed_statistics_refresh_without_capture_and_info_navigation_keeps_thread_identity() {
-        use seismograph_protocol::message::{EventClassCounts, RecorderActivity, ThreadRecorderStatistics};
-        let mut app = connected_app(MonitorTab::Info);
-        if let Screen::Connected { snapshot, .. } = &mut app.screen {
-            *snapshot = None;
-        }
-        let activity = |session_id, ids: &[u64]| RecorderActivity {
-            session_id,
-            statistics: recorder_statistics_with_total(100),
-            class_events: EventClassCounts {
-                general_events: 100,
-                ..EventClassCounts::default()
-            },
-            threads: ids
-                .iter()
-                .map(|&thread_id| ThreadRecorderStatistics {
-                    thread_id,
-                    name: format!("worker-{thread_id}"),
-                    total_events: 100,
-                    retained_events: 64,
-                    lost_events: 36,
-                    event_capacity: 64,
-                    ..ThreadRecorderStatistics::default()
-                })
-                .collect(),
-        };
-        let (sender, receiver) = unbounded();
-        sender.send(Ok(activity(1, &[2, 4, 8]))).unwrap();
-        app.statistics_receiver = Some(receiver);
-        app.poll_recorder_statistics();
-        assert!(matches!(app.screen, Screen::Connected { snapshot: None, .. }));
-        assert_eq!(app.live_activity.availability, super::super::live_activity::Availability::Supported);
-        app.handle_key(KeyCode::Down);
-        assert_eq!(app.info_thread_selected, 1);
-        app.record_recorder_update(activity(1, &[1, 2, 4, 8]));
-        assert_eq!(app.live_activity.threads[app.info_thread_selected].statistics.thread_id, 4);
-        app.handle_key(KeyCode::End);
-        assert_eq!(app.info_thread_selected, 3);
-        app.handle_key(KeyCode::Home);
-        app.handle_key(KeyCode::PageDown);
-        assert_eq!(app.info_thread_selected, 3);
-        app.handle_key(KeyCode::PageUp);
-        assert_eq!(app.info_thread_selected, 0);
-        app.handle_key(KeyCode::Tab);
-        assert!(matches!(
-            app.screen,
-            Screen::Connected {
-                tab: MonitorTab::Heaps,
-                ..
-            }
-        ));
-        app.record_recorder_update(activity(2, &[4]));
-        assert!(app.live_activity.samples.is_empty() && app.activity_samples.is_empty());
-    }
-
-    #[test]
-    fn statistics_messages_record_activity_and_handle_errors() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (sender, receiver) = unbounded();
-        sender.send(Ok(recorder_update_with_total(10))).unwrap();
-        app.statistics_receiver = Some(receiver);
-        app.poll_recorder_statistics();
-        assert_eq!(app.recorder_statistics.as_ref().map(|value| value.total_events), Some(10));
-
-        let (sender, receiver) = unbounded();
-        sender.send(Err("statistics failed".into())).unwrap();
-        app.statistics_receiver = Some(receiver);
-        app.poll_recorder_statistics();
-        assert_eq!(app.status, "statistics failed");
-        assert!(app.live_activity.stale);
-
-        let (sender, receiver) = unbounded::<Result<RecorderUpdate, String>>();
-        drop(sender);
-        app.statistics_receiver = Some(receiver);
-        app.poll_recorder_statistics();
-        assert_eq!(app.status, "Recorder statistics worker stopped unexpectedly");
-    }
-
-    #[test]
-    fn queued_statistics_are_discarded_during_capture() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.recorder_statistics = Some(recorder_statistics_with_total(1));
-        app.recording_unknown = true;
-        let original_recording = connected_fields(&app.screen).unwrap().1;
-        let (_capture_sender, capture_receiver) = unbounded::<CaptureMessage>();
-        app.capture_receiver = Some(capture_receiver);
-        let (sender, receiver) = unbounded();
-        let mut stale = recorder_statistics_with_total(10);
-        stale.recording.io.enabled = !original_recording.io.enabled;
-        sender
-            .send(Ok(RecorderUpdate {
-                statistics: stale,
-                ..RecorderUpdate::default()
-            }))
-            .unwrap();
-        app.statistics_receiver = Some(receiver);
-
-        app.poll_recorder_statistics();
-
-        assert_eq!(
-            (
-                app.statistics_receiver.is_none(),
-                app.recorder_statistics.map(|statistics| statistics.total_events),
-                app.recording_unknown,
-                connected_fields(&app.screen).unwrap().1,
-                app.activity_samples.len(),
-            ),
-            (true, Some(1), true, original_recording, 0)
-        );
-    }
-
-    #[test]
-    fn recording_configuration_messages_update_the_connected_instance() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.poll_recording_configuration();
-        app.recorder_statistics = Some(recorder_statistics_with_total(1));
-        let mut configuration = RecordingConfiguration::default();
-        configuration.io.enabled = true;
-        configuration.event_capacity_per_thread = 128;
-        let (sender, receiver) = unbounded();
-        sender
-            .send(Ok(RecordingUpdate {
-                descriptor: descriptor(1),
-                configuration,
-            }))
-            .unwrap();
-        app.recording_receiver = Some(receiver);
-
-        app.poll_recording_configuration();
-
-        assert_eq!(
-            (
-                connected_fields(&app.screen).map(|(_, recording, _, _)| recording.io.enabled),
-                app.recorder_statistics.map(|statistics| statistics.event_capacity_per_thread),
-            ),
-            (Some(true), Some(128))
-        );
-
-        let (sender, receiver) = unbounded();
-        sender
-            .send(Ok(RecordingUpdate {
-                descriptor: descriptor(2),
-                configuration: RecordingConfiguration::default(),
-            }))
-            .unwrap();
-        app.recording_receiver = Some(receiver);
-        app.poll_recording_configuration();
-        assert!(connected_fields(&app.screen).unwrap().1.io.enabled);
-
-        let (sender, receiver) = unbounded();
-        sender.send(Err("configuration failed".into())).unwrap();
-        app.recording_receiver = Some(receiver);
-        app.poll_recording_configuration();
-        assert_eq!(app.status, "configuration failed");
-    }
-
-    #[test]
-    fn recording_configuration_apply_starts_a_worker() {
-        let mut app = connected_app(MonitorTab::Info);
-        let mut configuration = RecordingConfiguration::default();
-        configuration.io.enabled = true;
-
-        app.apply_recording_configuration_with(configuration, |_descriptor, configuration| Ok(configuration));
-        let result = app.recording_receiver.take().unwrap().recv_timeout(Duration::from_secs(1)).unwrap();
-
-        assert_eq!(
-            (app.recording_configuration_popup, result.is_ok(), app.status.as_str(),),
-            (None, true, "Applying recording configuration...")
-        );
-    }
-
-    #[test]
-    fn recording_configuration_apply_is_ignored_while_another_operation_is_active() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (_sender, receiver) = unbounded::<CaptureMessage>();
-        app.capture_receiver = Some(receiver);
-
-        app.apply_recording_configuration_with(RecordingConfiguration::default(), |_, _| panic!("overlapping recording write"));
-
-        assert!(app.recording_receiver.is_none());
-    }
-
-    #[test]
-    fn live_recording_refresh_preserves_popup_edits() {
-        let mut app = connected_app(MonitorTab::Info);
-        let mut draft = RecordingConfigurationPopup::new(RecordingConfiguration::default());
-        RecordingConfigurationField::AllocationRecording.adjust(&mut draft, 1);
-        app.recording_configuration_popup = Some(draft);
-        let mut statistics = recorder_statistics_with_total(10);
-        statistics.recording.cache.enabled = true;
-        statistics.recording.io.capture_backtraces = true;
-        let (sender, receiver) = unbounded();
-        sender
-            .send(Ok(RecorderUpdate {
-                statistics,
-                ..RecorderUpdate::default()
-            }))
-            .unwrap();
-        app.statistics_receiver = Some(receiver);
-
-        app.poll_recorder_statistics();
-
-        assert_eq!(
-            (
-                connected_fields(&app.screen).unwrap().1,
-                app.recorder_statistics,
-                app.recording_configuration_popup,
-            ),
-            (statistics.recording, Some(statistics), Some(draft))
-        );
-    }
-
-    #[test]
-    fn recording_write_invalidates_older_reads_and_pauses_refresh() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (statistics_sender, statistics_receiver) = unbounded();
-        statistics_sender.send(Ok(recorder_update_with_total(10))).unwrap();
-        app.statistics_receiver = Some(statistics_receiver);
-        let (_sender, receiver) = unbounded();
-        app.finish_start_recording_configuration(receiver, Ok(()));
-
-        app.refresh_with(|| panic!("connected discovery"), |_| panic!("read during write"));
-        app.poll_recorder_statistics();
-
-        assert_eq!((app.statistics_receiver.is_none(), app.recorder_statistics), (true, None));
-    }
-
-    #[test]
-    fn reconnect_discards_previous_statistics_and_write_completion() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.instances.push(Instance {
-            descriptor: descriptor(1),
-            recording: RecordingConfiguration::default(),
-            server_version: None,
-        });
-        let (statistics_sender, statistics_receiver) = unbounded();
-        statistics_sender.send(Ok(recorder_update_with_total(10))).unwrap();
-        app.statistics_receiver = Some(statistics_receiver);
-        let (sender, receiver) = unbounded();
-        let mut configuration = RecordingConfiguration::default();
-        configuration.io.enabled = true;
-        sender
-            .send(Ok(RecordingUpdate {
-                descriptor: descriptor(1),
-                configuration,
-            }))
-            .unwrap();
-        app.finish_start_recording_configuration(receiver, Ok(()));
-        // Keep Escape's automatic discovery deterministic and local.
-        let (_discovery_sender, discovery_receiver) = unbounded();
-        app.discovery_receiver = Some(discovery_receiver);
-
-        app.handle_key(KeyCode::Esc);
-        app.handle_key(KeyCode::Enter);
-        app.poll_recorder_statistics();
-        app.poll_recording_configuration();
-
-        assert_eq!(
-            (
-                connected_fields(&app.screen).unwrap().1,
-                app.recorder_statistics,
-                app.status.as_str()
-            ),
-            (RecordingConfiguration::default(), None, "")
-        );
-    }
-
-    #[test]
-    fn failed_recording_write_schedules_authoritative_refresh() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.next_refresh = Instant::now() + Duration::from_mins(1);
-        let (sender, receiver) = unbounded();
-        sender.send(Err("recording update failed".into())).unwrap();
-        app.finish_start_recording_configuration(receiver, Ok(()));
-
-        app.poll_recording_configuration();
-
-        assert_eq!(
-            (
-                app.next_refresh <= Instant::now(),
-                app.recording_receiver.is_none(),
-                app.status.as_str()
-            ),
-            (true, true, "recording update failed")
-        );
-    }
-
-    #[test]
-    fn changing_instances_discards_queued_statistics() {
-        let mut app = connected_app(MonitorTab::Info);
-        app.instances.push(Instance {
-            descriptor: descriptor(2),
-            recording: RecordingConfiguration::default(),
-            server_version: None,
-        });
-        let (sender, receiver) = unbounded();
-        sender.send(Ok(recorder_update_with_total(10))).unwrap();
-        app.statistics_receiver = Some(receiver);
-        let (_discovery_sender, discovery_receiver) = unbounded();
-        app.discovery_receiver = Some(discovery_receiver);
-
-        app.handle_key(KeyCode::Esc);
-        app.handle_key(KeyCode::Enter);
-        app.poll_recorder_statistics();
-
-        assert_eq!(
-            (connected_fields(&app.screen).unwrap().0, app.recorder_statistics),
-            (descriptor(2).instance_id, None)
-        );
-    }
-
-    #[test]
-    fn recording_worker_uses_readback_instead_of_requested_configuration() {
-        let mut app = connected_app(MonitorTab::Info);
-        let authoritative = RecordingConfiguration {
-            event_capacity_per_thread: 128,
-            ..RecordingConfiguration::default()
-        };
-        app.apply_recording_configuration_with(RecordingConfiguration::default(), move |_, _| Ok(authoritative));
-        let receiver = app.recording_receiver.take().unwrap();
-        let result = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(result.unwrap().configuration, authoritative);
-    }
-
-    #[test]
-    fn on_preset_enables_backtraces_without_sampling() {
-        let mut configuration = RecordingConfiguration::default();
-        configuration.allocations.enabled = true;
-        configuration.allocations.capture_backtraces = true;
-        configuration.allocations.sampling_one_in = 8;
-        let mut popup = RecordingConfigurationPopup::new(configuration);
-        RecordingConfigurationField::AllocationRecording.adjust(&mut popup, -1);
-
-        assert_eq!(
-            (
-                RecordingConfigurationField::AllocationRecording.value(popup),
-                popup.configuration().allocations,
-            ),
-            (
-                "on".to_owned(),
-                seismograph_protocol::message::RecordingPolicy {
-                    enabled: true,
-                    capture_backtraces: true,
-                    sampling_one_in: 1,
-                },
-            )
-        );
-    }
-
-    #[test]
-    fn every_on_preset_records_all_events_with_backtraces_and_reads_back_as_on() {
-        let actual = [
-            (RecordingConfigurationField::AllocationRecording, RecorderKind::Allocations),
-            (RecordingConfigurationField::GeneralRecording, RecorderKind::General),
-            (RecordingConfigurationField::ArcDereferenceRecording, RecorderKind::ArcDereferences),
-            (RecordingConfigurationField::RuntimeTaskRecording, RecorderKind::RuntimeTasks),
-            (RecordingConfigurationField::IoRecording, RecorderKind::Io),
-            (RecordingConfigurationField::CacheRecording, RecorderKind::Cache),
-        ]
-        .map(|(field, recorder)| {
-            let mut popup = RecordingConfigurationPopup::new(RecordingConfiguration::default());
-            field.adjust(&mut popup, 1);
-            let configuration = popup.configuration();
-            let readback = RecordingConfigurationPopup::new(configuration);
-            (
-                recorder_policy(configuration, recorder),
-                field.value(readback),
-                readback.configuration() == configuration,
-            )
-        });
-        assert_eq!(
-            actual,
-            std::array::from_fn(|_| (
-                seismograph_protocol::message::RecordingPolicy {
-                    enabled: true,
-                    capture_backtraces: true,
-                    sampling_one_in: 1,
-                },
-                "on".to_owned(),
-                true,
-            ))
-        );
-    }
-
-    #[test]
-    fn sampled_or_stackless_recording_is_custom() {
-        let policies = [
-            seismograph_protocol::message::RecordingPolicy {
-                enabled: true,
-                capture_backtraces: false,
-                sampling_one_in: 1,
-            },
-            seismograph_protocol::message::RecordingPolicy {
-                enabled: true,
-                capture_backtraces: true,
-                sampling_one_in: 8,
-            },
-        ];
-        assert_eq!(policies.map(recording_policy_label), ["custom", "custom"]);
-    }
-
-    #[test]
-    fn recording_configuration_worker_start_failure_is_reported() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (_sender, receiver) = unbounded();
-
-        app.finish_start_recording_configuration(receiver, Err(std::io::Error::other("worker unavailable")));
-
-        assert_eq!(app.status, "failed to start recording configuration worker: worker unavailable");
-        assert!(app.recording_receiver.is_none());
-    }
-
-    #[test]
-    fn snapshot_capture_does_not_block_tab_navigation() {
-        let mut app = App::new();
-        let (_sender, receiver) = unbounded();
-        app.capture_receiver = Some(receiver);
-        app.screen = Screen::Connected {
-            descriptor: MonitorDescriptor {
-                name: "test".into(),
-                instance: None,
-                process_id: 1,
-                instance_id: seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]),
-
-                owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-                endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                    &std::env::temp_dir(),
-                    &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                    1,
-                    seismograph_protocol::monitor::InstanceId::from_bytes([1; 16]),
-                ),
-            },
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Heaps,
-            snapshot: None,
-        };
-
-        app.handle_key(KeyCode::Right);
-
-        assert_eq!(connected_fields(&app.screen).unwrap().2, MonitorTab::Allocations);
-    }
-
-    #[test]
-    fn primitive_enter_and_backspace_move_between_levels() {
-        let mut view = PrimitiveViewState::new();
-        handle_primitive_key(KeyCode::Enter, &mut view, None);
-        handle_primitive_key(KeyCode::Enter, &mut view, None);
-        handle_primitive_key(KeyCode::Backspace, &mut view, None);
-
-        assert_eq!(view.focus, PrimitiveFocus::Operations);
-    }
-
-    #[test]
-    fn primitive_keys_cover_navigation_sorting_filtering_and_scroll() {
-        let mut view = PrimitiveViewState::new();
-        view.primitive_selected = 2;
-        view.operation_selected = 2;
-        view.hotspot_selected = 2;
-        view.stack_scroll = 2;
-        for key in [
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::PageUp,
-            KeyCode::PageDown,
-            KeyCode::Char('['),
-            KeyCode::Char(']'),
-            KeyCode::Char('r'),
-            KeyCode::Char('f'),
-            KeyCode::Backspace,
-            KeyCode::Backspace,
-        ] {
-            assert!(handle_primitive_key(key, &mut view, None));
-        }
-        assert!(!handle_primitive_key(KeyCode::Backspace, &mut view, None));
-        assert!(!handle_primitive_key(KeyCode::Char('x'), &mut view, None));
-        assert!(!view.descending);
-    }
-
-    #[test]
-    fn runtime_activity_tab_always_changes_the_main_tab() {
-        for focus in [
-            RuntimeFocus::Workers,
-            RuntimeFocus::Tasks,
-            RuntimeFocus::Activity,
-            RuntimeFocus::Events,
-        ] {
-            let mut app = App::offline("capture.seismograph".into());
-            if let Screen::Offline { tab, .. } = &mut app.screen {
-                *tab = MonitorTab::Runtime;
-            }
-            app.runtime_view.focus = focus;
-            app.handle_key(KeyCode::Tab);
-            assert!(matches!(app.screen, Screen::Offline { tab: MonitorTab::Io, .. }));
-            app.handle_key(KeyCode::BackTab);
-            assert!(matches!(
-                app.screen,
-                Screen::Offline {
-                    tab: MonitorTab::Runtime,
-                    ..
-                }
-            ));
-            assert_eq!(app.runtime_view.focus, focus);
-        }
-    }
-
-    #[test]
-    fn dashboard_keeps_main_tab_navigation_and_independent_chart_and_event_focus() {
-        let mut app = connected_app(MonitorTab::Runtime);
-        app.runtime_view.focus = RuntimeFocus::Tasks;
-        app.runtime_view.activity_scroll = 4;
-        app.handle_key(KeyCode::Char('e'));
-        assert_eq!(app.runtime_view.focus, RuntimeFocus::Events);
-        app.handle_key(KeyCode::Enter);
-        app.handle_key(KeyCode::Enter);
-        assert_eq!(app.runtime_view.events.focus, TaskEventsFocus::Occurrences);
-        app.handle_key(KeyCode::Char('f'));
-        app.handle_key(KeyCode::PageDown);
-        app.handle_key(KeyCode::Right);
-        assert_eq!(
-            (
-                app.runtime_view.events.stack_filter,
-                app.runtime_view.events.stack_scroll,
-                app.runtime_view.events.stack_horizontal_scroll
-            ),
-            (AllocationStackFilter::All, 5, 8)
-        );
-        app.handle_key(KeyCode::Tab);
-        assert!(matches!(app.screen, Screen::Connected { tab: MonitorTab::Io, .. }));
-        app.handle_key(KeyCode::BackTab);
-        app.handle_key(KeyCode::Char('t'));
-        assert_eq!(
-            (
-                app.runtime_view.focus,
-                app.runtime_view.task_histogram,
-                app.runtime_view.activity_scroll
-            ),
-            (RuntimeFocus::Activity, TaskHistogram::Ready, 4)
-        );
-        app.handle_key(KeyCode::Char('e'));
-        for _ in 0..3 {
-            app.handle_key(KeyCode::Backspace);
-        }
-        assert_eq!(app.runtime_view.focus, RuntimeFocus::Tasks);
-        app.handle_key(KeyCode::Down);
-        assert_eq!(
-            (
-                app.runtime_view.events.event_selected,
-                app.runtime_view.events.stack_scroll,
-                app.runtime_view.events.stack_horizontal_scroll
-            ),
-            (0, 0, 0)
-        );
-    }
-
-    #[test]
-    fn runtime_keys_cover_navigation_sorting_and_scroll() {
-        assert_eq!(RuntimeFocus::Events.dashboard(), None);
-        let mut selected = 2;
-        assert!(handle_info_key(KeyCode::Up, &mut selected, 3));
-        assert_eq!(selected, 1);
-        let mut activity = RuntimeViewState::new();
-        activity.focus = RuntimeFocus::Activity;
-        assert!(handle_runtime_key(KeyCode::Enter, &mut activity, None));
-        assert_eq!(activity.focus, RuntimeFocus::Events);
-
-        let mut view = RuntimeViewState::new();
-        view.worker_selected = 2;
-        view.task_selected = 2;
-        view.activity_scroll = 6;
-        for key in [
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Left,
-            KeyCode::Right,
-            KeyCode::PageUp,
-            KeyCode::PageDown,
-            KeyCode::Char('['),
-            KeyCode::Char(']'),
-            KeyCode::Char('r'),
-            KeyCode::Backspace,
-            KeyCode::Backspace,
-        ] {
-            assert!(handle_runtime_key(key, &mut view, None));
-        }
-        assert!(!handle_runtime_key(KeyCode::Backspace, &mut view, None));
-        assert!(!handle_runtime_key(KeyCode::Char('x'), &mut view, None));
-        assert!(!view.task_sort_descending);
-
-        let original = RuntimeViewState::new();
-        let mut unchanged = original;
-        assert!(!handle_runtime_key(KeyCode::Tab, &mut unchanged, None));
-        assert_eq!(unchanged, original);
-
-        let mut events = TaskEventsViewState::new();
-        assert!(!handle_task_events_key(KeyCode::Backspace, &mut events, None));
-        events.focus = TaskEventsFocus::Occurrences;
-        events.stack_scroll = 6;
-        events.stack_horizontal_scroll = 9;
-        assert!(handle_task_events_key(KeyCode::PageUp, &mut events, None));
-        assert!(handle_task_events_key(KeyCode::Left, &mut events, None));
-        assert_eq!((events.stack_scroll, events.stack_horizontal_scroll), (1, 1));
-    }
-
-    #[test]
-    fn stale_and_failed_background_messages_are_discarded_or_reported() {
-        let mut app = connected_app(MonitorTab::Info);
-        let (sender, receiver) = unbounded();
-        sender.send(Ok(recorder_update_with_total(1))).unwrap();
-        app.statistics_receiver = Some(receiver);
-        app.screen = Screen::Browse;
-        app.poll_recorder_statistics();
-        assert!(app.recorder_statistics.is_none());
-
-        app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.capture_generation = app.connection_generation;
-        app.clear_in_progress = true;
-        let (sender, receiver) = unbounded::<CaptureMessage>();
-        drop(sender);
-        app.capture_receiver = Some(receiver);
-        app.poll_snapshot_capture();
-        assert!(app.status.contains("Clear failed"));
-
-        app = connected_app(MonitorTab::Info);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        app.capture_generation = app.connection_generation.wrapping_add(1);
-        app.finish_snapshot_capture(Ok(CaptureOutcome {
-            snapshot: empty_capture(),
-            status: "stale".into(),
-        }));
-        assert_ne!(app.status, "stale");
-    }
-
-    #[test]
-    fn clear_key_starts_the_connected_clear_worker() {
-        let mut app = connected_app(MonitorTab::Info);
-
-        app.handle_key(KeyCode::Char('C'));
-
-        assert!(app.clear_in_progress);
-    }
-
-    #[test]
-    fn io_and_cache_keys_move_between_summary_and_operation_views() {
-        let mut io = IoViewState::new();
-        let mut cache = CacheViewState::new();
-        io.resource_selected = 2;
-        cache.tier_selected = 2;
-        assert!(handle_io_key(KeyCode::Up, &mut io, None));
-        assert!(handle_cache_key(KeyCode::Up, &mut cache, None));
-        assert_eq!((io.resource_selected, cache.tier_selected), (1, 1));
-        io = IoViewState::new();
-        cache = CacheViewState::new();
-        for key in [KeyCode::Down, KeyCode::Enter, KeyCode::Down, KeyCode::Up, KeyCode::Backspace] {
-            assert!(handle_io_key(key, &mut io, None));
-            assert!(handle_cache_key(key, &mut cache, None));
-        }
-        assert_eq!((io, cache), (IoViewState::new(), CacheViewState::new()));
-        assert!(!handle_io_key(KeyCode::Backspace, &mut io, None));
-        assert!(!handle_cache_key(KeyCode::Backspace, &mut cache, None));
-    }
-
-    fn recorder_update_with_total(total_events: u64) -> RecorderUpdate {
-        RecorderUpdate {
-            statistics: recorder_statistics_with_total(total_events),
-            class_events: seismograph_protocol::message::EventClassCounts {
-                general_events: total_events,
-                ..Default::default()
-            },
-            ..RecorderUpdate::default()
-        }
-    }
-
-    fn recorder_statistics_with_total(total_events: u64) -> RecorderStatistics {
-        RecorderStatistics {
-            thread_count: 1,
-            total_events,
-            retained_events: total_events,
-            lost_events: 0,
-            event_capacity_per_thread: 65_536,
-            allocated_bytes: 18 * 1024 * 1024,
-            recording: RecordingConfiguration::default(),
-        }
-    }
-
-    #[test]
-    fn thread_enter_and_backspace_move_between_levels() {
-        let mut view = ThreadViewState::new();
-        handle_thread_key(KeyCode::Enter, &mut view, None);
-        handle_thread_key(KeyCode::Enter, &mut view, None);
-        handle_thread_key(KeyCode::Enter, &mut view, None);
-        handle_thread_key(KeyCode::Backspace, &mut view, None);
-
-        assert_eq!(view.focus, ThreadFocus::Participants);
-    }
-
-    #[test]
-    fn thread_keys_cover_navigation_filtering_and_scroll() {
-        let mut view = ThreadViewState::new();
-        view.thread_selected = 2;
-        view.operation_selected = 2;
-        view.participant_selected = 2;
-        view.object_selected = 2;
-        view.stack_scroll = 2;
-        for key in [
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::PageUp,
-            KeyCode::PageDown,
-            KeyCode::Char('f'),
-            KeyCode::Backspace,
-            KeyCode::Backspace,
-            KeyCode::Backspace,
-        ] {
-            assert!(handle_thread_key(key, &mut view, None));
-        }
-        assert!(!handle_thread_key(KeyCode::Backspace, &mut view, None));
-        assert!(!handle_thread_key(KeyCode::Char('x'), &mut view, None));
-    }
-
-    #[test]
-    fn progress_reporting_succeeds_and_reports_closed_receiver() {
-        let (sender, receiver) = unbounded();
-        report_capture_step(&sender, CaptureStep::Save).unwrap();
-        assert!(matches!(receiver.try_recv().unwrap(), CaptureMessage::Progress(CaptureStep::Save)));
-        drop(receiver);
-        assert_eq!(
-            report_capture_step(&sender, CaptureStep::Save),
-            Err("snapshot progress receiver closed".into())
-        );
-    }
-
-    #[test]
-    fn snapshot_sources_are_selected_by_exact_identifier() {
-        for (id, expected) in [
-            (seismograph_rallocator::source::ID, Some("invalid rallocator snapshot")),
-            (seismograph_rallocator::source::MIMALLOC_ID, Some("invalid rallocator snapshot")),
-            (seismograph_runtime::snapshot::source::ID, Some("invalid runtime snapshot")),
-            (seismograph::snapshot::SourceId::new(999), None),
-        ] {
-            let decoded = seismograph::snapshot::DecodedSnapshot {
-                sources: vec![seismograph::snapshot::SourceSnapshot {
-                    id,
-                    name: "not-used-for-identification".into(),
-                    schema_version: if id == seismograph_runtime::snapshot::source::ID {
-                        seismograph_runtime::snapshot::source::SCHEMA_VERSION
-                    } else {
-                        seismograph_rallocator::snapshot::SCHEMA_VERSION
-                    },
-                    data: Vec::new(),
-                }],
-                ..Default::default()
-            };
-            let result = super::super::snapshot::prepare(decoded);
-            assert_eq!(
-                result.err().map(|error| error.split(':').next().unwrap().to_owned()),
-                expected.map(str::to_owned),
-            );
-        }
-    }
-
-    #[test]
-    fn offline_initial_status_reports_loading_before_a_snapshot_arrives() {
-        let app = App::offline(PathBuf::from("capture.seismograph"));
-
-        assert_eq!(app.status, "Loading snapshot…");
-    }
-
-    #[test]
-    fn offline_navigation_never_starts_remote_actions() {
-        let mut app = App::offline(PathBuf::from("capture.seismograph"));
-        app.finish_offline_load(empty_capture());
-        for tab in ['1', '2', '3', '4', '5', '6', '7', '8'] {
-            app.handle_key(KeyCode::Char(tab));
-            for key in ['s', 'r', 'c', 'd', 'C'] {
-                assert!(!app.handle_key(KeyCode::Char(key)));
-            }
-            app.refresh_with(|| panic!("offline discovery"), |_| panic!("offline statistics"));
-            app.apply_recording_configuration_with(RecordingConfiguration::default(), |_, _| panic!("offline recording"));
-        }
-        assert!(matches!(
-            app.screen,
-            Screen::Offline {
-                tab: MonitorTab::Cache,
-                ..
-            }
-        ));
-        assert_eq!(
-            (
-                app.capture_receiver.is_none(),
-                app.discovery_receiver.is_none(),
-                app.statistics_receiver.is_none(),
-                app.recording_receiver.is_none(),
-                app.recording_configuration_popup.is_none(),
-                app.capture_mode,
-            ),
-            (true, true, true, true, true, CaptureMode::Continue),
-        );
-        assert!(app.handle_key(KeyCode::Esc));
-        assert!(app.handle_key(KeyCode::Char('q')));
-    }
-
-    #[test]
-    fn offline_navigation_sorting_and_stack_filters_match_monitor() {
-        for tab in [
-            MonitorTab::Info,
-            MonitorTab::Heaps,
-            MonitorTab::Allocations,
-            MonitorTab::Primitives,
-            MonitorTab::Threads,
-            MonitorTab::Runtime,
-            MonitorTab::Io,
-            MonitorTab::Cache,
-        ] {
-            let mut live = connected_app(tab);
-            let mut offline = App::offline(PathBuf::from("capture.seismograph"));
-            offline.screen = Screen::Offline {
-                path: PathBuf::from("capture.seismograph"),
-                tab,
-                snapshot: Some(empty_capture()),
-            };
-            for key in [
-                KeyCode::Char(']'),
-                KeyCode::Char('r'),
-                KeyCode::Char('f'),
-                KeyCode::Down,
-                KeyCode::Enter,
-                KeyCode::PageDown,
-                KeyCode::Backspace,
-                KeyCode::Tab,
-                KeyCode::BackTab,
-            ] {
-                assert_eq!(live.handle_key(key), offline.handle_key(key));
-                let state = |app: &App| {
-                    (
-                        app.heap_view,
-                        app.allocation_view,
-                        app.primitive_view,
-                        app.thread_view,
-                        app.runtime_view,
-                        app.io_view,
-                        app.cache_view,
-                    )
-                };
-                assert_eq!(state(&live), state(&offline), "{tab:?} {key:?}");
-            }
-        }
-    }
-}
+#[path = "app_tests.rs"]
+mod tests;

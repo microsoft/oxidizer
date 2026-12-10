@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use crate::retry::constants::DEFAULT_RETRY_ATTEMPTS;
 use crate::retry::*;
 use crate::typestates::{NotSet, Set};
 use crate::utils::{EnableIf, TelemetryHelper};
-use crate::{Recovery, RecoveryInfo, ResilienceContext, TelemetryString};
+use crate::{Recovery, RecoveryInfo, ResilienceContext};
 
 /// Configures retry middleware.
 ///
@@ -45,7 +46,7 @@ pub struct RetryLayer<In, Out, S1 = Set, S2 = Set> {
 
 impl<In, Out> RetryLayer<In, Out, NotSet, NotSet> {
     #[must_use]
-    pub(crate) fn new(name: TelemetryString, context: &ResilienceContext<In, Out>) -> Self {
+    pub(crate) fn new(name: Cow<'static, str>, context: &ResilienceContext<In, Out>) -> Self {
         Self {
             context: context.clone(),
             max_attempts: DEFAULT_RETRY_ATTEMPTS.saturating_add(1),
@@ -381,7 +382,6 @@ impl<In, Out, S> Layer<S> for RetryLayer<In, Out, Set, Set> {
             should_recover: self.should_recover.clone().expect("enforced by the type state pattern"),
             on_retry: self.on_retry.clone(),
             enable_if: self.enable_if.clone(),
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             telemetry: self.telemetry.clone(),
             restore_input: self.restore_input.clone(),
             handle_unavailable: self.handle_unavailable,
@@ -479,7 +479,7 @@ impl<In, Out, S1, S2> RetryLayer<In, Out, S1, S2> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_retry_type_state_transition_preserves_unavailable_handling() {
+    fn retry_type_state_transition_preserves_unavailable_handling() {
         for enabled in [false, true] {
             let context = create_test_context();
             let layer = RetryLayer::new("round2".into(), &context).handle_unavailable(enabled);
@@ -510,7 +510,7 @@ mod tests {
         assert!(layer.clone_input.is_none());
         assert!(layer.should_recover.is_none());
         assert!(layer.on_retry.is_none());
-        assert_eq!(layer.telemetry.strategy_name.as_ref(), "test_retry");
+        assert_eq!(layer.telemetry.strategy_name.as_str(), "test_retry");
         assert!(layer.enable_if.call(&"test_input".to_string()));
     }
 

@@ -21,7 +21,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt"
 allowed_external_types = [
     "layered::layer::stack::Stack",
     "layered::service::Service",
-    "opentelemetry::metrics::meter::MeterProvider",
+    "observed::sink::core::Sink",
     "recoverable::Recovery",
     "recoverable::RecoveryInfo",
     "recoverable::RecoveryKind",
@@ -37,12 +37,6 @@ allowed_external_types = [
 [package.metadata.docs.rs]
 all-features = true
 
-# `ctor` is used only through the `testing_aids::init_tracing!` macro expansion
-# (`#[::ctor::ctor]`), which cargo-machete's source scan does not see; ignore it
-# to avoid a false positive.
-[package.metadata.cargo-machete]
-ignored = ["ctor"]
-
 [features]
 default = []
 timeout = []
@@ -53,8 +47,6 @@ hedging = ["dep:futures-util"]
 chaos-injection = ["dep:fastrand"]
 chaos-latency = ["dep:fastrand"]
 serde = ["dep:serde", "dep:jiff"]
-metrics = ["dep:opentelemetry", "opentelemetry/metrics"]
-logs = ["dep:tracing"]
 tower-service = ["dep:tower-service"]
 
 [dependencies]
@@ -62,54 +54,47 @@ fastrand = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true, features = ["alloc"] }
 jiff = { workspace = true, features = ["std", "serde"], optional = true }
 layered = { workspace = true }
-opentelemetry = { workspace = true, optional = true }
+observed = { workspace = true }
 recoverable = { workspace = true }
 serde = { workspace = true, features = ["std", "derive"], optional = true }
 thread_aware = { workspace = true, default-features = false, features = ["std"] }
 tick = { workspace = true }
 tower-service = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
-ctor = { workspace = true }
+data_privacy = { path = "../data_privacy" }
 fastrand = { workspace = true }
 futures = { workspace = true, features = ["executor"] }
 futures-util = { workspace = true, features = ["alloc"] }
 http = { workspace = true }
 insta = { workspace = true, features = ["json"] }
-jiff = { workspace = true, default-features = true, features = ["serde"] }
+jiff = { workspace = true, default-features = true, features = ["std", "serde"] }
 layered = { path = "../layered", features = ["tower-service", "dynamic-service"] }
-observed_destination_core = { workspace = true }
-observed_destination_stdout = { workspace = true }
-ohno = { path = "../ohno", features = ["app-err"] }
-opentelemetry = { workspace = true, default-features = false, features = ["metrics"] }
-opentelemetry_sdk = { workspace = true, default-features = false, features = ["metrics", "testing", "experimental_metrics_custom_reader"] }
+observed_testing = { path = "../observed_testing" }
+ohno = { workspace = true, features = ["app-err"] }
 rstest = { workspace = true }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 static_assertions = { workspace = true }
-testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["std", "test-utils"] }
 tick = { path = "../tick", features = ["test-util", "tokio"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tower = { workspace = true, features = ["util"] }
 tower-service = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
 
 [[example]]
 name = "timeout"
-required-features = ["timeout", "metrics"]
+required-features = ["timeout"]
 
 [[example]]
 name = "timeout_advanced"
-required-features = ["timeout", "metrics"]
+required-features = ["timeout"]
 
 [[example]]
 name = "retry"
@@ -117,15 +102,15 @@ required-features = ["retry"]
 
 [[example]]
 name = "retry_advanced"
-required-features = ["retry", "metrics"]
+required-features = ["retry"]
 
 [[example]]
 name = "retry_outage"
-required-features = ["retry", "metrics"]
+required-features = ["retry"]
 
 [[example]]
 name = "resilience_pipeline"
-required-features = ["retry", "timeout", "metrics"]
+required-features = ["retry", "timeout"]
 
 [[example]]
 name = "tower"
@@ -137,7 +122,7 @@ required-features = ["hedging"]
 
 [[example]]
 name = "breaker"
-required-features = ["breaker", "metrics", "chaos-injection"]
+required-features = ["breaker", "chaos-injection"]
 
 [[example]]
 name = "config"
@@ -162,7 +147,7 @@ required-features = ["chaos-latency"]
 [[bench]]
 name = "observability"
 harness = false
-required-features = ["retry", "logs", "metrics"]
+required-features = ["retry"]
 
 [[bench]]
 name = "timeout"
@@ -187,7 +172,7 @@ required-features = ["hedging"]
 [[bench]]
 name = "observability_cg"
 harness = false
-required-features = ["retry", "logs", "metrics"]
+required-features = ["retry"]
 
 [[bench]]
 name = "timeout_cg"
@@ -208,6 +193,64 @@ required-features = ["breaker"]
 name = "hedging_cg"
 harness = false
 required-features = ["hedging"]
+
+[[test]]
+name = "breaker"
+required-features = ["breaker"]
+
+[[test]]
+name = "chaos_injection"
+required-features = ["chaos-injection"]
+
+[[test]]
+name = "chaos_latency"
+required-features = ["chaos-latency"]
+
+[[test]]
+name = "configuration"
+required-features = [
+    "breaker",
+    "retry",
+    "timeout",
+    "hedging",
+    "chaos-latency",
+    "chaos-injection",
+    "serde",
+]
+
+[[test]]
+name = "fallback"
+required-features = ["fallback"]
+
+[[test]]
+name = "middleware_contracts"
+required-features = [
+    "retry",
+    "timeout",
+    "hedging",
+    "chaos-latency",
+    "tower-service",
+    "breaker",
+    "serde",
+    "fallback",
+    "chaos-injection",
+]
+
+[[test]]
+name = "hedging"
+required-features = ["hedging", "tower-service"]
+
+[[test]]
+name = "public_types"
+required-features = ["breaker", "serde"]
+
+[[test]]
+name = "retry"
+required-features = ["retry", "tower-service"]
+
+[[test]]
+name = "timeout"
+required-features = ["timeout"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -61,10 +61,6 @@ impl ExecutionInfo {
 #[must_use]
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct HealthInfo {
-    #[cfg_attr(
-        not(any(feature = "logs", test)),
-        expect(dead_code, reason = "only read by the logs telemetry path")
-    )]
     pub(crate) counts: ExecutionInfo,
     pub(crate) status: HealthStatus,
 }
@@ -179,7 +175,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_expired_counts_subtract_failures_and_abandonment_with_saturation() {
+    fn expired_counts_subtract_failures_and_abandonment_with_saturation() {
         let mut counts = ExecutionInfo::new(5, 7, 11);
         counts.subtract(ExecutionInfo::new(2, 3, 5));
         assert_eq!(counts, ExecutionInfo::new(3, 4, 6));

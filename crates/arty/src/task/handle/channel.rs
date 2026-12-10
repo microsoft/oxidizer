@@ -5,8 +5,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
 use events_once::{EventLake, PooledSender};
+use thread_aware::{Thread, ThreadAware};
 
-use crate::runtime::Shutdown;
+use crate::runtime::{Shutdown, ShutdownState};
 use crate::task::{JoinError, JoinHandle};
 
 /// Creates result-channel endpoints that share one runtime shutdown state.
@@ -37,6 +38,58 @@ impl JoinHandlePool {
                 shutdown: self.shutdown.clone(),
             },
         )
+    }
+
+    /// Creates endpoints whose result carries the worker that produced it.
+    ///
+    /// The join handle relocates the result from that worker when an Arty
+    /// worker receives it.
+    pub(crate) fn relocating_handle<R: ThreadAware + 'static>(&self) -> (JoinHandle<R>, Sender<Located<R>>) {
+        let (tx, rx) = self.events.rent();
+        (
+            JoinHandle::relocating(rx, self.shutdown.clone()),
+            Sender {
+                tx: Some(tx),
+                shutdown: self.shutdown.clone(),
+            },
+        )
+    }
+}
+
+/// A task result and the worker that produced it.
+pub(crate) struct Located<R> {
+    pub(crate) value: R,
+    pub(crate) source: Thread,
+}
+
+impl<R: Send + 'static> Sender<Located<R>> {
+    /// Returns a completion that records `source` as the worker that produces the result.
+    pub(crate) const fn located(self, source: Thread) -> LocatedSender<R> {
+        LocatedSender { sender: self, source }
+    }
+}
+
+/// Adapts executor completion into a result channel that records the producing worker.
+#[derive(derive_more::Debug)]
+pub(crate) struct LocatedSender<R: Send + 'static> {
+    sender: Sender<Located<R>>,
+    source: Thread,
+}
+
+impl<R: Send + 'static> TaskCompletion<R> for LocatedSender<R> {
+    fn completed(self, result: R) {
+        self.sender.completed(Located {
+            value: result,
+            source: self.source,
+        });
+    }
+
+    fn panicked(self, panic: TaskPanicPayload, cause: Option<ShutdownCause>) {
+        self.sender.panicked(panic, cause);
+    }
+
+    fn cancelled(self, cause: ShutdownCause) {
+        self.sender.cancelled(cause);
     }
 }
 
@@ -71,10 +124,29 @@ impl<R: Send + 'static> TaskCompletion<R> for Sender<R> {
     }
 
     fn cancelled(self, cause: ShutdownCause) {
+        // Detaching one worker cancels its tasks while the runtime keeps running.
+        if is_worker_detached(&cause) {
+            // #[gamma::skip(stmt.delete_call, reason = "Without this result, the sender drops and publishes the same cancellation, because a detaching worker does not stop the runtime.")]
+            self.publish(Err(JoinError::cancelled()));
+            return;
+        }
         self.shutdown.begin(cause);
         let error = JoinError::shutdown(self.shutdown.error());
         self.publish(Err(error));
     }
+}
+
+/// The executor shutdown cause that a detaching async worker uses for its own tasks.
+#[ohno::error]
+#[display("the async worker of this task detached from its thread")]
+pub(crate) struct WorkerDetached;
+
+pub(crate) fn worker_detached() -> ShutdownCause {
+    arty_executor::ShutdownError::new(WorkerDetached::new()).into()
+}
+
+fn is_worker_detached(cause: &ShutdownCause) -> bool {
+    cause.clone().into_error().is_some_and(|error| error.inner().is::<WorkerDetached>())
 }
 
 impl<R: Send + 'static> Drop for Sender<R> {
@@ -82,7 +154,14 @@ impl<R: Send + 'static> Drop for Sender<R> {
         let Some(tx) = self.tx.take() else {
             return;
         };
-        discard_unwind(|| drop(tx));
+        // A sender drops without a result when a pool drops a blocking function, or
+        // when a worker discards a submission. The error records whether the runtime
+        // stopped at this moment, so a later shutdown does not change it.
+        let error = match self.shutdown.state() {
+            ShutdownState::Started => JoinError::shutdown(self.shutdown.error()),
+            ShutdownState::Running => JoinError::cancelled(),
+        };
+        discard_unwind(|| tx.send(Err(error)));
     }
 }
 
@@ -103,7 +182,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_private_sender_disposal_contains_a_panicking_panic_payload() {
+    fn private_sender_disposal_contains_a_panicking_panic_payload() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -120,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled() {
+    fn cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled() {
         let pool = JoinHandlePool::new(Shutdown::default());
         let (mut handle, sender) = pool.handle::<u32>();
         let mut context = Context::from_waker(Waker::noop());
@@ -174,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_sender_reports_shutdown() {
+    fn disconnected_sender_reports_cancellation_while_the_runtime_runs() {
         let pool = JoinHandlePool::new(Shutdown::default());
         let (mut handle, sender) = pool.handle::<u32>();
 
@@ -182,8 +261,20 @@ mod tests {
 
         assert!(matches!(
             Pin::new(&mut handle).poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Ready(Err(error)) if error.is_shutdown()
+            Poll::Ready(Err(error)) if error.is_cancelled() && !error.is_shutdown()
         ));
+    }
+
+    #[test]
+    fn detached_worker_cancellation_does_not_start_shutdown() {
+        let shutdown = Shutdown::default();
+        let pool = JoinHandlePool::new(shutdown.clone());
+        let (handle, sender) = pool.handle::<u32>();
+
+        sender.cancelled(worker_detached());
+
+        assert!(handle.join().unwrap_err().is_cancelled());
+        assert_eq!(shutdown.state(), crate::runtime::ShutdownState::Running);
     }
 
     #[test]
@@ -260,5 +351,23 @@ mod tests {
 
         assert!(std::ptr::addr_eq(shutdown.error().unwrap().inner(), expected.inner()));
         assert_eq!(*handle.join().unwrap_err().into_panic().unwrap().downcast::<u32>().unwrap(), 42);
+    }
+
+    #[test]
+    fn a_located_sender_forwards_panic_causes_and_cancellations() {
+        let thread = thread_aware::ThreadBuilder::default().build(std::thread::current().id());
+        let shutdown = Shutdown::default();
+        let (panicked, sender) = JoinHandlePool::new(shutdown.clone()).relocating_handle::<u32>();
+        sender
+            .located(thread.clone())
+            .panicked(Box::new(42_u32), Some(ShutdownCause::default()));
+
+        assert!(panicked.join().unwrap_err().is_panic());
+        assert_eq!(shutdown.state(), crate::runtime::ShutdownState::Started);
+
+        let (cancelled, sender) = JoinHandlePool::new(Shutdown::default()).relocating_handle::<u32>();
+        sender.located(thread).cancelled(ShutdownCause::default());
+
+        assert!(cancelled.join().unwrap_err().is_shutdown());
     }
 }

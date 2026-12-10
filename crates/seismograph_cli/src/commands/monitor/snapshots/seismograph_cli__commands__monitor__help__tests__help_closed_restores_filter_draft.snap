@@ -1,0 +1,30 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: "render(&app, 120, 25)"
+---
+120x25
+┌ help-test.seismograph · offline · read-only ─────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 0 of 0 · source 0 accepted / 0 overwritten ───────────────────────────────────────────────────────────────┐
+│No alloca┌ Stack filters - whole records ───────────────────────────────────────────────────────────────────┐         │
+│         │Comma/space-separated: crate:name module:crate::module                                            │         │
+│         │function:crate::module::name | Empty rules reset all records.                                     │         │
+│         │Any captured frame; includes OR, exclusions win.                                                  │         │
+│         │Symbol owners, not execution lineage or generic type arguments.                                   │         │
+│         │Missing stacks: enable backtraces or show Unknown. Edit text at end.                              │         │
+│         │> Include: invalid-rule|                                                                          │         │
+│         │  Exclude:                                                                                        │         │
+│         │  Unknown stacks: hide                                                                            │         │
+│         │  Runtime stack: event stack (left/right to change)                                               │         │
+└─────────│invalid filter rule "invalid-rule": use crate:, module:, or function:                             │─────────┘
+┌ Stack Tr│                                                                                                  │─────────┐
+│Select an│                                                                                                  │         │
+│         │                                                                                                  │         │
+│         │                                                                                                  │         │
+│         │                                                                                                  │         │
+│         └ F1 help | Tab/up/down fields | Enter apply | Esc cancel ─────────────────────────────────────────┘         │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Native allocator sou

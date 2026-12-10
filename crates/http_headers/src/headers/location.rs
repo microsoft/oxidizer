@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_length_policy_retains_simple_reference_bypass_and_propagates_general_failures() {
+    fn length_policy_retains_simple_reference_bypass_and_propagates_general_failures() {
         use crate::FieldValueRef;
 
         assert!(LocationOwned::try_from("../next").is_ok());
@@ -577,6 +577,10 @@ mod tests {
     /// The fast path replaces the RFC 3986 parse outright, so anything it
     /// accepts must be something the general parser would also accept.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive alphabet Cartesian oracle; native and cargo-careful runs retain it while compact location validation tests exercise simple and general paths under Miri"
+    )]
     fn the_recognized_subset_agrees_with_the_general_parser() {
         let alphabet = b"aZ0:@/?#%[].+-_~!$&'()*,;=\\ \t";
         let radix = alphabet.len();

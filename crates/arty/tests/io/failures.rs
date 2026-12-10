@@ -36,7 +36,7 @@ fn external_initialization_failure_is_returned_and_stops_runtime() {
         let scenario = scenario.clone();
         thread::spawn(move || {
             cx.io()
-                .try_context::<TestContext<ExternalConstructionFailure>>(&scenario)
+                .try_context::<TestContext<ExternalConstructionFailure>>(move || scenario)
                 .unwrap_err()
                 .to_string()
         })
@@ -62,7 +62,7 @@ fn try_context_reports_driver_construction_failure_and_stops_runtime() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<ConstructionFailure>>(&scenario)
+                    .try_context::<TestContext<ConstructionFailure>>(move || scenario)
                     .unwrap_err()
                     .to_string()
             }
@@ -90,7 +90,7 @@ fn driver_failure_is_attached_to_tasks_cancelled_by_shutdown() {
     let failure = worker.spawn({
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConstructionFailure>>(&scenario)
+                .try_context::<TestContext<ConstructionFailure>>(move || scenario)
                 .unwrap_err()
                 .to_string()
         }
@@ -137,7 +137,10 @@ async fn macro_panic_includes_the_runtime_shutdown_cause(cx: arty::task::Context
     let scenario = Scenario::options(RolePlan::PreferPrimary);
     scenario.fail_driver_at.store(1, Ordering::SeqCst);
 
-    let error = cx.io().try_context::<TestContext<ConstructionFailure>>(&scenario).unwrap_err();
+    let error = cx
+        .io()
+        .try_context::<TestContext<ConstructionFailure>>(move || scenario)
+        .unwrap_err();
     assert_eq!(error.to_string(), "driver construction failed");
     std::future::pending::<()>().await;
 }
@@ -185,7 +188,7 @@ fn worker_driver_construction_failure_stops_an_already_registered_context() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<LateConstructionFailure>>(&scenario)
+                    .try_context::<TestContext<LateConstructionFailure>>(move || scenario)
                     .unwrap_err()
                     .to_string()
             }
@@ -212,7 +215,7 @@ fn shutdown_during_first_registration_is_not_reported_as_driver_failure() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownDuringFirstRegistration>>(&scenario)
+                .try_context::<TestContext<ShutdownDuringFirstRegistration>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             outcome_tx.send(outcome).unwrap();
         }
@@ -254,7 +257,7 @@ fn shutdown_during_late_initialization_is_observed_by_the_request() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownDuringLateInitialization>>(&scenario)
+                .try_context::<TestContext<ShutdownDuringLateInitialization>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             outcome_tx.send(outcome).unwrap();
         }
@@ -301,7 +304,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         let scenario = scenario.clone();
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConcurrentLateFailure>>(&scenario)
+                .try_context::<TestContext<ConcurrentLateFailure>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned())
         }
     });
@@ -312,7 +315,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ConcurrentLateFailure>>(&scenario)
+                .try_context::<TestContext<ConcurrentLateFailure>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             outcome_tx.send(outcome).unwrap();
         }
@@ -346,7 +349,7 @@ fn concurrent_failures_preserve_the_first_shutdown_cause() {
         let first = first.clone();
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConcurrentFailureA>>(&first)
+                .try_context::<TestContext<ConcurrentFailureA>>(move || first)
                 .unwrap_err()
                 .to_string()
         }
@@ -356,7 +359,7 @@ fn concurrent_failures_preserve_the_first_shutdown_cause() {
         let second = second.clone();
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConcurrentFailureB>>(&second)
+                .try_context::<TestContext<ConcurrentFailureB>>(move || second)
                 .unwrap_err()
                 .to_string()
         }
@@ -387,7 +390,7 @@ fn shutdown_does_not_couple_independent_worker_initialization() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownWhileWaiting>>(&scenario)
+                .try_context::<TestContext<ShutdownWhileWaiting>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             first_outcome_tx.send(outcome).unwrap();
         }
@@ -399,7 +402,7 @@ fn shutdown_does_not_couple_independent_worker_initialization() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownWhileWaiting>>(&scenario)
+                .try_context::<TestContext<ShutdownWhileWaiting>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             second_outcome_tx.send(outcome).unwrap();
         }

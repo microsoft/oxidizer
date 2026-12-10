@@ -195,7 +195,7 @@ impl State {
             match self.state.compare_exchange(EMPTY, WAITING, Ordering::AcqRel, Ordering::Relaxed) {
                 Ok(_) | Err(WAITING) => {
                     let key = queue.push_back(Arc::clone(waiter));
-                    waiter.position.store(key.index, Ordering::Relaxed);
+                    waiter.position.store(key.index(), Ordering::Relaxed);
                     return;
                 }
                 Err(_) => {}
@@ -232,8 +232,13 @@ impl<M: Mode> Notify<M> {
         M::notify_state(&self.raw)
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, from_ref(self).cast::<()>(), location);
     }
 
     /// Delivers to one registered waiter or retains one permit for a later wait.
@@ -241,6 +246,7 @@ impl<M: Mode> Notify<M> {
     /// Calling this method never waits for the consumer to run. Registered waits
     /// are selected in registration order; task scheduling can change return order.
     #[inline]
+    #[track_caller]
     pub fn notify_one(&self) {
         self.record(EventKind::NotifySignal);
         self.state().notify_one();
@@ -250,6 +256,7 @@ impl<M: Mode> Notify<M> {
     ///
     /// A notification already assigned to another waiter cannot be taken.
     #[must_use]
+    #[track_caller]
     pub fn try_wait(&self) -> bool {
         if self.state().try_take() {
             self.record(EventKind::NotifyAccess);
@@ -273,9 +280,10 @@ impl<M: Mode> Notify<M> {
     ///
     /// On an executor thread, use [`Notify::wait_async`] instead to avoid blocking
     /// tasks needed to produce the notification.
+    #[track_caller]
     pub fn wait(&self) {
         if !self.try_wait() {
-            self.wait_contended(None);
+            self.wait_contended(None, std::panic::Location::caller());
         }
     }
 
@@ -286,10 +294,13 @@ impl<M: Mode> Notify<M> {
     /// it is passed to another waiter or retained. The timeout remains finite
     /// even when its duration cannot be added to an [`std::time::Instant`].
     #[must_use]
+    #[track_caller]
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
-        self.wait_timeout_with(timeout, |deadline| self.wait_contended(deadline))
+        let location = std::panic::Location::caller();
+        self.wait_timeout_with(timeout, |deadline| self.wait_contended(deadline, location))
     }
 
+    #[track_caller]
     fn wait_timeout_with(&self, timeout: Duration, wait: impl FnOnce(Option<Timeout>) -> bool) -> bool {
         if self.try_wait() {
             true
@@ -306,16 +317,23 @@ impl<M: Mode> Notify<M> {
 
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     #[cold]
-    fn wait_contended(&self, deadline: Option<Timeout>) -> bool {
-        self.wait_contended_with(deadline, Timeout::elapsed, |remaining| match remaining {
-            Some(remaining) => park_timeout(remaining),
-            None => park(),
+    fn wait_contended(&self, deadline: Option<Timeout>, location: &'static std::panic::Location<'static>) -> bool {
+        self.wait_contended_with(deadline, location, Timeout::elapsed, |remaining| {
+            #[cfg(test)]
+            if crate::sync::effects::injected_park() {
+                return;
+            }
+            match remaining {
+                Some(remaining) => park_timeout(remaining),
+                None => park(),
+            }
         })
     }
 
     fn wait_contended_with(
         &self,
         deadline: Option<Timeout>,
+        location: &'static std::panic::Location<'static>,
         mut elapsed: impl FnMut(&Timeout) -> Duration,
         mut park: impl FnMut(Option<Duration>),
     ) -> bool {
@@ -330,14 +348,14 @@ impl<M: Mode> Notify<M> {
             state: self.state(),
             waiter,
         };
-        self.record(EventKind::NotifyContention);
+        self.record_at(EventKind::NotifyContention, location);
         // #[gamma::skip(bool_expr.negate, tag = "equivalent", reason = "Every loop exit returns from the enclosing function, so negating the loop result can never run.")]
         loop {
             if registration.waiter.notified.load(Ordering::Acquire) {
                 // Successful consumption disarms cancellation's notification handoff.
                 registration.waiter.notified.store(false, Ordering::Relaxed);
                 drop(registration);
-                self.record(EventKind::NotifyAccess);
+                self.record_at(EventKind::NotifyAccess, location);
                 return true;
             }
             if let Some(deadline) = deadline {
@@ -376,12 +394,14 @@ impl Notify<Async> {
     /// notify.wait_async().await;
     /// # }
     /// ```
+    #[track_caller]
     pub fn wait_async(&self) -> NotifyWait<'_> {
         NotifyWait {
             notify: self,
             waiter: None,
             received: false,
             completed: false,
+            location: std::panic::Location::caller(),
         }
     }
 }
@@ -394,6 +414,7 @@ pub struct NotifyWait<'a> {
     waiter: Option<Arc<Waiter>>,
     received: bool,
     completed: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl NotifyWait<'_> {
@@ -429,7 +450,7 @@ impl NotifyWait<'_> {
         });
         self.notify.state().enqueue(&waiter);
         self.waiter = Some(waiter);
-        self.notify.record(EventKind::NotifyContention);
+        self.notify.record_at(EventKind::NotifyContention, self.location);
     }
 }
 
@@ -443,14 +464,14 @@ impl Future for NotifyWait<'_> {
         }
         if self.enable() {
             self.completed = true;
-            self.notify.record(EventKind::NotifyAccess);
+            self.notify.record_at(EventKind::NotifyAccess, self.location);
             return Poll::Ready(());
         }
         let waiter = self.waiter.as_ref().expect("enable either receives or registers this wait");
         waiter.register(cx.waker());
         if waiter.notified.load(Ordering::Acquire) {
             self.completed = true;
-            self.notify.record(EventKind::NotifyAccess);
+            self.notify.record_at(EventKind::NotifyAccess, self.location);
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -486,11 +507,12 @@ impl Drop for Registration<'_> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_injected_native_wait_distinguishes_delivery_from_expiry() {
+    fn injected_native_wait_distinguishes_delivery_from_expiry() {
         let notify = Notify::<Sync>::new();
         let parks = Cell::new(0);
         assert!(notify.wait_contended_with(
             None,
+            std::panic::Location::caller(),
             |_| panic!("an indefinite wait must not sample a timeout"),
             |_| {
                 parks.set(parks.get() + 1);
@@ -502,6 +524,7 @@ mod tests {
         assert!(!notify.try_wait());
         assert!(!notify.wait_contended_with(
             Some(Timeout::new(Duration::ZERO)),
+            std::panic::Location::caller(),
             |_| Duration::ZERO,
             |_| panic!("an expired wait must not park"),
         ));
@@ -510,7 +533,35 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_notification_retries_waiter_delivery_instead_of_overwriting_a_new_waiting_registration() {
+    fn blocking_wait_parks_only_when_no_notification_is_stored() {
+        let notify = Arc::new(Notify::<Sync>::new());
+        let parks = Rc::new(Cell::new(0));
+
+        with_park(
+            {
+                let parks = Rc::clone(&parks);
+                let notify = Arc::clone(&notify);
+                move || {
+                    parks.set(parks.get() + 1);
+                    assert_eq!(parks.get(), 1);
+                    notify.notify_one();
+                }
+            },
+            || {
+                notify.notify_one();
+                notify.wait();
+                assert_eq!(parks.get(), 0);
+                assert!(!notify.is_notified());
+
+                notify.wait();
+                assert_eq!(parks.get(), 1);
+                assert!(!notify.is_notified());
+            },
+        );
+    }
+
+    #[test]
+    fn notification_retries_waiter_delivery_instead_of_overwriting_a_new_waiting_registration() {
         let state = super::State::new();
         state.state.store(super::WAITING, Ordering::Relaxed);
         let mut deliveries = 0;
@@ -530,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_timeout_dispatch_only_skips_waiting_for_an_empty_zero_budget() {
+    fn timeout_dispatch_only_skips_waiting_for_an_empty_zero_budget() {
         for budget in [Duration::ZERO, Duration::from_millis(7)] {
             let notify = Notify::<Sync>::new();
             let mut calls = 0;
@@ -548,11 +599,12 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_injected_parking_preserves_success_after_a_spurious_return() {
+    fn injected_parking_preserves_success_after_a_spurious_return() {
         let notify = super::Notify::<super::Async>::new();
         let mut parks = 0;
         let received = notify.wait_contended_with(
             None,
+            std::panic::Location::caller(),
             |_| panic!("an unbounded wait does not sample elapsed time"),
             |remaining| {
                 assert!(remaining.is_none());
@@ -569,12 +621,14 @@ mod tests {
     }
 
     use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::Instant;
 
     use super::*;
+    use crate::sync::effects::with_park;
 
     #[test]
-    fn gamma_survivor_notify_stale_cached_states_reload_after_cancel_and_failed_compare_exchange() {
+    fn notify_stale_cached_states_reload_after_cancel_and_failed_compare_exchange() {
         for retained in [false, true] {
             let notify = Notify::<Async>::new();
             let mut wait = notify.wait_async();
@@ -594,12 +648,12 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_notification_uses_injected_park_and_disarms_consumed_registration() {
-        #[cfg(feature = "seismograph")]
-        crate::gamma_round2_telemetry::enable_recording();
-        #[cfg(feature = "seismograph")]
-        let count = crate::gamma_round2_telemetry::recorded_test_events;
-        #[cfg(feature = "seismograph")]
+    fn native_notification_uses_injected_park_and_disarms_consumed_registration() {
+        #[cfg(any(test, feature = "seismograph"))]
+        crate::telemetry_test_util::enable_recording();
+        #[cfg(any(test, feature = "seismograph"))]
+        let count = crate::telemetry_test_util::recorded_test_events;
+        #[cfg(any(test, feature = "seismograph"))]
         let before = (
             count(seismograph::recorder::event::EventKind::NotifyContention),
             count(seismograph::recorder::event::EventKind::NotifyAccess),
@@ -608,6 +662,7 @@ mod tests {
         let mut parked = 0;
         assert!(notify.wait_contended_with(
             None,
+            std::panic::Location::caller(),
             |_| panic!("an untimed wait must not query elapsed time"),
             |remaining| {
                 assert!(remaining.is_none());
@@ -623,7 +678,7 @@ mod tests {
         );
         assert!(notify.state().queue.get().unwrap().lock().is_empty());
         assert_eq!(notify.state().state.load(Ordering::Relaxed), EMPTY);
-        #[cfg(feature = "seismograph")]
+        #[cfg(any(test, feature = "seismograph"))]
         assert_eq!(
             (
                 count(seismograph::recorder::event::EventKind::NotifyContention) - before.0,
@@ -634,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_notify_queue_metadata_resets_after_selection_and_last_cancellation() {
+    fn notify_queue_metadata_resets_after_selection_and_last_cancellation() {
         let state = State::new();
         let waiter = || {
             Arc::new(Waiter {
@@ -668,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_notify_racing_permit_registration_keeps_unqueued_position_sentinel() {
+    fn notify_racing_permit_registration_keeps_unqueued_position_sentinel() {
         let notify = Notify::<Async>::new();
         notify.notify_one();
         let mut future = notify.wait_async();
@@ -689,6 +744,7 @@ mod tests {
             let parks = Cell::new(0);
             assert!(!notify.wait_contended_with(
                 Some(Timeout::new(duration)),
+                std::panic::Location::caller(),
                 |_| elapsed.get(),
                 |remaining| {
                     assert_eq!(notify.state().queue.get().unwrap().lock().len(), 1);
@@ -712,6 +768,7 @@ mod tests {
         let mut waits = Vec::new();
         assert!(!notify.wait_contended_with(
             Some(Timeout::new(Duration::from_millis(10))),
+            std::panic::Location::caller(),
             |_| elapsed.next().unwrap(),
             |remaining| {
                 assert_eq!(notify.state().queue.get().unwrap().lock().len(), 1);

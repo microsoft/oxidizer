@@ -271,7 +271,7 @@ unsafe impl Codec for FlateDecompress {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn nov6_flush_completes_with_exactly_one_unused_output_byte() {
+    fn flush_completes_with_exactly_one_unused_output_byte() {
         let input = b"flush the complete prefix";
         let mut reference = FlateCompress::new(Wrapper::Zlib, Level::DEFAULT, Pool::disabled().clone());
         let mut roomy = [MaybeUninit::uninit(); 512];
@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_flush_completion_requires_all_input_and_unused_output_capacity() {
+    fn flush_completion_requires_all_input_and_unused_output_capacity() {
         for (consumed, input_len, produced, output_len, expected) in [
             (0, 0, 0, 1, true),
             (1, 1, 1, 2, true),
@@ -302,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_finished_encoder_failure_preserves_message_and_source() {
+    fn finished_encoder_failure_preserves_message_and_source() {
         let mut codec = FlateCompress::new(Wrapper::Zlib, Level::DEFAULT, Pool::disabled().clone());
         let mut output = [MaybeUninit::uninit(); 128];
         assert_eq!(codec.step(b"first", &mut output, Operation::Finish).unwrap().0, Step::StreamEnd);
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_flate_reset_and_limit_forwarding() {
+    fn flate_reset_and_limit_forwarding() {
         use crate::engine::Codec as _;
         let limits = crate::limits::FormatLimits::new(Some(1), None, Some(2));
         let mut decoder = super::FlateDecompress::new(

@@ -68,8 +68,13 @@ impl<M: Mode> Barrier<M> {
         }
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
     }
 }
 
@@ -90,10 +95,12 @@ impl Barrier<Sync> {
     ///
     /// Panics if a previous internal panic poisoned the barrier state.
     #[inline]
+    #[track_caller]
     pub fn wait(&self) -> BarrierWaitOutcome {
         self.wait_with(|phase| self.raw.changed.wait(phase).expect("barrier state is never held across user code"))
     }
 
+    #[track_caller]
     fn wait_with<'a>(&'a self, mut wait: impl FnMut(PhaseGuard<'a, Phase>) -> PhaseGuard<'a, Phase>) -> BarrierWaitOutcome {
         if self.raw.parties == 1 {
             self.record(EventKind::BarrierAccess);
@@ -127,12 +134,14 @@ impl Barrier<Sync> {
 
 impl Barrier<Async> {
     /// Returns a future that waits for all participants to reach the barrier.
+    #[track_caller]
     pub fn wait_async(&self) -> BarrierWait<'_> {
         BarrierWait {
             barrier: self,
             generation: None,
             waiter: None,
             completed: false,
+            location: std::panic::Location::caller(),
         }
     }
 
@@ -141,8 +150,10 @@ impl Barrier<Async> {
     /// This method must not run on an executor thread required to make progress
     /// on another participant. Inside an async task, await [`Self::wait_async`]
     /// instead so the executor can run the remaining participants.
+    #[track_caller]
     pub fn wait(&self) -> BarrierWaitOutcome {
-        match self.arrive() {
+        let location = std::panic::Location::caller();
+        match self.arrive(location) {
             Arrival::Leader => BarrierWaitOutcome { leader: true },
             // Arrival is already counted; the future must retain its generation.
             Arrival::Waiting(generation) => block_on(BarrierWait {
@@ -150,6 +161,7 @@ impl Barrier<Async> {
                 generation: Some(generation),
                 waiter: None,
                 completed: false,
+                location,
             }),
         }
     }
@@ -163,11 +175,11 @@ impl Barrier<Async> {
         state as u32
     }
 
-    fn arrive(&self) -> Arrival {
+    fn arrive(&self, location: &'static std::panic::Location<'static>) -> Arrival {
         // With one participant no other arrival can require publication or a wake.
         if self.raw.parties == 1 {
-            self.record(EventKind::BarrierAccess);
-            self.record(EventKind::BarrierRelease);
+            self.record_at(EventKind::BarrierAccess, location);
+            self.record_at(EventKind::BarrierRelease, location);
             return Arrival::Leader;
         }
         let state = self
@@ -186,12 +198,12 @@ impl Barrier<Async> {
         let generation = (state >> 32) as u32;
         let count = Self::count(state);
         if count + 1 == self.raw.parties {
-            self.record(EventKind::BarrierAccess);
-            self.record(EventKind::BarrierRelease);
+            self.record_at(EventKind::BarrierAccess, location);
+            self.record_at(EventKind::BarrierRelease, location);
             self.raw.waiters.wake_all();
             Arrival::Leader
         } else {
-            self.record(EventKind::BarrierContention);
+            self.record_at(EventKind::BarrierContention, location);
             Arrival::Waiting(generation)
         }
     }
@@ -224,6 +236,7 @@ pub struct BarrierWait<'a> {
     generation: Option<u32>,
     waiter: Option<Arc<Waiter>>,
     completed: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl Future for BarrierWait<'_> {
@@ -231,7 +244,7 @@ impl Future for BarrierWait<'_> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if self.generation.is_none() {
-            match self.barrier.arrive() {
+            match self.barrier.arrive(self.location) {
                 Arrival::Leader => {
                     self.completed = true;
                     return Poll::Ready(BarrierWaitOutcome { leader: true });
@@ -243,7 +256,7 @@ impl Future for BarrierWait<'_> {
         let generation = self.generation.expect("arrival records a generation");
         if self.barrier.generation() != generation {
             self.completed = true;
-            self.barrier.record(EventKind::BarrierAccess);
+            self.barrier.record_at(EventKind::BarrierAccess, self.location);
             return Poll::Ready(BarrierWaitOutcome { leader: false });
         }
 
@@ -252,10 +265,11 @@ impl Future for BarrierWait<'_> {
 }
 
 impl BarrierWait<'_> {
+    // Out of line, so a leader's or a released waiter's poll stays small.
+    #[inline(never)]
     fn poll_registered(&mut self, cx: &Context<'_>, generation: u32) -> Poll<BarrierWaitOutcome> {
         let barrier = self.barrier;
-        let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
-        waiter.register(cx.waker());
+        let waiter = Waiter::registered(&mut self.waiter, cx.waker());
         if barrier
             .raw
             .waiters
@@ -263,7 +277,7 @@ impl BarrierWait<'_> {
         {
             self.waiter.take();
             self.completed = true;
-            barrier.record(EventKind::BarrierAccess);
+            barrier.record_at(EventKind::BarrierAccess, self.location);
             Poll::Ready(BarrierWaitOutcome { leader: false })
         } else {
             Poll::Pending
@@ -302,7 +316,39 @@ impl BarrierWaitOutcome {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_blocking_async_barrier_cancels_the_arrival_when_its_injected_parker_unwinds() {
+    fn native_barrier_last_arrival_notifies_the_waiting_participant() {
+        let barrier = Barrier::<Sync>::new(2);
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let timeout = if cfg!(miri) {
+            Duration::from_mins(2)
+        } else {
+            Duration::from_secs(5)
+        };
+
+        std::thread::scope(|scope| {
+            let follower = scope.spawn(|| {
+                let mut ready = Some(ready);
+                barrier.wait_with(|phase| {
+                    if let Some(ready) = ready.take() {
+                        ready.send(()).unwrap();
+                    }
+                    let (guard, outcome) = barrier.raw.changed.wait_timeout(phase, timeout).unwrap();
+                    if outcome.timed_out() {
+                        drop(guard);
+                        panic!("the last arrival must notify the waiting participant");
+                    }
+                    guard
+                })
+            });
+
+            waiting.recv().unwrap();
+            assert!(barrier.wait().is_leader());
+            assert!(!follower.join().unwrap().is_leader());
+        });
+    }
+
+    #[test]
+    fn blocking_async_barrier_cancels_the_arrival_when_its_injected_parker_unwinds() {
         let barrier = super::Barrier::<crate::sync::Async>::new(2);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::sync::effects::with_park(
@@ -326,19 +372,19 @@ mod tests {
         );
     }
     #[test]
-    #[cfg(feature = "seismograph")]
-    fn gamma_round2_native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
+    #[cfg(any(test, feature = "seismograph"))]
+    fn native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         for leader in [false, true] {
             let barrier = super::Barrier::<Sync>::new(2);
             if leader {
                 barrier.raw.phase.lock().unwrap().arrived = 1;
             }
-            let accesses = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierAccess);
-            let releases = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierRelease);
-            let contentions = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierContention);
+            let accesses = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierAccess);
+            let releases = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierRelease);
+            let contentions = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierContention);
             let mut waits = 0;
             let outcome = barrier.wait_with(|mut phase| {
                 waits += 1;
@@ -353,15 +399,15 @@ mod tests {
             assert_eq!(phase.generation, 1);
             drop(phase);
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierAccess),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierAccess),
                 accesses + 1
             );
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierRelease),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierRelease),
                 releases + usize::from(leader)
             );
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierContention),
                 contentions + usize::from(!leader)
             );
         }
@@ -374,7 +420,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_registration_completion_marks_the_barrier_wait_terminal() {
+    fn registration_completion_marks_the_barrier_wait_terminal() {
         let barrier = Barrier::<Async>::new(2);
         let mut wait = barrier.wait_async();
         let context = Context::from_waker(Waker::noop());
@@ -390,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_single_party_arrival_does_not_change_the_packed_state() {
+    fn single_party_arrival_does_not_change_the_packed_state() {
         let barrier = Barrier::<Async>::new(1);
         let before = barrier.raw.state.load(Ordering::Acquire);
         assert!(barrier.wait().is_leader());
@@ -398,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_barrier_terminal_metadata_and_native_generation_wrap_are_exact() {
+    fn barrier_terminal_metadata_and_native_generation_wrap_are_exact() {
         let single = Barrier::<Sync>::new(1);
         assert!(single.wait().is_leader());
         assert_eq!(single.raw.phase.lock().unwrap().generation, 0);
@@ -456,7 +502,7 @@ mod tests {
         let barrier = Barrier::<Async>::new(3);
         barrier.raw.state.store((7_u64 << 32) | 1, Ordering::Relaxed);
 
-        assert!(matches!(barrier.arrive(), Arrival::Waiting(7)));
+        assert!(matches!(barrier.arrive(std::panic::Location::caller()), Arrival::Waiting(7)));
         assert_eq!(barrier.raw.state.load(Ordering::Relaxed), (7_u64 << 32) | 2);
     }
 
@@ -465,7 +511,7 @@ mod tests {
         let barrier = Barrier::<Async>::new(3);
         barrier.raw.state.store((7_u64 << 32) | 2, Ordering::Relaxed);
 
-        assert!(matches!(barrier.arrive(), Arrival::Leader));
+        assert!(matches!(barrier.arrive(std::panic::Location::caller()), Arrival::Leader));
         assert_eq!(barrier.raw.state.load(Ordering::Relaxed), 8_u64 << 32);
     }
 

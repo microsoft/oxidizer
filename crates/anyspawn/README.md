@@ -67,7 +67,7 @@ Tokio spawners ignore relocation and keep the same runtime selection.
 ## Observed Enrichment
 
 Enrichment is context attached to events emitted through an `observed::Sink`.
-With the `observed` feature and a runtime feature, call `observed(sink)`
+With the `observed` feature and a runtime feature, call `sink(sink)`
 on the [`SpawnerBuilder`][__link4] to transfer context to spawned work.
 Each spawn call captures the supplied sink’s context. Async tasks restore it
 on each poll, and blocking tasks restore it for the closure call.
@@ -92,7 +92,7 @@ struct Request {
 struct TaskStarted;
 
 let sink = Sink::builder("app").build();
-let spawner = Spawner::builder_tokio(None).observed(sink.clone()).build();
+let spawner = Spawner::builder_tokio(None).sink(sink.clone()).build();
 async {
     // Events emitted through this sink in the task include request_id.
     let task_sink = sink.clone();
@@ -111,7 +111,7 @@ async {
 
 * `arty`: Enables the Arty constructors on `Spawner`.
 * `tokio`: Enables the Tokio constructors on `Spawner`.
-* `observed`: Enables `SpawnerBuilder::observed`, which accepts an `observed::Sink`.
+* `observed`: Enables `SpawnerBuilder::sink`, which accepts an `observed::Sink`.
   Combine it with `arty` or `tokio`. It does not select a runtime.
 
 
@@ -120,7 +120,7 @@ async {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/anyspawn">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbYF9_MoFIL78bX5J24-uz-G4bjyLERTF5a04bHivOg3MjAlthZIKCaGFueXNwYXduZjAuMTIuMIJsdGhyZWFkX2F3YXJlZjAuMTIuMw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1W5eItJLy00bvY518P3Z3f4boMeLU4lAoAQbyWb-ENs6ebxhZIKCaGFueXNwYXduZjAuMTIuMIJsdGhyZWFkX2F3YXJlZjAuMTIuMw
  [__link0]: https://docs.rs/anyspawn/0.12.0/anyspawn/?search=Spawner
  [__link1]: https://docs.rs/anyspawn/0.12.0/anyspawn/?search=SpawnerBuilder
  [__link2]: https://docs.rs/anyspawn/0.12.0/anyspawn/?search=JoinHandle

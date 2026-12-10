@@ -343,7 +343,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_public_clone_propagates_mock_handle_exhaustion_without_panicking() {
+    fn public_clone_propagates_mock_handle_exhaustion_without_panicking() {
         let (io, controller) = MonitorIo::new_mocked();
         let (client, _server) = Connection::pair(&controller.runtime);
         let channel = Arc::clone(&client.channel);
@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn november_mock_consumption_and_last_handle_drop_notify_without_threads() {
+    fn mock_consumption_and_last_handle_drop_notify_without_threads() {
         let runtime = Runtime::new();
         let (mut client, mut server) = Connection::pair(&runtime);
         let channel = Arc::clone(&client.channel);
@@ -385,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn november_mock_listener_drop_unregisters_before_notifying() {
+    fn mock_listener_drop_unregisters_before_notifying() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -406,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_connection_rechecks_listener_presence_after_the_pair_is_created() {
+    fn connection_rechecks_listener_presence_after_the_pair_is_created() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mock_listener_missing_state_and_unrepresentable_deadlines_return_errors() {
+    fn mock_listener_missing_state_and_unrepresentable_deadlines_return_errors() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -453,7 +453,36 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mock_peer_owner_and_clone_overflow_are_rejected() {
+    #[cfg(unix)]
+    fn mocked_unix_listener_requires_an_existing_directory_owned_by_the_descriptor_user() {
+        let runtime = Runtime::new();
+        let owner = runtime.owner();
+        let directory = runtime.current_directory(&owner).unwrap();
+        let instance_id = runtime.instance_id();
+        let mut descriptor = MonitorDescriptor {
+            name: "worker".into(),
+            instance: None,
+            process_id: runtime.process_id(),
+            instance_id,
+            endpoint: crate::monitor::MonitorEndpoint::UnixSocket(PathBuf::from("/")),
+            owner,
+        };
+        assert_eq!(
+            Listener::bind(&runtime, &descriptor).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        descriptor.endpoint = crate::monitor::MonitorEndpoint::UnixSocket(directory.join("missing/socket"));
+        assert_eq!(Listener::bind(&runtime, &descriptor).unwrap_err().kind(), io::ErrorKind::NotFound);
+        descriptor.endpoint = crate::monitor::MonitorEndpoint::UnixSocket(directory.join("socket"));
+        descriptor.owner = MonitorOwner::UnixUser(2002);
+        assert_eq!(
+            Listener::bind(&runtime, &descriptor).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn mock_peer_owner_and_clone_overflow_are_rejected() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -523,6 +552,7 @@ mod tests {
     fn closed_streams_reject_io_without_changing_empty_buffer_semantics() {
         let runtime = Runtime::new();
         let (mut client, mut server) = Connection::pair(&runtime);
+        server.write_all(b"x").unwrap();
         client.close();
         assert!(client.channel.state.lock().unwrap().closed[client.side]);
         assert_eq!(client.read(&mut []).unwrap(), 0);

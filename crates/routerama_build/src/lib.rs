@@ -52,18 +52,18 @@ extern crate alloc;
 #[cfg(any(test, feature = "codegen"))]
 extern crate std;
 
-#[cfg(feature = "codegen")]
+#[cfg(any(test, feature = "codegen"))]
 mod codegen;
-#[cfg(feature = "codegen")]
+#[cfg(any(test, feature = "codegen"))]
 mod generator;
-#[cfg(feature = "codegen")]
+#[cfg(any(test, feature = "codegen"))]
 #[doc(hidden)]
 pub mod macro_impl;
 mod route;
 #[doc(hidden)]
 pub mod trie;
 
-#[cfg(feature = "codegen")]
+#[cfg(any(test, feature = "codegen"))]
 pub use generator::Generator;
 pub use route::Route;
 #[doc(hidden)]

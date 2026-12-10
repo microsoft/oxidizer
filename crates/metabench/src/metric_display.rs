@@ -179,7 +179,7 @@ mod tests {
     use super::TableMetric;
 
     #[test]
-    fn gamma_survivor_metric_catalog() {
+    fn metric_catalog() {
         for (path, label, priority, rank) in [
             ("criterion/time", "Time", 1, 1),
             ("criterion/median", "Median time", 1, 1),
@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_unknown_metric_words() {
+    fn unknown_metric_words() {
         for (engine, key, label) in [
             ("custom", "TotalBytes", "Total Bytes"),
             ("custom", "a_b.c", "A B C"),

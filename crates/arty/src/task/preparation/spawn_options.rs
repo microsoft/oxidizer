@@ -1,30 +1,52 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use arty_executor::{TaskCompletion, TaskInstrumentation, TaskSet};
+use arty_executor::{TaskCompletion, TaskObserver, TaskSet};
+use seismograph_runtime::asynchronous::Task;
+use seismograph_runtime::{TaskIdentity, TaskProperties};
 
+use super::deferred_task::DeferredTask;
 use crate::core::Thread;
 use crate::runtime::hook::TaskObservers;
+use crate::task::Context;
 /// Captures submission metadata before a task crosses threads.
-pub(crate) struct TaskSpawnOptions {
-    parent: Option<seismograph::recorder::runtime::TaskId>,
-    describe_type: fn() -> seismograph::recorder::runtime::TypeDescriptorId,
-    future_size: usize,
+pub(crate) struct SpawnOptions {
+    identity: TaskIdentity,
+    task: Option<Task>,
     observers: Option<TaskObservers>,
 }
 
-impl TaskSpawnOptions {
-    pub(crate) fn new<Body: 'static>() -> Self {
-        Self::with_future_size::<Body>(size_of::<Body>())
+impl SpawnOptions {
+    pub(crate) fn context(future_size: usize, parent: Option<TaskIdentity>) -> TaskProperties {
+        let mut context = TaskProperties::new().body_size(future_size);
+        if let Some(parent) = parent {
+            context = context.parent(parent.id());
+        }
+        context
     }
 
-    pub(crate) fn with_future_size<Body: 'static>(future_size: usize) -> Self {
+    pub(crate) fn future_context<FF, F>(_: &FF, parent: Option<TaskIdentity>) -> TaskProperties
+    where
+        FF: FnOnce(Context) -> F,
+        F: Future,
+    {
+        Self::context(size_of::<DeferredTask<FF, F>>(), parent)
+    }
+
+    pub(crate) fn new(runtime: &seismograph_runtime::Runtime, identity: TaskIdentity, context: impl FnOnce() -> TaskProperties) -> Self {
+        let mut task = runtime.async_task(identity);
+        if let Some(task) = &mut task {
+            task.spawned(context);
+        }
         Self {
-            parent: crate::runtime::monitoring::current_task(),
-            describe_type: crate::runtime::monitoring::descriptor::<Body>,
-            future_size,
+            identity,
+            task,
             observers: None,
         }
+    }
+
+    pub(crate) const fn identity(&self) -> TaskIdentity {
+        self.identity
     }
 
     pub(crate) fn observed_by(mut self, observers: Option<TaskObservers>) -> Self {
@@ -32,20 +54,21 @@ impl TaskSpawnOptions {
         self
     }
 
-    pub(crate) fn register<F, T>(mut self, destination: &Thread, tasks: &TaskSet, future: F, completion: T)
+    pub(crate) fn register<F, T>(self, destination: &Thread, tasks: &TaskSet, future: F, completion: T)
     where
         F: IntoFuture + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
     {
-        let Some(observers) = self.observers.take() else {
-            self.register_with(tasks, future, completion, ());
+        let mut options = self;
+        let Some(observers) = options.observers.take() else {
+            options.register_with(tasks, future, completion, ());
             return;
         };
         let observers = observers.relocate_to(destination);
         match observers.into_single() {
-            Ok(observer) => self.register_with(tasks, future, completion, observer),
-            Err(observers) => self.register_with(tasks, future, completion, observers),
+            Ok(observer) => options.register_with(tasks, future, completion, observer),
+            Err(observers) => options.register_with(tasks, future, completion, observers),
         }
     }
 
@@ -54,65 +77,13 @@ impl TaskSpawnOptions {
         F: IntoFuture + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
-        I: TaskInstrumentation,
+        I: TaskObserver,
     {
-        crate::runtime::monitoring::register_monitored(
-            tasks,
-            future,
-            completion,
-            instrumentation,
-            self.parent,
-            self.describe_type,
-            self.future_size,
-        );
-    }
-}
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use std::pin::Pin;
-
-    use arty_executor::{Executor, InspectionStatus};
-    use seismograph_runtime::RuntimeMetadata;
-    use seismograph_runtime::worker::{WorkerMetadata, WorkerRole};
-    use thread_aware::ThreadBuilder;
-
-    use super::*;
-    use crate::runtime::Shutdown;
-    use crate::runtime::monitoring::{enter_current, set_events};
-    use crate::task::handle::JoinHandlePool;
-
-    #[test]
-    fn erased_submission_preserves_its_original_size_and_submission_parent() {
-        type ErasedFuture = Pin<Box<dyn Future<Output = ()>>>;
-
-        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::register_runtime(RuntimeMetadata::new("submission-metadata", 1));
-        let worker = runtime.register_worker(WorkerMetadata::new(WorkerRole::Core));
-        let parent = seismograph_runtime::allocate_task_id();
-        let options = {
-            let _parent = enter_current(parent);
-            TaskSpawnOptions::with_future_size::<ErasedFuture>(37)
-        };
-        let _other_parent = enter_current(seismograph_runtime::allocate_task_id());
-        set_events(Some(worker.handle().task_events()));
-        let _events = scopeguard::guard((), |()| set_events(None));
-        let mut executor = Executor::builder().build();
-        let results = JoinHandlePool::new(Shutdown::default());
-        let (_handle, sender) = results.handle();
-        let future: ErasedFuture = Box::pin(std::future::pending());
-        let destination = ThreadBuilder::default().build(std::thread::current().id());
-        options.register(&destination, &executor.tasks(), future, sender);
-        let mut snapshots = Vec::new();
-
-        let status = executor
-            .inspect(1, |task: &seismograph_runtime::snapshot::Task| snapshots.push(task.clone()))
-            .unwrap();
-
-        assert_eq!(status, InspectionStatus::Complete);
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].parent, Some(parent));
-        assert_eq!(snapshots[0].future_size_bytes, Some(37));
+        let task = tasks.task(self.identity, future).observe(instrumentation);
+        if let Some(monitoring) = self.task {
+            task.monitor(monitoring).register(completion);
+        } else {
+            task.register(completion);
+        }
     }
 }

@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: output
+---
+120x24
+┌ Hotspots · 1 findings ─────────────────────────────┐┌ Finding Details ───────────────────────────────────────────────┐
+│Severity▼ Category         Finding                  ││High · Allocation                                               │
+│High      Allocation       large allocation         ││large allocation                                                │
+│                                                    ││Location: src/large allocation.rs:1:1                           │
+│                                                    ││Evidence: large allocation evidence                             │
+│                                                    ││                                                                │
+│                                                    ││Why it matters                                                  │
+│                                                    ││large allocation explanation                                    │
+│                                                    ││                                                                │
+│                                                    ││Next step                                                       │
+│                                                    ││large allocation instruction                                    │
+│                                                    ││                                                                │
+│                                                    ││Evidence limit                                                  │
+│                                                    ││10.0% overwritten                                               │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+└ Capture loss limits evidence; see Finding Details. ┘└────────────────────────────────────────────────────────────────┘

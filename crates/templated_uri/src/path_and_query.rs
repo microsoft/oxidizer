@@ -86,6 +86,12 @@ impl PathAndQuery {
         }
     }
 
+    /// Returns `true` when this path and query was built from a template.
+    #[must_use]
+    pub fn is_templated(&self) -> bool {
+        matches!(self.0, PathAndQueryInner::Templated(_))
+    }
+
     /// Returns the path and query as a [`Sensitive`] string, classified under [`Uri::DATA_CLASS`].
     ///
     /// This shadows [`ToString::to_string`] to ensure callers receive a classified value
@@ -232,7 +238,7 @@ impl From<PathAndQuery> for Uri {
 /// a template placeholder. Only a [`Deserialize`](serde::Deserialize) impl is
 /// provided: [`PathAndQuery`] is privacy-classified and intentionally has no
 /// plain [`Display`](std::fmt::Display)/[`Serialize`](serde::Serialize).
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> serde::Deserialize<'de> for PathAndQuery {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
@@ -406,6 +412,16 @@ mod tests {
     }
 
     #[test]
+    fn is_templated_is_true_for_template() {
+        assert!(PathAndQuery::from_template(FixedTemplate).is_templated());
+    }
+
+    #[test]
+    fn is_templated_is_false_for_plain_path() {
+        assert!(!PathAndQuery::from_static("/api/v1/users").is_templated());
+    }
+
+    #[test]
     fn fixed_template_remaining_methods() {
         // Exercise the `FixedTemplate` helper's other `PathAndQueryTemplate` / `RedactedDisplay`
         // methods (not touched by the `render_into` / `render_capacity_hint` tests above) so the
@@ -426,7 +442,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod serde_tests {
     use super::PathAndQuery;
 

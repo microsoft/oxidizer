@@ -228,14 +228,14 @@ impl fmt::Display for MessageFormatter<'_> {
     }
 }
 
-#[cfg_attr(ohno_has_coverage_attribute, coverage(off))]
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::enrichable::Enrichable;
 
     #[test]
-    fn gamma_round2_empty_core_displays_no_fallback_text() {
+    fn empty_core_displays_no_fallback_text() {
         let core = OhnoCore {
             data: Box::new(Inner {
                 source: Source::None,
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover standard-library backtrace capture and writer errors")]
-    fn gamma_round2_backtrace_sink_failure_is_returned() {
+    fn backtrace_sink_failure_is_returned() {
         struct BacktraceSink;
         impl fmt::Write for BacktraceSink {
             fn write_str(&mut self, s: &str) -> fmt::Result {

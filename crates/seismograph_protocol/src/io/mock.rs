@@ -552,7 +552,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_mock_wait_passes_the_exact_handoff_duration_without_waiting() {
+    fn mock_wait_passes_the_exact_handoff_duration_without_waiting() {
         let runtime = Runtime::new();
         runtime.shared.changed.bypass_timed_wait();
         let before = runtime.system_time();
@@ -562,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn november_mock_failure_and_time_changes_notify_exactly_the_affected_waiters() {
+    fn mock_failure_and_time_changes_notify_exactly_the_affected_waiters() {
         let runtime = Runtime::new();
         let controller = MonitorIoControl::new(runtime.clone());
         let (_first, _second) = Connection::pair(&runtime);
@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_file_parent_owner_is_checked_independently_of_caller_access() {
+    fn file_parent_owner_is_checked_independently_of_caller_access() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mock_private_file_paths_return_errors_without_unwrapping() {
+    fn mock_private_file_paths_return_errors_without_unwrapping() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -661,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mock_owner_guards_include_expected_owner_and_root_admin() {
+    fn mock_owner_guards_include_expected_owner_and_root_admin() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         let directory = runtime.current_directory(&owner).unwrap();
@@ -678,10 +678,15 @@ mod tests {
         control.set_owner(MonitorOwner::UnixUser(0));
         runtime.open_directory(&directory, Some(&owner)).unwrap();
         runtime.entries(&directory).unwrap();
+        #[cfg(unix)]
+        for unrelated in [MonitorOwner::UnixUser(1), MonitorOwner::UnixUser(1000)] {
+            control.set_owner(unrelated);
+            assert_eq!(runtime.entries(&directory).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
-    fn gamma_survivor_mock_root_listing_existing_directory_and_snapshot_security() {
+    fn mock_root_listing_existing_directory_and_snapshot_security() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
         runtime.open_directory(Path::new("."), Some(&owner)).unwrap();
@@ -722,10 +727,17 @@ mod tests {
             },
         );
         assert!(runtime.registry_directories().into_iter().any(|entry| entry.is_err()));
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt as _;
+            root.join(std::ffi::OsString::from_vec(vec![0xff]))
+        };
         #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt as _;
+            root.join(std::ffi::OsString::from_wide(&[0xd800]))
+        };
         {
-            use std::os::windows::ffi::OsStringExt;
-            let invalid = root.join(std::ffi::OsString::from_wide(&[0xd800]));
             let owner = runtime.owner();
             runtime.state().entries.insert(
                 invalid,
@@ -735,7 +747,13 @@ mod tests {
                     data: None,
                 },
             );
-            assert!(runtime.registry_directories().into_iter().any(|entry| entry.is_err()));
+            let errors = runtime
+                .registry_directories()
+                .into_iter()
+                .filter_map(Result::err)
+                .collect::<Vec<_>>();
+            assert_eq!(errors.len(), 2);
+            assert!(errors.iter().all(|error| error.kind() == io::ErrorKind::InvalidData));
         }
         runtime.state().entries.remove(&root);
         assert_eq!(

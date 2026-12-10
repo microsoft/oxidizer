@@ -4,40 +4,24 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Runtime telemetry for Rust applications.
+//! Runtime insights for Rust applications.
 //!
 //! `seismograph` collects allocation, synchronization, I/O, cache, and task events
 //! to help investigate memory use, contention, and scheduling. Crates such as
-//! `rallocator` and `performables` provide instrumentation.
+//! [`arty`](https://docs.rs/arty), [`performables`](https://docs.rs/performables),
+//! and [`rallocator`](https://docs.rs/rallocator) provide instrumentation.
 //!
-//! Recording is off by default, with sampling and optional backtraces to control
-//! its cost. Events are kept in bounded per-thread buffers. Snapshots combine
-//! those events with state supplied by registered sources, such as allocators
-//! and runtimes.
-//! Each snapshot resolves captured stack addresses inside the application.
-//! The file stores available function names and source locations for offline use.
-//! This does not require an allocator or runtime source. Missing debug information
-//! remains unknown, and events recorded without backtraces cannot gain them later.
+//! # Recording
 //!
-//! # Usage
-//!
-//! Enable the event categories you need, run your workload, then capture a
-//! snapshot. For ownership and synchronization events:
+//! The preferred way to use Seismograph is through [`arty`](https://docs.rs/arty),
+//! which has built-in support. The example below is for manual recording and
+//! snapshot capture:
 //!
 //! ```rust
-//! use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 //! use seismograph::recorder::{Configuration, Policy};
 //!
-//! seismograph::recorder(Configuration {
-//!     general_events: Policy::all(false),
-//!     ..Default::default()
-//! });
-//!
-//! // Run application code that uses instrumented libraries.
-//! // To emit an event directly:
-//! seismograph::record(EventClass::General, || {
-//!     Some(Record::object(EventKind::MutexAccess, ObjectId::new(1)))
-//! });
+//! seismograph::recorder(Configuration::new().general_events(Policy::enabled()));
+//! // Run application code that uses instrumented crates.
 //! let snapshot = seismograph::snapshot(Default::default())?;
 //! # let _decoded = seismograph::snapshot::decode(snapshot.as_bytes())?;
 //! # seismograph::recorder(Configuration::default());
@@ -49,12 +33,28 @@
 //!
 //! # Live monitoring
 //!
-//! Enable `monitor`, call `seismograph::monitor::Monitor::builder().start()?`, and keep the returned handle alive.
-//! Run `seismograph monitor` to connect.
+//! Enable the `monitor` feature, start the local monitor, and keep the handle alive:
+//!
+//! ```rust,no_run
+//! # fn main() {
+//! # #[cfg(feature = "monitor")] {
+//! # (|| {
+//! let monitor = seismograph::monitor::Monitor::builder().start()?;
+//! # drop(monitor);
+//! # Ok::<(), seismograph::Error>(())
+//! # })().unwrap();
+//! # }
+//! # }
+//! ```
+//!
+//! Run `seismograph monitor` from the [Seismograph CLI](https://crates.io/crates/seismograph_cli) to connect.
+//!
+//! <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seismograph/docs/images/seismograph-monitor.png" alt="Seismograph live monitor connected to an Arty runtime, showing live event rates, connection info, and worker thread activity" />
 //!
 //! # Features
 //!
 //! - **`monitor`**: Enables the OS-authorized local monitor server.
+//! - **`serde`**: Enables configuration serialization and deserialization.
 //! - **`test-util`**: Enables `monitor`, the protocol's mock I/O controls,
 //!   `monitor::Builder::isolated` for native tests using a temporary registry,
 //!   and `recorder::current_thread_events` for thread-local event assertions.
@@ -63,8 +63,11 @@
 use std::fmt;
 use std::path::PathBuf;
 
+mod location;
+pub use location::Location;
+
 /// OS-authorized local monitor server.
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "monitor")))]
 pub mod monitor;
 pub mod recorder;
@@ -75,6 +78,7 @@ mod system;
 /// Opaque error reported by Seismograph operations.
 ///
 /// [`std::error::Error::source`] exposes the underlying cause when available.
+#[non_exhaustive]
 pub struct Error {
     kind: ErrorKind,
 }
@@ -87,11 +91,12 @@ enum ErrorKind {
     },
     DuplicateSource(snapshot::SourceId),
     InvalidFormat,
+    SnapshotEncodingFailed,
     WriteFile {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     Monitor(monitor::StartupFailure),
 }
 
@@ -111,6 +116,12 @@ impl Error {
     pub(crate) const fn invalid_format() -> Self {
         Self {
             kind: ErrorKind::InvalidFormat,
+        }
+    }
+
+    pub(crate) const fn snapshot_encoding_failed() -> Self {
+        Self {
+            kind: ErrorKind::SnapshotEncodingFailed,
         }
     }
 
@@ -135,7 +146,7 @@ impl Error {
         }
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     fn monitor(failure: monitor::StartupFailure) -> Self {
         Self {
             kind: ErrorKind::Monitor(failure),
@@ -160,10 +171,11 @@ impl fmt::Display for Error {
                 write!(f, "seismograph source {} was registered more than once", source.get())
             }
             ErrorKind::InvalidFormat => f.write_str("the seismograph snapshot is malformed or unsupported"),
+            ErrorKind::SnapshotEncodingFailed => f.write_str("the seismograph snapshot could not be encoded"),
             ErrorKind::WriteFile { path, source } => {
                 write!(f, "failed to write seismograph snapshot to {}: {source}", path.display())
             }
-            #[cfg(feature = "monitor")]
+            #[cfg(any(test, feature = "monitor"))]
             ErrorKind::Monitor(failure) => fmt::Display::fmt(failure, f),
         }
     }
@@ -174,7 +186,7 @@ impl std::error::Error for Error {
         match &self.kind {
             ErrorKind::SourceFailed { error, .. } => Some(error),
             ErrorKind::WriteFile { source, .. } => Some(source),
-            #[cfg(feature = "monitor")]
+            #[cfg(any(test, feature = "monitor"))]
             ErrorKind::Monitor(failure) => std::error::Error::source(failure),
             _ => None,
         }
@@ -191,6 +203,8 @@ pub fn recorder(configuration: recorder::Configuration) {
 /// `build` runs only when `class` is enabled and this thread is not suppressed.
 /// Return `None` from `build` to skip the event. The recorder applies sampling
 /// and captures a backtrace according to the category and event policies.
+/// Any source location attached through [`recorder::event::Record::location`]
+/// is kept on the recorded event.
 /// Events from a different category or a concurrent configuration change are dropped.
 ///
 /// # Panics
@@ -215,19 +229,14 @@ mod tests {
 
     #[test]
     fn errors_report_context_and_sources() {
+        let allocation = Error::allocation_failed().to_string();
+        let format = Error::invalid_format().to_string();
+        assert!(!allocation.is_empty());
+        assert!(!format.is_empty());
+        assert_ne!(allocation, format);
         let source_id = snapshot::SourceId::new(7);
         let cases = [
             (Error::new("custom failure"), "custom failure".to_owned(), false),
-            (
-                Error::allocation_failed(),
-                "seismograph snapshot storage could not be allocated".to_owned(),
-                false,
-            ),
-            (
-                Error::invalid_format(),
-                "the seismograph snapshot is malformed or unsupported".to_owned(),
-                false,
-            ),
             (
                 Error::source_failed(source_id, Error::new("source detail")),
                 "seismograph source 7 failed: source detail".to_owned(),
@@ -236,6 +245,11 @@ mod tests {
             (
                 Error::duplicate_source(source_id),
                 "seismograph source 7 was registered more than once".to_owned(),
+                false,
+            ),
+            (
+                Error::snapshot_encoding_failed(),
+                "the seismograph snapshot could not be encoded".to_owned(),
                 false,
             ),
             (
@@ -250,5 +264,12 @@ mod tests {
             assert_eq!(format!("{error:?}"), format!("Error({expected})"));
             assert_eq!(std::error::Error::source(&error).is_some(), has_source);
         }
+
+        let nested = Error::source_failed(source_id, Error::new("nested cause"));
+        assert_eq!(std::error::Error::source(&nested).unwrap().to_string(), "nested cause");
+        let write = Error::write_file(PathBuf::from("snapshot.bin"), std::io::Error::other("write cause"));
+        let cause = std::error::Error::source(&write).unwrap().downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(cause.kind(), std::io::ErrorKind::Other);
+        assert_eq!(cause.to_string(), "write cause");
     }
 }

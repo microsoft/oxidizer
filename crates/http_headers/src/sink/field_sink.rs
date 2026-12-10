@@ -250,7 +250,7 @@ pub trait FieldSink: FieldSource {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     use http::{HeaderMap, HeaderValue, header};
 
     use super::{CollectOutput, FIELD_VALUE_INLINE_CAPACITY, FieldSink, reserve_bytes, reserve_collected_values};
@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn default_sink_gamma_afternoon_distinguishes_capacity_limits_from_allocation_failure() {
+    fn default_sink_distinguishes_capacity_limits_from_allocation_failure() {
         let mut output = CollectOutput {
             values: EncodedValues::new(),
         };
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn default_sink_gamma_afternoon_returns_reservation_failures_without_committing() {
+    fn default_sink_returns_reservation_failures_without_committing() {
         let allocation_error = Err(InsertError::new(InsertErrorKind::AllocationFailed));
         let mut sink = Sink {
             values: vec![FieldValue::from_static("original")],
@@ -583,7 +583,7 @@ mod tests {
             assert_eq!(sink.values, [FieldValue::from_static("original")]);
             assert_eq!(sink.append_calls, 0);
 
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             {
                 let mut map = HeaderMap::new();
                 map.insert(header::USER_AGENT, HeaderValue::from_static("original"));

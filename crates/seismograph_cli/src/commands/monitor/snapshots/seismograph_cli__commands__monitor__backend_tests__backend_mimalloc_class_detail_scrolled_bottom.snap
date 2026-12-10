@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
+expression: bottom
+---
+80x24
+┌ backend-fixture.seismograph · offline · read-only ───────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  R│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc state · b switches backend when both exist ─────────────────────────┐
+│Mimalloc · session 7 · round 5 · capture 100 ns · publication enabled         │
+│Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated · active 8 · exi│
+│Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1              │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation 10240 B (│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Heap #11 · class 1 · F1 ─────────────────────────────────────────────────────┐
+│Class 1                                                                       │
+│Block size: 32 B                                                              │
+│Backing page size: 65536 B                                                    │
+│Queued pages: 4 (excludes abandoned pages)                                    │
+│Observed pages: 2 · PARTIAL / bounded, truncated                              │
+│Block counters below describe visited pages only, not omitted pages.          │
+│Reserved blocks: 128 (includes uninitialized slots)                           │
+│Initialized capacity blocks: 100                                              │
+│Used blocks: 40 (includes uncollected pending remote frees)                   │
+│Allocation-ready free blocks: 20 · PARTIAL / bounded, truncated               │
+│Locally deferred free blocks: 10 · PARTIAL / bounded, truncated               │
+│Retired pages: 1 (active retirement countdown)                                │
+└──────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to re

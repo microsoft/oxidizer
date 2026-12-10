@@ -3,7 +3,9 @@
 
 //! Deterministic backend snapshots in real Seismograph containers.
 
-use seismograph::snapshot::SourceSnapshot;
+use seismograph::recorder::event::{Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+use seismograph::recorder::thread::{ThreadId, ThreadLog};
+use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot};
 use seismograph_rallocator::mimalloc::{ClassState, GlobalState, Observation, ObservationSource, Owner, State};
 use seismograph_rallocator::snapshot::{self, BackendState, Header, Snapshot};
 
@@ -148,49 +150,31 @@ pub(crate) fn source(snapshot: &Snapshot) -> SourceSnapshot {
     };
     let mut data = vec![0; snapshot::encoded_len(snapshot).unwrap()];
     snapshot::encode(snapshot, &mut data).unwrap();
-    SourceSnapshot {
-        id,
-        name: name.into(),
-        schema_version: snapshot::SCHEMA_VERSION,
-        data,
-    }
+    SourceSnapshot::new(id, name, snapshot::SCHEMA_VERSION).data(data)
 }
 
 pub(crate) fn container(sources: &[SourceSnapshot]) -> Vec<u8> {
-    // Current container: one recorder thread and one ArcClone with a captured stack.
-    let mut bytes = b"SEISMOG\0".to_vec();
-    bytes.extend_from_slice(&10_u16.to_le_bytes());
-    bytes.extend_from_slice(&0_u16.to_le_bytes());
-    bytes.extend_from_slice(&0_u64.to_le_bytes());
-    bytes.extend_from_slice(&1_u32.to_le_bytes());
-    bytes.extend_from_slice(&1_u32.to_le_bytes());
-    bytes.extend_from_slice(&u32::try_from(sources.len()).unwrap().to_le_bytes());
-    for _ in 0..6 {
-        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
-    }
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&0_u16.to_le_bytes());
-    bytes.extend_from_slice(&1_000_000_000_u64.to_le_bytes());
-    bytes.extend_from_slice(&41_u64.to_le_bytes());
-    bytes.extend_from_slice(&1_u64.to_le_bytes());
-    bytes.extend_from_slice(&0_u64.to_le_bytes());
-    bytes.extend_from_slice(&0_u16.to_le_bytes());
-    bytes.extend_from_slice(&41_u64.to_le_bytes());
-    bytes.extend_from_slice(&1_u64.to_le_bytes());
-    bytes.extend_from_slice(&1_u64.to_le_bytes());
-    bytes.extend_from_slice(&[2, 1, 1, 0]); // ArcClone, object payload, one stack frame.
-    bytes.extend_from_slice(&7_u64.to_le_bytes());
-    bytes.extend_from_slice(&[0; 7 * 8]);
-    bytes.extend_from_slice(&0x1234_u64.to_le_bytes());
-    for source in sources {
-        bytes.extend_from_slice(&source.id.get().to_le_bytes());
-        bytes.extend_from_slice(&source.schema_version.to_le_bytes());
-        bytes.extend_from_slice(&u16::try_from(source.name.len()).unwrap().to_le_bytes());
-        bytes.extend_from_slice(&u64::try_from(source.data.len()).unwrap().to_le_bytes());
-        bytes.extend_from_slice(&0_u32.to_le_bytes());
-        bytes.extend_from_slice(source.name.as_bytes());
-        bytes.extend_from_slice(&source.data);
-    }
-    bytes.extend_from_slice(&0_u32.to_le_bytes());
-    bytes
+    try_container(sources).unwrap()
+}
+
+pub(crate) fn try_container(sources: &[SourceSnapshot]) -> Result<Vec<u8>, seismograph::Error> {
+    let decoded = DecodedSnapshot::new()
+        .events(
+            Events::new()
+                .clock(EventClock::CURRENT)
+                .total_events(1)
+                .threads(vec![ThreadLog::new(ThreadId::new(41)).total_events(1)])
+                .events(vec![
+                    Event::new(
+                        ThreadId::new(41),
+                        EventSequence::new(1),
+                        EventKind::ArcClone,
+                        EventPayload::Object(ObjectId::new(7)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(1))
+                    .call_stack(vec![Address::new(0x1234)]),
+                ]),
+        )
+        .sources(sources.to_vec());
+    seismograph::snapshot::test_util::encode(&decoded).map(|snapshot| snapshot.as_bytes().to_vec())
 }

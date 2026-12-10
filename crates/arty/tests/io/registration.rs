@@ -106,7 +106,7 @@ fn waiting_registration_observes_another_workers_failure() {
             let _registration_exit = registration_exit;
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ConcurrentFirstFailure>>(&scenario)
+                .try_context::<TestContext<ConcurrentFirstFailure>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             first_outcome_tx.send(outcome).unwrap();
         }
@@ -118,7 +118,7 @@ fn waiting_registration_observes_another_workers_failure() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ConcurrentFirstFailure>>(&scenario)
+                .try_context::<TestContext<ConcurrentFirstFailure>>(move || scenario)
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             second_outcome_tx.send(outcome).unwrap();
         }
@@ -242,7 +242,7 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<InconsistentPrimary>>(&scenario)
+                    .try_context::<TestContext<InconsistentPrimary>>(move || scenario)
                     .unwrap_err()
                     .to_string()
             }
@@ -265,7 +265,8 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
 fn racing_registrations_select_one_consistent_primary() {
     // Sixteen iterations sample both competing registration orders without
     // turning this integration test into an open-ended stress workload.
-    for _ in 0..16 {
+    let iterations = if cfg!(miri) { 2 } else { 16 };
+    for _ in 0..iterations {
         race_primary_registration_once();
     }
 }
@@ -330,7 +331,7 @@ fn driver_can_reject_the_assigned_primary_role() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<ReservedSecondary>>(&scenario)
+                    .try_context::<TestContext<ReservedSecondary>>(move || scenario)
                     .unwrap_err()
                     .to_string()
             }

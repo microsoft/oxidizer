@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: buffer_text(&terminal)
+---
+160x20
+┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
+│Location          ││Backtrace         ││No completed polls.                   ││No completed duration samples.        ││No completed duration samples.        │
+│  not captured    ││unavailable for   ││                                      ││                                      ││                                      │
+│Spawn hierarchy   ││this task.        ││                                      ││                                      ││                                      │
+│  0  #11  not     ││                  ││                                      ││                                      ││                                      │
+│captured          ││                  ││                                      ││                                      ││                                      │
+│[selected]        ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+└──────────────────┘└──────────────────┘└──────────────────────────────────────┘└ n=0 · min - · mean - · max - ────────┘└ n=0 · min - · mean - · max - ────────┘

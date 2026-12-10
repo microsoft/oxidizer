@@ -83,6 +83,9 @@ thread_aware = { workspace = true, features = ["std", "derive"], optional = true
 thread_aware_core = { workspace = true, features = ["std"] }
 tick = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gungraun = { workspace = true, features = ["default"] }
+
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 arc-swap = { workspace = true }
@@ -95,21 +98,21 @@ derive_more = { workspace = true, features = ["debug"] }
 events_once = { workspace = true }
 foldhash = { workspace = true, features = ["std"] }
 futures = { workspace = true, features = ["executor", "async-await"] }
-
-gungraun = { workspace = true, features = ["default"] }
 many_cpus = { workspace = true, features = ["test-util"] }
 metabench = { path = "../metabench" }
 nonempty = { workspace = true }
 observed = { path = "../observed" }
-ohno = { path = "../ohno", features = ["app-err"] }
+ohno = { workspace = true, features = ["app-err"] }
 performables = { path = "../performables", features = ["seismograph"] }
 pin-project = { workspace = true }
-plurality = { path = "../plurality", features = ["std"] }
-seismograph = { path = "../seismograph", features = ["monitor"] }
+plurality = { workspace = true, features = ["std"] }
+rallocator = { path = "../rallocator" }
+seismograph = { path = "../seismograph", features = ["monitor", "test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_runtime = { path = "../seismograph_runtime", features = ["test-util"] }
 smallvec = { workspace = true }
 static_assertions = { workspace = true }
+tempfile.workspace = true
 testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", features = ["std", "derive", "test-utils"] }
 tick = { path = "../tick", features = ["test-util"] }
@@ -117,11 +120,97 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync"]
 
 [[test]]
 name = "io"
+required-features = ["rt", "macros"]
 path = "tests/io/main.rs"
 
 [[test]]
 name = "panic"
+required-features = ["rt", "macros"]
 path = "tests/panic/main.rs"
+
+[[test]]
+name = "behavior_contracts"
+required-features = ["rt", "macros", "test-util"]
+
+[[test]]
+name = "block_on_spawn"
+required-features = ["rt"]
+
+[[test]]
+name = "blocking_wait_cycles"
+required-features = ["rt"]
+
+[[test]]
+name = "builder_contracts"
+required-features = ["rt"]
+
+[[test]]
+name = "construction"
+required-features = ["rt"]
+
+[[test]]
+name = "join_failures"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "public_paths"
+required-features = ["rt"]
+
+[[test]]
+name = "public_surface"
+required-features = ["test-util"]
+
+[[test]]
+name = "relocation"
+required-features = ["rt"]
+
+[[test]]
+name = "runtime_contracts"
+required-features = ["rt", "macros", "test-util"]
+
+[[test]]
+name = "runtime_hooks"
+required-features = ["rt"]
+
+[[test]]
+name = "scheduler"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "scoped_destruction"
+required-features = ["rt"]
+
+[[test]]
+name = "spawning"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "stop"
+required-features = ["rt"]
+
+[[test]]
+name = "task_monitoring"
+required-features = ["rt"]
+
+[[test]]
+name = "test_macro"
+required-features = ["rt", "macros", "test-util"]
+
+[[test]]
+name = "thread_teardown"
+required-features = ["rt"]
+
+[[test]]
+name = "time"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "worker_pool"
+required-features = ["rt"]
+
+[[test]]
+name = "worker_wait_guards"
+required-features = ["rt"]
 
 [[bench]]
 name = "arty_scheduling"
@@ -158,6 +247,14 @@ required-features = ["macros"]
 [[example]]
 name = "arty_hooks"
 required-features = ["macros"]
+
+[[example]]
+name = "arty_monitoring"
+required-features = ["macros"]
+
+[[example]]
+name = "arty_worker_pool"
+required-features = ["rt"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

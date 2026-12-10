@@ -122,7 +122,7 @@ pub(crate) fn chunk_layout(size: usize, align: usize, slots: usize) -> Option<La
 
 #[cfg(test)]
 #[test]
-fn gamma_round2_chunk_layout_keeps_a_valid_large_alignment() {
+fn chunk_layout_keeps_a_valid_large_alignment() {
     for alignment in [16, 64, 256] {
         let layout = chunk_layout(alignment, alignment, 1).unwrap();
         assert_eq!(layout.align(), alignment);
@@ -132,7 +132,7 @@ fn gamma_round2_chunk_layout_keeps_a_valid_large_alignment() {
 
 #[cfg(test)]
 #[test]
-fn gamma_survivor_chunk_geometry_uses_exact_stride_alignment_and_reports_add_overflow() {
+fn chunk_geometry_uses_exact_stride_alignment_and_reports_add_overflow() {
     let expected = round_up(slots_offset(4) + 3 * stride(4, 4), chunk_align(4));
     assert_eq!(chunk_layout(4, 4, 3).unwrap().size(), expected);
     for align in [8, 16, 64] {

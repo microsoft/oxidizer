@@ -33,16 +33,15 @@ fn chronological_allocations(events: &Events) -> Vec<ProjectedInput<'_>> {
             }
             let (allocation, resize) = if let Some(resize) = event.reallocation() {
                 (
-                    Allocation {
-                        allocation_id: resize.allocation_id,
-                        event_thread_id: EventThreadId::new(0),
-                        heap_id: resize.heap_id,
-                        heap_kind: resize.heap_kind,
-                        freed_after_heap_release: false,
-                        address: resize.new_address,
-                        size: resize.new_size,
-                        alignment: resize.alignment,
-                    },
+                    Allocation::new(
+                        resize.allocation_id,
+                        EventThreadId::new(event.thread_id.get()),
+                        resize.heap_id,
+                        resize.heap_kind,
+                        resize.new_address,
+                    )
+                    .size(resize.new_size)
+                    .alignment(resize.alignment),
                     Some(Resize {
                         old_address: resize.old_address.get(),
                         old_size: resize.old_size,

@@ -322,7 +322,7 @@ mod tests {
     use crate::handle::RawHandle;
 
     #[test]
-    fn gamma_survivor_session_setup_diagnostics_and_keepalive_intervals() {
+    fn session_setup_diagnostics_and_keepalive_intervals() {
         for (operation, text) in [
             (SessionInitializationOperation::Open, "opening the WinHTTP session"),
             (SessionInitializationOperation::SetTimeouts, "configuring WinHTTP session timeouts"),
@@ -495,7 +495,7 @@ mod tests {
     ];
 
     #[test]
-    fn gamma_survivor_session_registers_exact_notifications_and_keep_alive() {
+    fn session_registers_exact_notifications_and_keep_alive() {
         let expected = OperationKind::ALL
             .into_iter()
             .map(awaited_status)

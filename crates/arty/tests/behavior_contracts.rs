@@ -16,9 +16,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::task::{Context as PollContext, Poll, Waker};
 use std::thread;
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{Context, Scheduler};
 use arty::time::Clock;
 #[cfg(feature = "macros")]
@@ -28,7 +27,10 @@ use testing_aids::TEST_TIMEOUT;
 use thread_aware::Unaware;
 
 fn runtime(workers: usize) -> Runtime {
-    Runtime::builder().workers(WorkersPolicy::exactly(workers)).build().unwrap()
+    Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(workers))
+        .build()
+        .unwrap()
 }
 
 fn worker_scheduler(runtime: &Runtime) -> Scheduler {
@@ -97,8 +99,7 @@ fn assert_blocking_pool_limit(max_threads: usize) {
     const QUEUED_TASK_COUNT: usize = 6;
 
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(max_threads))
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(max_threads))
         .build()
         .unwrap();
     let gate = Arc::new(BlockingGate {
@@ -148,11 +149,6 @@ fn assert_blocking_pool_limit(max_threads: usize) {
 }
 
 #[test]
-fn public_policy_defaults_are_automatic_and_shared() {
-    assert_eq!(BlockingPoolPolicy::default(), BlockingPoolPolicy::shared());
-}
-
-#[test]
 fn blocking_pool_grows_when_overloaded_below_its_limit() {
     assert_blocking_pool_limit(2);
 }
@@ -163,18 +159,16 @@ fn blocking_pool_growth_respects_its_configured_limit() {
 }
 
 #[test]
-fn the_last_processor_setting_replaces_invalid_and_previous_counts() {
+fn the_last_thread_pool_replaces_previous_ones() {
     for previous in [
-        WorkersPolicy::exactly(0),
-        WorkersPolicy::at_most(0),
-        WorkersPolicy::exactly(usize::MAX),
-        WorkersPolicy::exactly(2),
-        WorkersPolicy::all(),
-        WorkersPolicy::default(),
+        ThreadPool::new().async_workers(0),
+        ThreadPool::new().async_workers(2),
+        ThreadPool::per_processor(),
+        ThreadPool::new(),
     ] {
         let runtime = Runtime::builder()
-            .workers(previous)
-            .workers(WorkersPolicy::at_most(1))
+            .thread_pool(previous)
+            .thread_pool(ThreadPool::new().async_workers(1))
             .build()
             .unwrap();
         assert_eq!(count_workers(&runtime), 1);
@@ -185,16 +179,14 @@ fn the_last_processor_setting_replaces_invalid_and_previous_counts() {
 #[test]
 #[should_panic(expected = "stack size must be greater than zero")]
 fn zero_stack_size_is_rejected_by_the_setter() {
-    let _ = Runtime::builder().stack_size(0);
+    let _ = ThreadPool::new().async_workers(1).stack_size(0);
 }
 
 #[test]
-fn resource_setters_preserve_worker_count_and_pool_policy() {
+fn the_last_thread_pool_sets_both_the_workers_and_the_blocking_threads() {
     let runtime = Runtime::builder()
-        .blocking_pool(BlockingPoolPolicy::per_worker())
-        .workers(WorkersPolicy::at_most(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
-        .workers(WorkersPolicy::exactly(2))
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1))
         .build()
         .unwrap();
     assert_eq!(count_workers(&runtime), 2);
@@ -273,8 +265,7 @@ fn nested_block_on_rejects_the_factory_before_submission() {
 fn worker_context_belongs_to_one_runtime_and_rejects_nested_block_on() {
     completes_without_deadlock(|| {
         let first = Runtime::builder()
-            .workers(WorkersPolicy::exactly(1))
-            .blocking_pool(BlockingPoolPolicy::shared().max(1))
+            .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
             .build()
             .unwrap();
         let second = runtime(1);
@@ -374,7 +365,7 @@ fn configured_clock_control_remains_the_worker_time_source() {
 
     let control = ClockControl::new();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .clock(control.clone())
         .build()
         .unwrap();
@@ -423,7 +414,7 @@ fn stopping_one_runtime_does_not_stop_another() {
 fn dropping_another_runtime_from_a_worker_panics() {
     let target = runtime(1);
     let caller = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(TaskPanic::ignore())
         .build()
         .unwrap();
@@ -502,10 +493,8 @@ fn rejected_remote_joins_report_shutdown_then_reject_repolling() {
 
 #[cfg(feature = "macros")]
 mod entry_points {
-    use arty::task::Context;
-
     #[arty::main(workers = 1)]
-    async fn application_error(_cx: Context) -> Result<(), &'static str> {
+    async fn application_error() -> Result<(), &'static str> {
         Err("application")
     }
 

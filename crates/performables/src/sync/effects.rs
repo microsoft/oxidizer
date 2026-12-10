@@ -92,7 +92,7 @@ mod observation {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub(in crate::sync) fn with_retry_budget(budget: usize, run: impl FnOnce()) {
         struct Reset(Option<usize>);
         impl Drop for Reset {
@@ -105,7 +105,7 @@ mod observation {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 pub(super) use observation::with_retry_budget;
 #[cfg(test)]
 pub(super) use observation::{
@@ -123,7 +123,7 @@ mod tests {
     use crate::sync::notify::Notify;
 
     #[test]
-    fn nov4_async_owner_release_avoids_dispatching_an_unregistered_wait_queue() {
+    fn async_owner_release_avoids_dispatching_an_unregistered_wait_queue() {
         let mutex = Mutex::<u32, Async>::new(3);
         let owner = mutex.lock();
         super::take();
@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_notification_acquires_the_initialized_waiter_sidecar_before_delivery() {
+    fn notification_acquires_the_initialized_waiter_sidecar_before_delivery() {
         let notify = Notify::<Async>::new();
         let mut waiting = std::pin::pin!(notify.wait_async());
         assert!(waiting.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());

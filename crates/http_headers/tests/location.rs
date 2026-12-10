@@ -202,8 +202,13 @@ fn simple_authority_boundaries_exclude_query_and_fragment_delimiters() {
 
 #[test]
 fn simple_authority_boundaries_cover_vector_edges_and_long_ports() {
-    let long_port = "9".repeat(4097);
-    for length in [0, 1, 14, 15, 16, 17, 30, 31, 32, 33, 62, 63, 64, 65] {
+    let long_port = if cfg!(miri) { "9".repeat(65) } else { "9".repeat(4097) };
+    let lengths: &[usize] = if cfg!(miri) {
+        &[0, 1, 15, 16, 31, 32, 64]
+    } else {
+        &[0, 1, 14, 15, 16, 17, 30, 31, 32, 33, 62, 63, 64, 65]
+    };
+    for &length in lengths {
         let host = "h".repeat(length + 1);
         for port in [None, Some(""), Some("000443"), Some(long_port.as_str())] {
             let port_wire = port.map_or_else(String::new, |port| format!(":{port}"));
@@ -854,29 +859,31 @@ fn source_boundaries_and_error_behavior_are_preserved() {
         assert_eq!(error.value_index(), None);
         assert_eq!(error, Location::owned_with(&Source(&duplicates), mode).unwrap_err());
     }
-    let mut wire = String::from("/");
-    wire.extend(std::iter::repeat_n('a', MAX_CUSTOM_FIELD_BYTES - 1));
-    let boundary = [FieldValue::from_str(&wire).unwrap()];
-    let source = Source(&boundary);
-    assert_eq!(Location::view(&source).unwrap().unwrap().uri_reference().path(), wire);
-    wire.push('a');
-    let over = [FieldValue::from_str(&wire).unwrap()];
-    assert_eq!(
-        Location::view(&Source(&over)).unwrap_err().kind(),
-        DecodeErrorKind::SourceLimitExceeded
-    );
-    assert_eq!(
-        Location::owned(&Source(&over)).unwrap_err().kind(),
-        DecodeErrorKind::SourceLimitExceeded
-    );
-    assert_eq!(LocationOwned::try_from(wire.as_str()).unwrap().uri_reference().path(), wire);
-    assert_eq!(
-        LocationOwned::from_components(None, None, &wire, None, None)
-            .unwrap()
-            .uri_reference()
-            .path(),
-        wire
-    );
+    if !cfg!(miri) {
+        let mut wire = String::from("/");
+        wire.extend(std::iter::repeat_n('a', MAX_CUSTOM_FIELD_BYTES - 1));
+        let boundary = [FieldValue::from_str(&wire).unwrap()];
+        let source = Source(&boundary);
+        assert_eq!(Location::view(&source).unwrap().unwrap().uri_reference().path(), wire);
+        wire.push('a');
+        let over = [FieldValue::from_str(&wire).unwrap()];
+        assert_eq!(
+            Location::view(&Source(&over)).unwrap_err().kind(),
+            DecodeErrorKind::SourceLimitExceeded
+        );
+        assert_eq!(
+            Location::owned(&Source(&over)).unwrap_err().kind(),
+            DecodeErrorKind::SourceLimitExceeded
+        );
+        assert_eq!(LocationOwned::try_from(wire.as_str()).unwrap().uri_reference().path(), wire);
+        assert_eq!(
+            LocationOwned::from_components(None, None, &wire, None, None)
+                .unwrap()
+                .uri_reference()
+                .path(),
+            wire
+        );
+    }
 }
 
 struct RawSource<'a>(&'a [u8]);

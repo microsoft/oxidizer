@@ -18,10 +18,29 @@ impl Wake for ThreadWaker {
     fn wake(self: Arc<Self>) {
         self.0.unpark();
     }
+
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without the unpark a parked thread never resumes; Gamma reports the hang as a timeout.")]
+    fn wake_by_ref(self: &Arc<Self>) {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the unpark a parked thread never resumes; Gamma reports the hang as a timeout.")]
+        self.0.unpark();
+    }
+}
+
+thread_local! {
+    // With one waker per thread, only the first blocking wait on a thread allocates a waker.
+    // A stale clone retained by a primitive can only cause a spurious unpark,
+    // which every blocking loop tolerates by polling again.
+    static THREAD_WAKER: Waker = Waker::from(Arc::new(ThreadWaker(current())));
+}
+
+fn thread_waker() -> Waker {
+    THREAD_WAKER
+        .try_with(Waker::clone)
+        .unwrap_or_else(|_| Waker::from(Arc::new(ThreadWaker(current()))))
 }
 
 pub(super) fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::from(Arc::new(ThreadWaker(current())));
+    let waker = thread_waker();
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
     #[cfg(test)]
@@ -35,6 +54,37 @@ pub(super) fn block_on<F: Future>(future: F) -> F::Output {
             Poll::Pending => park_current(deadline),
         }
     }
+}
+
+/// Spins, then yields, until `ready` returns `true` or a short time passes.
+///
+/// A blocking wait calls this before its first poll where another thread
+/// often makes progress possible within a few microseconds. To park a thread
+/// and wake it again costs far more. Returns whether `ready` returned `true`.
+pub(super) fn wait_briefly_until(ready: impl Fn() -> bool) -> bool {
+    // The spin steps double their pause hints: 1 + 2 + ... + 64 = 127 in
+    // total. The channels of crossbeam and the standard library use the same
+    // bounded backoff before they block.
+    const SPIN_STEPS: u32 = 7;
+    const YIELD_STEPS: u32 = 2;
+    for step in 0..SPIN_STEPS {
+        // #[gamma::skip(literal.int_increment, literal.int_decrement, range.exclusive_to_inclusive, shift.shl_to_shr, tag = "equivalent", reason = "The pause count only sets how long a step spins; the steps check the same state either way.")]
+        for _ in 0..1_u32 << step {
+            // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "A pause hint only makes spinning cheaper for the processor; it changes no state.")]
+            std::hint::spin_loop();
+        }
+        if ready() {
+            return true;
+        }
+    }
+    for _ in 0..YIELD_STEPS {
+        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Yielding only lets other threads run sooner; the step checks the same state either way.")]
+        std::thread::yield_now();
+        if ready() {
+            return true;
+        }
+    }
+    false
 }
 
 // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "November 4 campaign: an empty parker made pending-future loops exceed the test timeout.")]
@@ -117,7 +167,7 @@ pub(super) fn block_on_until<F: Future>(future: F, timeout: Timeout) -> Option<F
 }
 
 fn block_on_until_with<F: Future>(future: F, mut remaining: impl FnMut() -> Option<Duration>) -> Option<F::Output> {
-    let waker = Waker::from(Arc::new(ThreadWaker(current())));
+    let waker = thread_waker();
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {
@@ -140,16 +190,40 @@ pub(super) struct Waiter {
 }
 
 impl Waiter {
+    #[cfg(test)]
     pub(super) fn new() -> Self {
+        Self::from_waker(None)
+    }
+
+    fn from_waker(waker: Option<Waker>) -> Self {
         Self {
             active: AtomicBool::new(true),
             queued: AtomicBool::new(false),
             position: AtomicUsize::new(usize::MAX),
-            waker: Mutex::new(None),
+            waker: Mutex::new(waker),
+        }
+    }
+
+    /// Returns the future's waiter after registering `waker` with it.
+    ///
+    /// A new waiter starts with its waker, so the first poll takes no waker lock.
+    pub(super) fn registered(slot: &mut Option<Arc<Self>>, waker: &Waker) -> Arc<Self> {
+        if let Some(waiter) = slot {
+            waiter.register(waker);
+            Arc::clone(waiter)
+        } else {
+            // Clone before publishing the waiter: a panicking clone leaves no registration.
+            let waiter = Arc::new(Self::from_waker(Some(waker.clone())));
+            Arc::clone(slot.insert(waiter))
         }
     }
 
     pub(super) fn register(&self, waker: &Waker) {
+        // Comparing wakers runs no caller code, so it is safe under the lock.
+        // A later poll from the same task then neither clones nor drops a waker.
+        if self.waker.lock().as_ref().is_some_and(|stored| stored.will_wake(waker)) {
+            return;
+        }
         // Custom clone/drop hooks may re-enter the primitive being awaited.
         let replacement = waker.clone();
         let previous = self.waker.lock().replace(replacement);
@@ -247,6 +321,8 @@ impl WaitQueue {
         self.cancel_marked(waiter, || {})
     }
 
+    // Out of line, so dropping a future after a ready poll stays small.
+    #[inline(never)]
     pub(super) fn cancel_marked(&self, waiter: &Arc<Waiter>, clear_waiting: impl FnOnce()) -> bool {
         waiter.deactivate();
         let removed = self.with_existing_state(|state| {
@@ -280,21 +356,19 @@ impl WaitQueue {
 
 #[derive(Debug)]
 pub(super) struct EagerWaitQueue {
-    has_waiters: AtomicBool,
     waiters: Mutex<SlotList<Arc<Waiter>>>,
 }
 
 impl EagerWaitQueue {
     pub(super) const fn new() -> Self {
         Self {
-            has_waiters: AtomicBool::new(false),
             waiters: Mutex::new(SlotList::new()),
         }
     }
 
     #[cfg(test)]
     pub(super) fn has_waiters(&self) -> bool {
-        self.has_waiters.load(Ordering::Acquire)
+        !self.waiters.lock().is_empty()
     }
 
     pub(super) fn enqueue_if_needed(&self, waiter: &Arc<Waiter>, retry: impl FnOnce() -> bool) -> bool {
@@ -309,7 +383,6 @@ impl EagerWaitQueue {
         clear_waiting: impl FnOnce(),
     ) -> bool {
         let mut waiters = self.waiters.lock();
-        self.has_waiters.store(true, Ordering::Release);
         mark_waiting();
         if retry() {
             waiter.deactivate();
@@ -319,7 +392,6 @@ impl EagerWaitQueue {
             }
             let discarded = waiter.take_waker();
             if waiters.is_empty() {
-                self.has_waiters.store(false, Ordering::Release);
                 clear_waiting();
             }
             drop(waiters);
@@ -328,16 +400,9 @@ impl EagerWaitQueue {
         }
         if !waiter.queued.swap(true, Ordering::AcqRel) {
             let key = waiters.push_back(Arc::clone(waiter));
-            waiter.position.store(key.index, Ordering::Relaxed);
+            waiter.position.store(key.index(), Ordering::Relaxed);
         }
         false
-    }
-
-    pub(super) fn wake_one(&self) {
-        if !self.has_waiters.load(Ordering::Acquire) {
-            return;
-        }
-        self.wake_one_marked(|| {});
     }
 
     pub(super) fn wake_one_marked(&self, clear_waiting: impl FnOnce()) {
@@ -354,7 +419,6 @@ impl EagerWaitQueue {
                     break waiter.take_waker();
                 }
             };
-            self.has_waiters.store(!waiters.is_empty(), Ordering::Release);
             if waiters.is_empty() {
                 clear_waiting();
             }
@@ -363,10 +427,6 @@ impl EagerWaitQueue {
         if let Some(waker) = waker {
             waker.wake();
         }
-    }
-
-    pub(super) fn cancel(&self, waiter: &Arc<Waiter>) -> bool {
-        self.cancel_marked(waiter, || {})
     }
 
     pub(super) fn cancel_marked(&self, waiter: &Arc<Waiter>, clear_waiting: impl FnOnce()) -> bool {
@@ -380,7 +440,6 @@ impl EagerWaitQueue {
                 waiter.queued.store(false, Ordering::Release);
             }
             if waiters.is_empty() {
-                self.has_waiters.store(false, Ordering::Release);
                 clear_waiting();
             }
             removed
@@ -389,28 +448,62 @@ impl EagerWaitQueue {
         removed
     }
 
-    pub(super) fn wake_all(&self) {
-        self.wake_all_marked(|| {});
-    }
-
     pub(super) fn wake_all_marked(&self, clear_waiting: impl FnOnce()) {
         let wakers = {
             let mut waiters = self.waiters.lock();
-            let mut wakers = Vec::with_capacity(waiters.len());
+            let mut wakers = WakeList::new();
             while let Some(waiter) = waiters.pop_front() {
                 waiter.queued.store(false, Ordering::Release);
                 waiter.position.store(usize::MAX, Ordering::Relaxed);
                 if waiter.active.load(Ordering::Acquire)
                     && let Some(waker) = waiter.take_waker()
                 {
-                    wakers.push(waker);
+                    wakers.push(waker, waiters.len());
                 }
             }
-            self.has_waiters.store(false, Ordering::Release);
             clear_waiting();
             wakers
         };
-        for waker in wakers {
+        wakers.wake();
+    }
+}
+
+/// Wakers collected under a lock and woken after it is released.
+///
+/// The first waker is stored inline, so waking a single waiter does not allocate.
+#[derive(Debug)]
+pub(super) struct WakeList {
+    first: Option<Waker>,
+    rest: Vec<Waker>,
+}
+
+impl WakeList {
+    pub(super) const fn new() -> Self {
+        Self {
+            first: None,
+            rest: Vec::new(),
+        }
+    }
+
+    /// Adds `waker`; `remaining` sizes the overflow storage on its first use.
+    pub(super) fn push(&mut self, waker: Waker, remaining: usize) {
+        if self.first.is_none() {
+            self.first = Some(waker);
+        } else {
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Once the first reservation holds every remaining waker, reserve_exact does nothing.")]
+            if self.rest.capacity() == 0 {
+                // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Reserving one spare slot only wastes capacity; the list still allocates once.")]
+                self.rest.reserve_exact(remaining + 1);
+            }
+            self.rest.push(waker);
+        }
+    }
+
+    pub(super) fn wake(self) {
+        if let Some(first) = self.first {
+            first.wake();
+        }
+        for waker in self.rest {
             waker.wake();
         }
     }
@@ -420,7 +513,7 @@ impl EagerWaitQueue {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_blocking_poll_dispatches_exactly_one_injected_park_per_pending_result() {
+    fn blocking_poll_dispatches_exactly_one_injected_park_per_pending_result() {
         let parks = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&parks);
         crate::sync::effects::with_park(
@@ -442,14 +535,7 @@ mod tests {
         assert_eq!(parks.get(), 1);
     }
     #[test]
-    fn nov4_empty_eager_queue_skips_locking_at_the_wake_one_hint() {
-        let queue = super::EagerWaitQueue::new();
-        crate::sync::effects::take();
-        queue.wake_one();
-        assert_eq!(crate::sync::effects::take().locks, 0);
-    }
-    #[test]
-    fn nov4_ready_recheck_of_one_waiter_preserves_the_other_waiters_wake_hint() {
+    fn ready_recheck_of_one_waiter_preserves_the_other_waiters_wake_hint() {
         let queue = super::EagerWaitQueue::new();
         let first = Arc::new(Waiter::new());
         let ready = Arc::new(Waiter::new());
@@ -463,13 +549,13 @@ mod tests {
         assert!(queue.enqueue_if_needed_marked(&ready, || {}, || true, || cleared.store(true, Ordering::Relaxed)));
         assert!(!cleared.load(Ordering::Relaxed));
         assert!(queue.has_waiters());
-        queue.wake_one();
+        queue.wake_one_marked(|| {});
         assert_eq!(counter.0.load(Ordering::Relaxed), 1);
         assert!(!queue.has_waiters());
     }
 
     #[test]
-    fn gamma_round2_park_budget_reserves_exactly_one_infinite_timeout_sentinel() {
+    fn park_budget_reserves_exactly_one_infinite_timeout_sentinel() {
         let infinite = super::Timeout::new(std::time::Duration::MAX);
         assert_eq!(
             infinite.remaining_after(std::time::Duration::ZERO),
@@ -484,23 +570,23 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_cancel_distinguishes_membership_and_clears_the_empty_queue_flag() {
+    fn cancel_distinguishes_membership_and_clears_the_empty_queue_flag() {
         let queue = super::EagerWaitQueue::new();
         let first = Arc::new(Waiter::new());
         let absent = Arc::new(Waiter::new());
         first.register(Waker::noop());
         assert!(!queue.enqueue_if_needed(&first, || false));
-        assert!(!queue.cancel(&absent));
-        assert!(queue.has_waiters.load(Ordering::Acquire));
-        assert!(queue.cancel(&first));
-        assert!(!queue.has_waiters.load(Ordering::Acquire));
-        assert!(!queue.cancel(&first));
-        assert!(!queue.has_waiters.load(Ordering::Acquire));
+        assert!(!queue.cancel_marked(&absent, || {}));
+        assert!(queue.has_waiters());
+        assert!(queue.cancel_marked(&first, || {}));
+        assert!(!queue.has_waiters());
+        assert!(!queue.cancel_marked(&first, || {}));
+        assert!(!queue.has_waiters());
         assert!(queue.waiters.lock().is_empty());
     }
 
     #[test]
-    fn gamma_survivor_ready_recheck_clears_previously_enqueued_waiter_membership() {
+    fn ready_recheck_clears_previously_enqueued_waiter_membership() {
         let queue = super::EagerWaitQueue::new();
         let waiter = std::sync::Arc::new(super::Waiter::new());
         waiter.register(std::task::Waker::noop());
@@ -512,7 +598,7 @@ mod tests {
         assert!(!waiter.active.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(waiter.position.load(std::sync::atomic::Ordering::Relaxed), usize::MAX);
         assert!(queue.waiters.lock().is_empty());
-        assert!(!queue.has_waiters.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!queue.has_waiters());
         assert_eq!(std::sync::Arc::strong_count(&waiter), 1);
     }
 
@@ -534,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_wait_queue_cancellation_and_draining_reset_registration_metadata() {
+    fn wait_queue_cancellation_and_draining_reset_registration_metadata() {
         let queue = super::EagerWaitQueue::new();
         let first = Arc::new(Waiter::new());
         let second = Arc::new(Waiter::new());
@@ -544,18 +630,18 @@ mod tests {
             assert!(!queue.enqueue_if_needed(waiter, || false));
         }
         assert!(queue.has_waiters());
-        assert!(queue.cancel(&first));
+        assert!(queue.cancel_marked(&first, || {}));
         assert!(!first.active.load(Ordering::Acquire));
         assert!(!first.queued.load(Ordering::Acquire));
         assert_eq!(first.position.load(Ordering::Relaxed), usize::MAX);
         assert!(first.waker.lock().is_none());
         assert!(queue.has_waiters());
-        queue.wake_one();
+        queue.wake_one_marked(|| {});
         assert!(!queue.has_waiters());
         assert!(!second.queued.load(Ordering::Acquire));
         assert_eq!(second.position.load(Ordering::Relaxed), usize::MAX);
         assert!(second.waker.lock().is_none());
-        assert!(!queue.cancel(&second));
+        assert!(!queue.cancel_marked(&second, || {}));
 
         let completed = Arc::new(Waiter::new());
         completed.register(Waker::noop());
@@ -570,7 +656,7 @@ mod tests {
         let last = Arc::new(Waiter::new());
         last.register(Waker::noop());
         assert!(!queue.enqueue_if_needed(&last, || false));
-        queue.wake_all();
+        queue.wake_all_marked(|| {});
         assert!(!last.queued.load(Ordering::Acquire));
         assert_eq!(last.position.load(Ordering::Relaxed), usize::MAX);
         assert!(!queue.has_waiters());
@@ -599,6 +685,19 @@ mod tests {
 
     #[test]
     fn an_expired_deadline_still_checks_readiness_without_restarting_the_budget() {
+        let budget = Duration::from_millis(1);
+        let timeout = Timeout::new(budget);
+        let remaining_at_expiry = || timeout.remaining_after(budget);
+        assert_eq!(remaining_at_expiry(), None);
+        assert_eq!(block_on_until_with(std::future::ready(7), remaining_at_expiry), Some(7));
+        assert_eq!(block_on_until_with(std::future::pending::<usize>(), remaining_at_expiry), None);
+
+        let aged = Timeout {
+            started: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+            duration: budget,
+        };
+        assert_eq!(aged.remaining(), None);
+
         let deadline = Timeout::new(Duration::ZERO);
         assert_eq!(block_on_until(std::future::ready(7), deadline), Some(7));
         assert_eq!(block_on_until(std::future::pending::<usize>(), deadline), None);
@@ -633,7 +732,7 @@ mod tests {
         assert!(!queue.enqueue_if_needed(&waiter, || false));
 
         assert!(queue.enqueue_if_needed(&waiter, || true));
-        assert!(!queue.state().has_waiters.load(Ordering::Acquire));
+        assert!(!queue.state().has_waiters());
         assert!(queue.state().waiters.lock().is_empty());
         assert!(!queue.cancel(&waiter));
     }
@@ -651,17 +750,7 @@ mod tests {
         assert!(!queue.enqueue_if_needed(&active, || false));
         queue.wake_one();
 
-        assert!(!queue.state().has_waiters.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn wake_one_tolerates_a_stale_waiter_hint() {
-        let queue = WaitQueue::new();
-        queue.state().has_waiters.store(true, Ordering::Release);
-
-        queue.wake_one();
-
-        assert!(!queue.state().has_waiters.load(Ordering::Acquire));
+        assert!(!queue.state().has_waiters());
     }
 
     #[test]
@@ -724,7 +813,7 @@ mod tests {
         queue.wake_all();
 
         assert_eq!((skipped.0.load(Ordering::Relaxed), notified.0.load(Ordering::Relaxed)), (0, 1));
-        assert!(!queue.state().has_waiters.load(Ordering::Acquire));
+        assert!(!queue.state().has_waiters());
         assert!(queue.state().waiters.lock().is_empty());
         for waiter in [&inactive, &active] {
             assert!(!waiter.queued.load(Ordering::Acquire));
@@ -838,5 +927,39 @@ mod tests {
 
         assert_eq!(completed, Some(()));
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn brief_waits_end_as_soon_as_the_state_is_ready() {
+        // The third check follows a spin step, and the eighth check follows the first yield.
+        for ready_at in [3, 8] {
+            let checks = std::cell::Cell::new(0);
+            assert!(super::wait_briefly_until(|| {
+                checks.set(checks.get() + 1);
+                checks.get() == ready_at
+            }));
+            assert_eq!(checks.get(), ready_at);
+        }
+    }
+
+    #[test]
+    fn brief_waits_give_up_after_spinning_and_yielding() {
+        let checks = std::cell::Cell::new(0);
+        assert!(!super::wait_briefly_until(|| {
+            checks.set(checks.get() + 1);
+            false
+        }));
+        // Seven spin steps and two yields check the state once each.
+        assert_eq!(checks.get(), 9);
+    }
+
+    #[test]
+    fn registering_the_same_waker_again_clones_nothing() {
+        let counts = Arc::new(crate::sync::test_waker::WakerCounts::default());
+        let waker = crate::sync::test_waker::counting_waker(&counts);
+        let mut slot = None;
+        let waiter = Waiter::registered(&mut slot, &waker);
+        waiter.register(&waker);
+        assert_eq!(counts.clones(), 1);
     }
 }

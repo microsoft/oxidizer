@@ -77,6 +77,14 @@
 //!   - `resilience.strategy.name`: Fallback identifier from [`Fallback::layer`]
 //!   - `resilience.event.name`: `fallback`
 //!
+//! ## Logs
+//!
+//! - Log: `seatbelt.fallback` (warning)
+//! - Emission: When a fallback action runs
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Fallback identifier from [`Fallback::layer`]
+//!
 //! # Examples
 //!
 //! ## Basic use
@@ -154,13 +162,12 @@ mod callbacks;
 mod layer;
 mod service;
 
-#[cfg(any(feature = "metrics", test))]
 mod telemetry;
 
 pub use args::FallbackActionArgs;
 pub(crate) use callbacks::{FallbackAction, ShouldFallback};
 pub use layer::FallbackLayer;
 pub use service::Fallback;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::FallbackFuture;
 pub(crate) use service::FallbackShared;

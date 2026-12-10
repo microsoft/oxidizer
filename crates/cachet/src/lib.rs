@@ -211,7 +211,7 @@
 //! # async {
 //!
 //! let clock = Clock::new_tokio();
-//! let memory = OpaqueMemory::new(GlobalPool::new());
+//! let memory = GlobalPool::new().into();
 //! let remote = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
 //!
 //! let cache = Cache::builder::<String, String>(clock)
@@ -277,7 +277,7 @@
 
 mod builder;
 mod cache;
-#[cfg(feature = "memory")]
+#[cfg(any(test, feature = "memory"))]
 mod eviction;
 mod fallback;
 mod policy;
@@ -295,7 +295,7 @@ pub use cache::{Cache, CacheName};
 #[cfg(any(feature = "memory", test))]
 #[doc(inline)]
 pub use cachet_memory::InMemoryCache;
-#[cfg(feature = "service")]
+#[cfg(any(test, feature = "service"))]
 #[doc(inline)]
 pub use cachet_service::{CacheOperation, CacheResponse, CacheServiceExt, GetRequest, InsertRequest, InvalidateRequest, ServiceAdapter};
 #[doc(inline)]
@@ -320,3 +320,6 @@ pub use transform::{Codec, DecodeOutcome, Encoder, TransformCodec, TransformEnco
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
 testing_aids::init_tracing!();
+
+#[cfg(test)]
+pub(crate) mod testing;

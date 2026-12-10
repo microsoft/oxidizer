@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use super::app::{AllocatorBackend, App, CacheFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeFocus, Screen, ThreadFocus};
+use super::app::{AllocatorBackend, App, CacheFocus, IoFocus, MonitorTab, PrimitiveFocus, Screen, ThreadFocus};
 use super::help_content::Section;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,13 +36,13 @@ pub(super) enum Context {
     ThreadParticipants,
     ThreadObjects,
     RuntimeWorkers,
-    RuntimeTasks,
-    RuntimeActivity,
-    RuntimeEvents,
+    RuntimeWorkerDetail,
+    RuntimeTask,
     IoResources,
     IoOperations,
     CacheTiers,
     CacheOperations,
+    Hotspots,
     Recording,
     Filters,
     Capture,
@@ -121,11 +121,10 @@ impl App {
                 ThreadFocus::Participants => Context::ThreadParticipants,
                 ThreadFocus::Objects => Context::ThreadObjects,
             },
-            MonitorTab::Runtime => match self.runtime_view.focus {
-                RuntimeFocus::Workers => Context::RuntimeWorkers,
-                RuntimeFocus::Tasks => Context::RuntimeTasks,
-                RuntimeFocus::Activity => Context::RuntimeActivity,
-                RuntimeFocus::Events => Context::RuntimeEvents,
+            MonitorTab::Runtime => Context::RuntimeWorkers,
+            MonitorTab::RuntimeTask => match self.runtime_view.detail_mode {
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles => Context::RuntimeWorkerDetail,
+                _ => Context::RuntimeTask,
             },
             MonitorTab::Io => match self.io_view.focus {
                 IoFocus::Resources => Context::IoResources,
@@ -135,6 +134,7 @@ impl App {
                 CacheFocus::Tiers => Context::CacheTiers,
                 CacheFocus::Operations => Context::CacheOperations,
             },
+            MonitorTab::Hotspots => Context::Hotspots,
         }
     }
 }
@@ -285,9 +285,25 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use crossterm::event::{KeyEvent, KeyModifiers, MouseButton};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::{Constraint, Layout};
+    use seismograph_protocol::message::RecordingConfiguration;
+
+    use super::super::app::{CaptureStep, RecordingConfigurationPopup};
+    use super::super::filter::FilterSpec;
+    use super::super::filter_index::FilterIndex;
+    use super::super::help_content::Entry;
+    use super::super::test_ui::buffer_text;
+    use super::*;
+
     #[test]
-    fn gamma_survivor_help_bullets_indentation_and_entry_spacing_are_exact() {
-        use super::super::help_content::{Entry, Section};
+    fn help_bullets_indentation_and_entry_spacing_are_exact() {
         static SECTION: Section = Section {
             heading: "Heading",
             entries: &[
@@ -301,59 +317,30 @@ mod tests {
                 },
             ],
         };
-        let lines = super::styled_lines(&[&SECTION], 20)
+        let lines = styled_lines(&[&SECTION], 20)
             .into_iter()
             .map(|line| line.to_string())
             .collect::<Vec<_>>();
         assert_eq!(lines, ["Heading", "", "  * First", "    one", "", "  * Next", "    two"]);
-        let lines = super::styled_lines(&[&SECTION], 3)
+        let lines = styled_lines(&[&SECTION], 3)
             .into_iter()
             .map(|line| line.to_string())
             .collect::<Vec<_>>();
         assert_eq!(&lines[..6], ["Hea", "din", "g", "", "* F", "  i"]);
     }
 
-    use std::collections::HashSet;
-    use std::sync::Arc;
-    use std::time::Instant;
-
-    use crossterm::event::{KeyEvent, KeyModifiers, MouseButton};
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-    use seismograph_protocol::message::RecordingConfiguration;
-
-    use super::super::app::{CaptureStep, RecordingConfigurationPopup};
-    use super::super::filter::FilterSpec;
-    use super::super::filter_index::FilterIndex;
-    use super::*;
-
     #[test]
-    fn gamma_survivor_help_popup_centers_and_pages_at_wide_and_tiny_boundaries() {
-        for (width, height, first_x, first_y, page) in [(120, 30, 5, 1, 26), (120, 2, 5, 0, 1), (1, 1, 0, 0, 1)] {
+    fn help_popup_centers_and_pages_at_wide_and_tiny_boundaries() {
+        for (width, height, page, expected_width) in [(120, 30, 26, 108), (120, 2, 1, 110), (1, 1, 1, 1)] {
             let help = Help::new(Context::Browser, false);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| help.draw(frame)).unwrap();
+            insta::assert_snapshot!(format!("help_popup_{width}x{height}"), buffer_text(&terminal));
             assert_eq!(help.page.get(), page);
-            assert_ne!(terminal.backend().buffer()[(first_x, first_y)].symbol(), " ");
-            if first_x != 0 {
-                assert_eq!(terminal.backend().buffer()[(first_x - 1, first_y)].symbol(), " ");
-            }
-            if width == 120 && height == 30 {
-                assert_ne!(terminal.backend().buffer()[(114, first_y)].symbol(), " ");
-                assert_eq!(terminal.backend().buffer()[(115, first_y)].symbol(), " ");
-            }
-            let expected_width = if width == 1 {
-                1
-            } else if height < 3 {
-                110
-            } else {
-                108
-            };
             assert_eq!(
                 help.maximum.get(),
                 styled_lines(&help.document, expected_width).len().saturating_sub(page)
             );
-            assert_eq!(help.scroll.get(), 0);
         }
         let help = Help::new(Context::Browser, false);
         let mut terminal = Terminal::new(TestBackend::new(1, 0)).unwrap();
@@ -381,13 +368,7 @@ mod tests {
     fn render(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
+        buffer_text(&terminal)
     }
 
     #[test]
@@ -416,15 +397,17 @@ mod tests {
             app.thread_view.focus = focus;
             assert_eq!(app.panel_help_context(MonitorTab::Threads), expected);
         }
-        for (focus, expected) in [
-            (RuntimeFocus::Workers, Context::RuntimeWorkers),
-            (RuntimeFocus::Tasks, Context::RuntimeTasks),
-            (RuntimeFocus::Activity, Context::RuntimeActivity),
-            (RuntimeFocus::Events, Context::RuntimeEvents),
+        assert_eq!(app.panel_help_context(MonitorTab::Runtime), Context::RuntimeWorkers);
+        assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeTask);
+        for mode in [
+            super::super::app::RuntimeDetailMode::Worker,
+            super::super::app::RuntimeDetailMode::WorkerCycles,
         ] {
-            app.runtime_view.focus = focus;
-            assert_eq!(app.panel_help_context(MonitorTab::Runtime), expected);
+            app.runtime_view.detail_mode = mode;
+            assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeWorkerDetail);
         }
+        app.runtime_view.detail_mode = super::super::app::RuntimeDetailMode::Task;
+        assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeTask);
         for (focus, expected) in [
             (IoFocus::Resources, Context::IoResources),
             (IoFocus::Operations, Context::IoOperations),
@@ -439,6 +422,7 @@ mod tests {
             app.cache_view.focus = focus;
             assert_eq!(app.panel_help_context(MonitorTab::Cache), expected);
         }
+        assert_eq!(app.panel_help_context(MonitorTab::Hotspots), Context::Hotspots);
     }
 
     #[test]
@@ -473,6 +457,7 @@ mod tests {
             app.runtime_view,
             app.io_view,
             app.cache_view,
+            app.hotspot_view,
         );
         app.handle_key(KeyCode::F(1));
         for code in [
@@ -483,6 +468,7 @@ mod tests {
             KeyCode::Char('f'),
             KeyCode::Char('r'),
             KeyCode::Char('8'),
+            KeyCode::Char('0'),
             KeyCode::Char(']'),
             KeyCode::Enter,
             KeyCode::Tab,
@@ -509,7 +495,8 @@ mod tests {
                 app.thread_view,
                 app.runtime_view,
                 app.io_view,
-                app.cache_view
+                app.cache_view,
+                app.hotspot_view
             )
         );
         for close in [KeyCode::Esc, KeyCode::F(1), KeyCode::Char('q'), KeyCode::Char('Q')] {
@@ -525,12 +512,14 @@ mod tests {
     #[test]
     fn filter_draft_and_validation_error_survive_help() {
         let mut app = offline();
+        if let Screen::Offline { tab, .. } = &mut app.screen {
+            *tab = MonitorTab::Allocations;
+        }
         app.open_filter_popup();
         for character in "invalid-rule".chars() {
             app.handle_key(KeyCode::Char(character));
         }
         app.handle_key(KeyCode::Enter);
-        let before = format!("{:?}", app.filters.popup);
         app.handle_key(KeyCode::F(1));
         assert_eq!(app.help.as_ref().unwrap().context, Context::Filters);
         app.handle_key(KeyCode::Char('x'));
@@ -538,7 +527,7 @@ mod tests {
         app.handle_key(KeyCode::Backspace);
         app.handle_key(KeyCode::Tab);
         app.handle_key(KeyCode::Char('q'));
-        assert_eq!(format!("{:?}", app.filters.popup), before);
+        insta::assert_snapshot!("help_closed_restores_filter_draft", render(&app, 120, 25));
         app.handle_key(KeyCode::Esc);
         assert!(app.filters.popup.is_none());
     }
@@ -567,7 +556,7 @@ mod tests {
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::Runtime;
         }
-        app.runtime_view.focus = RuntimeFocus::Activity;
+        app.runtime_view.section = super::super::app::RuntimeSectionFocus::GroupTasks;
         app.open_filter_popup();
         for character in "crate:example".chars() {
             app.handle_key(KeyCode::Char(character));
@@ -581,22 +570,25 @@ mod tests {
             app.poll_filter();
             std::thread::yield_now();
         }
-        assert_eq!(app.help.as_ref().unwrap().context, Context::RuntimeActivity);
+        assert_eq!(app.help.as_ref().unwrap().context, Context::RuntimeWorkers);
         assert_eq!(app.help.as_ref().unwrap().document, before);
     }
 
     #[test]
     fn help_blocks_background_clicks_and_resizing_but_accepts_wheel() {
         let mut app = offline();
+        if let Screen::Offline { tab, .. } = &mut app.screen {
+            *tab = MonitorTab::Allocations;
+        }
         let area = Rect::new(0, 0, 100, 30);
-        let before = app.panels.arrange(MonitorTab::Runtime, area).areas;
+        let [body, ..] = app.screen_areas(area);
+        let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);
+        let before = app.panels.arrange(MonitorTab::Allocations, content).areas;
+        let divider_row = before[1].y;
+        let drag_row = divider_row + 4;
         app.handle_key(KeyCode::F(1));
-        render(&app, 100, 30);
-        for kind in [
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Drag(MouseButton::Left),
-            MouseEventKind::Up(MouseButton::Left),
-        ] {
+        let before_scroll = render(&app, 100, 30);
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
             app.handle_mouse(
                 MouseEvent {
                     kind,
@@ -607,8 +599,29 @@ mod tests {
                 area,
             );
         }
-        assert!(matches!(app.screen, Screen::Offline { tab: MonitorTab::Info, .. }));
-        assert_eq!(app.panels.arrange(MonitorTab::Runtime, area).areas, before);
+        for (kind, row) in [
+            (MouseEventKind::Down(MouseButton::Left), divider_row),
+            (MouseEventKind::Drag(MouseButton::Left), drag_row),
+            (MouseEventKind::Up(MouseButton::Left), drag_row),
+        ] {
+            app.handle_mouse(
+                MouseEvent {
+                    kind,
+                    column: 10,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                },
+                area,
+            );
+        }
+        assert!(matches!(
+            app.screen,
+            Screen::Offline {
+                tab: MonitorTab::Allocations,
+                ..
+            }
+        ));
+        assert_eq!(app.panels.arrange(MonitorTab::Allocations, content).areas, before);
         app.handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::ScrollDown,
@@ -618,7 +631,7 @@ mod tests {
             },
             area,
         );
-        assert_eq!(app.help.as_ref().unwrap().scroll.get(), 1);
+        insta::assert_snapshot!("help_after_wheel_scroll_down", render(&app, 100, 30));
         app.handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::ScrollUp,
@@ -628,36 +641,43 @@ mod tests {
             },
             area,
         );
-        assert_eq!(app.help.as_ref().unwrap().scroll.get(), 0);
+        assert_eq!(render(&app, 100, 30), before_scroll);
     }
 
     #[test]
     fn scrolling_uses_wrapped_lines_and_clamps_after_resize() {
         let mut app = offline();
+        if let Screen::Offline { tab, .. } = &mut app.screen {
+            *tab = MonitorTab::Allocations;
+        }
         app.help = Some(Help::new(Context::NativeOwner, true));
         render(&app, 32, 12);
         let page = app.help.as_ref().unwrap().page.get();
         app.handle_key(KeyCode::PageDown);
         assert_eq!(app.help.as_ref().unwrap().scroll.get(), page);
         app.handle_key(KeyCode::Up);
-        assert_eq!(app.help.as_ref().unwrap().scroll.get(), page - 1);
+        insta::assert_snapshot!("help_native_owner_scrolled_32x12", render(&app, 32, 12));
         app.handle_key(KeyCode::PageUp);
         assert_eq!(app.help.as_ref().unwrap().scroll.get(), 0);
         app.handle_key(KeyCode::End);
         assert_eq!(app.help.as_ref().unwrap().scroll.get(), app.help.as_ref().unwrap().maximum.get());
-        render(&app, 110, 50);
+        let resized = render(&app, 110, 50);
         assert_eq!(app.help.as_ref().unwrap().scroll.get(), app.help.as_ref().unwrap().maximum.get());
-        assert!(render(&app, 110, 50).contains("does not switch this help topic."));
+        insta::assert_snapshot!("help_native_owner_scrolled_bottom", resized);
         app.handle_key(KeyCode::Home);
-        assert_eq!(app.help.as_ref().unwrap().scroll.get(), 0);
+        insta::assert_snapshot!("help_native_owner_scrolled_top", render(&app, 110, 50));
     }
 
     #[test]
     fn tiny_terminals_render_safely_with_help_above_other_dialogs() {
         let mut app = offline();
+        app.io = seismograph_protocol::io::MonitorIo::new_mocked().0;
+        if let Screen::Offline { tab, .. } = &mut app.screen {
+            *tab = MonitorTab::Allocations;
+        }
         app.open_filter_popup();
         app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-        app.capture_started_at = Some(Instant::now());
+        app.capture_started_at = Some(app.io.instant());
         app.capture_step = Some(CaptureStep::Decode);
         app.handle_key(KeyCode::F(1));
         for (width, height) in [(0, 0), (1, 1), (2, 2), (3, 3), (12, 5), (80, 24)] {
@@ -666,7 +686,7 @@ mod tests {
             render(&app, width, height);
             app.handle_key(KeyCode::Home);
         }
-        assert!(render(&app, 100, 30).contains("F1 Help: Stack filters"));
+        insta::assert_snapshot!("help_above_other_dialogs", render(&app, 100, 30));
     }
 
     #[test]
@@ -685,21 +705,19 @@ mod tests {
         app.handle_key(KeyCode::F(1));
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
+        insta::assert_snapshot!("help_browser_overlay", buffer_text(&terminal));
         let buffer = terminal.backend().buffer();
         for x in 1..=12 {
             let cell = &buffer[(x, 2)];
             assert_eq!(cell.fg, Color::Yellow);
             assert!(cell.modifier.contains(Modifier::BOLD));
         }
-        assert_eq!(buffer[(3, 4)].symbol(), "*");
         for x in 5..27 {
             let cell = &buffer[(x, 4)];
             assert_eq!(cell.fg, Color::Cyan);
             assert!(cell.modifier.contains(Modifier::BOLD));
         }
-        assert_eq!(buffer[(5, 5)].symbol(), "D");
         assert!(!buffer[(5, 5)].modifier.contains(Modifier::BOLD));
-        assert_eq!((1..5).map(|x| buffer[(x, 5)].symbol()).collect::<String>(), "    ");
     }
 
     #[test]
@@ -740,7 +758,7 @@ mod tests {
 
     #[test]
     fn styled_layout_preserves_all_content_at_tiny_widths_and_separates_sections() {
-        let sections = super::super::help_content::document(Context::RuntimeTasks, false);
+        let sections = super::super::help_content::document(Context::RuntimeTask, false);
         for width in [1, 2, 3, 4, 5, 12, 80] {
             let lines = styled_lines(&sections, width);
             assert!(lines.iter().all(|line| line.width() <= width));
@@ -760,7 +778,7 @@ mod tests {
             assert_eq!(without_layout, expected);
         }
         let lines = styled_lines(&sections, 80);
-        let details_header = lines.iter().position(|line| line.to_string() == "TASK STATE VALUES").unwrap();
+        let details_header = lines.iter().position(|line| line.to_string() == "HELP CONTROLS").unwrap();
         assert!(lines[details_header - 1].spans.is_empty());
         assert!(lines[details_header - 2].spans.is_empty());
     }

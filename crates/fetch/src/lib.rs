@@ -14,7 +14,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(feature = "json"),
+    not(any(test, feature = "json")),
     allow(
         rustdoc::broken_intra_doc_links,
         reason = "JSON links are unavailable when the json feature is disabled"
@@ -28,7 +28,7 @@
 //!
 //! `fetch` includes the features that services commonly need:
 //!
-//! - Secure TLS validation, retries, circuit breaking, hedging, and OpenTelemetry telemetry.
+//! - Secure TLS validation, retries, circuit breaking, hedging, and telemetry through `observed` events.
 //! - Fake responses through the `test-util` feature.
 //! - A request pipeline that supports custom logging, metrics, retries, and other handlers.
 //! - Memory pooling and zero-copy operations for large responses.
@@ -60,8 +60,8 @@
 //! | Resilience | Retries and circuit breaking are enabled by default; hedging is built in and optional | Built-in retries; circuit breaking and hedging require external middleware |
 //! | JSON support | Built in | Built in |
 //! | Testing tools | Built in | Requires custom or external tools |
-//! | OpenTelemetry metrics | Built in | Requires custom integration |
-//! | Structured request logging | Built-in tracing events | Requires custom middleware |
+//! | Request logs and metrics | Built-in `observed` events | Requires custom middleware |
+//! | Connection logs and metrics | Built-in `observed` events | Requires custom integration |
 //! | Advanced HTTP client features [^1] | Not supported yet [^2] | Available through optional features |
 //! | Request pipeline | Built in | Requires custom or external tools |
 //! | Zero-copy buffers | Built in | Partial support through `Bytes` |
@@ -301,10 +301,10 @@
 //! query parameters through templates.
 //!
 //! Templates follow [RFC 6570](https://datatracker.ietf.org/doc/html/rfc6570) level 3. [`Uri`] and
-//! string types also support URLs without typed templates. In that case, the full `PathAndQuery`
-//! string becomes the template.
+//! string types also support URLs without typed templates. Such a request has no URL template.
 //!
-//! [`handlers::Logging`] records the URL template as `url.path.template`.
+//! The request telemetry records the URL template as `url.template`. A request without a URL
+//! template records `unknown`.
 //!
 //! This example creates a [`Uri`] with a templated path:
 //!
@@ -611,8 +611,8 @@
 //!
 //! [`BytesView`]: bytesbuf::BytesView
 //! [`BytesBuf`]: bytesbuf::BytesBuf
-//! [`Buf`]: bytes::Buf
-//! [`BufMut`]: bytes::BufMut
+//! [`Buf`]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
+//! [`BufMut`]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
 //! [`bytes`]: https://docs.rs/bytes
 //!
 //! # Performance
@@ -871,6 +871,9 @@ pub mod resilience;
 
 /// Standard, custom, and minimal request pipeline configuration.
 pub mod pipeline;
+
+#[cfg(test)]
+pub(crate) mod testing;
 
 /// Longer-form documentation for [`fetch`](crate).
 #[cfg(any(doc, test))]

@@ -113,8 +113,10 @@ impl OriginalBody {
 /// Server-side response compression is not available on a client layer:
 ///
 /// ```compile_fail,E0599
+/// # use bytesbuf::mem::GlobalPool;
+/// # use compressors::Resources;
 /// # use http_compression::Compression;
-/// Compression::client().compress_responses(&[]);
+/// Compression::client(Resources::new(GlobalPool::new())).compress_responses(&[]);
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -133,8 +135,10 @@ pub struct Client {
 /// Client-side response decompression is not available on a server layer:
 ///
 /// ```compile_fail,E0599
+/// # use bytesbuf::mem::GlobalPool;
+/// # use compressors::Resources;
 /// # use http_compression::Compression;
-/// Compression::server().decompress_responses(&[]);
+/// Compression::server(Resources::new(GlobalPool::new())).decompress_responses(&[]);
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -191,14 +195,12 @@ pub struct CompressionLayer<R> {
 impl Compression<()> {
     /// Creates a client compression layer.
     ///
-    /// The layer uses the shared process-wide [`Resources`] by default.
-    /// Use [`CompressionLayer::resources`] to select a different memory provider
-    /// and engine pool.
+    /// `resources` supplies the application-owned memory provider and engine pool.
     /// Streaming transformations keep the original body's policies.
     #[must_use]
-    pub fn client() -> CompressionLayer<Client> {
+    pub fn client(resources: Resources) -> CompressionLayer<Client> {
         CompressionLayer {
-            config: Config::new(),
+            config: Config::new(resources),
             role: Client {
                 decompress_responses: Formats::new(),
                 advertise: true,
@@ -209,14 +211,12 @@ impl Compression<()> {
 
     /// Creates a server compression layer.
     ///
-    /// The layer uses the shared process-wide [`Resources`] by default.
-    /// Use [`CompressionLayer::resources`] to select a different memory provider
-    /// and engine pool. Streaming transformations keep the original body's
-    /// policies.
+    /// `resources` supplies the application-owned memory provider and engine pool.
+    /// Streaming transformations keep the original body's policies.
     #[must_use]
-    pub fn server() -> CompressionLayer<Server> {
+    pub fn server(resources: Resources) -> CompressionLayer<Server> {
         CompressionLayer {
-            config: Config::new(),
+            config: Config::new(resources),
             role: Server {
                 decompress_requests: Formats::new(),
                 compress_responses: Formats::new(),
@@ -267,7 +267,7 @@ impl<R> CompressionLayer<R> {
         self
     }
 
-    /// Uses `resources` instead of the shared process-wide resources.
+    /// Replaces the resources used by this layer.
     #[must_use]
     pub fn resources(mut self, resources: Resources) -> Self {
         self.config.resources = resources;
@@ -374,10 +374,11 @@ impl CompressionLayer<Server> {
     ///
     /// ```
     /// # #[cfg(feature = "gzip")] {
-    /// use compressors::Level;
+    /// use bytesbuf::mem::GlobalPool;
     /// use compressors::format::Format;
+    /// use compressors::{Level, Resources};
     /// use http_compression::Compression;
-    /// let layer = Compression::server()
+    /// let layer = Compression::server(Resources::new(GlobalPool::new()))
     ///     .compress_responses(&[Format::Gzip])
     ///     .level(Level::DEFAULT);
     /// # let _ = layer;
@@ -409,9 +410,10 @@ impl CompressionLayer<Server> {
     ///
     /// ```
     /// # #[cfg(feature = "gzip")] {
-    /// # use compressors::format::Format;
+    /// # use bytesbuf::mem::GlobalPool;
+    /// # use compressors::{Resources, format::Format};
     /// # use http_compression::{Compression, DEFAULT_COMPRESSIBLE_TYPES};
-    /// let layer = Compression::server()
+    /// let layer = Compression::server(Resources::new(GlobalPool::new()))
     ///     .compress_responses(&[Format::Gzip])
     ///     .compressible_types(DEFAULT_COMPRESSIBLE_TYPES.iter().copied())
     ///     .unwrap();
@@ -829,6 +831,10 @@ impl Server {
     }
 
     /// Compresses small buffered data directly and streams larger data.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if compressor initialization or buffered compression fails.
     fn compress(&self, config: &Config, headers: &mut HeaderMap, body: HttpBody, format: Format) -> Result<HttpBody> {
         let Some(token) = format.content_encoding() else {
             return Ok(body);
@@ -848,23 +854,16 @@ impl Server {
         weaken_etag(headers);
 
         body.map(|content| {
-            Ok(match content {
-                Content::Streaming(inner) => Content::Streaming(StreamingBody::new(body::CompressionBody::new(
-                    body::CompressionChain::new(inner).compress(compressor),
-                ))),
+            let inner = match content {
+                Content::Streaming(inner) => inner,
                 Content::Bytes(bytes) if bytes.len() <= MAX_DIRECT_COMPRESSION_INPUT_LEN => {
-                    let bytes = compressors::compress(bytes, compressor).map_err(body::to_http_error)?;
-                    headers.remove(TRANSFER_ENCODING);
-                    headers.insert(CONTENT_LENGTH, HeaderValue::from(bytes.len()));
-                    Content::Bytes(bytes)
+                    return compress_buffered(headers, bytes, |bytes| compressors::compress(bytes, compressor));
                 }
-                Content::Bytes(bytes) => {
-                    let inner = StreamingBody::new(http_body_util::Full::new(bytes));
-                    Content::Streaming(StreamingBody::new(body::CompressionBody::new(
-                        body::CompressionChain::new(inner).compress(compressor),
-                    )))
-                }
-            })
+                Content::Bytes(bytes) => StreamingBody::new(http_body_util::Full::new(bytes)),
+            };
+            Ok(Content::Streaming(StreamingBody::new(body::CompressionBody::new(
+                body::CompressionChain::new(inner).compress(compressor),
+            ))))
         })
     }
 
@@ -886,6 +885,17 @@ impl Server {
     }
 }
 
+fn compress_buffered(
+    headers: &mut HeaderMap,
+    bytes: BytesView,
+    compress: impl FnOnce(BytesView) -> compressors::Result<BytesView>,
+) -> Result<Content> {
+    let bytes = compress(bytes).map_err(body::to_http_error)?;
+    headers.remove(TRANSFER_ENCODING);
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+    Ok(Content::Bytes(bytes))
+}
+
 fn not_acceptable(response: HttpResponse) -> Result<HttpResponse> {
     let (mut parts, body) = response.into_parts();
     parts.status = StatusCode::NOT_ACCEPTABLE;
@@ -897,6 +907,7 @@ fn not_acceptable(response: HttpResponse) -> Result<HttpResponse> {
     parts.headers.remove(CONTENT_DIGEST_HEADER);
     parts.headers.remove(REPR_DIGEST_HEADER);
 
+    // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The caller skips zero-length bodies, which include consumed buffered bodies. The mapper always succeeds.")]
     let body = body.map(|_| Ok(Content::Bytes(BytesView::default())))?;
     Ok(HttpResponse::from_parts(parts, body))
 }
@@ -910,10 +921,10 @@ struct Config {
 }
 
 impl Config {
-    fn new() -> Self {
+    fn new(resources: Resources) -> Self {
         Self {
             limits: default_decompressor_limits(),
-            resources: Resources::default(),
+            resources,
             on_unsupported: UnsupportedCompression::default(),
         }
     }
@@ -961,6 +972,7 @@ impl Config {
             })
             .collect::<SmallVec<[_; 2]>>();
 
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Both callers skip zero-length bodies, which include consumed buffered bodies. The mapper always succeeds.")]
         let decompressed = body.map(|content| {
             let inner = match content {
                 Content::Streaming(inner) => inner,
@@ -1035,13 +1047,30 @@ impl Config {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use http_extensions::HttpBodyBuilder;
+    use ohno::Labeled as _;
 
     use super::*;
 
     #[test]
-    fn gamma_round2_negotiation_skips_head_and_disabled_formats() {
+    fn buffered_compression_returns_codec_errors_without_publishing_a_length() {
+        let mut headers = HeaderMap::new();
+        headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        let result = compress_buffered(&mut headers, BytesView::default(), |_| {
+            Err(compressors::Error::other("codec failed", std::io::Error::other("injected failure")))
+        });
+
+        let Err(error) = result else {
+            panic!("a failed codec cannot produce a buffered response");
+        };
+        assert_eq!(error.label(), "compression_invalid");
+        assert!(!headers.contains_key(CONTENT_LENGTH));
+        assert_eq!(headers.get(TRANSFER_ENCODING).unwrap(), "chunked");
+    }
+
+    #[test]
+    fn negotiation_skips_head_and_disabled_formats() {
         for (formats, method) in [(&[Format::Gzip][..], Method::HEAD), (&[][..], Method::GET)] {
-            let layer = Compression::server().compress_responses(formats);
+            let layer = Compression::server(crate::testing::RESOURCES.clone()).compress_responses(formats);
             let request = http::Request::builder()
                 .method(method)
                 .header(ACCEPT_ENCODING, "gzip, identity;q=0")
@@ -1054,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_not_acceptable_removes_content_range() {
+    fn not_acceptable_removes_content_range() {
         let response = http::Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_RANGE, "bytes 0-3/8")
@@ -1069,14 +1098,14 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_decompression_requires_a_coding_header() {
+    fn decompression_requires_a_coding_header() {
         let headers = HeaderMap::new();
         assert!(!wants_decompression(&[Format::Gzip], &headers));
     }
 
     #[test]
     fn raw_deflate_has_no_http_content_encoding() {
-        let layer = Compression::server();
+        let layer = Compression::server(crate::testing::RESOURCES.clone());
         let mut headers = HeaderMap::new();
         let body = http_extensions::HttpResponseBuilder::new_fake()
             .text("unchanged")

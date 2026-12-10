@@ -278,7 +278,7 @@ mod tests {
     use crate::processing::FieldVisitorFn;
 
     #[test]
-    fn gamma_round2_enrichment_visitor_filters_entries_without_losing_following_entries() {
+    fn enrichment_visitor_filters_entries_without_losing_following_entries() {
         use crate::enrichment::EnrichmentEntry;
 
         let target = SinkId::new("round2.target");

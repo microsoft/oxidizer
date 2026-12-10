@@ -10,6 +10,35 @@ use quote::quote;
 use testing_aids::render_expansion;
 
 #[test]
+fn argumentless_entrypoints_preserve_async_body_and_return_type() {
+    for (expand, attrs) in [main, test].into_iter().zip([quote!(), quote!(#[::core::prelude::v1::test])]) {
+        let expansion = expand(
+            TokenStream::new(),
+            quote! {
+                pub async fn run() -> Result<(), Error> {
+                    run_async().await
+                }
+            },
+        );
+        let expected = quote! {
+            #attrs
+            pub fn run() -> Result<(), Error> {
+                let __arty_runtime = ::arty::runtime::Runtime::new()
+                    .expect("failed to create the runtime for the entry point");
+                let __arty_result = __arty_runtime
+                    .scheduler()
+                    .block_on(async move |_| { run_async().await });
+                let __arty_shutdown = __arty_runtime.stop();
+                __arty_result
+                    .and_then(|__arty_value| __arty_shutdown.map(|()| __arty_value))
+                    .unwrap_or_else(|error| ::arty::runtime::__private::resume_error(error))
+            }
+        };
+        assert_eq!(expansion.to_string(), expected.to_string());
+    }
+}
+
+#[test]
 fn main_preserves_visibility_and_return_type() {
     let expansion = main(
         TokenStream::new(),
@@ -77,7 +106,7 @@ fn workers_selects_exactly_the_literal_count() {
     let expected = quote! {
         pub fn run() -> AppResult {
             let __arty_runtime = ::arty::runtime::Runtime::builder()
-                .workers(::arty::runtime::policy::WorkersPolicy::exactly(4usize))
+                .thread_pool(::arty::runtime::ThreadPool::new().async_workers(4usize))
                 .monitor(::arty::runtime::policy::MonitorPolicy::disabled())
                 .build()
                 .expect("failed to create the runtime for the entry point");
@@ -102,7 +131,7 @@ fn all_workers_selects_all_available_processors() {
     let expected_main = quote! {
         fn run() {
             let __arty_runtime = ::arty::runtime::Runtime::builder()
-                .workers(::arty::runtime::policy::WorkersPolicy::all())
+                .thread_pool(::arty::runtime::ThreadPool::per_processor())
                 .build()
                 .expect("failed to create the runtime for the entry point");
             let __arty_result = __arty_runtime
@@ -121,7 +150,7 @@ fn all_workers_selects_all_available_processors() {
         #[::core::prelude::v1::test]
         fn run() {
             let __arty_runtime = ::arty::runtime::Runtime::builder()
-                .workers(::arty::runtime::policy::WorkersPolicy::all())
+                .thread_pool(::arty::runtime::ThreadPool::per_processor())
                 .build()
                 .expect("failed to create the runtime for the entry point");
             let __arty_result = __arty_runtime
@@ -149,7 +178,7 @@ fn controlled_test_can_select_all_workers() {
         fn run() {
             let __arty_clock_control = ::arty::runtime::__private::ClockControl::new();
             let __arty_runtime = ::arty::runtime::Runtime::builder()
-                .workers(::arty::runtime::policy::WorkersPolicy::all())
+                .thread_pool(::arty::runtime::ThreadPool::per_processor())
                 .clock(::core::clone::Clone::clone(&__arty_clock_control))
                 .build()
                 .expect("failed to create the runtime for the entry point");
@@ -187,7 +216,7 @@ fn controlled_test_shares_one_clock_and_preserves_qualified_types() {
         fn run() {
             let __arty_clock_control = ::arty::runtime::__private::ClockControl::new();
             let __arty_runtime = ::arty::runtime::Runtime::builder()
-                .workers(::arty::runtime::policy::WorkersPolicy::exactly(1))
+                .thread_pool(::arty::runtime::ThreadPool::new().async_workers(1))
                 .monitor(::arty::runtime::policy::MonitorPolicy::enabled())
                 .clock(::core::clone::Clone::clone(&__arty_clock_control))
                 .build()
@@ -393,8 +422,6 @@ fn panic_composes_with_other_settings_independently_of_argument_order() {
 fn worker_literals_are_not_limited_to_the_macro_hosts_pointer_width() {
     let forwarded = proc_macro2::TokenTree::Group(proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(2)));
     for workers in [
-        quote!(0),
-        quote!(0x0usize),
         quote!(1),
         quote!(0x10usize),
         quote!(340282366920938463463374607431768211456),
@@ -407,7 +434,7 @@ fn worker_literals_are_not_limited_to_the_macro_hosts_pointer_width() {
         let expected = quote! {
             fn run() {
                 let __arty_runtime = ::arty::runtime::Runtime::builder()
-                    .workers(::arty::runtime::policy::WorkersPolicy::exactly(#workers))
+                    .thread_pool(::arty::runtime::ThreadPool::new().async_workers(#workers))
                     .build()
                     .expect("failed to create the runtime for the entry point");
                 let __arty_result = __arty_runtime
@@ -426,7 +453,7 @@ fn worker_literals_are_not_limited_to_the_macro_hosts_pointer_width() {
             #[::core::prelude::v1::test]
             fn run() {
                 let __arty_runtime = ::arty::runtime::Runtime::builder()
-                    .workers(::arty::runtime::policy::WorkersPolicy::exactly(#workers))
+                    .thread_pool(::arty::runtime::ThreadPool::new().async_workers(#workers))
                     .build()
                     .expect("failed to create the runtime for the entry point");
                 let __arty_result = __arty_runtime
@@ -443,10 +470,10 @@ fn worker_literals_are_not_limited_to_the_macro_hosts_pointer_width() {
 }
 
 #[test]
-fn worker_policy_unwraps_nested_expression_groups() {
+fn worker_pool_unwraps_nested_expression_groups() {
     for (value, expected) in [
-        (quote!(4usize), quote!(::arty::runtime::policy::WorkersPolicy::exactly(4usize))),
-        (quote!(all), quote!(::arty::runtime::policy::WorkersPolicy::all())),
+        (quote!(4usize), quote!(::arty::runtime::ThreadPool::new().async_workers(4usize))),
+        (quote!(all), quote!(::arty::runtime::ThreadPool::per_processor())),
     ] {
         let value = TokenTree::Group(Group::new(
             Delimiter::None,
@@ -461,7 +488,7 @@ fn worker_policy_unwraps_nested_expression_groups() {
         let expected = quote! {
             fn run() {
                 let __arty_runtime = ::arty::runtime::Runtime::builder()
-                    .workers(#expected)
+                    .thread_pool(#expected)
                     .build()
                     .expect("failed to create the runtime for the entry point");
                 let __arty_result = __arty_runtime
@@ -482,12 +509,16 @@ fn invalid_worker_counts_report_errors() {
     let input = quote! {
         async fn run(cx: Context) {}
     };
-    let message = "`workers` must be a nonnegative integer literal, optionally suffixed with `usize`, or `all`; use explicit runtime construction for expressions or other processor policies";
+    let message = "`workers` must be a positive integer literal, optionally suffixed with `usize`, or `all`; use explicit runtime construction for expressions or other worker pools";
     let expected = quote! {
         #input
         ::core::compile_error! { #message }
     };
     for workers in [
+        quote!(0),
+        quote!(00),
+        quote!(0usize),
+        quote!(0x0usize),
         quote!(-0),
         quote!(-1),
         quote!(-1usize),
@@ -506,7 +537,7 @@ fn invalid_worker_counts_report_errors() {
         quote!(true),
         quote!(COUNT),
         quote!(1 + 1),
-        quote!(WorkersPolicy::all()),
+        quote!(ThreadPool::per_processor()),
     ] {
         for expand in [main, test] {
             let expansion = expand(quote!(workers = #workers), input.clone());
@@ -691,9 +722,9 @@ fn invalid_signatures_preserve_input_and_report_errors() {
         ),
         (
             quote!(
-                async fn run() {}
+                async fn run(self) {}
             ),
-            "function must take an Arty task context argument, such as cx: arty::task::Context",
+            "the first parameter must take arty::task::Context by value, such as cx: arty::task::Context",
         ),
         (
             quote!(

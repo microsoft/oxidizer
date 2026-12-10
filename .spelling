@@ -8,6 +8,7 @@ UID
 XDG
 cancellable
 nonblocking
+unmonitored
 pathname
 macOS
 Arty's
@@ -217,6 +218,7 @@ Tokio
 Tokio's
 Treiber
 Tunable
+tunable
 TypeSpec
 UAF
 UB
@@ -1047,3 +1049,12 @@ unsynchronized
 v1
 x64
 NUL
+enactor
+kameo
+Condvar
+deallocations
+hotspot
+lossless
+nonnegative
+unpark
+unranked

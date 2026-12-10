@@ -69,7 +69,6 @@ serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 static_assertions = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-trybuild = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 # Callgrind instruction-count benchmarks (Valgrind is Linux-only).
@@ -107,6 +106,14 @@ path = "examples/classified_templating.rs"
 [[example]]
 name = "uri_templating"
 path = "examples/uri_templating.rs"
+
+[[test]]
+name = "uri_contracts"
+required-features = ["serde"]
+
+[[test]]
+name = "templated_uri"
+required-features = ["uuid"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

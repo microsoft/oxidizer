@@ -32,7 +32,7 @@ use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc as StdArc, RwLock, Weak as StdWeak};
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thread_aware_core::{Owner, Thread, ThreadAware};
 
@@ -204,9 +204,13 @@ pub struct Weak<T: ?Sized> {
 }
 
 #[doc(hidden)]
+#[derive(derive_more::Debug)]
 pub struct AffinityState<T: ?Sized, S: private::AffinityStrategy> {
+    #[debug(skip)]
     shared: StdArc<AffinityShared<T, S>>,
+    #[debug(skip)]
     current: StdArc<T>,
+    #[debug(skip)]
     current_owner: Option<Owner>,
 }
 
@@ -223,12 +227,6 @@ struct AffinityInner<T: ?Sized, S: private::AffinityStrategy> {
 struct AffinityStorage<T, S: private::AffinityStrategy> {
     owner: Option<Owner>,
     values: HashMap<S::Key, T>,
-}
-
-impl<T: ?Sized, S: private::AffinityStrategy> fmt::Debug for AffinityState<T, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AffinityState").finish_non_exhaustive()
-    }
 }
 
 impl<T, S: private::AffinityStrategy> AffinityStorage<T, S> {
@@ -414,6 +412,7 @@ where
     S: Strategy<T> + private::AffinityStrategy,
     S::State: Send,
 {
+    #[track_caller]
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         telemetry::record(EventKind::ArcRelocate, Self::as_ptr(self).cast::<()>());
         S::relocate(&mut self.state, source, destination);
@@ -486,11 +485,13 @@ fn relocate_affinity<T: ?Sized, S: private::AffinityStrategy>(
 impl<T> Arc<T, PerProcess> {
     /// Allocates `value` in a process-wide reference-counted allocation.
     #[must_use]
+    #[track_caller]
     pub fn new(value: T) -> Self {
         Self::from_state(StdArc::new(value))
     }
 
     /// Allocates `value`, allowing it to retain a weak reference to itself.
+    #[track_caller]
     pub fn new_cyclic<F>(data_fn: F) -> Self
     where
         F: FnOnce(&Weak<T>) -> T,
@@ -504,6 +505,7 @@ impl<T> Arc<T, PerProcess> {
 
     /// Constructs a pinned process-wide reference-counted allocation.
     #[must_use]
+    #[track_caller]
     pub fn pin(value: T) -> Pin<Self> {
         // SAFETY: the pointee is owned by an Arc allocation and cannot move.
         unsafe { Pin::new_unchecked(Self::new(value)) }
@@ -545,6 +547,7 @@ impl<T> Arc<T, PerProcess> {
 impl<T: ?Sized> Arc<T, PerProcess> {
     /// Wraps an existing standard Arc without reallocating or copying its value.
     #[must_use]
+    #[track_caller]
     pub fn from_std(inner: StdArc<T>) -> Self {
         Self::from_state(inner)
     }
@@ -642,12 +645,14 @@ impl<T: ?Sized + MakeMutTarget> Arc<T, PerProcess> {
 impl<T> Arc<MaybeUninit<T>, PerProcess> {
     /// Allocates an uninitialized value.
     #[must_use]
+    #[track_caller]
     pub fn new_uninit() -> Self {
         Self::new(MaybeUninit::uninit())
     }
 
     /// Allocates a zero-initialized value.
     #[must_use]
+    #[track_caller]
     pub fn new_zeroed() -> Self {
         Self::new(MaybeUninit::zeroed())
     }
@@ -691,6 +696,7 @@ where
 {
     /// Creates a value using the strategy's constructor semantics.
     #[must_use]
+    #[track_caller]
     pub fn new_with(constructor: fn() -> T) -> Self {
         Self::from_state(S::from_constructor(constructor))
     }
@@ -700,6 +706,7 @@ where
     /// The data must be safely relocatable so switching to an affinity-backed
     /// strategy does not change the API requirements.
     #[must_use]
+    #[track_caller]
     pub fn new_with_data<D>(data: D, constructor: fn(D) -> T) -> Self
     where
         D: ThreadAware + Clone + Sync + 'static,
@@ -715,6 +722,7 @@ where
 {
     /// Creates a boxed value using the strategy's constructor semantics.
     #[must_use]
+    #[track_caller]
     pub fn new_boxed(constructor: fn() -> Box<T>) -> Self {
         Self::from_state(S::from_boxed_constructor(constructor))
     }
@@ -727,6 +735,7 @@ where
 {
     /// Creates a value by cloning without relocation when the strategy needs another instance.
     #[must_use]
+    #[track_caller]
     pub fn from_unaware(value: T) -> Self {
         Self::from_state(S::from_unaware(value))
     }
@@ -739,6 +748,7 @@ where
 {
     /// Creates a value from a concrete clone template using the strategy's semantics.
     #[must_use]
+    #[track_caller]
     pub fn with_clone_fn<V>(value: V, clone_function: fn(&V) -> Box<T>) -> Self
     where
         V: Send + Sync + 'static,
@@ -758,11 +768,15 @@ impl<T: ?Sized> Arc<T, PerThread> {
     ///
     /// Returns [`Error`] when a supplied thread has a different owner, a
     /// partition is duplicated, or the current partition has no value.
+    #[track_caller]
     pub fn try_from_values<I>(current_thread: &Thread, values: I) -> Result<Self, Error>
     where
         I: IntoIterator<Item = (Thread, Arc<T, PerProcess>)>,
     {
-        affinity_state_from_values::<T, PerThread, I>(current_thread, values).map(Self::from_state)
+        Ok(Self::from_state(affinity_state_from_values::<T, PerThread, I>(
+            current_thread,
+            values,
+        )?))
     }
 }
 
@@ -777,11 +791,15 @@ impl<T: ?Sized> Arc<T, PerNuma> {
     ///
     /// Returns [`Error`] when a supplied thread has a different owner, a
     /// partition is duplicated, or the current partition has no value.
+    #[track_caller]
     pub fn try_from_values<I>(current_thread: &Thread, values: I) -> Result<Self, Error>
     where
         I: IntoIterator<Item = (Thread, Arc<T, PerProcess>)>,
     {
-        affinity_state_from_values::<T, PerNuma, I>(current_thread, values).map(Self::from_state)
+        Ok(Self::from_state(affinity_state_from_values::<T, PerNuma, I>(
+            current_thread,
+            values,
+        )?))
     }
 }
 
@@ -832,6 +850,7 @@ impl<T: ?Sized, S> Arc<T, S>
 where
     S: Strategy<T>,
 {
+    #[track_caller]
     fn from_state(state: S::State) -> Self {
         let this = Self {
             state,
@@ -901,6 +920,7 @@ impl<T: ?Sized, S> Clone for Arc<T, S>
 where
     S: Strategy<T>,
 {
+    #[track_caller]
     fn clone(&self) -> Self {
         telemetry::record(EventKind::ArcClone, Self::as_ptr(self).cast::<()>());
         Self {
@@ -916,6 +936,7 @@ where
 {
     type Target = T;
 
+    #[track_caller]
     fn deref(&self) -> &Self::Target {
         telemetry::record(EventKind::ArcDeref, Self::as_ptr(self).cast::<()>());
         S::current(&self.state)
@@ -940,6 +961,12 @@ impl<T: ?Sized + fmt::Debug, S: Strategy<T>> fmt::Debug for Arc<T, S> {
 impl<T: ?Sized + fmt::Display, S: Strategy<T>> fmt::Display for Arc<T, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&**self, f)
+    }
+}
+
+impl<T: ?Sized + std::error::Error, S: Strategy<T>> std::error::Error for Arc<T, S> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        (**self).source()
     }
 }
 
@@ -991,72 +1018,83 @@ impl<T: ?Sized> Default for Arc<T, PerProcess>
 where
     StdArc<T>: Default,
 {
+    #[track_caller]
     fn default() -> Self {
         Self::from_state(StdArc::default())
     }
 }
 
 impl<T> From<T> for Arc<T, PerProcess> {
+    #[track_caller]
     fn from(value: T) -> Self {
         Self::new(value)
     }
 }
 
 impl<T: ?Sized> From<Box<T>> for Arc<T, PerProcess> {
+    #[track_caller]
     fn from(value: Box<T>) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl<T> From<Vec<T>> for Arc<[T], PerProcess> {
+    #[track_caller]
     fn from(value: Vec<T>) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl<T, const N: usize> From<[T; N]> for Arc<[T], PerProcess> {
+    #[track_caller]
     fn from(value: [T; N]) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl<T: Clone> From<&[T]> for Arc<[T], PerProcess> {
+    #[track_caller]
     fn from(value: &[T]) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl<T> FromIterator<T> for Arc<[T], PerProcess> {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         Self::from(iter.into_iter().collect::<Vec<_>>())
     }
 }
 
 impl From<String> for Arc<str, PerProcess> {
+    #[track_caller]
     fn from(value: String) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl From<&str> for Arc<str, PerProcess> {
+    #[track_caller]
     fn from(value: &str) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl<'a> From<Cow<'a, str>> for Arc<str, PerProcess> {
+    #[track_caller]
     fn from(value: Cow<'a, str>) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
 impl<'a, T: Clone> From<Cow<'a, [T]>> for Arc<[T], PerProcess> {
+    #[track_caller]
     fn from(value: Cow<'a, [T]>) -> Self {
         Self::from_state(StdArc::from(value))
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<T: ?Sized + Serialize, S: Strategy<T>> Serialize for Arc<T, S> {
     fn serialize<SerializerType>(&self, serializer: SerializerType) -> Result<SerializerType::Ok, SerializerType::Error>
     where
@@ -1066,7 +1104,7 @@ impl<T: ?Sized + Serialize, S: Strategy<T>> Serialize for Arc<T, S> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T> Deserialize<'de> for Arc<T, PerProcess>
 where
     T: Deserialize<'de>,
@@ -1079,7 +1117,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T> Deserialize<'de> for Arc<[T], PerProcess>
 where
     T: Deserialize<'de>,
@@ -1092,7 +1130,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> Deserialize<'de> for Arc<str, PerProcess> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -1163,14 +1201,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Wake;
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     use serde::de::value::{Error as ValueError, SeqDeserializer, StrDeserializer, U64Deserializer};
     use thread_aware::Relocator;
 
     use super::*;
 
     #[test]
-    fn gamma_round2_affinity_cache_hit_binds_an_unregistered_clone_owner() {
+    fn affinity_cache_hit_binds_an_unregistered_clone_owner() {
         let (source, destination) = Relocator::between_threads().relocate(&mut ());
         let mut first = Arc::<u64, PerThread>::new_with(|| 42);
         let mut unregistered = first.clone();
@@ -1182,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_affinity_materialization_selects_a_reentrant_cache_winner() {
+    fn affinity_materialization_selects_a_reentrant_cache_winner() {
         use std::cell::RefCell;
         use std::rc::Rc;
 
@@ -1215,7 +1253,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_affinity_owner_metadata_is_bound_for_every_relocation_branch() {
+    fn affinity_owner_metadata_is_bound_for_every_relocation_branch() {
         let (source, destination) = Relocator::between_threads().relocate(&mut ());
         let source = source.unwrap();
         let mut value = Arc::<u64, PerThread>::new_with(|| 42);
@@ -1578,7 +1616,7 @@ mod tests {
         assert_ne!(Arc::new(7_u64), Arc::new(9_u64));
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
     fn per_process_deserializes_sized_slice_and_str_values() {
         let decoded = Arc::<u64>::deserialize(U64Deserializer::<ValueError>::new(42)).unwrap();
@@ -1672,8 +1710,10 @@ mod tests {
         let (source, _) = Relocator::between_threads().relocate(&mut ());
         let source = source.unwrap();
         let result = Arc::<u64, PerThread>::try_from_values(&source, [(source.clone(), Arc::new(10)), (source.clone(), Arc::new(20))]);
+        let numa_result = Arc::<u64, PerNuma>::try_from_values(&source, [(source.clone(), Arc::new(10)), (source.clone(), Arc::new(20))]);
 
         assert!(result.unwrap_err().is_duplicate());
+        assert!(numa_result.unwrap_err().is_duplicate());
     }
 
     #[test]
@@ -1894,18 +1934,5 @@ mod tests {
         let value = Arc::<u64, PerThread>::new_with(|| 42);
 
         assert_eq!(*Arc::into_arc(value), 42);
-    }
-
-    #[test]
-    fn affinity_internal_state_and_factory_have_stable_debug_shapes() {
-        let value = Arc::<u64, PerThread>::new_with(|| 42);
-        let state_debug = format!("{:?}", value.state);
-        let inner = value.state.shared.inner.read().unwrap();
-        let factory_debug = format!("{:?}", inner.factory.as_ref().unwrap());
-
-        assert_eq!(
-            (state_debug, factory_debug),
-            ("AffinityState { .. }".to_owned(), "Factory { source: None, .. }".to_owned())
-        );
     }
 }

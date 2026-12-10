@@ -40,8 +40,8 @@ impl<T> NativeAllocation<T> {
         Self(std::ptr::NonNull::new(Box::into_raw(Box::new(value))).expect("Box::into_raw returns a non-null allocation"))
     }
 
-    pub(super) const fn as_ptr(&self) -> *mut T {
-        self.0.as_ptr()
+    pub(super) const fn address(&self) -> std::ptr::NonNull<T> {
+        self.0
     }
 }
 
@@ -88,15 +88,15 @@ mod tests {
     #[test]
     fn native_allocation_pointer_survives_owner_moves_and_repeated_access() {
         let allocation = NativeAllocation::new([0_u8; 8]);
-        let original = allocation.as_ptr();
+        let original = allocation.address();
         let mut container = Some(allocation);
         let moved = std::hint::black_box(container.take().unwrap());
-        assert_eq!(moved.as_ptr(), original);
+        assert_eq!(moved.address(), original);
         // SAFETY: both pointers refer to the same live allocation. No pointee
         // references exist, including across the owner move and accessor call.
-        unsafe { original.write(*b"complete") };
+        unsafe { original.as_ptr().write(*b"complete") };
         // SAFETY: the raw write completed and the allocation is still owned.
-        assert_eq!(unsafe { moved.as_ptr().read() }, *b"complete");
+        assert_eq!(unsafe { moved.address().as_ptr().read() }, *b"complete");
     }
 
     #[test]

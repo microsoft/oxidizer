@@ -345,7 +345,7 @@ impl ReferrerPolicyOwned {
             .ok_or_else(|| super::super::invalid_syntax(&FieldName::ReferrerPolicy))
     }
 
-    #[cfg(all(feature = "serde", feature = "headers-security"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-security")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }
@@ -697,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_public_referrer_policy_decoders_propagate_item_count_failure() {
+    fn public_referrer_policy_decoders_propagate_item_count_failure() {
         use crate::sink::{EncodedValues, FieldSink};
         use crate::{FieldName, FieldValue, TestSink};
 

@@ -12,24 +12,19 @@ use thread_aware::{Thread, ThreadAware};
 
 use super::driver_host::{ContextLookup, RuntimeDriverHost};
 use crate::runtime::Error;
-use crate::runtime::dispatch::{DispatcherClient, WorkerIndex};
+use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::task::Context;
 
-/// Access to an Arty runtime's I/O contexts.
+/// Access to the I/O contexts of an Arty runtime.
 ///
-/// Use [`Context::io`](crate::task::Context::io) to access these contexts.
-/// Cloning an `Io` value keeps its worker assignment.
-/// Arty can pass the value to another worker in the same runtime.
-/// Its [`ThreadAware`] implementation updates its worker assignment.
-///
-/// A thread that does not run an Arty worker can call [`context`](Self::context)
-/// on a clone. The call blocks that thread until the worker identified by the
-/// clone's thread coordinate responds.
-///
-/// Arty creates each context type once per runtime.
-/// I/O libraries implement [`IoContext`]. See
-/// [driver roles](crate::io#driver-roles) for the rules that their drivers follow.
+/// Get it from [`Context`](crate::task::Context), and pass it to the endpoint builder of an I/O
+/// library, which keeps its concrete context and option types private. A clone keeps the worker
+/// assignment. [Relocation](crate::core::ThreadAware) to another worker of the same runtime moves
+/// the assignment there. If the thread of the assigned worker attaches again, a clone reaches the
+/// new worker, unless the thread now records another NUMA node. Context access then fails, as it
+/// does after the worker is gone. A thread outside Arty can call [`context`](Self::context) on a
+/// clone. The call blocks that thread until the assigned worker responds.
 #[derive(Clone)]
 pub struct Io {
     runtime: IoRuntime,
@@ -47,6 +42,9 @@ impl Io {
     }
 
     /// Returns the runtime's context of type `C`, creating it on the first request.
+    ///
+    /// An I/O library calls this method internally, and keeps `C` and its options out of its
+    /// public API.
     ///
     /// `options_provider` creates the configuration for a new context. Arty
     /// calls it when it attempts to initialize the runtime's first context of
@@ -88,7 +86,20 @@ impl Io {
         }
     }
 
-    /// Resolves a context without creating options before the host needs them.
+    /// Returns the context of type `C` like [`context`](Self::context), but reports failures as errors.
+    ///
+    /// The driver of the requesting worker is ready before this method returns.
+    /// Other workers create their driver when they first request the context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] in these cases:
+    ///
+    /// - Arty cannot create the driver of the worker. Arty then also requests runtime shutdown.
+    /// - The runtime is shutting down.
+    /// - This `Io` value does not belong to an active worker.
+    /// - Another Arty async worker, of this or a different runtime, calls this method.
+    /// - Code that creates a context requests another context before it finishes.
     pub(crate) fn try_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, Error>
     where
         C: IoContext,
@@ -104,10 +115,16 @@ impl Io {
         if LocalWorker::is_current() {
             return Err(Error::io_outside_worker());
         }
-        let Some(worker_index) = self.dispatcher.worker_index(self.thread.id()) else {
+        // A thread that attached again on another NUMA node is another `Thread`, and its worker
+        // cannot serve this value.
+        let Some(worker) = self
+            .dispatcher
+            .worker(self.thread.id())
+            .filter(|worker| worker.thread == self.thread)
+        else {
             return Err(Error::io_outside_worker());
         };
-        self.dispatch_context_to_worker(worker_index, options_provider)
+        self.dispatch_context_to_worker(&worker, options_provider)
     }
 
     /// Dispatches resolution to the worker selected by this `Io` value.
@@ -117,7 +134,7 @@ impl Io {
     /// on the caller's thread for that worker's result.
     fn dispatch_context_to_worker<C>(
         &self,
-        worker_index: WorkerIndex,
+        worker: &WorkerRef,
         options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static,
     ) -> Result<C, Error>
     where
@@ -133,7 +150,7 @@ impl Io {
                 }
             },
         );
-        self.dispatcher.access_io(worker_index, access)?;
+        self.dispatcher.access_io(worker, access)?;
         receive_context(&result_rx, &self.dispatcher)
     }
 }
@@ -344,6 +361,26 @@ mod tests {
         .unwrap();
 
         observed.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+        runtime.stop().unwrap();
+    }
+
+    #[test]
+    fn a_thread_that_attached_on_another_numa_node_rejects_an_old_io_without_a_worker_failure() {
+        let runtime = crate::runtime::Runtime::builder().build().unwrap();
+        let context = runtime.scheduler().block_on(async |cx| cx).unwrap();
+        let mut io = context.io().clone();
+        // The same OS thread with another NUMA node, as after the worker thread attaches again
+        // on another memory region. Only the remaining coordinates select a worker.
+        let builder = io.dispatcher.core().thread_builder().clone();
+        io.thread = [0, 1]
+            .into_iter()
+            .map(|node| builder.clone().with_numa_node(node).build(io.thread.id()))
+            .find(|thread| *thread != io.thread)
+            .unwrap();
+
+        let error = io.try_context::<TestContext>(|| ()).err().unwrap();
+
+        assert_eq!(error.to_string(), Error::io_outside_worker().to_string());
         runtime.stop().unwrap();
     }
 }

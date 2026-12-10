@@ -22,8 +22,7 @@ use std::{fmt, thread};
 
 use arty::core::{Thread, ThreadAware};
 use arty::io::Io;
-use arty::runtime::policy::WorkersPolicy;
-use arty::runtime::{Runtime, RuntimeBuilder};
+use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
 use arty::task::{JoinError, JoinHandle, Scheduler};
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -64,23 +63,17 @@ impl fmt::Display for IoError {
 }
 
 trait IoTestExt {
-    fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, IoError>
+    fn try_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, IoError>
     where
-        C: IoContext,
-        C::ContextOptions: Clone + ThreadAware;
+        C: IoContext;
 }
 
 impl IoTestExt for Io {
-    fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, IoError>
+    fn try_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, IoError>
     where
         C: IoContext,
-        C::ContextOptions: Clone + ThreadAware,
     {
-        catch_unwind(AssertUnwindSafe({
-            let options = options.clone();
-            move || self.context::<C>(move || options)
-        }))
-        .map_err(|panic| {
+        catch_unwind(AssertUnwindSafe(move || self.context::<C>(options_provider))).map_err(|panic| {
             let message = match panic.downcast::<String>() {
                 Ok(message) => *message,
                 Err(panic) => match panic.downcast::<&'static str>() {
@@ -440,7 +433,12 @@ impl<M: Marker> IoContext for TestContext<M> {
         let action = options.context_action.lock().unwrap().take();
         match action {
             Some(ContextAction::RegisterSelf { io }) => {
-                let error = io.try_context::<Self>(&options).unwrap_err();
+                let error = io
+                    .try_context::<Self>({
+                        let options = options.clone();
+                        move || options
+                    })
+                    .unwrap_err();
                 assert_eq!(error.to_string(), "I/O context retrieval cannot be nested during initialization");
             }
             None => {}
@@ -591,7 +589,10 @@ impl<M: Marker> Driver for TestDriver<M> {
 }
 
 fn runtime(workers: usize) -> Runtime {
-    Runtime::builder().workers(WorkersPolicy::exactly(workers)).build().unwrap()
+    Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(workers))
+        .build()
+        .unwrap()
 }
 
 fn worker_schedulers(runtime: &Runtime, workers: usize) -> Vec<Scheduler> {

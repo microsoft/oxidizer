@@ -200,7 +200,7 @@ impl Owner {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod owner_identity_tests {
     use std::panic::catch_unwind;
 
     use super::*;
@@ -215,7 +215,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_owner_identity_reserves_exactly_one_counter_value_including_the_last_available_slot() {
+    fn owner_identity_reserves_exactly_one_counter_value_including_the_last_available_slot() {
         let next = AtomicUsize::new(41);
         assert_eq!(Owner::from_counter(&next).id, 41);
         assert_eq!(Owner::from_counter(&next).id, 42);
@@ -226,13 +226,12 @@ mod gamma_round2_tests {
     }
 }
 
-/// An identifier for the memory nearest to a thread, usually a non-uniform memory access
-/// (NUMA) node.
+/// An identifier for the memory nearest to a [`Thread`].
 ///
-/// A NUMA node is a hardware region whose processors have similar access to local memory.
-/// Threads near the same memory share a `NumaNode`. This makes it useful for state shared within
-/// one region. Runtimes can share node-keyed state only if they number regions identically. See
-/// [what the ids mean](crate#what-the-ids-mean).
+/// A non-uniform memory access (NUMA) node is a hardware region whose processors have similar
+/// access to local memory. Threads near the same memory share a `NumaNode`. This makes it useful
+/// for state shared within one region. Runtimes can share node-keyed state only if they number
+/// regions identically. See [what the ids mean](crate#what-the-ids-mean).
 ///
 /// A node value has no meaning beyond identity. Its width is enough for real hardware.
 ///

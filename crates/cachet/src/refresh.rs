@@ -328,14 +328,14 @@ mod fetch_and_promote_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_duplicate_refresh_records_each_suppression_without_starting_a_background_task() {
+    fn duplicate_refresh_records_each_suppression_without_starting_a_background_task() {
         use seismograph::recorder::event::EventKind;
 
-        seismograph::recorder(seismograph::recorder::Configuration {
-            cache: seismograph::recorder::Policy::all(false),
-            event_capacity_per_thread: seismograph::recorder::EventBufferCapacity::new(1024),
-            ..Default::default()
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .cache(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(1024)),
+        );
         let count = || {
             let owner = seismograph::recorder::thread_id();
             seismograph::snapshot::decode(

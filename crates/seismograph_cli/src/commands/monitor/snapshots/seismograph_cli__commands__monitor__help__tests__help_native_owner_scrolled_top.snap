@@ -1,0 +1,55 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: "render(&app, 110, 50)"
+---
+110x50
+┌ help-test.seismograph · offline · read-only ───────────────────────────────────────────────────────────────┐
+┌ F1 Help: Native owner frontends ───────────────────────────────────────────────────────────────────────────┐
+│Owner frontends                                                                                             │
+│                                                                                                            │
+│  * Owner                                                                                                   │
+│    A reusable native allocator endpoint with small-class slabs, large ranges, local caches and remote      │
+│    returns. Owner numbers follow the current inventory order and can change on refresh; selection follows  │
+│    stable endpoint identity. Endpoint identity appears only in Observation detail.                         │
+│                                                                                                            │
+│  * Active / Idle                                                                                           │
+│    Active means leased. Idle endpoints can be freshly inspected under the pool lock; active endpoints are  │
+│    read from immutable published summaries, never by inspecting their borrowed core.                       │
+│                                                                                                            │
+│  * Contributor                                                                                             │
+│    The recorder thread that last published the observation, not necessarily the current lease holder. Idle │
+│    inspection has no recorder contributor.                                                                 │
+│                                                                                                            │
+│  * Quiet owners                                                                                            │
+│    Publication follows completed operations while allocation recording is enabled, independently of event  │
+│    sampling. Never-contributing active endpoints remain explicitly Unknown.                                │
+│                                                                                                            │
+│                                                                                                            │
+│Observation coverage                                                                                        │
+│                                                                                                            │
+│  * Observed                                                                                                │
+│    Published in this session, lease generation and requested observation round, or freshly inspected while │
+│    idle. Matching round means contributed this round, not an exact simultaneous census.                    │
+│                                                                                                            │
+│  * Older                                                                                                   │
+│    Stored evidence from an older session, lease generation or round. It describes the earlier observation, │
+│    not an unobserved current lease.                                                                        │
+│                                                                                                            │
+│  * Unknown / Busy / Unavailable                                                                            │
+│    No observation / publication slot busy / System slot allocation failed. Missing evidence is never       │
+│    displayed as zero.                                                                                      │
+│                                                                                                            │
+│  * Complete                                                                                                │
+│    Inventory or structure walk finished its bounded collection. This describes collection coverage, not    │
+│    observation freshness; a complete owner inventory can contain Older or Unknown endpoints.               │
+│                                                                                                            │
+│  * Partial                                                                                                 │
+│    The bounded owner inventory or structure walk did not finish. Shown capacities and counts include only  │
+│    observed entries.                                                                                       │
+│                                                                                                            │
+│  * Inventory statistics                                                                                    │
+│    Active/Idle and evidence counts describe captured owner rows, not omitted endpoints. Evidence categories│
+│    count each row once; Busy or Unavailable takes priority over stored freshness. Busy rows can retain     │
+│    older evidence.                                                                                         │
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 1-46 / 97 ───────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Native all

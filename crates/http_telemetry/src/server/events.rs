@@ -3,17 +3,17 @@
 
 //! The events of the server side.
 
-use std::fmt::{self, Write as _};
 use std::ops::ControlFlow;
 
 use data_privacy::{Redactor, Sensitive};
-use http::HeaderValue;
+use observed::metadata::{FieldDescriptor, LogFieldEntry};
 use observed::processing::FieldVisitorFn;
 use observed::{Text, Value, VisitFields, event};
-use routerama::RouteHit;
 
-use super::HeaderValues;
-use super::route_fields::RouteParameter;
+use super::url_path::UrlPath;
+use crate::body_field::BodyField;
+use crate::header_fields::Headers;
+use crate::shared::DURATION_BOUNDARIES;
 
 /// Produces the event `http.server.request.complete` when the handler returned a response and its body
 /// ended.
@@ -23,7 +23,8 @@ use super::route_fields::RouteParameter;
     duration_secs,
     name = "http.server.request.duration",
     desc = "Duration of HTTP server requests.",
-    unit = "s"
+    unit = "s",
+    boundaries = DURATION_BOUNDARIES
 )]
 pub(crate) struct RequestComplete<'a> {
     #[dimension(log = "http.request.method", metric = "http.request.method")]
@@ -37,6 +38,9 @@ pub(crate) struct RequestComplete<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) scheme: Option<&'static str>,
+    #[dimension(log = "network.protocol.name", metric = "network.protocol.name")]
+    #[unredacted]
+    pub(crate) protocol_name: &'static str,
     #[dimension(log = "network.protocol.version", metric = "network.protocol.version")]
     #[unredacted]
     pub(crate) protocol_version: &'static str,
@@ -53,7 +57,7 @@ pub(crate) struct RequestComplete<'a> {
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
     #[flatten]
-    pub(crate) route_parameters: RouteParameters<'a>,
+    pub(crate) path_fields: PathFields<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     pub(crate) status_code: u16,
@@ -68,14 +72,10 @@ pub(crate) struct RequestComplete<'a> {
     pub(crate) request_headers: Headers<'a>,
     #[flatten]
     pub(crate) response_headers: Headers<'a>,
-    #[dimension(log = "http.request.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) request_body: Option<Text>,
-    #[dimension(log = "http.response.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) response_body: Option<Text>,
+    #[flatten]
+    pub(crate) request_body: BodyField<'a>,
+    #[flatten]
+    pub(crate) response_body: BodyField<'a>,
 }
 
 /// Produces the event `http.server.request.error` when the handler or the response body returned an error, or when
@@ -86,7 +86,8 @@ pub(crate) struct RequestComplete<'a> {
     duration_secs,
     name = "http.server.request.duration",
     desc = "Duration of HTTP server requests.",
-    unit = "s"
+    unit = "s",
+    boundaries = DURATION_BOUNDARIES
 )]
 pub(crate) struct RequestError<'a> {
     #[dimension(log = "http.request.method", metric = "http.request.method")]
@@ -100,6 +101,9 @@ pub(crate) struct RequestError<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) scheme: Option<&'static str>,
+    #[dimension(log = "network.protocol.name", metric = "network.protocol.name")]
+    #[unredacted]
+    pub(crate) protocol_name: &'static str,
     #[dimension(log = "network.protocol.version", metric = "network.protocol.version")]
     #[unredacted]
     pub(crate) protocol_version: &'static str,
@@ -116,7 +120,7 @@ pub(crate) struct RequestError<'a> {
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
     #[flatten]
-    pub(crate) route_parameters: RouteParameters<'a>,
+    pub(crate) path_fields: PathFields<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     #[if_none(drop)]
@@ -124,6 +128,10 @@ pub(crate) struct RequestError<'a> {
     #[dimension(log = "error.type", metric = "error.type")]
     #[unredacted]
     pub(crate) error_type: Text,
+    #[dimension(log = "exception.message")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) exception_message: Option<Text>,
     #[dimension(log = "http.server.request.duration")]
     #[unredacted]
     pub(crate) duration_secs: f64,
@@ -131,14 +139,10 @@ pub(crate) struct RequestError<'a> {
     pub(crate) request_headers: Headers<'a>,
     #[flatten]
     pub(crate) response_headers: Headers<'a>,
-    #[dimension(log = "http.request.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) request_body: Option<Text>,
-    #[dimension(log = "http.response.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) response_body: Option<Text>,
+    #[flatten]
+    pub(crate) request_body: BodyField<'a>,
+    #[flatten]
+    pub(crate) response_body: BodyField<'a>,
 }
 
 /// Produces the event `http.server.request.abandoned` when the caller dropped the request future before the
@@ -149,7 +153,8 @@ pub(crate) struct RequestError<'a> {
     duration_secs,
     name = "http.server.request.duration",
     desc = "Duration of HTTP server requests.",
-    unit = "s"
+    unit = "s",
+    boundaries = DURATION_BOUNDARIES
 )]
 pub(crate) struct RequestAbandoned<'a> {
     #[dimension(log = "http.request.method", metric = "http.request.method")]
@@ -163,6 +168,9 @@ pub(crate) struct RequestAbandoned<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) scheme: Option<&'static str>,
+    #[dimension(log = "network.protocol.name", metric = "network.protocol.name")]
+    #[unredacted]
+    pub(crate) protocol_name: &'static str,
     #[dimension(log = "network.protocol.version", metric = "network.protocol.version")]
     #[unredacted]
     pub(crate) protocol_version: &'static str,
@@ -179,7 +187,7 @@ pub(crate) struct RequestAbandoned<'a> {
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
     #[flatten]
-    pub(crate) route_parameters: RouteParameters<'a>,
+    pub(crate) path_fields: PathFields<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     #[if_none(drop)]
@@ -194,14 +202,10 @@ pub(crate) struct RequestAbandoned<'a> {
     pub(crate) request_headers: Headers<'a>,
     #[flatten]
     pub(crate) response_headers: Headers<'a>,
-    #[dimension(log = "http.request.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) request_body: Option<Text>,
-    #[dimension(log = "http.response.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) response_body: Option<Text>,
+    #[flatten]
+    pub(crate) request_body: BodyField<'a>,
+    #[flatten]
+    pub(crate) response_body: BodyField<'a>,
 }
 
 /// Produces the event `http.server.active_requests`, with `delta` `1` when a request starts and `-1`
@@ -222,84 +226,28 @@ pub(crate) struct ActiveRequests {
     pub(crate) scheme: Option<&'static str>,
 }
 
-pub(crate) struct RouteParameters<'a>(pub(crate) Option<(&'a [RouteParameter], RouteHit<'a, 'a>)>);
+pub(crate) struct PathFields<'a>(pub(crate) Option<UrlPath<'a>>);
 
-impl VisitFields for RouteParameters<'_> {
+impl VisitFields for PathFields<'_> {
     const CONTAINS_METRICS: bool = false;
 
     fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
-        if let Some((parameters, hit)) = &self.0 {
-            for parameter in *parameters {
-                if let Some(unredacted_value) = hit.parameter(&parameter.name) {
-                    let redacted_value = |redactor: &dyn Redactor| {
-                        Value::from_redacted(&Sensitive::new(unredacted_value, parameter.data_class.clone()), redactor)
-                    };
-                    visitor(&parameter.descriptor, &redacted_value)?;
+        // The descriptor that `#[event]` gives a field `url_path` with `#[dimension(log = "url.path")]`.
+        const URL_PATH: FieldDescriptor = FieldDescriptor::new("url_path", Some(LogFieldEntry::new("url.path")), None);
+
+        if let Some(url_path) = &self.0 {
+            visitor(&URL_PATH, &|redactor| Value::from_redacted(url_path, redactor))?;
+            if let Some((parameters, route_hit)) = &url_path.route {
+                for parameter in *parameters {
+                    if let Some(unredacted_value) = route_hit.parameter(&parameter.name) {
+                        let redacted_value = |redactor: &dyn Redactor| {
+                            Value::from_redacted(&Sensitive::new(unredacted_value, parameter.data_class.clone()), redactor)
+                        };
+                        visitor(&parameter.descriptor, &redacted_value)?;
+                    }
                 }
             }
         }
         ControlFlow::Continue(())
-    }
-}
-
-pub(crate) struct Headers<'a>(pub(crate) Option<&'a HeaderValues>);
-
-impl VisitFields for Headers<'_> {
-    const CONTAINS_METRICS: bool = false;
-
-    fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
-        if let Some(headers) = self.0 {
-            // The values of one header are next to each other, so each chunk holds the values of one header.
-            for values in headers.values.chunk_by(|left, right| left.0 == right.0) {
-                let header_field = &headers.fields[values[0].0];
-                let value = |redactor: &dyn Redactor| {
-                    Value::from_redacted(&Sensitive::new(JoinedValues(values), header_field.data_class.clone()), redactor)
-                };
-                visitor(&header_field.descriptor, &value)?;
-            }
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-struct JoinedValues<'a>(&'a [(usize, HeaderValue)]);
-
-impl fmt::Display for JoinedValues<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut separator = "";
-        for (_, value) in self.0 {
-            f.write_str(separator)?;
-            for chunk in value.as_bytes().utf8_chunks() {
-                f.write_str(chunk.valid())?;
-                if !chunk.invalid().is_empty() {
-                    f.write_char(char::REPLACEMENT_CHARACTER)?;
-                }
-            }
-            separator = ", ";
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct RejectNonEmptyWrites;
-
-    impl fmt::Write for RejectNonEmptyWrites {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            if s.is_empty() { Ok(()) } else { Err(fmt::Error) }
-        }
-    }
-
-    #[test]
-    fn joined_values_return_writer_errors() {
-        let written = |values: &[&'static [u8]]| {
-            let values: Vec<_> = values.iter().map(|value| (0, HeaderValue::from_bytes(value).unwrap())).collect();
-            write!(RejectNonEmptyWrites, "{}", JoinedValues(&values))
-        };
-
-        assert_eq!([written(&[b"a"]), written(&[b"", b"a"]), written(&[b"\xff"])], [Err(fmt::Error); 3]);
     }
 }

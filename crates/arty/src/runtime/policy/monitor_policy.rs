@@ -1,32 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/// Selects the runtime's monitoring configuration.
+/// Selects the runtime's [monitoring](crate::runtime#monitoring) configuration.
 ///
-/// Pass a policy to
-/// [`RuntimeBuilder::monitor`](crate::runtime::RuntimeBuilder::monitor).
-/// The automatic policy is the default.
-///
-/// Building an enabled runtime starts a local monitor. Task collection and
-/// poll timing run only when requested. This policy does not enable event
-/// recording or install an allocator.
-///
-/// The automatic policy disables monitoring for tests, doctests, documentation
-/// examples, and Miri. It enables monitoring in other environments. The exact
-/// environments selected by the automatic policy can change in future releases.
-///
-/// # Examples
-///
-/// ```no_run
-/// use arty::runtime::Runtime;
-/// use arty::runtime::policy::MonitorPolicy;
-///
-/// let runtime = Runtime::builder()
-///     .monitor(MonitorPolicy::enabled())
-///     .build()?;
-/// runtime.stop()?;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
+/// Pass a policy to [`RuntimeBuilder`](crate::runtime::RuntimeBuilder) via
+/// [`monitor`](crate::runtime::RuntimeBuilder::monitor). The default is [`auto`](Self::auto).
 #[derive(Debug, Clone)]
 pub struct MonitorPolicy {
     selection: Selection,
@@ -40,11 +18,9 @@ enum Selection {
 }
 
 impl MonitorPolicy {
-    /// Creates a policy that selects monitoring for the current environment.
+    /// Selects monitoring automatically for the current environment.
     ///
-    /// Monitoring is disabled for tests, doctests, documentation examples, and
-    /// Miri. It is enabled in other environments. This selection can change in
-    /// future releases.
+    /// Disables monitoring in test environments and enables it elsewhere.
     #[must_use]
     pub const fn auto() -> Self {
         Self {
@@ -52,7 +28,7 @@ impl MonitorPolicy {
         }
     }
 
-    /// Creates a policy with monitoring enabled in the runtime configuration.
+    /// Creates a policy that enables monitoring.
     #[must_use]
     pub const fn enabled() -> Self {
         Self {
@@ -60,7 +36,7 @@ impl MonitorPolicy {
         }
     }
 
-    /// Creates a policy with monitoring disabled in the runtime configuration.
+    /// Creates a policy that disables monitoring.
     #[must_use]
     pub const fn disabled() -> Self {
         Self {

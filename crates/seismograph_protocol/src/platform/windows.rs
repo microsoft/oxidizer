@@ -157,10 +157,6 @@ impl Operation {
         )
     }
 
-    fn pointer(&self) -> *mut OVERLAPPED {
-        self.overlapped.as_ptr()
-    }
-
     fn event_handle(&self) -> HANDLE {
         #[cfg(not(test))]
         {
@@ -179,10 +175,10 @@ impl Operation {
         Self::cancel_operation_with(
             // SAFETY: handle and OVERLAPPED remain live until completion is drained.
             // #[gamma::skip(call_result.default, reason = "cancel_operation_with deliberately ignores cancellation status and always drains; default_after still executes cancellation")]
-            || unsafe { cancel_native_operation(handle, self.pointer()) },
+            || unsafe { cancel_native_operation(handle, self.overlapped.address()) },
             // SAFETY: the policy requests waiting to drain all kernel access before these resources can be freed.
             // #[gamma::skip(call_result.default, reason = "cancel_operation_with ignores the drain status and transferred count after waiting; default_after still performs the drain")]
-            |transferred, wait| unsafe { query_native_operation(handle, self.pointer(), transferred, wait) },
+            |transferred, wait| unsafe { query_native_operation(handle, self.overlapped.address(), transferred, wait) },
         );
     }
 
@@ -190,7 +186,7 @@ impl Operation {
     fn result(&mut self, handle: HANDLE) -> io::Result<usize> {
         Self::operation_result_with(
             // SAFETY: the completed operation and handle remain live during this query.
-            |transferred, wait| unsafe { query_native_operation(handle, self.pointer(), transferred, wait) },
+            |transferred, wait| unsafe { query_native_operation(handle, self.overlapped.address(), transferred, wait) },
             native_operation_error,
         )
     }
@@ -238,24 +234,24 @@ impl Operation {
 }
 
 // #[gamma::skip(fn_value.minus_one, fn_value.one, fn_value.zero, tag = "timeout", reason = "written by cargo gamma suppress 2026-11-06")]
-unsafe fn cancel_native_operation(handle: HANDLE, overlapped: *mut OVERLAPPED) -> i32 {
+unsafe fn cancel_native_operation(handle: HANDLE, overlapped: ptr::NonNull<OVERLAPPED>) -> i32 {
     #[cfg(test)]
     if let Some(hooks) = TEST_NATIVE_OPERATION.get() {
-        return (hooks.cancel)(handle, overlapped);
+        return (hooks.cancel)(handle, overlapped.as_ptr());
     }
     // SAFETY: The caller keeps the native operation and its handle alive through cancellation.
     // #[gamma::skip(expr.decrement, expr.increment, reason = "native adapter: the kernel BOOL return is not supplied by test hooks; cancellation and subsequent draining are tested through injected operations without pending kernel I/O")]
-    unsafe { CancelIoEx(handle, overlapped) }
+    unsafe { CancelIoEx(handle, overlapped.as_ptr()) }
 }
 
-unsafe fn query_native_operation(handle: HANDLE, overlapped: *mut OVERLAPPED, transferred: &mut u32, wait: i32) -> i32 {
+unsafe fn query_native_operation(handle: HANDLE, overlapped: ptr::NonNull<OVERLAPPED>, transferred: &mut u32, wait: i32) -> i32 {
     #[cfg(test)]
     if let Some(hooks) = TEST_NATIVE_OPERATION.get() {
-        return (hooks.query)(handle, overlapped, transferred, wait);
+        return (hooks.query)(handle, overlapped.as_ptr(), transferred, wait);
     }
     // SAFETY: The caller retains the operation and handle; transferred is writable throughout this synchronous query.
     // #[gamma::skip(expr.decrement, expr.increment, reason = "native adapter: mutations of the kernel query and its wait flag require live pending overlapped I/O; injected query tests cover exact wait flags, counts, and errors without claiming to exercise this OS leaf")]
-    unsafe { GetOverlappedResult(handle, overlapped, transferred, wait) }
+    unsafe { GetOverlappedResult(handle, overlapped.as_ptr(), transferred, wait) }
 }
 
 fn native_operation_error() -> io::Error {
@@ -439,7 +435,7 @@ fn create_native_accept(descriptor: &MonitorDescriptor, first: bool) -> io::Resu
         },
         Operation::new,
         // SAFETY: OVERLAPPED has a stable address and outlives any pending accept.
-        |handle, operation| unsafe { ConnectNamedPipe(handle.as_raw_handle(), operation.pointer()) },
+        |handle, operation| unsafe { ConnectNamedPipe(handle.as_raw_handle(), operation.overlapped.address().as_ptr()) },
         io::Error::last_os_error,
     )
 }
@@ -710,7 +706,7 @@ impl Connection {
             timeout,
             Operation::new,
             TransferCallbacks {
-                start: |operation: &mut Operation| start(handle.as_raw_handle(), operation.pointer()),
+                start: |operation: &mut Operation| start(handle.as_raw_handle(), operation.overlapped.address().as_ptr()),
                 result: |operation: &mut Operation| operation.result(handle.as_raw_handle()),
                 error: io::Error::last_os_error,
                 pending: || {
@@ -958,7 +954,15 @@ fn disconnected(error: &io::Error) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov6_actual_accept_and_listener_preserve_creation_errors_and_first_instance_without_native_handles() {
+    #[cfg_attr(miri, ignore = "native operation resources are exercised by native and careful tests")]
+    fn new_operation_starts_with_an_unsignaled_event() {
+        let operation = Operation::new().unwrap();
+        // SAFETY: the operation owns the event throughout the nonblocking poll.
+        assert_eq!(unsafe { WaitForSingleObject(operation.event_handle(), 0) }, WAIT_TIMEOUT);
+    }
+
+    #[test]
+    fn actual_accept_and_listener_preserve_creation_errors_and_first_instance_without_native_handles() {
         struct Restore(Option<NativeAcceptFactory>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -993,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_server_pipe_keeps_its_role_and_fake_handle_until_the_final_owner_drops() {
+    fn server_pipe_keeps_its_role_and_fake_handle_until_the_final_owner_drops() {
         struct Handle {
             identity: u32,
             drops: Rc<Cell<usize>>,
@@ -1022,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_empty_native_peek_returns_before_timeout_lock_or_clock_access() {
+    fn empty_native_peek_returns_before_timeout_lock_or_clock_access() {
         struct Restore(Option<fn()>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -1041,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_peek_retry_default_and_expiration_are_exact_without_observing_a_clock() {
+    fn peek_retry_default_and_expiration_are_exact_without_observing_a_clock() {
         assert_eq!(
             peek_retry_remaining(None, || panic!("an unlimited peek must not observe time")),
             Some(RETRY_DELAY)
@@ -1058,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_native_read_forwards_the_exact_writable_capacity_and_reports_the_completed_extent() {
+    fn native_read_forwards_the_exact_writable_capacity_and_reports_the_completed_extent() {
         struct Restore(Option<NativeReadFile>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -1088,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_actual_operation_adapters_query_exact_results_and_cancel_before_waiting_for_drain() {
+    fn actual_operation_adapters_query_exact_results_and_cancel_before_waiting_for_drain() {
         thread_local! {
             static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
             static SUCCEED: Cell<bool> = const { Cell::new(true) };
@@ -1144,7 +1148,7 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
-    fn november_accept_creation_preserves_instance_flags_and_cleanup_across_each_failure_stage() {
+    fn accept_creation_preserves_instance_flags_and_cleanup_across_each_failure_stage() {
         for first in [false, true] {
             for case in [
                 "create-error",
@@ -1252,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn november_listener_creation_requests_first_instance_and_propagates_creation_failure_before_build() {
+    fn listener_creation_requests_first_instance_and_propagates_creation_failure_before_build() {
         for fail in [false, true] {
             let built = Cell::new(false);
             let result = listener_from_accept_with(
@@ -1276,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn november_listener_recycling_preserves_old_ownership_until_replacement_is_ready() {
+    fn listener_recycling_preserves_old_ownership_until_replacement_is_ready() {
         for nonblocking in [false, true] {
             for case in ["success", "broken", "ordinary", "create-success-error", "create-broken-error"] {
                 let events = RefCell::new(Vec::new());
@@ -1347,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn november_pipe_authentication_short_circuits_mismatched_pid_and_releases_every_rejected_handle() {
+    fn pipe_authentication_short_circuits_mismatched_pid_and_releases_every_rejected_handle() {
         let descriptor = MonitorDescriptor {
             name: "no native I/O".into(),
             instance: None,
@@ -1415,7 +1419,7 @@ mod tests {
     }
 
     #[test]
-    fn november_process_id_query_preserves_the_full_output_and_exact_failure_without_reading_failed_output() {
+    fn process_id_query_preserves_the_full_output_and_exact_failure_without_reading_failed_output() {
         for count in [0, 17, u32::MAX] {
             for status in [-1, 0, 1] {
                 let result = pipe_process_id_with(
@@ -1486,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_accept_completion_and_drop_preserve_pending_ownership_for_every_wait_outcome() {
+    fn actual_accept_completion_and_drop_preserve_pending_ownership_for_every_wait_outcome() {
         for pending in [false, true] {
             for nonblocking in [false, true] {
                 for status in [WAIT_OBJECT_0, WAIT_TIMEOUT, u32::MAX] {
@@ -1551,7 +1555,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_pipe_constructor_preserves_role_and_shared_resource_ownership_without_native_handles() {
+    fn actual_pipe_constructor_preserves_role_and_shared_resource_ownership_without_native_handles() {
         for server in [false, true] {
             let events = RefCell::new(Vec::new());
             let pipe = Pipe::new(
@@ -1573,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn november_event_creation_requests_manual_reset_unsignaled_and_retains_ownership_only_after_success() {
+    fn event_creation_requests_manual_reset_unsignaled_and_retains_ownership_only_after_success() {
         for fail in [false, true] {
             let events = RefCell::new(Vec::new());
             let result = Operation::operation_from_event_with(
@@ -1608,7 +1612,7 @@ mod tests {
     }
 
     #[test]
-    fn november_native_result_policy_is_nonblocking_and_reads_count_only_after_success() {
+    fn native_result_policy_is_nonblocking_and_reads_count_only_after_success() {
         for count in [0, 3, u32::MAX] {
             assert_eq!(
                 Operation::operation_result_with(
@@ -1636,7 +1640,7 @@ mod tests {
     }
 
     #[test]
-    fn november_cancellation_always_drains_with_wait_even_when_cancellation_or_drain_reports_failure() {
+    fn cancellation_always_drains_with_wait_even_when_cancellation_or_drain_reports_failure() {
         for cancelled in [0, 1] {
             for drained in [0, 1] {
                 let events = RefCell::new(Vec::new());
@@ -1671,7 +1675,7 @@ mod tests {
     }
 
     #[test]
-    fn november_transfer_policy_owns_pending_operations_through_completion_or_cancellation() {
+    fn transfer_policy_owns_pending_operations_through_completion_or_cancellation() {
         for case in [
             "create-error",
             "immediate",
@@ -1791,7 +1795,7 @@ mod tests {
     }
 
     #[test]
-    fn november_peek_reports_exact_capacity_output_and_native_error_classes_without_io() {
+    fn peek_reports_exact_capacity_output_and_native_error_classes_without_io() {
         for case in [
             "empty",
             "handle-error",
@@ -1877,7 +1881,7 @@ mod tests {
     }
 
     #[test]
-    fn november_peek_deadline_uses_exact_retry_minimum_and_never_sleeps_after_expiration() {
+    fn peek_deadline_uses_exact_retry_minimum_and_never_sleeps_after_expiration() {
         for remaining in [
             None,
             Some(Duration::ZERO),
@@ -1936,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn november_pipe_buffer_length_clamps_only_above_the_native_u32_limit_without_allocation() {
+    fn pipe_buffer_length_clamps_only_above_the_native_u32_limit_without_allocation() {
         for length in [0_u32, 1, 4096, u32::MAX] {
             assert_eq!(pipe_buffer_length(length as usize), length);
         }
@@ -1948,7 +1952,7 @@ mod tests {
     }
 
     #[test]
-    fn november_connect_retries_only_busy_pipes_with_exact_native_flags_and_bounded_sleeps() {
+    fn connect_retries_only_busy_pipes_with_exact_native_flags_and_bounded_sleeps() {
         let name = [116, 0];
         for remaining in [Duration::ZERO, Duration::from_micros(500), Duration::from_millis(5)] {
             let events = RefCell::new(Vec::new());
@@ -2000,7 +2004,7 @@ mod tests {
     }
 
     #[test]
-    fn november_connect_returns_exact_nonbusy_errors_and_busy_deadline_expiration_without_sleep() {
+    fn connect_returns_exact_nonbusy_errors_and_busy_deadline_expiration_without_sleep() {
         for case in ["other", "native", "busy"] {
             let opens = Cell::new(0);
             let deadlines = Cell::new(0);
@@ -2037,7 +2041,7 @@ mod tests {
     }
 
     #[test]
-    fn november_close_policy_preserves_cancel_disconnect_order_and_exact_native_errors() {
+    fn close_policy_preserves_cancel_disconnect_order_and_exact_native_errors() {
         for server in [false, true] {
             for cancel_code in [None, Some(ERROR_NOT_FOUND.cast_signed()), Some(5)] {
                 for disconnect_code in [None, Some(ERROR_PIPE_NOT_CONNECTED.cast_signed()), Some(5)] {
@@ -2083,7 +2087,7 @@ mod tests {
     }
 
     #[test]
-    fn november_operation_wait_uses_exact_deadlines_and_cancels_only_after_capturing_errors() {
+    fn operation_wait_uses_exact_deadlines_and_cancels_only_after_capturing_errors() {
         for (timeout, expected_wait) in [
             (None, INFINITE),
             (Some(Duration::ZERO), 1),
@@ -2134,7 +2138,7 @@ mod tests {
     }
 
     #[test]
-    fn november_accept_completion_keeps_pending_until_success_and_forwards_nonblocking_waits() {
+    fn accept_completion_keeps_pending_until_success_and_forwards_nonblocking_waits() {
         for nonblocking in [false, true] {
             let mut context = 0;
             let mut pending = false;
@@ -2187,7 +2191,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_connection_rejects_zero_timeout_with_exact_error_before_opening_a_pipe() {
+    fn native_connection_rejects_zero_timeout_with_exact_error_before_opening_a_pipe() {
         let descriptor = MonitorDescriptor {
             name: "in-memory only".into(),
             instance: None,
@@ -2202,13 +2206,13 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_named_pipe_parameters_preserve_exact_native_flags_and_capacities() {
+    fn named_pipe_parameters_preserve_exact_native_flags_and_capacities() {
         assert_eq!(named_pipe_parameters(false), [0x4000_0003, 8, 255, 65_536, 65_536, 0]);
         assert_eq!(named_pipe_parameters(true), [0x4008_0003, 8, 255, 65_536, 65_536, 0]);
     }
 
     #[test]
-    fn gamma_round2_accept_pending_distinguishes_immediate_connected_pending_and_os_error() {
+    fn accept_pending_distinguishes_immediate_connected_pending_and_os_error() {
         for connected in [-1, 1, 2] {
             assert!(!accept_pending(connected, || panic!("successful accept must not read last error")).unwrap());
         }
@@ -2221,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_wait_milliseconds_preserve_rounding_and_saturating_fallback() {
+    fn native_wait_milliseconds_preserve_rounding_and_saturating_fallback() {
         assert_eq!(operation_wait_millis(None), u32::MAX);
         for (duration, expected) in [
             (Duration::ZERO, 1),
@@ -2238,7 +2242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_native_transport_rejects_inputs_before_any_os_call() {
+    fn native_transport_rejects_inputs_before_any_os_call() {
         let mut descriptor = MonitorDescriptor {
             name: "worker".into(),
             instance: None,
@@ -2281,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_disconnected_distinguishes_status_codes_without_handles() {
+    fn native_disconnected_distinguishes_status_codes_without_handles() {
         for code in [ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED] {
             assert!(disconnected(&io::Error::from_raw_os_error(code.cast_signed())));
         }
@@ -2292,7 +2296,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_empty_handle_connection_returns_errors_without_os_io() {
+    fn native_empty_handle_connection_returns_errors_without_os_io() {
         let pipe = Arc::new(Pipe {
             handle: Mutex::new(None),
             server: false,

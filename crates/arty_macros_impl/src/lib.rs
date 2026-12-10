@@ -90,8 +90,8 @@ impl Args {
         if self.workers.is_none() && clock.is_none() && monitor.is_none() && self.panic.is_none() {
             return Ok(quote!(#runtime_path::runtime::Runtime::new()));
         }
-        let workers = self.workers.as_ref().map(|value| worker_policy(value, runtime_path)).transpose()?;
-        let workers = workers.map(|policy| quote!(.workers(#policy)));
+        let workers = self.workers.as_ref().map(|value| worker_pool(value, runtime_path)).transpose()?;
+        let workers = workers.map(|policy| quote!(.thread_pool(#policy)));
         let monitor = monitor.map(|monitor| match monitor {
             MonitorSetting::Enabled => quote!(.monitor(#runtime_path::runtime::policy::MonitorPolicy::enabled())),
             MonitorSetting::Disabled => quote!(.monitor(#runtime_path::runtime::policy::MonitorPolicy::disabled())),
@@ -114,11 +114,11 @@ fn arty_path_with(resolve: impl FnOnce(&str) -> Option<FoundCrate>) -> TokenStre
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod entrypoint_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_runtime_lookup_uses_the_package_name_before_resolving_an_alias() {
+    fn runtime_lookup_uses_the_package_name_before_resolving_an_alias() {
         let tokens = arty_path_with(|name| {
             assert_eq!(name, "arty");
             Some(FoundCrate::Name("renamed_runtime".to_owned()))
@@ -127,7 +127,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_clock_alone_requires_runtime_builder() {
+    fn clock_alone_requires_runtime_builder() {
         let args = Args {
             monitor: None,
             panic: None,
@@ -160,25 +160,26 @@ fn arty_path_for(found: Option<FoundCrate>) -> TokenStream {
     }
 }
 
-fn worker_policy(mut value: &Expr, runtime_path: &TokenStream) -> syn::Result<TokenStream> {
+fn worker_pool(mut value: &Expr, runtime_path: &TokenStream) -> syn::Result<TokenStream> {
     while let Expr::Group(group) = value {
         // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         value = &group.expr;
     }
     if let Expr::Lit(syn::ExprLit { lit: Lit::Int(count), .. }) = value
         && !count.base10_digits().starts_with('-')
+        && count.base10_digits().bytes().any(|digit| digit != b'0')
         && matches!(count.suffix(), "" | "usize")
     {
-        return Ok(quote!(#runtime_path::runtime::policy::WorkersPolicy::exactly(#count)));
+        return Ok(quote!(#runtime_path::runtime::ThreadPool::new().async_workers(#count)));
     }
     if let Expr::Path(syn::ExprPath { qself: None, path, .. }) = value
         && path.is_ident("all")
     {
-        return Ok(quote!(#runtime_path::runtime::policy::WorkersPolicy::all()));
+        return Ok(quote!(#runtime_path::runtime::ThreadPool::per_processor()));
     }
     Err(syn::Error::new_spanned(
         value,
-        "`workers` must be a nonnegative integer literal, optionally suffixed with `usize`, or `all`; use explicit runtime construction for expressions or other processor policies",
+        "`workers` must be a positive integer literal, optionally suffixed with `usize`, or `all`; use explicit runtime construction for expressions or other worker pools",
     ))
 }
 
@@ -240,6 +241,20 @@ pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
     entrypoint(args, item, true)
 }
 
+fn context_parameter(arg: &syn::FnArg) -> syn::Result<(syn::PatIdent, syn::TypePath)> {
+    let message = "the first parameter must take arty::task::Context by value, such as cx: arty::task::Context";
+    let syn::FnArg::Typed(state) = arg else {
+        return Err(syn::Error::new_spanned(arg, message));
+    };
+    let syn::Pat::Ident(ident) = state.pat.as_ref() else {
+        return Err(syn::Error::new_spanned(&state.pat, "argument must have an identifier"));
+    };
+    let syn::Type::Path(ty) = state.ty.as_ref() else {
+        return Err(syn::Error::new_spanned(&state.ty, message));
+    };
+    Ok((ident.clone(), ty.clone()))
+}
+
 fn entrypoint(args: TokenStream, item: TokenStream, test: bool) -> TokenStream {
     let mut input: ItemFn = match parse2(item.clone()) {
         Ok(input) => input,
@@ -263,29 +278,19 @@ fn entrypoint(args: TokenStream, item: TokenStream, test: bool) -> TokenStream {
     if sig.asyncness.is_none() {
         return fail(syn::Error::new_spanned(sig.fn_token, "function must be async to use the attribute"));
     }
-    let Some(syn::FnArg::Typed(state)) = inputs.next() else {
-        return fail(syn::Error::new_spanned(
-            sig.fn_token,
-            "function must take an Arty task context argument, such as cx: arty::task::Context",
-        ));
+    let state = match inputs.next().map(context_parameter).transpose() {
+        Ok(state) => state,
+        Err(error) => return fail(error),
     };
-    let syn::Pat::Ident(state_ident) = state.pat.as_ref() else {
-        return fail(syn::Error::new_spanned(&state.pat, "argument must have an identifier"));
-    };
-    let syn::Type::Path(state_type) = state.ty.as_ref() else {
-        return fail(syn::Error::new_spanned(
-            &state.ty,
-            "the first parameter must take arty::task::Context by value, such as cx: arty::task::Context",
-        ));
-    };
-    let state_ident = state_ident.clone();
-    let state_type = state_type.clone();
     let clock = match inputs.next() {
         Some(syn::FnArg::Typed(clock)) if test && matches!(clock.ty.as_ref(), syn::Type::Path(_)) => {
             let syn::Pat::Ident(ident) = clock.pat.as_ref() else {
                 return fail(syn::Error::new_spanned(&clock.pat, "argument must have an identifier"));
             };
-            if ident.ident.unraw() == state_ident.ident.unraw() {
+            if state
+                .as_ref()
+                .is_some_and(|(state_ident, _)| ident.ident.unraw() == state_ident.ident.unraw())
+            {
                 return fail(syn::Error::new_spanned(ident, "arguments must have distinct identifiers"));
             }
             Some((ident.clone(), clock.ty.clone()))
@@ -324,6 +329,7 @@ fn entrypoint(args: TokenStream, item: TokenStream, test: bool) -> TokenStream {
     } else {
         (TokenStream::new(), quote!(#body))
     };
+    let state = state.map_or_else(|| quote!(_), |(ident, ty)| quote!(#ident: #ty));
     quote! {
         #(#attrs)*
         #visibility #sig {
@@ -332,7 +338,7 @@ fn entrypoint(args: TokenStream, item: TokenStream, test: bool) -> TokenStream {
                 .expect("failed to create the runtime for the entry point");
             let #result_binding = #runtime_binding
                 .scheduler()
-                .block_on(async move |#state_ident: #state_type| #body);
+                .block_on(async move |#state| #body);
             let #shutdown_binding = #runtime_binding.stop();
             #result_binding
                 .and_then(|#value_binding| #shutdown_binding.map(|()| #value_binding))
@@ -348,7 +354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_worker_policy_unwraps_nested_invisible_groups() {
+    fn worker_pool_unwraps_nested_invisible_groups() {
         let literal: Expr = parse_quote!(3usize);
         let grouped = Expr::Group(syn::ExprGroup {
             attrs: Vec::new(),
@@ -360,8 +366,8 @@ mod tests {
             })),
         });
         assert_eq!(
-            worker_policy(&grouped, &quote!(::arty)).unwrap().to_string(),
-            quote!(::arty::runtime::policy::WorkersPolicy::exactly(3usize)).to_string()
+            worker_pool(&grouped, &quote!(::arty)).unwrap().to_string(),
+            quote!(::arty::runtime::ThreadPool::new().async_workers(3usize)).to_string()
         );
     }
 

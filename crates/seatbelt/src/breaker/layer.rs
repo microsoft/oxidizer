@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use super::*;
 use crate::breaker::engine::probing::ProbesOptions;
 use crate::typestates::{NotSet, Set};
 use crate::utils::{EnableIf, TelemetryHelper};
-use crate::{Recovery, RecoveryInfo, ResilienceContext, TelemetryString};
+use crate::{Recovery, RecoveryInfo, ResilienceContext};
 
 /// Configures circuit breaker middleware.
 ///
@@ -50,7 +51,7 @@ pub struct BreakerLayer<In, Out, S1 = Set, S2 = Set> {
 
 impl<In, Out> BreakerLayer<In, Out, NotSet, NotSet> {
     #[must_use]
-    pub(crate) fn new(name: TelemetryString, context: &ResilienceContext<In, Out>) -> Self {
+    pub(crate) fn new(name: Cow<'static, str>, context: &ResilienceContext<In, Out>) -> Self {
         Self {
             context: context.clone(),
             recovery: None,
@@ -430,7 +431,7 @@ mod tests {
 
         assert!(layer.recovery.is_none());
         assert!(layer.rejected_input.is_none());
-        assert_eq!(layer.telemetry.strategy_name.as_ref(), "test_breaker");
+        assert_eq!(layer.telemetry.strategy_name.as_str(), "test_breaker");
         assert!(layer.enable_if.call(&"test_input".to_string()));
         assert_eq!(layer.failure_threshold, 0.1);
         assert_eq!(layer.min_throughput, 100);

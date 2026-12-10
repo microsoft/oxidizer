@@ -59,8 +59,8 @@ name = "transfer_pass"
 required-features = ["derive", "std"]
 
 [[test]]
-name = "gamma_survivor_closures"
-required-features = ["std"]
+name = "closure_relocation"
+required-features = ["std", "test-utils"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

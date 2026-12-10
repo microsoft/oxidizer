@@ -1,40 +1,30 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::num::NonZeroUsize;
+use std::any::Any;
 
-use thread_aware::ThreadBuilder;
 use tick::runtime::InactiveClock;
 
-use crate::runtime::bootstrap;
-use crate::runtime::config::{RuntimeConfig, RuntimeName};
+use crate::runtime::config::{PoolChoice, RuntimeConfig, RuntimeName};
 use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook};
-use crate::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
+use crate::runtime::policy::MonitorPolicy;
+use crate::runtime::thread::Pool;
+use crate::runtime::{ThreadPool, bootstrap};
 
-/// Configures workers and clocks before starting a runtime.
+/// Configures a [`Runtime`] before startup.
 ///
-/// Obtain a builder from [`Runtime::builder`]. Change its configuration, then
-/// call [`build`](Self::build) to start the workers.
-/// Policy methods replace any earlier value for the same configuration.
-/// Hook methods append callbacks in registration order.
-/// Configuring a builder does not start threads.
-///
-/// See the [runtime defaults](crate::runtime#defaults) for the initial
-/// configuration.
+/// Create one through [`Runtime`] with [`builder`](Runtime::builder). Setters replace earlier
+/// values, and [`on`](Self::on) appends hooks in registration order.
 ///
 /// # Examples
 ///
 /// ```
-/// use arty::runtime::Runtime;
-/// use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
-///
+/// # use arty::runtime::{Runtime, ThreadPool};
 /// let runtime = Runtime::builder()
-///     .workers(WorkersPolicy::at_most(4))
-///     .blocking_pool(BlockingPoolPolicy::shared().max(4))
+///     .thread_pool(ThreadPool::new().async_workers(4).max_blocking_threads(4))
 ///     .build()?;
-/// assert_eq!(runtime.scheduler().block_on(async |_| 42)?, 42);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
@@ -44,37 +34,26 @@ pub struct RuntimeBuilder {
 }
 
 impl RuntimeBuilder {
-    /// Sets the runtime name used in worker thread names and monitoring.
+    /// Sets the runtime name for worker threads and monitoring.
     ///
-    /// Async threads use `<name>-async-<index>`, with indices starting at zero.
-    /// Shared blocking pools use `<name>-blocking-<thread index>`.
-    /// Per-worker pools use `<name>-blocking-<async worker index>-<thread index>`.
-    /// The default name is `arty`.
-    ///
-    /// The builder copies the name. Empty names are accepted.
-    /// [`build`](Self::build) rejects names that contain a null character (`\0`).
-    /// Operating systems can truncate thread names in diagnostic tools.
+    /// The default name is `arty`. [`build`](Self::build) rejects a name that contains a null
+    /// character (`\0`).
     #[must_use]
     pub fn name(mut self, name: impl AsRef<str>) -> Self {
         self.config.name = RuntimeName::new(name);
         self
     }
 
-    /// Registers a runtime hook with relocatable callback data.
+    /// Registers a runtime [hook](crate::runtime::hook).
     ///
-    /// Arty clones the hook data for each worker and relocates it before a
-    /// callback can run there. Task-spawn hooks also keep a worker-neutral instance.
-    /// Registering another hook of the same type appends it after earlier callbacks.
-    ///
-    /// Arty does not catch a panic from the callback. You must make sure that
-    /// the callback completes without a panic.
+    /// Multiple hooks of the same type run in registration order. Arty clones and relocates the
+    /// hook data for each worker.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    /// use arty::runtime::hook::TaskPanic;
-    ///
+    /// # use arty::runtime::Runtime;
+    /// # use arty::runtime::hook::TaskPanic;
     /// let builder = Runtime::builder().on(TaskPanic::ignore());
     /// ```
     #[must_use]
@@ -95,164 +74,67 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Sets the runtime's monitoring configuration.
+    /// Sets the runtime's [monitoring](crate::runtime#monitoring) policy.
     ///
-    /// The default is [`MonitorPolicy::auto`]. It disables monitoring for tests,
-    /// doctests, documentation examples, and Miri. It enables monitoring in
-    /// other environments. This automatic selection can change in future releases.
-    ///
-    /// Building an enabled runtime starts a local connection for the Seismograph
-    /// CLI. Task collection runs on request. This does not enable event
-    /// recording or change which tasks run. See the
-    /// [monitoring guide](crate::runtime#monitoring).
+    /// Defaults to [`auto`](MonitorPolicy::auto).
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    /// use arty::runtime::policy::MonitorPolicy;
-    ///
+    /// # use arty::runtime::Runtime;
+    /// # use arty::runtime::policy::MonitorPolicy;
     /// let builder = Runtime::builder().monitor(MonitorPolicy::enabled());
     /// ```
     #[must_use]
     pub fn monitor(mut self, policy: MonitorPolicy) -> Self {
-        self.config.monitor_options = policy.into();
+        self.config.monitor_policy = policy;
         self
     }
 
-    /// Sets how the runtime chooses its number of async workers.
+    /// Sets the [`Pool`] that provides the runtime's threads.
     ///
-    /// The runtime assigns each async worker to one available processor.
-    /// A fixed worker count can assign multiple worker threads to one processor.
-    /// The default is [`WorkersPolicy::default`]. This does not set blocking-pool
-    /// limits. Use [`blocking_pool`](Self::blocking_pool) for those limits.
-    /// A zero count is rejected by [`build`](Self::build), not by this setter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use arty::runtime::Runtime;
-    /// use arty::runtime::policy::WorkersPolicy;
-    ///
-    /// let builder = Runtime::builder().workers(WorkersPolicy::at_most(4));
-    /// ```
+    /// Defaults to [`ThreadPool`].
     #[must_use]
-    pub const fn workers(mut self, count: WorkersPolicy) -> Self {
-        self.config.workers_policy = count;
-        self
-    }
-
-    /// Sets each async worker thread's stack size in bytes.
-    ///
-    /// The default is 2 MiB. A larger value of the `RUST_MIN_STACK` environment
-    /// variable overrides the configured size.
-    /// This configuration does not change blocking-pool thread stacks.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `size` is zero.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let builder = Runtime::builder().stack_size(4 * 1024 * 1024);
-    /// ```
-    #[must_use]
-    pub const fn stack_size(mut self, size: usize) -> Self {
-        assert!(size > 0, "stack size must be greater than zero");
-        self.config.stack_size = NonZeroUsize::new(size).expect("size was asserted above to be nonzero");
-        self
-    }
-
-    /// Sets whether async workers share their pool for blocking functions.
-    ///
-    /// The default shares one pool across async workers. Use
-    /// [`BlockingPoolPolicy::shared`] for one runtime-wide pool, or
-    /// [`BlockingPoolPolicy::per_worker`] to give each worker its own pool.
-    /// Chain [`BlockingPoolPolicy::max`] to set the thread limit.
-    /// A zero limit for either pool type is rejected by [`build`](Self::build),
-    /// not by this setter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use arty::runtime::Runtime;
-    /// use arty::runtime::policy::BlockingPoolPolicy;
-    ///
-    /// let builder = Runtime::builder().blocking_pool(BlockingPoolPolicy::shared().max(4));
-    /// ```
-    #[must_use]
-    pub const fn blocking_pool(mut self, policy: BlockingPoolPolicy) -> Self {
-        self.config.blocking_pool_policy = policy;
+    pub fn thread_pool(mut self, mut pool: impl Pool) -> Self {
+        // The runtime runs the blocking functions of a `ThreadPool` itself, so that
+        // monitoring and wait detection know its threads.
+        self.config.pool = match (&mut pool as &mut dyn Any).downcast_mut::<ThreadPool>() {
+            Some(default) => PoolChoice::Default(std::mem::take(default)),
+            None => PoolChoice::Custom(Box::new(pool)),
+        };
         self
     }
 
     /// Sets the clock used by runtime workers.
     ///
-    /// The default follows real time. Pass an [`InactiveClock`] or, with
-    /// `test-util` enabled, a `ClockControl` to choose a different time source.
-    /// Workers wake tasks when their timers expire.
-    /// With controlled time, use `ClockControl` to advance time and wake those tasks.
+    /// The default follows system real time. Pass an [`InactiveClock`], or a `ClockControl` with
+    /// the `test-util` feature for simulated time.
     ///
     /// # Examples
     ///
-    /// Enable `test-util` in dev-dependencies to test delays that run one after another without
-    /// waiting for real time:
-    ///
     /// ```
-    /// # #[cfg(all(feature = "rt", feature = "test-util"))]
-    /// # fn sequential_delay() -> Result<(), Box<dyn std::error::Error>> {
-    /// let control = arty::time::ClockControl::new().auto_advance_timers(true);
-    /// let runtime = arty::runtime::Runtime::builder().clock(control).build()?;
-    /// runtime.scheduler().block_on(async |cx| {
-    ///     let duration = std::time::Duration::from_secs(30);
-    ///     let watch = cx.clock().stopwatch();
-    ///     cx.clock().delay(duration).await;
-    ///     assert_eq!(watch.elapsed(), duration);
-    /// })?;
-    /// runtime.stop()?;
-    /// # Ok(())
+    /// # fn main() {
+    /// # #[cfg(all(feature = "rt", feature = "test-util"))] {
+    /// # use arty::runtime::Runtime;
+    /// # use arty::time::ClockControl;
+    /// let builder = Runtime::builder().clock(ClockControl::new());
     /// # }
-    /// # #[cfg(all(feature = "rt", feature = "test-util"))] sequential_delay()?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # }
     /// ```
-    ///
-    /// You can advance controlled time yourself or enable automatic advancement.
-    /// See the [`time`](crate::time) module.
     #[must_use]
     pub fn clock(mut self, clock: impl Into<InactiveClock>) -> Self {
         self.clock = clock.into();
         self
     }
 
-    /// Starts the configured workers and returns the runtime that owns them.
-    ///
-    /// Blocks the calling thread until workers are ready to receive tasks.
+    /// Starts the thread pool and returns the [`Runtime`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if the worker count or blocking-pool limit is zero,
-    /// or if the runtime name contains a null character (`\0`).
-    /// With monitoring enabled, also returns an error if the local monitor cannot start.
-    ///
-    /// # Panics
-    ///
-    /// Panics if starting or preparing worker threads fails.
-    /// These startup failures are not configuration errors returned by this method.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
-    /// assert_eq!(runtime.scheduler().block_on(async |_| 42)?, 42);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
+    /// Returns an [`Error`] if the runtime name is invalid, the thread pool fails to start, or the
+    /// monitor fails to start.
     pub fn build(self) -> Result<Runtime, Error> {
-        bootstrap::build(self.config, &self.clock, &ThreadBuilder::default())
+        bootstrap::build(self.config, &self.clock)
     }
 }
 
@@ -268,45 +150,63 @@ impl RuntimeBuilder {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
-// Stack size, stored monitor configuration, and unbuilt processor policies have no public getters.
+// Stored monitor configuration and unbuilt pools have no public getters.
 mod tests {
     use super::*;
+    use crate::runtime::thread::{self, BlockingTask, Registry, RemoteRequest, RemoteTask};
+    use crate::runtime::thread_pool::AsyncWorkers;
 
-    #[test]
-    fn resource_limits_preserve_independent_settings() {
-        let builder = Runtime::builder()
-            .workers(WorkersPolicy::exactly(2))
-            .stack_size(1024 * 1024)
-            .blocking_pool(BlockingPoolPolicy::shared().max(1));
-        assert_eq!(builder.config.workers_policy, WorkersPolicy::exactly(2));
-        assert_eq!(builder.config.stack_size, NonZeroUsize::new(1024 * 1024).unwrap());
-        assert_eq!(builder.config.blocking_pool_policy, BlockingPoolPolicy::shared().max(1));
-        assert!(!builder.config.monitor_options.policy().is_enabled());
+    /// A pool that starts no worker and runs each blocking function on the calling thread.
+    struct Inline;
+
+    impl Pool for Inline {
+        fn start(&self, _: &Registry) -> Result<(), thread::Error> {
+            Ok(())
+        }
+
+        fn submit_remote(&self, _task: RemoteTask) {}
+
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
+            None
+        }
+
+        fn execute_blocking(&self, task: BlockingTask) {
+            task.run();
+        }
     }
 
     #[test]
-    fn all_workers_policy_replaces_maximum_count() {
-        let builder = Runtime::builder().workers(WorkersPolicy::at_most(1)).workers(WorkersPolicy::all());
-        assert_eq!(builder.config.workers_policy, WorkersPolicy::all(),);
+    fn a_thread_pool_keeps_its_settings_for_the_runtime() {
+        let builder = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1));
+        assert!(matches!(
+            &builder.config.pool,
+            PoolChoice::Default(pool) if pool.async_worker_count() == AsyncWorkers::Count(2)
+                && pool.blocking_config() == ThreadPool::new().max_blocking_threads(1).blocking_config()
+        ));
+        assert!(!builder.config.monitor_policy.is_enabled());
     }
 
     #[test]
-    fn exact_processor_selection_preserves_other_resource_settings() {
+    fn a_later_thread_pool_replaces_an_earlier_one() {
         let builder = Runtime::builder()
-            .stack_size(1024 * 1024)
-            .blocking_pool(BlockingPoolPolicy::shared().max(1))
-            .workers(WorkersPolicy::at_most(1))
-            .workers(WorkersPolicy::exactly(2));
-        assert_eq!(builder.config.workers_policy, WorkersPolicy::exactly(2));
-        assert_eq!(builder.config.stack_size, NonZeroUsize::new(1024 * 1024).unwrap());
-        assert_eq!(builder.config.blocking_pool_policy, BlockingPoolPolicy::shared().max(1));
-        assert!(!builder.config.monitor_options.policy().is_enabled());
+            .thread_pool(ThreadPool::new().async_workers(1))
+            .thread_pool(ThreadPool::per_processor());
+        assert!(matches!(
+            &builder.config.pool,
+            PoolChoice::Default(pool) if pool.async_worker_count() == AsyncWorkers::PerProcessor
+        ));
+    }
+
+    #[test]
+    fn another_pool_replaces_the_default_one() {
+        let builder = Runtime::builder().thread_pool(Inline);
+        assert!(matches!(builder.config.pool, PoolChoice::Custom(_)));
     }
 
     #[test]
     fn monitor_policy_replaces_the_default() {
         let builder = Runtime::builder().monitor(MonitorPolicy::disabled());
 
-        assert!(!builder.config.monitor_options.policy().is_enabled());
+        assert!(!builder.config.monitor_policy.is_enabled());
     }
 }
