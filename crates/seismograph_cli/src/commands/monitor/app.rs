@@ -785,6 +785,10 @@ pub(super) struct RuntimeViewState {
     pub(super) group_selected_explicitly: bool,
     pub(super) task_selected: usize,
     pub(super) task_selected_explicitly: bool,
+    pub(super) busy_period_selected: usize,
+    pub(super) busy_period_sort: BusyPeriodSort,
+    pub(super) busy_period_descending: bool,
+    pub(super) cycle_selected: usize,
     pub(super) selected_poll: Option<(u64, u64, usize)>,
     pub(super) poll_sort: TaskPollSort,
     pub(super) poll_descending: bool,
@@ -815,6 +819,10 @@ impl RuntimeViewState {
             group_selected_explicitly: false,
             task_selected: 0,
             task_selected_explicitly: false,
+            busy_period_selected: 0,
+            busy_period_sort: BusyPeriodSort::Order,
+            busy_period_descending: false,
+            cycle_selected: 0,
             selected_poll: None,
             poll_sort: TaskPollSort::Order,
             poll_descending: false,
@@ -840,6 +848,8 @@ impl RuntimeViewState {
         self.group_selected_explicitly = false;
         self.task_selected = 0;
         self.task_selected_explicitly = false;
+        self.busy_period_selected = 0;
+        self.cycle_selected = 0;
         self.selected_poll = None;
         self.activity_scroll = 0;
         self.detail_mode = RuntimeDetailMode::Group;
@@ -890,10 +900,22 @@ pub(super) enum RuntimeSectionFocus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RuntimeDetailMode {
+    Worker,
+    WorkerCycles,
     Group,
     Task,
     Polls,
     Events,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BusyPeriodSort {
+    Order,
+    Duration,
+    Cycles,
+    AverageCycle,
+    NewTasks,
+    WokenTasks,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1245,6 +1267,7 @@ pub(super) struct App {
     connection_generation: u64,
     recording_generation: u64,
     next_refresh: Instant,
+    pub(super) last_runtime_worker_click: Option<(usize, Instant)>,
     pub(super) last_runtime_task_click: Option<(usize, Instant)>,
 }
 
@@ -1375,6 +1398,7 @@ impl App {
             connection_generation: 0,
             recording_generation: 0,
             next_refresh,
+            last_runtime_worker_click: None,
             last_runtime_task_click: None,
         }
     }
@@ -1472,7 +1496,7 @@ impl App {
         if available {
             self.task_search_popup = Some(TaskSearchPopup::default());
         } else {
-            self.status = "Task ID search is available in Runtime Task after a snapshot is loaded.".into();
+            self.status = "Task ID search is available in Detail after a snapshot is loaded.".into();
         }
     }
 
@@ -1640,6 +1664,20 @@ impl App {
                 _ => {}
             },
             Screen::Connected { tab, snapshot, .. } | Screen::Offline { tab, snapshot, .. } => {
+                if *tab == MonitorTab::Runtime
+                    && code == KeyCode::Char('w')
+                    && self.runtime_view.focus == RuntimeWorkersFocus::Asynchronous
+                    && snapshot.as_deref().is_some_and(|snapshot| {
+                        super::runtime_model_ui::total(snapshot, self.runtime_view, RuntimeSectionFocus::Workers) > 0
+                    })
+                {
+                    self.runtime_view.section = RuntimeSectionFocus::Workers;
+                    self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                    self.runtime_view.busy_period_selected = 0;
+                    self.runtime_view.cycle_selected = 0;
+                    *tab = MonitorTab::RuntimeTask;
+                    return false;
+                }
                 let scroll_limit = self.panels.rows.native_scroll_limit.get();
                 let handled_by_tab = match *tab {
                     MonitorTab::Heaps => handle_heap_key(code, &mut self.heap_view, snapshot.as_deref(), scroll_limit),
@@ -2642,6 +2680,8 @@ fn reset_runtime_selections(view: &mut RuntimeViewState) {
     view.group_selected_explicitly = false;
     view.task_selected = 0;
     view.task_selected_explicitly = false;
+    view.busy_period_selected = 0;
+    view.cycle_selected = 0;
     view.selected_poll = None;
     view.activity_scroll = 0;
     view.events.reset();
@@ -2653,6 +2693,8 @@ fn reset_runtime_group_selection(view: &mut RuntimeViewState) {
     view.group_selected_explicitly = false;
     view.task_selected = 0;
     view.task_selected_explicitly = false;
+    view.busy_period_selected = 0;
+    view.cycle_selected = 0;
     view.selected_poll = None;
     view.detail_mode = RuntimeDetailMode::Group;
     view.events.reset();
@@ -2792,6 +2834,9 @@ fn handle_runtime_task_key(
     view: &mut RuntimeViewState,
     snapshot: Option<&CapturedSnapshot>,
 ) -> bool {
+    if matches!(view.detail_mode, RuntimeDetailMode::Worker | RuntimeDetailMode::WorkerCycles) {
+        return handle_runtime_worker_detail_key(code, view, snapshot);
+    }
     if code == KeyCode::Char('g') && view.group_selected_explicitly {
         view.detail_mode = RuntimeDetailMode::Group;
         if view.focus == RuntimeWorkersFocus::Blocking {
@@ -2898,6 +2943,131 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     view.selected_poll = Some((task.runtime_id, task.task_id, orders[position]));
     view.events.reset();
     true
+}
+
+pub(super) fn sorted_busy_period_indices(periods: &[seismograph_model::runtime::BusyPeriod], view: RuntimeViewState) -> Vec<usize> {
+    let mut indices = (0..periods.len()).collect::<Vec<_>>();
+    indices.sort_unstable_by(|&left_index, &right_index| {
+        let left = &periods[left_index];
+        let right = &periods[right_index];
+        let ordering = match view.busy_period_sort {
+            BusyPeriodSort::Order => {
+                let ordering = left_index.cmp(&right_index);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::Duration => compare_optional_duration(left.duration(), right.duration(), view.busy_period_descending),
+            BusyPeriodSort::Cycles => {
+                let ordering = left.summary().cycles.cmp(&right.summary().cycles);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::AverageCycle => compare_optional_duration(
+                left.summary().duration.mean,
+                right.summary().duration.mean,
+                view.busy_period_descending,
+            ),
+            BusyPeriodSort::NewTasks => {
+                let ordering = left.summary().new_tasks.total.cmp(&right.summary().new_tasks.total);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::WokenTasks => {
+                let ordering = left.summary().woken_tasks.total.cmp(&right.summary().woken_tasks.total);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+        };
+        ordering.then_with(|| left_index.cmp(&right_index))
+    });
+    indices
+}
+
+fn compare_optional_duration(
+    left: Option<std::time::Duration>,
+    right: Option<std::time::Duration>,
+    descending: bool,
+) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            let ordering = left.cmp(&right);
+            if descending { ordering.reverse() } else { ordering }
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn selected_period_index(order: &[usize], selected: usize) -> Option<usize> {
+    (!order.is_empty()).then(|| order[selected.min(order.len() - 1)])
+}
+
+fn handle_runtime_worker_detail_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    let Some((_, worker, _)) = snapshot.and_then(|snapshot| super::runtime_model_ui::selected_async_worker(snapshot, *view)) else {
+        return false;
+    };
+    let periods = worker.busy_periods();
+    let order = sorted_busy_period_indices(periods, *view);
+    if view.detail_mode == RuntimeDetailMode::WorkerCycles {
+        if code == KeyCode::Backspace {
+            view.detail_mode = RuntimeDetailMode::Worker;
+            return true;
+        }
+        let Some(period_index) = selected_period_index(&order, view.busy_period_selected) else {
+            return false;
+        };
+        return super::grid::navigate(code, &mut view.cycle_selected, periods[period_index].cycles().len());
+    }
+    if matches!(code, KeyCode::Char('[' | ']')) {
+        view.busy_period_sort = cycle(
+            view.busy_period_sort,
+            &[
+                BusyPeriodSort::Order,
+                BusyPeriodSort::Duration,
+                BusyPeriodSort::Cycles,
+                BusyPeriodSort::AverageCycle,
+                BusyPeriodSort::NewTasks,
+                BusyPeriodSort::WokenTasks,
+            ],
+            code == KeyCode::Char(']'),
+        );
+        view.busy_period_descending = view.busy_period_sort != BusyPeriodSort::Order;
+        view.busy_period_selected = 0;
+        view.cycle_selected = 0;
+        return true;
+    }
+    if code == KeyCode::Char('r') {
+        view.busy_period_descending = !view.busy_period_descending;
+        view.busy_period_selected = 0;
+        view.cycle_selected = 0;
+        return true;
+    }
+    if super::grid::navigate(code, &mut view.busy_period_selected, order.len()) {
+        view.cycle_selected = 0;
+        return true;
+    }
+    if code == KeyCode::Enter
+        && let Some(period_index) = selected_period_index(&order, view.busy_period_selected)
+        && !periods[period_index].cycles().is_empty()
+    {
+        view.detail_mode = RuntimeDetailMode::WorkerCycles;
+        view.cycle_selected = 0;
+        return true;
+    }
+    false
 }
 
 fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&CapturedSnapshot>) -> bool {

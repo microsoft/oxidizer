@@ -331,7 +331,7 @@ pub enum EventKind {
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
-    ///   The size excludes runtime wrappers and separate allocations.
+    ///   The size covers the stored task value and excludes separate allocations.
     /// - `value_1`: Zero.
     TaskSpawned,
     /// A task poll began.
@@ -350,7 +350,7 @@ pub enum EventKind {
     ///
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
-    /// - `value_0`: Zero. Consumers derive poll duration from event timestamps.
+    /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
     /// - `value_1`: Zero.
     TaskPollFinished,
     /// An asynchronous task completed successfully.
@@ -531,6 +531,24 @@ pub enum EventKind {
     WakerWake,
     /// A single-waker slot gave its stored waker to the caller without waking it.
     WakerTake,
+    /// An asynchronous worker began one executor cycle.
+    ///
+    /// Values:
+    ///
+    /// - `subject_id`: Zero.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
+    WorkerCycleStarted,
+    /// An asynchronous worker finished one executor cycle.
+    ///
+    /// Values:
+    ///
+    /// - `subject_id`: Zero.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Number of newly accepted tasks in the cycle.
+    /// - `value_1`: Number of awakened tasks in the cycle.
+    WorkerCycleFinished,
 }
 
 impl EventKind {
@@ -629,6 +647,8 @@ impl EventKind {
             Self::WakerRegister => 97,
             Self::WakerWake => 98,
             Self::WakerTake => 99,
+            Self::WorkerCycleStarted => 100,
+            Self::WorkerCycleFinished => 101,
         }
     }
 
@@ -727,6 +747,8 @@ impl EventKind {
             97 => Some(Self::WakerRegister),
             98 => Some(Self::WakerWake),
             99 => Some(Self::WakerTake),
+            100 => Some(Self::WorkerCycleStarted),
+            101 => Some(Self::WorkerCycleFinished),
             _ => None,
         }
     }
@@ -743,6 +765,8 @@ impl EventKind {
                 | Self::WorkerStopped
                 | Self::WorkerParked
                 | Self::WorkerUnparked
+                | Self::WorkerCycleStarted
+                | Self::WorkerCycleFinished
                 | Self::TaskSpawned
                 | Self::TaskReady
                 | Self::TaskPollStarted
@@ -986,6 +1010,8 @@ impl EventKind {
             | Self::WorkerStopped
             | Self::WorkerParked
             | Self::WorkerUnparked
+            | Self::WorkerCycleStarted
+            | Self::WorkerCycleFinished
             | Self::TaskSpawned
             | Self::TaskReady
             | Self::TaskPollStarted
@@ -1334,12 +1360,16 @@ mod tests {
 
     #[test]
     fn every_event_kind_round_trips_its_stable_wire_value() {
-        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=99) {
+        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=101) {
             let kind = EventKind::from_wire_value(value).unwrap();
             assert_eq!(kind.wire_value(), value);
         }
-        for value in [0, 40, 41, 50, 51, 52, 53, 89, 100] {
+        for value in [0, 40, 41, 50, 51, 52, 53, 89, 102] {
             assert_eq!(EventKind::from_wire_value(value), None);
+        }
+        for kind in [EventKind::WorkerCycleStarted, EventKind::WorkerCycleFinished] {
+            assert!(kind.is_runtime());
+            assert_eq!(kind.class(), EventClass::RuntimeTask);
         }
     }
 
