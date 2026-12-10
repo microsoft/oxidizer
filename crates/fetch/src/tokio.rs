@@ -351,21 +351,19 @@ fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend 
     }
 
     #[cfg(any(feature = "rustls", test))]
-    let builder = {
+    {
         let provider = ::rustls::crypto::CryptoProvider::get_default().cloned();
         #[cfg(any(feature = "tls", test))]
         let provider = provider.or_else(|| Some(std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider())));
-        let builder = builder.defaults_to_rustls();
+        builder = builder.defaults_to_rustls();
         if let Some(provider) = provider {
             let verifier = std::sync::Arc::new(
                 rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
                     .expect("the platform certificate verifier must initialize with the selected crypto provider"),
             );
-            builder.configure_rustls(provider, verifier)
-        } else {
-            builder
+            builder = builder.configure_rustls(provider, verifier);
         }
-    };
+    }
 
     #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
     let builder = with_native_tls_default(builder);
