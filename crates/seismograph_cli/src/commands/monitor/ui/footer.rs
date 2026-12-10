@@ -135,6 +135,7 @@ pub(super) fn format_age(age: Duration) -> String {
 }
 
 pub(super) fn recording_configuration_label(configuration: RecordingConfiguration) -> &'static str {
+    // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Iterator::all evaluates a conjunction over all six policies regardless of array order.")]
     let policies = [
         configuration.allocations,
         configuration.general_events,

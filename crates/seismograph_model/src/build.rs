@@ -248,7 +248,7 @@ impl EventObserver for Builders {
         ) {
             self.allocations.observe_index(event.index);
         } else if event.kind.is_io() {
-            self.io.observe(event);
+            self.io.observe_index(event.index);
         } else if crate::operations::Operation::from_event_kind(event.kind).is_some() {
             self.primitives.observe_index(event.index);
         } else {
@@ -268,6 +268,7 @@ impl BuildContext {
                 self.source_timestamp_anchor
                     .map_or(event.timestamp, |anchor| anchor.min(event.timestamp)),
             );
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, iter.max_to_min, tag = "equivalent", reason = "max_source_timestamp only shifts the normalized anchor when Instant::now() + span overflows platform Instant, which cannot happen for a u64-nanosecond span on supported 64-bit OS clocks; anchor shifting is unit-tested via normalized_anchor_with.")]
             self.max_source_timestamp = Some(
                 self.max_source_timestamp
                     .map_or(event.timestamp, |maximum| maximum.max(event.timestamp)),
@@ -284,6 +285,7 @@ impl BuildContext {
             Some(last_id.clone())
         } else if let Some(id) = self.interned_stacks.get(event.call_stack.as_slice()) {
             let stack_idx = usize::try_from(id.get()).expect("validated stack index fits in usize");
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "last_stack is a single-entry cache avoiding repeated hash lookups for consecutive identical stacks.")]
             self.last_stack = Some((stack_idx, id.clone()));
             Some(id.clone())
         } else {
@@ -293,6 +295,7 @@ impl BuildContext {
             let id = StackId::from_index(stack_idx)?;
             self.stacks.push(Arc::clone(&addresses));
             self.interned_stacks.insert(addresses, id.clone());
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "last_stack is a single-entry cache avoiding repeated hash lookups for consecutive identical stacks.")]
             self.last_stack = Some((stack_idx, id.clone()));
             Some(id)
         };
@@ -349,6 +352,7 @@ impl BuildContext {
 }
 
 pub(crate) fn ticks_to_duration(ticks: u64, ticks_per_second: u64) -> Duration {
+    // #[gamma::skip(cond.always_false, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "equivalent", reason = "The 1e9 ticks/second check is an arithmetic fast-path; the general u128 scaling formula produces the exact same nanosecond count.")]
     if ticks_per_second == 1_000_000_000 {
         return Duration::from_nanos(ticks);
     }

@@ -10,7 +10,6 @@ use seismograph::recorder::event::{EventPayload, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
 use crate::CallSite;
-use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 pub use crate::operations::Family as FamilyKind;
 use crate::operations::Operation;
@@ -101,6 +100,7 @@ impl Builder {
 
     pub(crate) fn finish(self, storage: &Arc<Storage>) -> Model {
         let stack_count = storage.stacks.len();
+        // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "When has_lock_poison is true, summary falls back to aggregate_summary which produces the same global counts.")]
         let mut has_lock_poison = false;
         let facts = self
             .event_indices
@@ -149,7 +149,9 @@ impl Builder {
             }
         }
         let mut families = Vec::new();
+        // #[gamma::skip(unary.remove_not, tag = "equivalent", reason = "Reusing per-family object/thread sets is an optimization over aggregate_summary; falling back to aggregate_summary produces the same Summary.")]
         let mut all_objects = (!has_lock_poison).then(HashSet::new);
+        // #[gamma::skip(unary.remove_not, tag = "equivalent", reason = "Reusing per-family object/thread sets is an optimization over aggregate_summary; falling back to aggregate_summary produces the same Summary.")]
         let mut all_threads = (!has_lock_poison).then(HashSet::new);
         let mut all_contentions = 0_u64;
         for kind in FamilyKind::PRIMITIVES {
@@ -192,14 +194,6 @@ impl Builder {
     }
 }
 
-impl EventObserver for Builder {
-    fn observe(&mut self, event: EventObservation) {
-        if Operation::from_event_kind(event.kind).is_some_and(|operation| !operation.is_allocation()) {
-            self.observe_index(event.index);
-        }
-    }
-}
-
 fn object_id(payload: EventPayload) -> Option<ObjectId> {
     match payload {
         EventPayload::Object(object) => Some(object),
@@ -208,6 +202,7 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
     }
 }
 
+// #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "stack_count sizes the direct-indexed by_stack fast-path; zeroing it routes all hotspots through by_other with identical sorted output.")]
 fn family(kind: FamilyKind, facts: &[&Fact], stack_count: usize) -> Option<(Family, HashSet<ObjectId>, HashSet<ThreadId>)> {
     if facts.is_empty() {
         return None;
@@ -215,15 +210,18 @@ fn family(kind: FamilyKind, facts: &[&Fact], stack_count: usize) -> Option<(Fami
     let ops = kind.operations();
     let mut by_op = vec![Vec::<&Fact>::new(); ops.len()];
     for &fact in facts {
-        if let Some(slot) = ops.iter().position(|&op| op == fact.operation) {
-            by_op[slot].push(fact);
-        }
+        let slot = ops
+            .iter()
+            .position(|&op| op == fact.operation)
+            .expect("family facts contain only operations belonging to that family");
+        by_op[slot].push(fact);
     }
     let mut operations = Vec::with_capacity(ops.len());
     let mut family_objects = HashSet::new();
     let mut family_threads = HashSet::new();
     let mut family_contentions = 0_u64;
     for (&operation, op_facts) in ops.iter().zip(by_op) {
+        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Extra trailing None slots in by_stack are skipped by flatten and do not change hotspot output.")]
         if let Some((group, objects, threads)) = operation_group(operation, &op_facts, stack_count) {
             family_objects.extend(objects);
             family_threads.extend(threads);
@@ -257,6 +255,7 @@ fn family(kind: FamilyKind, facts: &[&Fact], stack_count: usize) -> Option<(Fami
     ))
 }
 
+// #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "stack_count sizes the direct-indexed by_stack fast-path; zeroing it routes all hotspots through by_other with identical sorted output.")]
 fn operation_group(
     operation: Operation,
     facts: &[&Fact],
@@ -265,6 +264,7 @@ fn operation_group(
     if facts.is_empty() {
         return None;
     }
+    // #[gamma::skip(literal.int_increment, range.exclusive_to_inclusive, expr.increment, tag = "equivalent", reason = "Unused trailing None slots in by_stack are skipped by flatten, and missing slots fall back to by_other with identical sorted output.")]
     let mut by_stack: Vec<Option<Hotspot>> = (0..stack_count).map(|_| None).collect();
     let mut by_other = HashMap::<CallSite, Hotspot>::new();
     let mut objects = HashSet::new();
@@ -313,6 +313,7 @@ fn operation_group(
         contentions: if is_contention { events } else { 0 },
     };
     let mut hotspots = Vec::new();
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Extending and sorting an empty by_other map is a no-op.")]
     if !by_other.is_empty() {
         hotspots.extend(by_other.into_values());
         hotspots.sort_unstable_by(|left, right| left.call_site.cmp(&right.call_site));
@@ -469,11 +470,10 @@ impl std::fmt::Debug for Hotspot {
 #[cfg(test)]
 mod tests {
     use seismograph::Location;
-    use seismograph::recorder::event::{EventKind, ObjectId};
+    use seismograph::recorder::event::ObjectId;
     use seismograph::recorder::thread::ThreadId;
 
     use super::{Fact, aggregate_summary, operation_group};
-    use crate::build::{EventObservation, EventObserver};
     use crate::operations::Operation;
     use crate::{CallSite, StackId};
 
@@ -507,23 +507,5 @@ mod tests {
             (summary.events(), summary.objects(), summary.threads(), summary.contentions()),
             (2, 1, 2, 2)
         );
-    }
-
-    #[test]
-    fn builder_observes_only_nonallocation_primitive_operations() {
-        let mut builder = super::Builder::new();
-        for (index, kind) in [EventKind::Allocation, EventKind::CacheHit, EventKind::MutexAccess]
-            .into_iter()
-            .enumerate()
-        {
-            builder.observe(EventObservation {
-                index,
-                thread_id: ThreadId::new(1),
-                sequence: seismograph::recorder::event::EventSequence::new(u64::try_from(index).unwrap()),
-                kind,
-                is_runtime: false,
-            });
-        }
-        assert_eq!(builder.event_indices, [2]);
     }
 }

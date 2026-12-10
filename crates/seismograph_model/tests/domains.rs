@@ -1334,3 +1334,235 @@ fn operation_family_identification_and_related_rules_cover_all_variants() {
         assert!(!left.is_related(EventKind::CacheHit));
     }
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one monotonic snapshot exercises out-of-order allocation correlation, resize key cleanup, owners, hotspots, and task histories together"
+)]
+fn allocations_correlate_out_of_order_monotonic_clock_and_clear_both_resize_keys() {
+    use seismograph::Location;
+
+    let mut snap = snapshot_from_events(vec![
+        // 2-record out-of-order lifetime (dealloc at tick 30 precedes alloc at tick 10 in source order).
+        event(1, 2, 30, EventKind::Deallocation, allocation(10, 0, 0x100, 64), &[]),
+        event(1, 1, 10, EventKind::Allocation, allocation(10, 0, 0x100, 64), &[]).location(Location::new("z.rs", 2, 1)),
+        // 3-record in-order lifetime (alloc -> resize -> dealloc).
+        event(5, 1, 40, EventKind::Allocation, allocation(20, 0, 0x200, 0), &[]).location(Location::new("a.rs", 1, 1)),
+        event(5, 2, 45, EventKind::Reallocation, resize(20, 0x200, 0x220, 0, 128), &[]),
+        event(5, 3, 50, EventKind::Deallocation, allocation(20, 0, 0x220, 128), &[]),
+        // 3-record out-of-order lifetime (dealloc tick 90, alloc tick 60, resize tick 75).
+        event(2, 3, 90, EventKind::Deallocation, allocation(30, 0, 0x330, 256), &[]),
+        event(2, 1, 60, EventKind::Allocation, allocation(30, 0, 0x300, 16), &[]),
+        event(2, 2, 75, EventKind::Reallocation, resize(30, 0x300, 0x330, 16, 256), &[]),
+        // Resize with distinct keys[0]=(40, 0x440) and keys[1]=(0x440, 0x440); free via keys[0], then orphan free at keys[1].
+        event(2, 4, 100, EventKind::Allocation, allocation(40, 2, 0x400, 8), &[]),
+        event(2, 5, 105, EventKind::Reallocation, resize(40, 0x400, 0x440, 8, 16), &[]),
+        event(2, 6, 110, EventKind::Deallocation, allocation(40, 2, 0x440, 16), &[]),
+        event(2, 7, 115, EventKind::Deallocation, allocation(0x440, 2, 0x440, 16), &[]),
+        // Reverse: free via keys[1]=(0x550, 0x550), then orphan free at keys[0]=(50, 0x550).
+        event(2, 8, 120, EventKind::Allocation, allocation(50, 0, 0x500, 8), &[]),
+        event(2, 9, 125, EventKind::Reallocation, resize(50, 0x500, 0x550, 8, 16), &[]),
+        event(2, 10, 130, EventKind::Deallocation, allocation(0x550, 0, 0x550, 16), &[]),
+        event(2, 11, 135, EventKind::Deallocation, allocation(50, 0, 0x550, 16), &[]),
+        // Tied timestamp across threads, same-thread different sequences, and same-thread identical sequence.
+        event(2, 12, 200, EventKind::Deallocation, allocation(60, 0, 0x600, 8), &[]),
+        event(1, 10, 200, EventKind::Allocation, allocation(60, 0, 0x600, 8), &[]),
+        event(1, 12, 205, EventKind::Deallocation, allocation(61, 0, 0x610, 8), &[]),
+        event(1, 11, 205, EventKind::Allocation, allocation(61, 0, 0x610, 8), &[]),
+        event(1, 13, 206, EventKind::Allocation, allocation(62, 0, 0x620, 8), &[]),
+        event(1, 13, 206, EventKind::Deallocation, allocation(62, 0, 0x620, 8), &[]),
+        // Orphan deallocation on thread 9 (must not enter owner histograms).
+        event(9, 1, 210, EventKind::Deallocation, allocation(70, 0, 0x700, 16), &[]),
+        // Five location-only primitive hotspots in reverse location order to verify deterministic hotspot sorting and counts.
+        event(1, 14, 220, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]).location(Location::new("e_prim.rs", 5, 1)),
+        event(1, 15, 219, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]).location(Location::new("d_prim.rs", 4, 1)),
+        event(1, 16, 218, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]).location(Location::new("c_prim.rs", 3, 1)),
+        event(1, 17, 217, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]).location(Location::new("b_prim.rs", 2, 1)),
+        event(1, 18, 215, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]).location(Location::new("a_prim.rs", 1, 1)),
+        // Out-of-order 2-event primitive history (exercises `group.len() > 1` sorting on 2-element groups).
+        event(1, 19, 250, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(98)), &[]),
+        event(1, 20, 240, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(98)), &[]),
+    ]);
+    snap.events.clock = EventClock::ProcessMonotonic;
+    snap.events.threads = vec![
+        ThreadLog::new(ThreadId::new(5)).name("five"),
+        ThreadLog::new(ThreadId::new(2)).name("two"),
+        ThreadLog::new(ThreadId::new(1)).name("one"),
+    ];
+    let model = Model::from_snapshot(snap).unwrap();
+    let allocations = model.allocations();
+
+    assert_eq!(allocations.records().size_hint(), (23, Some(23)));
+    let records_vec = allocations.records().collect::<Vec<_>>();
+    assert_eq!(records_vec[1].actor_name(), Some("one"));
+    assert_eq!(records_vec[2].actor_name(), Some("five"));
+    assert_eq!(records_vec[5].actor_name(), Some("two"));
+    assert_eq!(records_vec[8].actor_name(), Some("two"));
+    assert_eq!(model.selection().allocations.reported, 8);
+    assert_eq!(model.selection().tasks.unknown, 0);
+
+    // Distinct orphan lifetimes prove freeing via either resize key removed the other key from pending.
+    let lifetimes = allocations.lifetimes();
+    assert_eq!(lifetimes.len(), 11);
+    assert!(format!("{:?}", lifetimes[0]).contains("records: 2"));
+    assert_eq!(lifetimes.iter().filter(|lt| !lt.allocation_recorded()).count(), 3);
+    assert!(
+        lifetimes
+            .iter()
+            .filter(|lt| lt.allocation_recorded())
+            .all(seismograph_model::allocations::Lifetime::deallocated)
+    );
+
+    // Owners are sorted by ThreadId and exclude thread 9's orphan deallocation.
+    let owner_ids = allocations.owners().iter().map(|owner| owner.thread_id().get()).collect::<Vec<_>>();
+    assert_eq!(owner_ids, [1, 2, 5]);
+    assert!(
+        allocations
+            .owners()
+            .iter()
+            .all(|owner| owner.live_histogram().iter().all(|&c| c == 0))
+    );
+
+    // Location-only allocation hotspots are sorted by CallSite order (Unknown, then a.rs with 0-byte max, then z.rs).
+    let alloc_locations = allocations
+        .hotspots()
+        .iter()
+        .map(|hotspot| (hotspot.call_site().location().map(Location::file), hotspot.maximum_bytes()))
+        .collect::<Vec<_>>();
+    assert_eq!(alloc_locations, [(None, 16), (Some("a.rs"), 0), (Some("z.rs"), 64)]);
+
+    // Location-only primitive hotspots are sorted by CallSite order with exact event counts.
+    let prim_locations = model.primitives().families()[0].operations()[0]
+        .hotspots()
+        .iter()
+        .map(|hotspot| (hotspot.call_site().location().map(Location::file), hotspot.events()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        prim_locations,
+        [
+            (None, 2),
+            (Some("a_prim.rs"), 1),
+            (Some("b_prim.rs"), 1),
+            (Some("c_prim.rs"), 1),
+            (Some("d_prim.rs"), 1),
+            (Some("e_prim.rs"), 1),
+        ]
+    );
+
+    // Task history orders out-of-order 2-record, 3-record, and primitive histories chronologically and resolves each HistoryId.
+    for h in model.task_history().histories() {
+        assert!(std::ptr::eq(model.task_history().history(h.id()).unwrap(), h));
+    }
+    let alloc_histories = model
+        .task_history()
+        .histories()
+        .iter()
+        .filter(|h| h.family() == FamilyKind::Allocation)
+        .map(|h| {
+            h.events()
+                .iter()
+                .map(seismograph_model::task_history::HistoryEvent::operation)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(alloc_histories[0], [Operation::Allocation, Operation::Deallocation]);
+    assert_eq!(
+        alloc_histories[1],
+        [Operation::Allocation, Operation::Reallocation, Operation::Deallocation]
+    );
+    assert_eq!(
+        alloc_histories[2],
+        [Operation::Allocation, Operation::Reallocation, Operation::Deallocation]
+    );
+    let mutex_history = model
+        .task_history()
+        .histories()
+        .iter()
+        .find(|h| h.identity() == &ObjectIdentity::Address(ObjectId::new(99)))
+        .unwrap();
+    assert_eq!(
+        mutex_history.events().iter().map(|e| e.event_id().get()).collect::<Vec<_>>(),
+        [27, 26, 25, 24, 23]
+    );
+
+    let pair_history = model
+        .task_history()
+        .histories()
+        .iter()
+        .find(|h| h.identity() == &ObjectIdentity::Address(ObjectId::new(98)))
+        .unwrap();
+    assert_eq!(
+        pair_history.events().iter().map(|e| e.event_id().get()).collect::<Vec<_>>(),
+        [29, 28]
+    );
+
+    // Monotonic clock range covers timestamps through the maximum recorded timestamp (250).
+    let all_times = model.capture().events().iter().filter_map(|ev| ev.instant()).collect::<Vec<_>>();
+    let min_t = *all_times.iter().min().unwrap();
+    let max_t = *all_times.iter().max().unwrap();
+    assert!(max_t > min_t);
+}
+
+#[test]
+fn thread_allocation_relationships_cover_single_paired_and_mixed_lifetimes() {
+    let model = model_from_events(vec![
+        // 1-record Allocation on thread 1.
+        event(1, 1, 10, EventKind::Allocation, allocation(1, 0, 0x10, 8), &[101]),
+        // 1-record Deallocation on thread 1.
+        event(1, 2, 20, EventKind::Deallocation, allocation(2, 0, 0x20, 8), &[102]),
+        // 1-record orphan Reallocation on thread 1 (self participant).
+        event(1, 3, 30, EventKind::Reallocation, resize(3, 0x30, 0x38, 8, 16), &[103]),
+        // 2-record paired Allocation (thread 1) + Deallocation (thread 2).
+        event(1, 4, 40, EventKind::Allocation, allocation(4, 0, 0x40, 16), &[104]),
+        event(2, 1, 50, EventKind::Deallocation, allocation(4, 0, 0x40, 16), &[105]),
+        // 2-record non-paired Allocation (thread 1) + Reallocation (thread 2) BEFORE 3-record so scratch_facts is non-empty on 3-record entry.
+        event(1, 5, 55, EventKind::Allocation, allocation(7, 0, 0x70, 16), &[106]),
+        event(2, 2, 58, EventKind::Reallocation, resize(7, 0x70, 0x78, 16, 32), &[107]),
+        // 3-record Allocation (thread 1) + Reallocation (thread 2) + Deallocation (thread 3) BEFORE second 2-record non-paired.
+        event(1, 6, 60, EventKind::Allocation, allocation(6, 0, 0x60, 16), &[108]),
+        event(2, 3, 70, EventKind::Reallocation, resize(6, 0x60, 0x68, 16, 32), &[109]),
+        event(3, 1, 80, EventKind::Deallocation, allocation(6, 0, 0x68, 32), &[110]),
+        // Second 2-record non-paired Allocation (thread 1) + Reallocation (thread 2).
+        event(1, 7, 90, EventKind::Allocation, allocation(5, 0, 0x50, 16), &[106]),
+        event(2, 4, 100, EventKind::Reallocation, resize(5, 0x50, 0x58, 16, 32), &[107]),
+    ]);
+
+    let t1 = model.threads().get(ThreadId::new(1)).unwrap();
+    let t1_alloc = t1.operations().iter().find(|op| op.operation() == Operation::Allocation).unwrap();
+    assert_eq!((t1_alloc.summary().events(), t1_alloc.summary().objects()), (5, 5));
+    assert_eq!(t1_alloc.participants().len(), 2);
+    let t1_to_t2 = t1_alloc.participants().iter().find(|p| p.thread_id().get() == 2).unwrap();
+    assert_eq!((t1_to_t2.summary().objects(), t1_to_t2.summary().events()), (4, 4));
+    assert_eq!(t1_to_t2.objects()[0].own_events(), 1);
+    assert_eq!(t1_to_t2.objects()[0].related_events(), 1);
+    assert_eq!(t1_to_t2.objects()[0].own_stacks()[0].events(), 1);
+    assert_eq!(t1_to_t2.objects()[0].related_stacks()[0].events(), 1);
+
+    let t1_dealloc = t1.operations().iter().find(|op| op.operation() == Operation::Deallocation).unwrap();
+    assert_eq!((t1_dealloc.summary().events(), t1_dealloc.summary().objects()), (1, 1));
+    assert!(t1_dealloc.participants().is_empty());
+
+    let t1_resize = t1.operations().iter().find(|op| op.operation() == Operation::Reallocation).unwrap();
+    assert_eq!((t1_resize.summary().events(), t1_resize.summary().objects()), (1, 1));
+    assert_eq!(t1_resize.participants().len(), 1);
+    let self_p = &t1_resize.participants()[0];
+    assert!(self_p.is_self());
+    assert_eq!((self_p.summary().objects(), self_p.summary().events()), (1, 1));
+    assert_eq!((self_p.objects()[0].own_events(), self_p.objects()[0].related_events()), (1, 1));
+    assert_eq!(self_p.objects()[0].own_stacks()[0].events(), 1);
+    assert_eq!(self_p.objects()[0].related_stacks()[0].events(), 1);
+
+    let t2 = model.threads().get(ThreadId::new(2)).unwrap();
+    let t2_dealloc = t2.operations().iter().find(|op| op.operation() == Operation::Deallocation).unwrap();
+    assert_eq!((t2_dealloc.summary().events(), t2_dealloc.summary().objects()), (1, 1));
+    assert_eq!(t2_dealloc.participants().len(), 1);
+    let t2_to_t1 = &t2_dealloc.participants()[0];
+    assert_eq!(t2_to_t1.thread_id().get(), 1);
+    assert_eq!((t2_to_t1.summary().objects(), t2_to_t1.summary().events()), (1, 1));
+    assert_eq!((t2_to_t1.objects()[0].own_events(), t2_to_t1.objects()[0].related_events()), (1, 1));
+    let t2_resize = t2.operations().iter().find(|op| op.operation() == Operation::Reallocation).unwrap();
+    assert_eq!(t2_resize.participants().len(), 3);
+    assert!(t2_resize.participants().iter().any(|p| p.is_self() && p.summary().objects() == 3));
+    assert_eq!(t2_resize.summary().events(), 3);
+}

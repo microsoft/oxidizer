@@ -2173,3 +2173,209 @@ fn keyboard_opens_async_worker_detail_and_navigates_busy_periods_and_cycles() {
         (crate::commands::monitor::app::BusyPeriodSort::Duration, false)
     );
 }
+
+#[test]
+fn popups_clear_background_and_respect_layout_bounds() {
+    let red_bg = Style::default().bg(Color::Red);
+
+    // 1. Capture popup clears styled background cells inside the dialog.
+    let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
+    terminal
+        .draw(|frame| {
+            frame.render_widget(Block::default().style(red_bg), frame.area());
+            App::draw_capture_popup(frame, Duration::from_millis(150), CaptureStep::ALL[0]);
+        })
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, Color::Red);
+    assert_eq!(terminal.backend().buffer()[(11, 4)].bg, Color::Reset);
+
+    // 2. Recording configuration popup clears styled background, clamps height at 10 (height 8) and 4 (height 3).
+    let mut custom_cfg = RecordingConfiguration::default();
+    custom_cfg.allocations.enabled = true;
+    custom_cfg.general_events.enabled = true;
+    custom_cfg.arc_dereferences.enabled = true;
+    custom_cfg.runtime_tasks.enabled = true;
+    custom_cfg.io.enabled = true;
+    custom_cfg.cache.enabled = true;
+    let big_popup = RecordingConfigurationPopup::new(custom_cfg);
+
+    let mut tall = Terminal::new(TestBackend::new(80, 10)).unwrap();
+    tall.draw(|frame| {
+        frame.render_widget(Block::default().style(red_bg), frame.area());
+        App::draw_recording_configuration_popup(frame, big_popup);
+    })
+    .unwrap();
+    // height = (10 - 2).min(20).max(3) = 8 -> y = 1..=8; rows 0 and 9 remain red background.
+    assert_eq!(tall.backend().buffer()[(10, 0)].bg, Color::Red);
+    assert_eq!(tall.backend().buffer()[(10, 1)].bg, Color::Reset);
+    assert_eq!(tall.backend().buffer()[(10, 8)].bg, Color::Reset);
+    assert_eq!(tall.backend().buffer()[(10, 9)].bg, Color::Red);
+    assert_eq!(tall.backend().buffer()[(60, 4)].bg, Color::Reset);
+
+    let mut short = Terminal::new(TestBackend::new(80, 4)).unwrap();
+    short
+        .draw(|frame| {
+            frame.render_widget(Block::default().style(red_bg), frame.area());
+            App::draw_recording_configuration_popup(frame, big_popup);
+        })
+        .unwrap();
+    // height = (4 - 2).min(20).max(3) = 3 -> centered y = 0..=2; row 3 remains red background.
+    assert_eq!(short.backend().buffer()[(10, 0)].bg, Color::Reset);
+    assert_eq!(short.backend().buffer()[(5, 1)].symbol(), ">");
+    assert_eq!(short.backend().buffer()[(5, 1)].bg, Color::Cyan);
+    assert_eq!(short.backend().buffer()[(10, 2)].bg, Color::Reset);
+    assert_eq!(short.backend().buffer()[(10, 3)].bg, Color::Red);
+
+    // 3. Task search popup clears styled background, places input on row 4 / message on row 5,
+    // styles default prompt Gray, clamps layout at height 4 (`Min(1)` vs `Min(2)`), and preserves leading spaces (`Wrap { trim: false }`).
+    let mut search_term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    search_term
+        .draw(|frame| {
+            frame.render_widget(Block::default().style(red_bg), frame.area());
+            App::draw_task_search_popup(
+                frame,
+                &super::super::app::TaskSearchPopup {
+                    task_id: "42".into(),
+                    error: Some("   indented error".into()),
+                    allocation_address: false,
+                },
+            );
+        })
+        .unwrap();
+    let lines = buffer_text(&search_term).lines().map(ToOwned::to_owned).collect::<Vec<_>>();
+    assert!(lines[4].contains("Task ID: 42|"), "{}", lines[4]);
+    assert!(lines[5].contains("   indented error"), "{}", lines[5]);
+    assert_eq!(search_term.backend().buffer()[(50, 6)].bg, Color::Reset);
+
+    search_term
+        .draw(|frame| {
+            App::draw_task_search_popup(
+                frame,
+                &super::super::app::TaskSearchPopup {
+                    task_id: "42".into(),
+                    error: None,
+                    allocation_address: false,
+                },
+            );
+        })
+        .unwrap();
+    let default_text = buffer_text(&search_term);
+    assert!(default_text.contains("Enter a retained numeric task ID."), "{default_text}");
+    assert_eq!(search_term.backend().buffer()[(14, 4)].fg, Color::Gray);
+
+    let mut short_search = Terminal::new(TestBackend::new(60, 4)).unwrap();
+    short_search
+        .draw(|frame| {
+            App::draw_task_search_popup(
+                frame,
+                &super::super::app::TaskSearchPopup {
+                    task_id: "42".into(),
+                    error: None,
+                    allocation_address: false,
+                },
+            );
+        })
+        .unwrap();
+    let short_search_text = buffer_text(&short_search);
+    assert!(short_search_text.contains("Task ID: 42|"), "{short_search_text}");
+}
+
+#[test]
+fn info_wrapping_footer_and_activity_chart_cover_edge_values() {
+    // 1. Info views preserve leading spaces on wrapped continuation lines (`Wrap { trim: false }`).
+    let mut offline = App::offline("capture.seismograph".into());
+    offline.snapshot_error = Some("aaaaaaaaaaaaaaaaaaaa   offline".into());
+    let offline_text = render_sized(&offline, 42, 30);
+    assert!(offline_text.lines().any(|line| line.contains("│  offline")), "{offline_text}");
+
+    let mut connected_unknown = App::new();
+    let mut desc = descriptor();
+    desc.name = "aaaaaaaaaaaaaaaaaaaa   connected".into();
+    connected_unknown.screen = Screen::Connected {
+        descriptor: desc,
+        recording: RecordingConfiguration::default(),
+        tab: MonitorTab::Info,
+        snapshot: None,
+    };
+    connected_unknown.recording_unknown = true;
+    let unknown_text = render_sized(&connected_unknown, 84, 30);
+    assert!(unknown_text.lines().any(|line| line.contains("│  connected")), "{unknown_text}");
+
+    connected_unknown.recording_unknown = false;
+    let known_text = render_sized(&connected_unknown, 84, 30);
+    assert!(known_text.lines().any(|line| line.contains("│  connected")), "{known_text}");
+
+    // 2. Footer age boundaries (59s, 60s, 3599s, 3600s) and sampling custom label.
+    assert_eq!(format_age(Duration::from_secs(59)), "59s ago");
+    assert_eq!(format_age(Duration::from_mins(1)), "1m ago");
+    assert_eq!(format_age(Duration::from_secs(3599)), "59m ago");
+    assert_eq!(format_age(Duration::from_hours(1)), "1h ago");
+
+    let sampling_cfg = RecordingConfiguration {
+        allocations: RecordingPolicy {
+            enabled: true,
+            capture_backtraces: true,
+            sampling_one_in: 2,
+        },
+        ..RecordingConfiguration::default()
+    };
+    assert_eq!(recording_configuration_label(sampling_cfg), "custom");
+
+    // 3. Aggregate activity chart: zero sample (y upper bound 1.0 + lower bound 0.0), 2 samples (max_x = 1.0, y label = max), 3 samples (max_x = 2.0).
+    let now = Instant::now();
+    let render_chart = |values: &[(u64, u64)]| {
+        let samples = values
+            .iter()
+            .enumerate()
+            .map(|(i, &(rate, total))| ActivitySample {
+                captured_at: now + Duration::from_secs(u64::try_from(i).unwrap()),
+                events_per_second: rate,
+                total_events: total,
+            })
+            .collect::<VecDeque<_>>();
+        let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        term.draw(|frame| draw_activity(frame, frame.area(), &samples)).unwrap();
+        buffer_text(&term)
+    };
+    let zero_chart = render_chart(&[(0, 0)]);
+    let zero_rows = zero_chart.lines().skip(1).collect::<Vec<_>>();
+    assert!(zero_rows[0].contains("0 events/s · 0 total"), "{zero_chart}");
+    // With y bounds [0.0, 1.0], (0.0, 0.0) renders a Braille dot on the bottom plot row.
+    assert!(
+        zero_rows[1..9]
+            .iter()
+            .any(|row| row.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))),
+        "{zero_chart}"
+    );
+
+    let two_chart = render_chart(&[(0, 0), (50, 50)]);
+    let two_rows = two_chart.lines().skip(1).collect::<Vec<_>>();
+    // Row 1 carries the y-axis maximum label "50" (not min "0").
+    assert!(two_rows[1].contains("50"), "{}", two_rows[1]);
+    // With max_x = 1.0, point (1.0, 50.0) reaches the rightmost half of row 1.
+    let right_half = two_rows[1].chars().skip(35).collect::<String>();
+    assert!(right_half.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)), "{two_chart}");
+    // With lower y bound 0.0 (not 1.0), point (0.0, 0.0) is plotted near the bottom-left.
+    assert!(
+        two_rows[7..9]
+            .iter()
+            .any(|row| row.chars().take(15).any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))),
+        "{two_chart}"
+    );
+
+    let three_chart = render_chart(&[(0, 0), (25, 25), (100, 125)]);
+    let three_rows = three_chart.lines().skip(1).collect::<Vec<_>>();
+    assert!(three_rows[1].contains("100"), "{}", three_rows[1]);
+    // With max_x = 2.0 (not 1.0), point (2.0, 100.0) reaches the top row on the right.
+    assert!(
+        three_rows[1].chars().skip(40).any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "{three_chart}"
+    );
+    // And point (1.0, 25.0) is in the middle horizontally, not at the right edge.
+    assert!(
+        three_rows[5..8]
+            .iter()
+            .any(|row| row.chars().skip(20).take(20).any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))),
+        "{three_chart}"
+    );
+}

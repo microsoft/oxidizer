@@ -251,6 +251,7 @@ pub(super) fn first_filtered_frame_with<'a>(
         let lookup = lookup_fn(*address);
         (filter == AllocationStackFilter::All || !is_internal(lookup)).then(|| format_hotspot_frame(*address, lookup))
     });
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "All mode accepts every frame on a non-empty stack, so first is always Some and both branches yield the same Option.")]
     if filter == AllocationStackFilter::Application {
         Some(first.unwrap_or_else(|| "No application frames after filtering".into()))
     } else {
@@ -501,6 +502,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table-driven test verifies every stack-filter and fallback-formatting contract together"
+    )]
     fn stack_filters_and_formatting_cover_windows_paths_markers_and_missing_metadata() {
         for (filename, primitive, allocation) in [
             (r"C:\SRC\PERFORMABLES\src\sync.rs", true, false),
@@ -588,6 +593,54 @@ mod tests {
                 "0x0000000000000003 (file.rs)".to_owned(),
                 "0x0000000000000004".to_owned(),
             )
+        );
+
+        // `first_filtered_frame_with` edge cases: empty, all-internal, and All filter.
+        assert_eq!(
+            super::first_filtered_frame_with(&[], |addr| lookups.get(&addr).copied(), AllocationStackFilter::Application, true),
+            None
+        );
+        assert_eq!(
+            super::first_filtered_frame_with(&[1], |addr| lookups.get(&addr).copied(), AllocationStackFilter::Application, true),
+            Some("No application frames after filtering".to_owned())
+        );
+        assert_eq!(
+            super::first_filtered_frame_with(&[1], |addr| lookups.get(&addr).copied(), AllocationStackFilter::All, true),
+            Some("<std::alloc::allocate>".to_owned())
+        );
+
+        // Fallback symbol lookup/formatting when `filter_index` is absent.
+        let mut decoded = DecodedSnapshot::new();
+        decoded.symbols = [
+            (0x10, "app::alpha", Some("a.rs"), Some(1), Some(2)),
+            (0x20, "app::beta", Some("b.rs"), Some(3), None),
+        ]
+        .into_iter()
+        .map(|(addr, name, file, line, col)| {
+            let mut sym = seismograph::snapshot::Symbol::new(seismograph::recorder::event::Address::new(addr));
+            sym.name = Some(name.into());
+            sym.filename = file.map(str::to_owned);
+            sym.line = line;
+            sym.column = col;
+            sym
+        })
+        .collect();
+        let mut capture = super::super::snapshot::prepare(decoded).unwrap();
+        capture.filter_index = None;
+        assert_eq!(
+            super::lookup_symbol_name(&capture, seismograph::recorder::event::Address::new(0x20)),
+            Some("app::beta")
+        );
+        assert_eq!(
+            super::format_captured_frames(
+                &capture,
+                &[
+                    seismograph::recorder::event::Address::new(0x10),
+                    seismograph::recorder::event::Address::new(0x20),
+                    seismograph::recorder::event::Address::new(0x30),
+                ]
+            ),
+            ["app::alpha (a.rs:1:2)", "app::beta (b.rs:3)", "0x30"]
         );
     }
 }

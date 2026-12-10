@@ -32,10 +32,7 @@ use crate::capture::Storage;
 use crate::events::EventIndex;
 use crate::{CallSite, EventId, threads};
 
-pub(crate) fn task_key(kind: EventKind, payload: EventPayload) -> Option<TaskKey> {
-    let EventPayload::Runtime(payload) = payload else {
-        return None;
-    };
+pub(crate) fn task_key(kind: EventKind, payload: seismograph::recorder::runtime::RuntimeEvent) -> Option<TaskKey> {
     task_id(kind, payload.subject_id, payload.related_id).map(|task_id| TaskKey::new(payload.runtime_id, task_id))
 }
 
@@ -89,12 +86,14 @@ impl ThreadEventIndices<'_> {
     }
 }
 
+type PollBoundary = (EventIndex, TaskKey, u64);
+
 struct Finalizer<'a> {
     storage: &'a Arc<Storage>,
     recording: Policies,
     event_indices_by_thread: Vec<(ThreadId, ThreadEventIndices<'a>)>,
     runtime_event_indices: Vec<usize>,
-    poll_boundaries_by_thread: Vec<(ThreadId, Vec<EventIndex>)>,
+    poll_boundaries_by_thread: Vec<(ThreadId, Vec<PollBoundary>)>,
     runtimes: BTreeMap<RuntimeId, RuntimeBuilder>,
     scheduling_by_start: HashMap<usize, u64>,
     diagnostics: Vec<Diagnostic>,
@@ -128,10 +127,13 @@ impl<'a> Finalizer<'a> {
             .threads()
             .iter()
             .filter_map(|thread| {
+                // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Thread collections are always constructed as Selected slices, never SourceOrder::All.")]
                 let raw = thread.events().selected_indices()?;
+                // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "An empty thread index slice has no events and is never matched by any runtime poll or execution boundary.")]
                 if raw.is_empty() {
                     return None;
                 }
+                // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "is_sequence_sorted is a fast-path avoiding a no-op sort when thread events are already in sequence order.")]
                 let indices = if thread.is_sequence_sorted() {
                     ThreadEventIndices::Borrowed(raw)
                 } else {
@@ -235,9 +237,14 @@ impl<'a> Finalizer<'a> {
             for &(thread_id, sequence, index) in recorder {
                 let event = &events[index];
                 if matches!(event.kind, EventKind::TaskPollStarted | EventKind::TaskPollFinished)
-                    && matches!(event.payload, EventPayload::Runtime(payload) if TaskId::from_raw(payload.subject_id).is_some())
+                    && let EventPayload::Runtime(payload) = event.payload
+                    && let Some(task_id) = TaskId::from_raw(payload.subject_id)
                 {
-                    poll_boundaries.push(EventIndex::from_usize(index).expect("event count was validated before runtime reconstruction"));
+                    poll_boundaries.push((
+                        EventIndex::from_usize(index).expect("event count was validated before runtime reconstruction"),
+                        TaskKey::new(payload.runtime_id, task_id),
+                        payload.value_1,
+                    ));
                 }
                 // Ready records carry the wake time, not the time the recorder wrote them.
                 observed_at = if event.kind == EventKind::TaskReady {
@@ -247,6 +254,7 @@ impl<'a> Finalizer<'a> {
                 };
                 ordered.push((observed_at, thread_id, sequence, index));
             }
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pushing an empty poll_boundaries vector only runs zero iterations of collect_thread_polls.")]
             if !poll_boundaries.is_empty() {
                 poll_boundaries_by_thread.push((thread_id, poll_boundaries));
             }
@@ -440,14 +448,14 @@ impl<'a> Finalizer<'a> {
     fn collect_thread_polls(
         &mut self,
         thread_id: ThreadId,
-        boundaries: &[EventIndex],
+        boundaries: &[PollBoundary],
         indices: &[EventIndex],
         policy_rejection: Option<&DiagnosticKind>,
         candidates: &mut Vec<(TaskKey, PollDraft)>,
     ) {
         let mut open = Vec::<OpenPoll>::new();
         let mut cursor = 0_usize;
-        for &raw_index in boundaries {
+        for &(raw_index, ref key, value_1) in boundaries {
             let index = raw_index.as_usize();
             let event = &self.storage.events[index];
             let target_key = (event.sequence, raw_index);
@@ -455,65 +463,56 @@ impl<'a> Finalizer<'a> {
                 .binary_search_by_key(&target_key, |&idx| (self.storage.events[idx.as_usize()].sequence, idx))
                 .expect("poll boundary came from this thread's sorted event indices");
             let position = cursor + offset;
+            // #[gamma::skip(stmt.delete_assign, arith.add_to_mul, literal.int_decrement, tag = "equivalent", reason = "Advancing cursor only narrows the sorted binary_search slice; searching from an earlier cursor finds the exact same boundary position.")]
             cursor = position + 1;
-            let EventPayload::Runtime(payload) = event.payload else {
-                continue;
-            };
-            let Some(task_id) = TaskId::from_raw(payload.subject_id) else {
-                continue;
-            };
-            let key = TaskKey::new(payload.runtime_id, task_id);
-            match event.kind {
-                EventKind::TaskPollStarted => {
-                    let nested = !open.is_empty();
-                    // #[gamma::skip(cond.always_true, reason = "When no poll is open, the loop body is empty. When a poll is open, nested is already true.")]
-                    if nested {
-                        for poll in &mut open {
-                            poll.nested = true;
-                        }
+            let key = key.clone();
+            if event.kind == EventKind::TaskPollStarted {
+                let nested = !open.is_empty();
+                // #[gamma::skip(cond.always_true, reason = "When no poll is open, the loop body is empty. When a poll is open, nested is already true.")]
+                if nested {
+                    for poll in &mut open {
+                        poll.nested = true;
                     }
-                    open.push(OpenPoll {
-                        key,
-                        position,
-                        index,
-                        nested,
-                    });
                 }
-                EventKind::TaskPollFinished => {
-                    let Some(start) = self.take_poll_start(&mut open, &key, index) else {
-                        continue;
-                    };
-                    let event_indices = indices[start.position..=position]
-                        .iter()
-                        .map(|idx| idx.as_usize())
-                        .collect::<Vec<_>>();
-                    let mut rejection = policy_rejection.cloned();
-                    if start.nested {
-                        rejection = Some(DiagnosticKind::NestedPoll);
-                    } else if let Some(kind) = validate_poll_range(self.storage, &event_indices) {
-                        rejection = Some(kind);
-                    }
-                    let started_at = self.storage.events[start.index].timestamp;
-                    candidates.push((
-                        key,
-                        PollDraft {
-                            thread: thread_id,
-                            start_index: start.index,
-                            finish_index: index,
-                            event_indices,
-                            started_at,
-                            finished_at: event.timestamp,
-                            duration_nanos: event.timestamp.ticks().saturating_sub(started_at.ticks()),
-                            poll_delay_nanos: self.scheduling_by_start.get(&start.index).copied(),
-                            outcome: poll_outcome(payload.value_1).or_else(|| {
-                                let next = &self.storage.events[indices.get(position + 1)?.as_usize()];
-                                adjacent_poll_outcome(event, next)
-                            }),
-                            rejection,
-                        },
-                    ));
+                open.push(OpenPoll {
+                    key,
+                    position,
+                    index,
+                    nested,
+                });
+            } else {
+                let Some(start) = self.take_poll_start(&mut open, &key, index) else {
+                    continue;
+                };
+                let event_indices = indices[start.position..=position]
+                    .iter()
+                    .map(|idx| idx.as_usize())
+                    .collect::<Vec<_>>();
+                let mut rejection = policy_rejection.cloned();
+                if start.nested {
+                    rejection = Some(DiagnosticKind::NestedPoll);
+                } else if let Some(kind) = validate_poll_range(self.storage, &event_indices) {
+                    rejection = Some(kind);
                 }
-                _ => {}
+                let started_at = self.storage.events[start.index].timestamp;
+                candidates.push((
+                    key,
+                    PollDraft {
+                        thread: thread_id,
+                        start_index: start.index,
+                        finish_index: index,
+                        event_indices,
+                        started_at,
+                        finished_at: event.timestamp,
+                        duration_nanos: event.timestamp.ticks().saturating_sub(started_at.ticks()),
+                        poll_delay_nanos: self.scheduling_by_start.get(&start.index).copied(),
+                        outcome: poll_outcome(value_1).or_else(|| {
+                            let next = &self.storage.events[indices.get(position + 1)?.as_usize()];
+                            adjacent_poll_outcome(event, next)
+                        }),
+                        rejection,
+                    },
+                ));
             }
         }
         for poll in open {
@@ -811,31 +810,69 @@ mod tests {
         };
         assert!(builder.finish(&ordinary_storage, empty_threads.threads(), 1).runtimes().is_empty());
 
-        let runtime = |sequence, kind| {
+        let runtime_on = |thread, sequence, kind| {
             Event::new(
-                ThreadId::new(1),
+                ThreadId::new(thread),
                 EventSequence::new(sequence),
                 kind,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .subject_id(1)
+                        .subject_id(thread)
                         .value_0(if kind == EventKind::BlockingTaskCompleted { 10 } else { 0 }),
                 ),
             )
             .timestamp(EventTimestamp::from_ticks(sequence * 10))
         };
         let storage = storage(vec![
-            runtime(1, EventKind::BlockingTaskStarted),
-            runtime(2, EventKind::BlockingTaskCompleted),
+            runtime_on(1, 1, EventKind::BlockingTaskStarted),
+            runtime_on(1, 2, EventKind::BlockingTaskCompleted),
+            runtime_on(1, 3, EventKind::TaskPollStarted),
+            runtime_on(1, 4, EventKind::TaskPollFinished),
+            runtime_on(2, 1, EventKind::TaskPollStarted),
+            runtime_on(2, 2, EventKind::TaskPollFinished),
         ]);
+        let threads_with_two = crate::Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = vec![
+                    runtime_on(3, 1, EventKind::TaskPollStarted),
+                    runtime_on(3, 2, EventKind::TaskPollFinished),
+                    runtime_on(3, 3, EventKind::TaskPollStarted),
+                    runtime_on(3, 4, EventKind::TaskPollFinished),
+                    runtime_on(2, 1, EventKind::TaskPollStarted),
+                    runtime_on(2, 2, EventKind::TaskPollFinished),
+                ];
+                value
+            };
+            value
+        })
+        .unwrap();
         let builder = Builder {
             source: None,
             recording: Policies::new().runtime_tasks(Policy::enabled()),
-            runtime_event_indices: vec![0, 1],
+            runtime_event_indices: vec![0, 1, 2, 3, 4, 5],
             observed_events: 0,
         };
-        let model = builder.finish(&storage, empty_threads.threads(), 0);
+        let model = builder.finish(&storage, threads_with_two.threads(), 0);
         assert_eq!(model.diagnostics().entries()[0].kind(), &DiagnosticKind::ConflictingExecution);
+        assert!(
+            model.runtimes()[0]
+                .tasks()
+                .find(|task| task.key().task_id().get() == 1)
+                .unwrap()
+                .polls()
+                .is_empty()
+        );
+        assert_eq!(
+            model.runtimes()[0]
+                .tasks()
+                .find(|task| task.key().task_id().get() == 2)
+                .unwrap()
+                .polls()
+                .len(),
+            1
+        );
     }
 
     #[test]

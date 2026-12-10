@@ -15,7 +15,6 @@ use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, Event
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
 
-use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
 use crate::{CallSite, Error, EventCollection, EventId, EventSummary};
 
@@ -461,11 +460,9 @@ impl Builder {
     }
 }
 
-impl EventObserver for Builder {
-    fn observe(&mut self, event: EventObservation) {
-        if event.kind.is_io() {
-            self.event_indices.push(event.index);
-        }
+impl Builder {
+    pub(crate) fn observe_index(&mut self, index: usize) {
+        self.event_indices.push(index);
     }
 }
 

@@ -1718,6 +1718,10 @@ fn async_workers_aggregate_cycle_duration_and_task_count_statistics() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture covers empty, single-cycle, and multi-cycle worker busy period grouping"
+)]
 fn async_workers_group_executor_cycles_into_busy_periods() {
     let model = Model::from_snapshot(snapshot(vec![
         // Worker 1: start -> 2 cycles -> park, unpark -> 0 cycles -> park, unpark -> 1 cycle (open).
@@ -1795,6 +1799,12 @@ fn async_workers_group_executor_cycles_into_busy_periods() {
     assert_eq!(p2.duration(), None);
     assert_eq!(p2.cycles().len(), 1);
     assert_eq!(p2.cycles()[0].duration(), Duration::from_nanos(30));
+    assert_eq!(p2.summary().duration.samples, 1);
+    assert_eq!(p2.summary().duration.total, Duration::from_nanos(30));
+    assert_eq!(p2.summary().duration.minimum, Some(Duration::from_nanos(30)));
+    assert_eq!(p2.summary().duration.mean, Some(Duration::from_nanos(30)));
+    assert_eq!(p2.summary().duration.median, Some(Duration::from_nanos(30)));
+    assert_eq!(p2.summary().duration.maximum, Some(Duration::from_nanos(30)));
 
     let w2 = async_workers[1];
     assert_eq!(w2.busy_periods().len(), 3);
@@ -1816,6 +1826,29 @@ fn async_workers_group_executor_cycles_into_busy_periods() {
     assert_eq!(blocking.len(), 1);
     assert!(blocking[0].busy_periods().is_empty());
     assert_eq!(blocking[0].summary().busy_periods, BusyPeriodSummary::default());
+    assert_eq!(blocking[0].summary().execution_time.samples, 1);
+    assert_eq!(blocking[0].summary().execution_time.total, Duration::from_nanos(10));
+    assert_eq!(blocking[0].summary().execution_time.minimum, Some(Duration::from_nanos(10)));
+    assert_eq!(blocking[0].summary().execution_time.mean, Some(Duration::from_nanos(10)));
+    assert_eq!(blocking[0].summary().execution_time.median, Some(Duration::from_nanos(10)));
+    assert_eq!(blocking[0].summary().execution_time.maximum, Some(Duration::from_nanos(10)));
+    assert_eq!(blocking[0].task_groups()[0].summary().execution_time.samples, 1);
+    assert_eq!(
+        blocking[0].task_groups()[0].summary().execution_time.minimum,
+        Some(Duration::from_nanos(10))
+    );
+    assert_eq!(
+        blocking[0].task_groups()[0].summary().execution_time.mean,
+        Some(Duration::from_nanos(10))
+    );
+    assert_eq!(
+        blocking[0].task_groups()[0].summary().execution_time.median,
+        Some(Duration::from_nanos(10))
+    );
+    assert_eq!(
+        blocking[0].task_groups()[0].summary().execution_time.maximum,
+        Some(Duration::from_nanos(10))
+    );
 }
 
 #[test]
@@ -1870,4 +1903,154 @@ fn unrelated_blocking_terminal_does_not_clear_the_current_task() {
     let worker = &model.runtime().runtimes()[0].workers()[0];
 
     assert_eq!(worker.current_task(), TaskId::from_raw(1));
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one monotonic snapshot exercises blocking workers, task migration, orphan poll finishes, and interleaved task histories"
+)]
+fn monotonic_task_history_sorts_multi_op_occurrences_and_migrated_task_workers() {
+    use seismograph::recorder::event::ObjectId;
+
+    let mut snap = snapshot(vec![
+        // Blocking task with spawn so queue_time is populated on the blocking worker summary.
+        runtime_event(3, 1, 10, 1, EventKind::BlockingTaskSpawned, None, 20, 0, 0, 0),
+        runtime_event(3, 2, 25, 1, EventKind::BlockingTaskStarted, Some(3), 20, 0, 0, 0),
+        runtime_event(3, 3, 40, 1, EventKind::BlockingTaskCompleted, Some(3), 20, 0, 15, 0),
+        // Async task 7 polled first on worker 2 (tick 50..80), then migrated to worker 1 (tick 85..120).
+        runtime_event(2, 1, 50, 1, EventKind::TaskPollStarted, Some(2), 7, 0, 0, 1),
+        Event::new(
+            ThreadId::new(2),
+            EventSequence::new(2),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(200)),
+        )
+        .timestamp(EventTimestamp::from_ticks(70)),
+        Event::new(
+            ThreadId::new(2),
+            EventSequence::new(3),
+            EventKind::ArcClone,
+            EventPayload::Object(ObjectId::new(100)),
+        )
+        .timestamp(EventTimestamp::from_ticks(70)),
+        runtime_event(2, 4, 80, 1, EventKind::TaskPollFinished, Some(2), 7, 0, 0, 0),
+        runtime_event(1, 1, 85, 1, EventKind::TaskPollStarted, Some(1), 7, 0, 0, 0),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(2),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(199)),
+        )
+        .timestamp(EventTimestamp::from_ticks(90)),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(3),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(198)),
+        )
+        .timestamp(EventTimestamp::from_ticks(90)),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(4),
+            EventKind::ArcClone,
+            EventPayload::Object(ObjectId::new(99)),
+        )
+        .timestamp(EventTimestamp::from_ticks(95)),
+        runtime_event(1, 5, 120, 1, EventKind::TaskPollFinished, Some(1), 7, 0, 0, 0),
+        // Second async task (8) with already-sorted occurrences in monotonic clock mode, including a MutexAccess(350)
+        // between Task 7's MutexAccess(200) and MutexAccess(400) so `task_histories` visits task 8 -> task 7 -> task 8 -> task 7.
+        runtime_event(1, 6, 130, 1, EventKind::TaskPollStarted, Some(1), 8, 0, 0, 1),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(7),
+            EventKind::ArcClone,
+            EventPayload::Object(ObjectId::new(1)),
+        )
+        .timestamp(EventTimestamp::from_ticks(135)),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(8),
+            EventKind::ArcClone,
+            EventPayload::Object(ObjectId::new(2)),
+        )
+        .timestamp(EventTimestamp::from_ticks(140)),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(9),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(350)),
+        )
+        .timestamp(EventTimestamp::from_ticks(145)),
+        runtime_event(1, 10, 150, 1, EventKind::TaskPollFinished, Some(1), 8, 0, 0, 0),
+        // Third async task (9) with a reversed timestamp tie on the same thread/sequence (triggers event_id tie-breaker).
+        runtime_event(1, 11, 160, 1, EventKind::TaskPollStarted, Some(1), 9, 0, 0, 1),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(12),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(301)),
+        )
+        .timestamp(EventTimestamp::from_ticks(165)),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(12),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(300)),
+        )
+        .timestamp(EventTimestamp::from_ticks(165)),
+        runtime_event(1, 13, 170, 1, EventKind::TaskPollFinished, Some(1), 9, 0, 0, 0),
+        // Interleave back to task 7 on MutexAccess(400) > ObjectId(350) (task 8).
+        runtime_event(1, 14, 180, 1, EventKind::TaskPollStarted, Some(1), 7, 0, 0, 0),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(15),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(400)),
+        )
+        .timestamp(EventTimestamp::from_ticks(185)),
+        runtime_event(1, 16, 190, 1, EventKind::TaskPollFinished, Some(1), 7, 0, 0, 0),
+        // Orphan TaskPollFinished establishes TaskKind::Asynchronous without a prior spawn or poll start.
+        runtime_event(1, 17, 200, 1, EventKind::TaskPollFinished, Some(1), 40, 0, 0, 0),
+    ]);
+    snap.events.clock = seismograph::recorder::event::EventClock::ProcessMonotonic;
+    let model = Model::from_snapshot(snap).unwrap();
+    assert_eq!(model.selection().tasks.reported, 5);
+    assert_eq!(task(&model, 40).kind(), &TaskKind::Asynchronous);
+
+    let runtime = &model.runtime().runtimes()[0];
+    let blocking = runtime.blocking_workers().next().unwrap();
+    assert_eq!(blocking.summary().queue_time.samples, 1);
+    assert_eq!(blocking.summary().queue_time.total, Duration::from_nanos(15));
+
+    let migrated = task(&model, 7);
+    assert_eq!(migrated.workers(), [ThreadId::new(1), ThreadId::new(2)]);
+
+    let history = model.task_history().task(migrated.key()).unwrap();
+    assert_eq!(history.events(), 6);
+    assert_eq!(
+        history
+            .operations()
+            .iter()
+            .map(seismograph_model::task_history::TaskOperation::operation)
+            .collect::<Vec<_>>(),
+        [Operation::ArcClone, Operation::MutexAccess]
+    );
+    assert_eq!(
+        history.operations()[0]
+            .occurrences()
+            .iter()
+            .map(|occ| occ.event_id().get())
+            .collect::<Vec<_>>(),
+        [5, 10]
+    );
+    assert_eq!(history.operations()[1].occurrences().len(), 4);
+    assert_eq!(
+        history.operations()[1]
+            .occurrences()
+            .iter()
+            .map(|occ| occ.event_id().get())
+            .collect::<Vec<_>>(),
+        [4, 8, 9, 22]
+    );
 }

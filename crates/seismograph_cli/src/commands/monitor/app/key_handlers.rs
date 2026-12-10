@@ -314,10 +314,6 @@ fn cycle_thread_sort(view: &mut ThreadViewState, forward: bool) {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one key dispatcher keeps dependent runtime selections and drilldown resets atomic"
-)]
 pub(super) fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
     // Runtime selection maps both zero and one runtime to index zero.
     // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot enable runtime cycling because the guard still requires more than one runtime.")]
@@ -380,76 +376,31 @@ pub(super) fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, sna
                 RuntimeSectionFocus::GroupTasks => RuntimeSectionFocus::TaskTypes,
             };
         }
-        KeyCode::Up => {
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
             view.activity_scroll = 0;
-            let group_tasks = view.section == RuntimeSectionFocus::GroupTasks;
-            {
-                let selected = runtime_selection(view);
-                *selected = selected.saturating_sub(1);
+            let selected = runtime_selection(view);
+            match code {
+                KeyCode::Up => *selected = selected.saturating_sub(1),
+                KeyCode::Down => *selected = advance_selection(*selected, count),
+                // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "Default::default() for usize is 0, identical to assigning 0.")]
+                KeyCode::Home => *selected = 0,
+                KeyCode::End => *selected = count.saturating_sub(1),
+                _ => unreachable!("only Up, Down, Home, and End enter this arm"),
             }
-            if group_tasks && count != 0 {
-                view.task_selected_explicitly = true;
-                view.selected_poll = None;
-                view.detail_mode = RuntimeDetailMode::Task;
-                view.events.reset();
-            } else if view.section == RuntimeSectionFocus::TaskTypes {
-                view.group_selected_explicitly = count != 0;
-                view.task_selected_explicitly = false;
-                view.detail_mode = RuntimeDetailMode::Group;
-            } else if view.section == RuntimeSectionFocus::Workers {
-                reset_runtime_group_selection(view);
-            }
-        }
-        KeyCode::Down => {
-            view.activity_scroll = 0;
-            let group_tasks = view.section == RuntimeSectionFocus::GroupTasks;
-            {
-                let selected = runtime_selection(view);
-                *selected = advance_selection(*selected, count);
-            }
-            if group_tasks && count != 0 {
-                view.task_selected_explicitly = true;
-                view.selected_poll = None;
-                view.detail_mode = RuntimeDetailMode::Task;
-                view.events.reset();
-            } else if view.section == RuntimeSectionFocus::TaskTypes {
-                view.group_selected_explicitly = count != 0;
-                view.task_selected_explicitly = false;
-                view.detail_mode = RuntimeDetailMode::Group;
-            } else if view.section == RuntimeSectionFocus::Workers {
-                reset_runtime_group_selection(view);
-            }
-        }
-        KeyCode::Home => {
-            view.activity_scroll = 0;
-            *runtime_selection(view) = 0;
-            if view.section == RuntimeSectionFocus::GroupTasks && count != 0 {
-                view.task_selected_explicitly = true;
-                view.selected_poll = None;
-                view.detail_mode = RuntimeDetailMode::Task;
-                view.events.reset();
-            } else if view.section == RuntimeSectionFocus::TaskTypes {
-                view.group_selected_explicitly = count != 0;
-                view.task_selected_explicitly = false;
-                view.detail_mode = RuntimeDetailMode::Group;
-            } else if view.section == RuntimeSectionFocus::Workers {
-                reset_runtime_group_selection(view);
-            }
-        }
-        KeyCode::End => {
-            view.activity_scroll = 0;
-            *runtime_selection(view) = count.saturating_sub(1);
-            if view.section == RuntimeSectionFocus::GroupTasks && count != 0 {
-                view.task_selected_explicitly = true;
-                view.selected_poll = None;
-                view.detail_mode = RuntimeDetailMode::Task;
-                view.events.reset();
-            } else if view.section == RuntimeSectionFocus::TaskTypes {
-                view.group_selected_explicitly = count != 0;
-                view.task_selected_explicitly = false;
-                view.detail_mode = RuntimeDetailMode::Group;
-            } else if view.section == RuntimeSectionFocus::Workers {
-                reset_runtime_group_selection(view);
+            match view.section {
+                RuntimeSectionFocus::GroupTasks if count != 0 => {
+                    view.task_selected_explicitly = true;
+                    view.selected_poll = None;
+                    view.detail_mode = RuntimeDetailMode::Task;
+                    view.events.reset();
+                }
+                RuntimeSectionFocus::TaskTypes => {
+                    view.group_selected_explicitly = count != 0;
+                    view.task_selected_explicitly = false;
+                    view.detail_mode = RuntimeDetailMode::Group;
+                }
+                RuntimeSectionFocus::Workers => reset_runtime_group_selection(view),
+                RuntimeSectionFocus::GroupTasks => {}
             }
         }
         KeyCode::PageUp => view.activity_scroll = view.activity_scroll.saturating_sub(5),
@@ -754,6 +705,7 @@ pub(super) fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, 
         .selected_poll(task.runtime_id, task.task_id)
         .and_then(|selected| orders.iter().position(|order| *order == selected));
     let position = match code {
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Both zero and one saturate to zero after subtracting one.")]
         KeyCode::Up => selected.unwrap_or(0).saturating_sub(1),
         KeyCode::Down => selected.map_or(0, |selected| advance_selection(selected, orders.len())),
         // Both zero and one saturate to zero after subtracting the multi-row page size.

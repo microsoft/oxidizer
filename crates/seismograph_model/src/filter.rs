@@ -6,7 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+use foldhash::{HashMap, HashMapExt};
 use seismograph::recorder::event::{Address, EventKind, EventPayload};
 use seismograph::recorder::io::IoOperationId;
 
@@ -305,7 +305,6 @@ impl Index {
                 .and_then(|id| usize::try_from(id.get()).ok())
                 .and_then(|index| index.checked_add(1))
                 .unwrap_or(0);
-            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than 2^30 retained stacks, which cannot fit in a valid snapshot on supported targets.")]
             provenance_index(index)
         };
         let mut event_provenance = Vec::with_capacity(storage.events.len());
@@ -316,6 +315,7 @@ impl Index {
             if event.kind == EventKind::Allocation {
                 packed |= IS_ALLOCATION_BIT;
             }
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "IS_RUNTIME_BIT only guards skipping the EventPayload::Runtime check during select; checking all events against EventPayload::Runtime produces the exact same result.")]
             if matches!(event.payload, EventPayload::Runtime(_)) {
                 packed |= IS_RUNTIME_BIT;
             }
@@ -339,7 +339,10 @@ impl Index {
             }
         }
 
-        let total_tasks = usize::try_from(runtime_model.summary().tasks).unwrap_or(0);
+        let total_tasks = usize::try_from(runtime_model.summary().tasks).unwrap_or(
+            // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "total_tasks is only a HashMap/Vec capacity hint and never changes contents.")]
+            0,
+        );
         let mut task_by_key = HashMap::with_capacity(total_tasks);
         let mut spawn_provenance_by_task = Vec::with_capacity(total_tasks);
         let mut actor_by_event = vec![u32::MAX; storage.events.len()];
@@ -411,6 +414,7 @@ impl Index {
         let mut events = Vec::new();
         for (index, &packed) in self.event_provenance.iter().enumerate() {
             let is_alloc = (packed & IS_ALLOCATION_BIT) != 0;
+            // #[gamma::skip(bitwise.and_to_xor, bitwise.and_to_or, literal.int_increment, tag = "equivalent", reason = "is_runtime only avoids reading storage.events[index] for non-runtime events; runtime payload matching still validates EventPayload::Runtime.")]
             let is_runtime = (packed & IS_RUNTIME_BIT) != 0;
             let direct_provenance = packed & PROVENANCE_MASK;
             if !spawn_mode {
@@ -422,25 +426,29 @@ impl Index {
                 if !selected {
                     continue;
                 }
-                if is_runtime {
-                    let event = &storage.events[index];
-                    if let Some(key) = runtime::task_key(event.kind, event.payload) {
-                        visible_tasks.mark_key(self.task_by_key.get(&key).map(|&(idx, _)| idx), key);
-                        events.push(index);
-                        continue;
-                    }
+                if is_runtime
+                    && let EventPayload::Runtime(payload) = storage.events[index].payload
+                    && let Some(key) = runtime::task_key(storage.events[index].kind, payload)
+                {
+                    let &(task_idx, _) = self
+                        .task_by_key
+                        .get(&key)
+                        .expect("every runtime task event belongs to a retained task in the capture");
+                    visible_tasks.mark_actor(task_idx);
+                    events.push(index);
+                    continue;
                 }
                 visible_tasks.mark_actor(self.actor_by_event[index]);
                 events.push(index);
                 continue;
             }
-            let (task, task_entry) = if is_runtime {
-                let event = &storage.events[index];
-                let task = runtime::task_key(event.kind, event.payload);
-                let task_entry = task.as_ref().and_then(|key| self.task_by_key.get(key).copied());
-                (task, task_entry)
+            let task_entry = if is_runtime
+                && let EventPayload::Runtime(payload) = storage.events[index].payload
+                && let Some(key) = runtime::task_key(storage.events[index].kind, payload)
+            {
+                self.task_by_key.get(&key).copied()
             } else {
-                (None, None)
+                None
             };
             let provenance = task_entry.map_or(direct_provenance, |(_, provenance)| provenance);
             let classification = classifications[usize::try_from(provenance).expect("u32 fits in usize")];
@@ -451,9 +459,7 @@ impl Index {
             if !selected {
                 continue;
             }
-            if let Some(key) = task {
-                visible_tasks.mark_key(task_entry.map(|(idx, _)| idx), key);
-            } else {
+            if task_entry.is_none() {
                 visible_tasks.mark_actor(self.actor_by_event[index]);
             }
             events.push(index);
@@ -470,7 +476,6 @@ impl Index {
 
 struct VisibleTasks {
     flags: Vec<bool>,
-    extra: HashSet<TaskKey>,
     count: usize,
 }
 
@@ -478,7 +483,6 @@ impl VisibleTasks {
     fn new(task_count: usize) -> Self {
         Self {
             flags: vec![false; task_count],
-            extra: HashSet::new(),
             count: 0,
         }
     }
@@ -487,14 +491,6 @@ impl VisibleTasks {
         let slot = &mut self.flags[index];
         if !*slot {
             *slot = true;
-            self.count += 1;
-        }
-    }
-
-    fn mark_key(&mut self, known_index: Option<u32>, key: TaskKey) {
-        if let Some(task_idx) = known_index {
-            self.mark_index(usize::try_from(task_idx).expect("u32 fits in usize"));
-        } else if self.extra.insert(key) {
             self.count += 1;
         }
     }
@@ -658,7 +654,7 @@ fn strip_generics(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_index, qualified_owner_end, task_index};
+    use super::{PROVENANCE_MASK, compact_index, provenance_index, qualified_owner_end, task_index};
 
     #[test]
     fn compact_filter_indexes_reject_overflow_and_reserved_values() {
@@ -668,6 +664,19 @@ mod tests {
                 .to_string()
                 .starts_with("overflow")
         );
+        assert_eq!(provenance_index(PROVENANCE_MASK as usize).unwrap(), PROVENANCE_MASK);
+        assert_eq!(
+            provenance_index(PROVENANCE_MASK as usize + 1).unwrap_err().to_string(),
+            "stack provenance index exceeds 30-bit storage limit"
+        );
+        if usize::BITS > u32::BITS {
+            assert!(
+                provenance_index(u32::MAX as usize + 1)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("stack provenance index exceeds 32 bits")
+            );
+        }
         assert_eq!(
             task_index(u32::MAX as usize).unwrap_err().to_string(),
             "runtime task count cannot use the reserved maximum value"

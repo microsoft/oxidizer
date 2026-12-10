@@ -94,6 +94,7 @@ fn draw_info(
     let memory_per_thread = capacity
         .map(seismograph::recorder::EventBufferCapacity::memory_bytes_per_thread)
         .and_then(|bytes| u64::try_from(bytes).ok())
+        // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize memory per thread always fits in u64 on supported Rust targets.")]
         .unwrap_or(u64::MAX);
     let mut lines = vec![
         info_heading("Connection"),
@@ -173,17 +174,23 @@ pub(super) fn draw_activity(frame: &mut ratatui::Frame<'_>, area: Rect, samples:
         .iter()
         .enumerate()
         .map(|(index, sample)| {
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "Activity samples are capped at MAX_ACTIVITY_SAMPLES (120), so index always fits in u32.")]
             let index = u32::try_from(index).unwrap_or(u32::MAX);
             (
                 f64::from(index),
+                // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "Clamping events_per_second above u32::MAX renders identically at the chart top bound.")]
                 f64::from(u32::try_from(sample.events_per_second).unwrap_or(u32::MAX)),
             )
         })
         .collect::<Vec<_>>();
     let maximum = points.iter().map(|(_, value)| *value).fold(1.0, f64::max);
+    // #[gamma::skip(literal.int_increment, tag = "unreachable", reason = "samples is checked non-empty above, so max() is always Some.")]
     let maximum_label = samples.iter().map(|sample| sample.events_per_second).max().unwrap_or(0);
+    // #[gamma::skip(literal.int_increment, tag = "unreachable", reason = "samples is checked non-empty above, so back() is always Some.")]
     let current = samples.back().map_or(0, |sample| sample.events_per_second);
+    // #[gamma::skip(literal.int_increment, tag = "unreachable", reason = "samples is checked non-empty above, so back() is always Some.")]
     let total = samples.back().map_or(0, |sample| sample.total_events);
+    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "Activity samples are capped at MAX_ACTIVITY_SAMPLES (120), so len always fits in u32.")]
     let max_x = f64::from(u32::try_from(points.len().saturating_sub(1).max(1)).unwrap_or(u32::MAX));
     let dataset = Dataset::default()
         .marker(symbols::Marker::Braille)

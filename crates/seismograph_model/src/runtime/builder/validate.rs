@@ -95,6 +95,7 @@ pub(super) fn event_collection(storage: &Arc<Storage>, mut indices: Vec<usize>) 
 }
 
 pub(super) fn duration_summary_slice(samples: &[Duration]) -> DurationSummary {
+    // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "Empty and single-element arms are zero-allocation fast-paths; duration_summary computes the exact same summary.")]
     match samples {
         [] => DurationSummary::default(),
         [only] => DurationSummary {
@@ -111,9 +112,9 @@ pub(super) fn duration_summary_slice(samples: &[Duration]) -> DurationSummary {
 
 pub(super) fn duration_summary(mut samples: Vec<Duration>) -> DurationSummary {
     if samples.is_empty() {
-        // #[gamma::skip(return_value.default, reason = "DurationSummary::default() and Default::default() return the same value.")]
         return DurationSummary::default();
     }
+    // #[gamma::skip(cond.always_false, literal.int_decrement, tag = "equivalent", reason = "The 1-element fast-path avoids sorting and dividing by one; the general path computes the exact same DurationSummary.")]
     if samples.len() == 1 {
         let only = samples[0];
         return DurationSummary {

@@ -4802,3 +4802,524 @@ fn runtime_worker_detail_shortcut_and_task_search_status_enforce_preconditions()
     reset_runtime_group_selection(&mut view);
     assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one transition suite verifies key handler scroll, runtime drill-down, sort cycling, poll navigation, and reset invariants"
+)]
+fn key_handlers_cover_scroll_steps_runtime_drilldown_polls_and_hotspot_sorting() {
+    // 1. Allocation / Primitive / Thread stack scrolling and object scroll reset.
+    let mut alloc = AllocationViewState::new();
+    assert!(handle_allocation_key(KeyCode::PageDown, &mut alloc, None));
+    assert_eq!(alloc.stack_scroll, 1);
+    alloc.stack_scroll = 2;
+    assert!(handle_allocation_key(KeyCode::PageUp, &mut alloc, None));
+    assert_eq!(alloc.stack_scroll, 1);
+
+    let mut prim = PrimitiveViewState::new();
+    assert!(handle_primitive_key(KeyCode::PageDown, &mut prim, None));
+    assert_eq!(prim.stack_scroll, 1);
+    prim.stack_scroll = 2;
+    assert!(handle_primitive_key(KeyCode::PageUp, &mut prim, None));
+    assert_eq!(prim.stack_scroll, 1);
+
+    let mut thread = ThreadViewState {
+        focus: ThreadFocus::Objects,
+        stack_scroll: 4,
+        ..ThreadViewState::new()
+    };
+    assert!(handle_thread_key(KeyCode::PageDown, &mut thread, None));
+    assert_eq!(thread.stack_scroll, 5);
+    assert!(handle_thread_key(KeyCode::PageUp, &mut thread, None));
+    assert_eq!(thread.stack_scroll, 4);
+    assert!(handle_thread_key(KeyCode::Char('f'), &mut thread, None));
+    assert_eq!(thread.stack_scroll, 0);
+    thread.stack_scroll = 4;
+    assert!(handle_thread_key(KeyCode::Up, &mut thread, None));
+    assert_eq!(thread.stack_scroll, 0);
+
+    // 2. Runtime switching (`[`/`]`), focus (`a`/`b`), and full `reset_runtime_*` / `RuntimeViewState::reset` coverage.
+    let three_runtimes = runtime_capture(&[1, 2, 3]);
+    let mut view = RuntimeViewState {
+        runtime_selected: 2,
+        section: RuntimeSectionFocus::GroupTasks,
+        asynchronous_selected: 2,
+        blocking_selected: 3,
+        asynchronous_task_selected: 4,
+        blocking_task_selected: 5,
+        group_selected_explicitly: true,
+        task_selected: 6,
+        task_selected_explicitly: true,
+        selected_poll: Some((1, 2, 0)),
+        activity_scroll: 7,
+        ..RuntimeViewState::new()
+    };
+    view.events.event_selected = 9;
+    assert!(handle_runtime_key(KeyCode::Char('['), &mut view, Some(&three_runtimes)));
+    assert_eq!(
+        (
+            view.runtime_selected,
+            view.section,
+            view.asynchronous_selected,
+            view.blocking_selected,
+            view.asynchronous_task_selected,
+            view.blocking_task_selected,
+            view.group_selected_explicitly,
+            view.task_selected,
+            view.task_selected_explicitly,
+            view.selected_poll,
+            view.activity_scroll,
+            view.events.event_selected,
+        ),
+        (1, RuntimeSectionFocus::Workers, 0, 0, 0, 0, false, 0, false, None, 0, 0)
+    );
+
+    // Reset via `a`, `b`, and `RuntimeViewState::reset`.
+    for key in [KeyCode::Char('b'), KeyCode::Char('a')] {
+        view.asynchronous_task_selected = 2;
+        view.blocking_task_selected = 3;
+        view.group_selected_explicitly = true;
+        view.task_selected = 4;
+        view.task_selected_explicitly = true;
+        view.selected_poll = Some((1, 2, 0));
+        view.detail_mode = RuntimeDetailMode::Task;
+        view.events.event_selected = 5;
+        assert!(handle_runtime_key(key, &mut view, None));
+        assert_eq!(
+            (
+                view.asynchronous_task_selected,
+                view.blocking_task_selected,
+                view.group_selected_explicitly,
+                view.task_selected,
+                view.task_selected_explicitly,
+                view.selected_poll,
+                view.detail_mode,
+                view.events.event_selected,
+            ),
+            (0, 0, false, 0, false, None, RuntimeDetailMode::Group, 0)
+        );
+    }
+    view.asynchronous_selected = 2;
+    view.asynchronous_task_selected = 3;
+    view.group_selected_explicitly = true;
+    view.selected_poll = Some((1, 7, 0));
+    assert_eq!(view.selected_poll(1, 7), Some(0));
+    assert_eq!(view.selected_poll(2, 7), None);
+    assert_eq!(view.selected_poll(1, 8), None);
+    view.reset();
+    assert_eq!(
+        (
+            view.asynchronous_selected,
+            view.asynchronous_task_selected,
+            view.group_selected_explicitly,
+            view.selected_poll,
+        ),
+        (0, 0, false, None)
+    );
+
+    // 3. Runtime Enter/Backspace/Up/Down/Home/End/PageUp/PageDown/`t` across Workers, TaskTypes, GroupTasks.
+    let task_cap = runtime_task_capture();
+    let mut view = RuntimeViewState {
+        section: RuntimeSectionFocus::Workers,
+        activity_scroll: 9,
+        ..RuntimeViewState::new()
+    };
+    assert!(!handle_runtime_key(KeyCode::Backspace, &mut view, Some(&task_cap)));
+    assert!(handle_runtime_key(KeyCode::Enter, &mut view, Some(&task_cap)));
+    assert_eq!((view.section, view.activity_scroll), (RuntimeSectionFocus::TaskTypes, 0));
+
+    view.task_selected = 3;
+    view.selected_poll = Some((1, 7, 0));
+    view.task_selected_explicitly = true;
+    view.detail_mode = RuntimeDetailMode::Task;
+    assert!(handle_runtime_key(KeyCode::Enter, &mut view, Some(&task_cap)));
+    assert_eq!(
+        (
+            view.section,
+            view.task_selected,
+            view.selected_poll,
+            view.group_selected_explicitly,
+            view.task_selected_explicitly,
+            view.detail_mode,
+        ),
+        (RuntimeSectionFocus::GroupTasks, 0, None, true, false, RuntimeDetailMode::Group)
+    );
+
+    // Enter on GroupTasks with empty snapshot returns true without selecting a task.
+    let mut empty_group = RuntimeViewState {
+        section: RuntimeSectionFocus::GroupTasks,
+        detail_mode: RuntimeDetailMode::Group,
+        ..RuntimeViewState::new()
+    };
+    assert!(handle_runtime_key(KeyCode::Enter, &mut empty_group, None));
+    assert!(!empty_group.task_selected_explicitly);
+    assert_eq!(empty_group.detail_mode, RuntimeDetailMode::Group);
+
+    // Enter on populated GroupTasks selects task explicitly.
+    view.selected_poll = Some((1, 7, 0));
+    assert!(handle_runtime_key(KeyCode::Enter, &mut view, Some(&task_cap)));
+    assert_eq!(
+        (view.task_selected_explicitly, view.selected_poll, view.detail_mode),
+        (true, None, RuntimeDetailMode::Task)
+    );
+
+    // Up/Down/Home/End across Workers, TaskTypes, GroupTasks.
+    view.section = RuntimeSectionFocus::Workers;
+    view.asynchronous_task_selected = 2;
+    view.group_selected_explicitly = true;
+    view.activity_scroll = 3;
+    assert!(handle_runtime_key(KeyCode::Down, &mut view, Some(&task_cap)));
+    assert_eq!(
+        (
+            view.activity_scroll,
+            view.asynchronous_task_selected,
+            view.group_selected_explicitly
+        ),
+        (0, 0, false)
+    );
+
+    view.section = RuntimeSectionFocus::TaskTypes;
+    view.task_selected_explicitly = true;
+    view.detail_mode = RuntimeDetailMode::Task;
+    assert!(handle_runtime_key(KeyCode::Up, &mut view, Some(&task_cap)));
+    assert_eq!(
+        (view.group_selected_explicitly, view.task_selected_explicitly, view.detail_mode),
+        (true, false, RuntimeDetailMode::Group)
+    );
+    assert!(handle_runtime_key(KeyCode::Home, &mut view, None));
+    assert!(!view.group_selected_explicitly);
+
+    view.section = RuntimeSectionFocus::GroupTasks;
+    view.task_selected = 2;
+    view.selected_poll = Some((1, 7, 0));
+    view.events.event_selected = 4;
+    view.detail_mode = RuntimeDetailMode::Group;
+    assert!(handle_runtime_key(KeyCode::Up, &mut view, Some(&task_cap)));
+    assert_eq!(
+        (
+            view.task_selected,
+            view.task_selected_explicitly,
+            view.selected_poll,
+            view.detail_mode,
+            view.events.event_selected,
+        ),
+        (1, true, None, RuntimeDetailMode::Task, 0)
+    );
+    view.task_selected = 0;
+    assert!(handle_runtime_key(KeyCode::Down, &mut view, Some(&task_cap)));
+    assert_eq!((view.task_selected, view.task_selected_explicitly), (0, true));
+
+    // PageUp / PageDown clamping and Blocking histogram toggle `t`.
+    view.activity_scroll = 7;
+    assert!(handle_runtime_key(KeyCode::PageUp, &mut view, Some(&task_cap)));
+    assert_eq!(view.activity_scroll, 2);
+    view.activity_scroll = usize::from(u16::MAX) - 2;
+    assert!(handle_runtime_key(KeyCode::PageDown, &mut view, Some(&task_cap)));
+    assert_eq!(view.activity_scroll, usize::from(u16::MAX));
+
+    view.focus = RuntimeWorkersFocus::Asynchronous;
+    view.detail_mode = RuntimeDetailMode::Group;
+    assert!(!handle_runtime_key(KeyCode::Char('t'), &mut view, Some(&task_cap)));
+    view.focus = RuntimeWorkersFocus::Blocking;
+    view.detail_mode = RuntimeDetailMode::Task;
+    assert!(!handle_runtime_key(KeyCode::Char('t'), &mut view, Some(&task_cap)));
+    view.detail_mode = RuntimeDetailMode::Group;
+    let before = view.group_histogram;
+    assert!(handle_runtime_key(KeyCode::Char('t'), &mut view, Some(&task_cap)));
+    assert_ne!(view.group_histogram, before);
+
+    // 4. `cycle_from_visible` when current sort is inside or outside active focus columns, `End` on 3 workers, and `reset_after_runtime_sort`.
+    let three_workers_cap = super::super::snapshot::prepare({
+        use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
+        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use seismograph::recorder::thread::ThreadId;
+        let mut snap = seismograph::snapshot::DecodedSnapshot::new();
+        snap.events = Events::new();
+        snap.events.events = [1_u64, 2, 3]
+            .into_iter()
+            .map(|tid| {
+                Event::new(
+                    ThreadId::new(tid),
+                    EventSequence::new(1),
+                    EventKind::TaskPollStarted,
+                    EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(tid).value_1(1)),
+                )
+                .timestamp(EventTimestamp::from_ticks(tid * 10))
+            })
+            .collect();
+        snap
+    })
+    .unwrap();
+    let mut workers_end = RuntimeViewState::new();
+    assert!(handle_runtime_key(KeyCode::End, &mut workers_end, Some(&three_workers_cap)));
+    assert_eq!(workers_end.asynchronous_selected, 2);
+
+    view.focus = RuntimeWorkersFocus::Asynchronous;
+    view.section = RuntimeSectionFocus::Workers;
+    view.asynchronous_worker_sort = RuntimeWorkerSort::ThreadId;
+    assert!(handle_runtime_key(KeyCode::Char('}'), &mut view, None));
+    assert_eq!(view.asynchronous_worker_sort, RuntimeWorkerSort::State);
+    view.asynchronous_worker_sort = RuntimeWorkerSort::Runs;
+    assert!(handle_runtime_key(KeyCode::Char('}'), &mut view, None));
+    assert_eq!(view.asynchronous_worker_sort, RuntimeWorkerSort::ThreadId);
+    view.asynchronous_worker_sort = RuntimeWorkerSort::Runs;
+    assert!(handle_runtime_key(KeyCode::Char('{'), &mut view, None));
+    assert_eq!(view.asynchronous_worker_sort, RuntimeWorkerSort::MaximumPollDelay);
+
+    view.section = RuntimeSectionFocus::TaskTypes;
+    view.task_selected = 4;
+    view.task_selected_explicitly = true;
+    view.events.event_selected = 3;
+    assert!(handle_runtime_key(KeyCode::Char('}'), &mut view, None));
+    assert_eq!(
+        (view.task_selected, view.task_selected_explicitly, view.events.event_selected),
+        (0, false, 0)
+    );
+
+    view.section = RuntimeSectionFocus::GroupTasks;
+    view.task_selected_explicitly = true;
+    view.events.event_selected = 3;
+    assert!(handle_runtime_key(KeyCode::Char('r'), &mut view, None));
+    assert_eq!((view.task_selected_explicitly, view.events.event_selected), (false, 0));
+
+    // 5. `handle_runtime_task_key` (`g`, `t`, `Polls`, `Left`/`Right`/`PageDown`, missing task) and `handle_task_polls_key`.
+    let mut task_view = RuntimeViewState {
+        group_selected_explicitly: false,
+        detail_mode: RuntimeDetailMode::Task,
+        ..RuntimeViewState::new()
+    };
+    assert!(!handle_runtime_task_key(
+        KeyCode::Char('g'),
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert!(!handle_runtime_task_key(KeyCode::Left, KeyModifiers::NONE, &mut task_view, None));
+
+    // `g` on Asynchronous focus switches to Group without toggling `group_histogram`.
+    task_view.group_selected_explicitly = true;
+    task_view.focus = RuntimeWorkersFocus::Asynchronous;
+    let hist_async = task_view.group_histogram;
+    assert!(handle_runtime_task_key(
+        KeyCode::Char('g'),
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_eq!(
+        (task_view.detail_mode, task_view.group_histogram),
+        (RuntimeDetailMode::Group, hist_async)
+    );
+
+    // `t` in Task + Blocking mode WITH a real selected blocking task is ignored (`detail_mode == Group` guard).
+    let blocking_task_cap = super::super::snapshot::prepare({
+        use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
+        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use seismograph::recorder::thread::ThreadId;
+        let mut snap = seismograph::snapshot::DecodedSnapshot::new();
+        snap.events = Events::new();
+        snap.events.events = vec![
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(1),
+                EventKind::BlockingTaskStarted,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(9)),
+            )
+            .timestamp(EventTimestamp::from_ticks(10)),
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(2),
+                EventKind::BlockingTaskCompleted,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(9).value_0(5)),
+            )
+            .timestamp(EventTimestamp::from_ticks(20)),
+        ];
+        snap
+    })
+    .unwrap();
+    let mut blocking_task_view = RuntimeViewState {
+        focus: RuntimeWorkersFocus::Blocking,
+        section: RuntimeSectionFocus::GroupTasks,
+        group_selected_explicitly: true,
+        task_selected_explicitly: true,
+        detail_mode: RuntimeDetailMode::Task,
+        ..RuntimeViewState::new()
+    };
+    assert!(super::super::runtime_model_ui::detail_task(&blocking_task_cap, blocking_task_view).is_some());
+    let blocking_hist_before = blocking_task_view.group_histogram;
+    assert!(!handle_runtime_task_key(
+        KeyCode::Char('t'),
+        KeyModifiers::NONE,
+        &mut blocking_task_view,
+        Some(&blocking_task_cap)
+    ));
+    assert_eq!(blocking_task_view.group_histogram, blocking_hist_before);
+
+    task_view.focus = RuntimeWorkersFocus::Blocking;
+    task_view.activity_scroll = 5;
+    let hist_before = task_view.group_histogram;
+    assert!(handle_runtime_task_key(
+        KeyCode::Char('g'),
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_eq!((task_view.detail_mode, task_view.activity_scroll), (RuntimeDetailMode::Group, 0));
+    assert_ne!(task_view.group_histogram, hist_before);
+    let hist_after_g = task_view.group_histogram;
+    assert!(handle_runtime_task_key(
+        KeyCode::Char('t'),
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_ne!(task_view.group_histogram, hist_after_g);
+    task_view.focus = RuntimeWorkersFocus::Asynchronous;
+    assert!(!handle_runtime_task_key(
+        KeyCode::Char('t'),
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+
+    // `Polls` mode delegates handled keys to `handle_task_polls_key` and returns true.
+    task_view.section = RuntimeSectionFocus::GroupTasks;
+    task_view.task_selected_explicitly = true;
+    task_view.detail_mode = RuntimeDetailMode::Polls;
+    task_view.selected_poll = None;
+    assert!(handle_runtime_task_key(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_eq!(task_view.selected_poll, Some((1, 7, 0)));
+
+    task_view.detail_mode = RuntimeDetailMode::Group;
+    task_view.activity_scroll = 3;
+    assert!(handle_runtime_task_key(
+        KeyCode::Left,
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_eq!(task_view.activity_scroll, 2);
+    task_view.activity_scroll = usize::from(u16::MAX);
+    assert!(handle_runtime_task_key(
+        KeyCode::Right,
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_eq!(task_view.activity_scroll, usize::from(u16::MAX));
+    task_view.activity_scroll = usize::from(u16::MAX) - 2;
+    assert!(handle_runtime_task_key(
+        KeyCode::PageDown,
+        KeyModifiers::NONE,
+        &mut task_view,
+        Some(&task_cap)
+    ));
+    assert_eq!(task_view.activity_scroll, usize::from(u16::MAX));
+
+    // Poll list navigation with 0 polls and 3 polls.
+    let empty_task = super::super::runtime::RuntimeTaskSummary {
+        runtime_id: 1,
+        task_id: 7,
+        ..super::super::runtime::RuntimeTaskSummary::default()
+    };
+    assert!(!handle_task_polls_key(KeyCode::Down, &mut task_view, &empty_task));
+
+    let three_poll_task = super::super::runtime::RuntimeTaskSummary {
+        runtime_id: 1,
+        task_id: 7,
+        metrics: super::super::runtime_timeline::ExecutionMetrics {
+            poll_executions: [10_u64, 30, 20]
+                .into_iter()
+                .map(|dur| super::super::runtime_timeline::PollExecution {
+                    interval: super::super::runtime_timeline::Interval { start: 0, end: dur },
+                    poll_delay: None,
+                    identity: None,
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ..super::super::runtime::RuntimeTaskSummary::default()
+    };
+    task_view.poll_sort = TaskPollSort::Order;
+    task_view.poll_descending = false;
+    task_view.selected_poll = None;
+    task_view.events.event_selected = 4;
+    assert!(handle_task_polls_key(KeyCode::End, &mut task_view, &three_poll_task));
+    assert_eq!((task_view.selected_poll, task_view.events.event_selected), (Some((1, 7, 2)), 0));
+    assert!(handle_task_polls_key(KeyCode::Up, &mut task_view, &three_poll_task));
+    assert_eq!(task_view.selected_poll, Some((1, 7, 1)));
+    assert!(handle_task_polls_key(KeyCode::Down, &mut task_view, &three_poll_task));
+    assert_eq!(task_view.selected_poll, Some((1, 7, 2)));
+    assert!(handle_task_polls_key(KeyCode::Down, &mut task_view, &three_poll_task));
+    assert_eq!(task_view.selected_poll, Some((1, 7, 2)));
+    task_view.selected_poll = None;
+    assert!(handle_task_polls_key(KeyCode::Down, &mut task_view, &three_poll_task));
+    assert_eq!(task_view.selected_poll, Some((1, 7, 0)));
+
+    // 6. Hotspot sort cycling and reverse reset.
+    let mut hotspot = HotspotViewState {
+        selected: 5,
+        descending: true,
+        ..HotspotViewState::new()
+    };
+    assert!(handle_hotspot_key(KeyCode::Char(']'), &mut hotspot, None));
+    assert_eq!((hotspot.sort, hotspot.selected), (HotspotSort::Category, 0));
+    hotspot.selected = 3;
+    assert!(handle_hotspot_key(KeyCode::Char('r'), &mut hotspot, None));
+    assert_eq!((hotspot.descending, hotspot.selected), (false, 0));
+
+    // 7. App `w` shortcut, `connect_selected_instance`, and `reset_analysis_views` clear click/selection state.
+    let mut app = connected_app(MonitorTab::Runtime);
+    app.screen = Screen::Connected {
+        descriptor: descriptor(1),
+        recording: RecordingConfiguration::default(),
+        tab: MonitorTab::Runtime,
+        snapshot: Some(worker_detail_capture()),
+    };
+    app.runtime_view.group_selected_explicitly = true;
+    app.runtime_view.task_selected_explicitly = true;
+    app.runtime_view.activity_scroll = 4;
+    app.last_runtime_worker_click = Some((0, app.io.instant()));
+    app.last_runtime_task_click = Some((1, app.io.instant()));
+    app.handle_key(KeyCode::Char('w'));
+    assert_eq!(
+        (
+            app.runtime_view.group_selected_explicitly,
+            app.runtime_view.task_selected_explicitly,
+            app.runtime_view.activity_scroll,
+            app.last_runtime_worker_click,
+            app.last_runtime_task_click,
+        ),
+        (false, false, 0, None, None)
+    );
+
+    app.instances = vec![Instance {
+        descriptor: descriptor(1),
+        recording: RecordingConfiguration::default(),
+        server_version: None,
+    }];
+    app.screen = Screen::Browse;
+    app.last_runtime_worker_click = Some((0, app.io.instant()));
+    app.last_runtime_task_click = Some((1, app.io.instant()));
+    app.connect_selected_instance();
+    assert_eq!((app.last_runtime_worker_click, app.last_runtime_task_click), (None, None));
+
+    app.last_runtime_worker_click = Some((0, app.io.instant()));
+    app.reset_analysis_views();
+    assert_eq!(app.last_runtime_worker_click, None);
+
+    // 8. `HeapViewState::refresh_native` reconciles mimalloc navigation.
+    let mimalloc_snap = crate::mimalloc_view::fixture::snapshot();
+    let mimalloc_bytes = crate::mimalloc_view::fixture::container(&[crate::mimalloc_view::fixture::source(&mimalloc_snap)]);
+    let mimalloc_capture = super::super::snapshot::prepare(seismograph::snapshot::decode(&mimalloc_bytes).unwrap()).unwrap();
+    let mut heap = HeapViewState::new();
+    heap.mimalloc.root = 99;
+    heap.refresh_native(&mimalloc_capture);
+    assert!(heap.mimalloc.root < 99);
+}

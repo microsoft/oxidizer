@@ -10,7 +10,6 @@ use seismograph::recorder::alloc::{Allocation, AllocationId, HeapId, HeapKind, R
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 
-use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 use crate::operations::Operation;
 use crate::{CallSite, EventId};
@@ -192,25 +191,23 @@ impl LifetimeRecordIndices {
 }
 
 enum LifetimeRecordBuilder {
-    Empty,
     One(u32),
     Two([u32; 2]),
     Many(Vec<u32>),
 }
 
 impl LifetimeRecordBuilder {
-    fn push(&mut self, index: u32) {
-        match self {
-            Self::Empty => *self = Self::One(index),
-            Self::One(first) => *self = Self::Two([*first, index]),
-            Self::Two([first, second]) => *self = Self::Many(vec![*first, *second, index]),
-            Self::Many(indices) => indices.push(index),
+    fn push(slot: &mut Option<Self>, index: u32) {
+        match slot {
+            None => *slot = Some(Self::One(index)),
+            Some(Self::One(first)) => *slot = Some(Self::Two([*first, index])),
+            Some(Self::Two([first, second])) => *slot = Some(Self::Many(vec![*first, *second, index])),
+            Some(Self::Many(indices)) => indices.push(index),
         }
     }
 
     fn finish(self) -> LifetimeRecordIndices {
         match self {
-            Self::Empty => LifetimeRecordIndices::Many(Box::default()),
             Self::One(index) => LifetimeRecordIndices::One(index),
             Self::Two(indices) => LifetimeRecordIndices::Two(indices),
             Self::Many(indices) => LifetimeRecordIndices::Many(indices.into_boxed_slice()),
@@ -304,7 +301,7 @@ impl Builder {
         let event_count = self.event_indices.len();
         let positions = chronological_positions(&self.event_indices, storage);
 
-        // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "This value only provides an initial HashMap capacity hint; it does not affect retained records or lifetime correlation.")]
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_zero, literal.int_to_one, iter.min_to_max, tag = "equivalent", reason = "This value only provides an initial HashMap capacity hint; it does not affect retained records or lifetime correlation.")]
         let mut pending = HashMap::<CorrelationKey, usize>::with_capacity(event_count.min(4096));
         // #[gamma::skip(arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "These divisions only provide allocation capacity hints; they do not affect retained records or lifetime correlation.")]
         let mut lifetime_builders = Vec::<LifetimeBuilder>::with_capacity(event_count / 2);
@@ -330,10 +327,13 @@ impl Builder {
             let existing = if allocation_recorded { None } else { pending.remove(&old_key) };
             let lifetime_index = if let Some(lifetime_index) = existing {
                 let lifetime = &mut lifetime_builders[lifetime_index];
+                // #[gamma::skip(cond.always_true, relational.le_to_lt, tag = "equivalent", reason = "chronological_in_source_order is an optimization hint for task_history; marking a lifetime non-chronological only falls back to sorting with identical output.")]
                 if position <= lifetime.last_pos {
                     lifetime.chronological_in_source_order = false;
                 }
+                // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "last_pos only feeds the chronological_in_source_order optimization hint; falling back to sorting produces identical output.")]
                 lifetime.last_pos = position;
+                // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "When keys[0] == keys[1], old_key was already removed from pending above, so the extra lookup returns None.")]
                 if lifetime.keys[0] != lifetime.keys[1] {
                     let other_key = if lifetime.keys[0] == old_key {
                         lifetime.keys[1]
@@ -344,6 +344,7 @@ impl Builder {
                         pending.remove(&other_key);
                     }
                 }
+                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "update_lifetime_state returns unit; replacing only its return value preserves all state mutations.")]
                 update_lifetime_state(lifetime, lifetime_index, event.kind, old_key, &input, &mut pending);
                 lifetime_index
             } else {
@@ -358,25 +359,31 @@ impl Builder {
                     origin_size: input.allocation.size,
                     deallocated: false,
                     last_pos: position,
+                    // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "chronological_in_source_order is an optimization hint for task_history; starting false only falls back to sorting with identical output.")]
                     chronological_in_source_order: true,
                 };
+                // #[gamma::skip(call_result.default, tag = "equivalent", reason = "update_lifetime_state returns unit; replacing only its return value preserves all state mutations.")]
                 update_lifetime_state(&mut lifetime, lifetime_index, event.kind, old_key, &input, &mut pending);
                 lifetime_builders.push(lifetime);
                 lifetime_index
             };
             lifetime_by_pos[pos] = u32::try_from(lifetime_index).expect("lifetime count cannot exceed validated event count");
 
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "When recorder_names is empty, the inner lookup returns None and inserts nothing into actor_names.")]
             if !recorder_names.is_empty() {
                 let actor_thread_id = if input.allocation.event_thread_id.get() == 0 {
                     event.thread_id
                 } else {
                     ThreadId::new(input.allocation.event_thread_id.get())
                 };
+                // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "last_actor_pair is a fast-path cache avoiding repeated map lookups for consecutive events from the same thread pair.")]
                 if last_actor_pair != Some((event.thread_id, actor_thread_id)) {
+                    // #[gamma::skip(stmt.delete_assign, assign_value.default, option.some_to_none, tag = "equivalent", reason = "last_actor_pair is a fast-path cache; omitting updates only repeats identical map lookups.")]
                     last_actor_pair = Some((event.thread_id, actor_thread_id));
                     if let Some(name) = recorder_names.get(&event.thread_id)
                         && actor_names
                             .get(&actor_thread_id)
+                            // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, tag = "equivalent", reason = "Both checks skip redundant clones of an identical thread name; inserting an equal Arc<str> preserves actor_names.")]
                             .is_none_or(|current| !Arc::ptr_eq(current, name) && current.as_ref() != name.as_ref())
                     {
                         actor_names.insert(actor_thread_id, Arc::clone(name));
@@ -403,14 +410,10 @@ impl Builder {
 
         lifetime_pairs.sort_unstable();
         let mut lifetimes = Vec::new();
-        let mut start = 0_usize;
-        while start < lifetime_pairs.len() {
-            let lifetime_index = lifetime_pairs[start].0;
-            let mut end = start + 1;
-            while end < lifetime_pairs.len() && lifetime_pairs[end].0 == lifetime_index {
-                end += 1;
-            }
-            let records = match &lifetime_pairs[start..end] {
+        for group in lifetime_pairs.chunk_by(|left, right| left.0 == right.0) {
+            let lifetime_index = group[0].0;
+            // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "One, Two, and Many are internal storage representations exposing the exact same slice of record indices.")]
+            let records = match group {
                 [(_, first)] => LifetimeRecordIndices::One(*first),
                 [(_, first), (_, second)] => LifetimeRecordIndices::Two([*first, *second]),
                 slice => LifetimeRecordIndices::Many(slice.iter().map(|&(_, idx)| idx).collect::<Vec<_>>().into_boxed_slice()),
@@ -422,12 +425,12 @@ impl Builder {
                 origin_thread_id: full_lifetime.origin_thread_id,
                 allocation_recorded: full_lifetime.allocation_recorded,
                 deallocated: full_lifetime.deallocated,
+                // #[gamma::skip(bool_expr.negate, tag = "equivalent", reason = "Filtered models project task_history from the full capture rather than calling append_allocation_histories, so records_chronological on filtered lifetimes is never read.")]
                 records_chronological: full_lifetime.records_chronological,
                 final_size: full_lifetime.final_size,
                 storage: Arc::clone(all),
                 records,
             });
-            start = end;
         }
         let lifetimes = lifetimes.into_boxed_slice();
         let records = RecordStorage::Selected {
@@ -456,10 +459,9 @@ impl Builder {
                 Operation::Reallocation => {
                     summary.reallocations = summary.reallocations.saturating_add(1);
                 }
-                Operation::Deallocation => {
+                _ => {
                     summary.deallocations = summary.deallocations.saturating_add(1);
                 }
-                _ => {}
             }
         }
         let mut owner_acc = OwnerAccumulator::new(&storage.thread_logs);
@@ -485,20 +487,9 @@ impl Builder {
     }
 }
 
-impl EventObserver for Builder {
-    fn observe(&mut self, event: EventObservation) {
-        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "finish revalidates every retained index with allocation_input and discards every non-allocation kind or malformed payload.")]
-        if matches!(
-            event.kind,
-            EventKind::Allocation | EventKind::Reallocation | EventKind::Deallocation
-        ) {
-            self.observe_index(event.index);
-        }
-    }
-}
-
 fn chronological_positions(event_indices: &[u32], storage: &Storage) -> Vec<u32> {
     let events = &storage.events;
+    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, option.is_some_to_is_none, tag = "equivalent", reason = "Both branches sort by the exact same (timestamp, thread_id, sequence, position) total order; the clock branch only avoids materializing thread and sequence when timestamps rarely tie.")]
     if storage.clock.ticks_per_second().is_some() {
         let mut chronological = event_indices
             .iter()
@@ -522,6 +513,7 @@ fn chronological_positions(event_indices: &[u32], storage: &Storage) -> Vec<u32>
                     .then_with(|| pos_a.cmp(&pos_b))
             })
         };
+        // #[gamma::skip(cond.always_true, relational.ne_to_eq, ordering.greater_to_less, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when chronological is already ordered.")]
         if !chronological.is_sorted_by(|a, b| cmp_key(a, b) != std::cmp::Ordering::Greater) {
             chronological.sort_unstable_by(cmp_key);
         }
@@ -536,6 +528,7 @@ fn chronological_positions(event_indices: &[u32], storage: &Storage) -> Vec<u32>
                 (event.timestamp.ticks(), event.thread_id.get(), event.sequence.get(), position)
             })
             .collect::<Vec<_>>();
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when chronological is already ordered.")]
         if !chronological.is_sorted() {
             chronological.sort_unstable();
         }
@@ -613,9 +606,7 @@ fn update_lifetime_state(
         ];
         lifetime.resized_size = Some(input.allocation.size);
         pending.insert(lifetime.keys[0], lifetime_index);
-        if lifetime.keys[1] != lifetime.keys[0] {
-            pending.insert(lifetime.keys[1], lifetime_index);
-        }
+        pending.insert(lifetime.keys[1], lifetime_index);
     } else {
         pending.insert(old_key, lifetime_index);
     }
@@ -627,8 +618,10 @@ struct HotspotAccumulator {
 }
 
 impl HotspotAccumulator {
+    // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "by_stack is a direct-indexed optimization over by_other; zeroing stack_count routes stack call sites through by_other with identical sorted output.")]
     fn new(stack_count: usize) -> Self {
         Self {
+            // #[gamma::skip(literal.int_increment, range.exclusive_to_inclusive, expr.increment, tag = "equivalent", reason = "Unused trailing None slots in by_stack are skipped by flatten, and missing slots fall back to by_other with identical sorted output.")]
             by_stack: (0..stack_count).map(|_| None).collect(),
             by_other: HashMap::new(),
         }
@@ -671,6 +664,7 @@ impl HotspotAccumulator {
 
     fn finish(self) -> Box<[Hotspot]> {
         let mut result = Vec::new();
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Extending and sorting an empty by_other map is a no-op.")]
         if !self.by_other.is_empty() {
             result.extend(self.by_other.into_values());
             result.sort_unstable_by(|left, right| left.call_site.cmp(&right.call_site));
@@ -698,6 +692,7 @@ impl OwnerAccumulator {
         let mut slots = HashMap::with_capacity(logs.len());
         let mut entries = Vec::with_capacity(logs.len());
         for log in logs {
+            // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Pre-seeding thread slots from logs only avoids dynamic insertion for known threads; observe inserts any missing thread_id on demand.")]
             slots.entry(log.thread_id).or_insert_with(|| {
                 let slot = entries.len();
                 entries.push(OwnerEntry {
@@ -730,6 +725,7 @@ impl OwnerAccumulator {
                 });
                 slot
             });
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "self.last is a single-entry cache avoiding repeated slot lookups for consecutive events from the same thread.")]
             self.last = Some((thread_id, slot));
             slot
         };
@@ -768,6 +764,7 @@ fn order_and_remap_lifetimes(lifetime_builders: &[LifetimeBuilder]) -> (Vec<(u32
             )
         })
         .collect::<Vec<_>>();
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Pre-checking sortedness only skips a no-op sort when origin indices are already ordered.")]
     if !order.is_sorted_by_key(|&(origin_index, _)| origin_index) {
         order.sort_unstable_by_key(|&(origin_index, _)| origin_index);
     }
@@ -781,7 +778,7 @@ fn order_and_remap_lifetimes(lifetime_builders: &[LifetimeBuilder]) -> (Vec<(u32
 
 fn build_lifetimes(
     order: Vec<(u32, u32)>,
-    lifetime_records: Vec<LifetimeRecordBuilder>,
+    lifetime_records: Vec<Option<LifetimeRecordBuilder>>,
     lifetime_builders: &[LifetimeBuilder],
     records_arc: &Arc<Vec<Record>>,
     logs: &[ThreadLog],
@@ -810,7 +807,9 @@ fn build_lifetimes(
                 records_chronological: lifetime.chronological_in_source_order,
                 final_size,
                 storage: Arc::clone(records_arc),
-                records: record_indices.finish(),
+                records: record_indices
+                    .expect("every correlated lifetime contains at least one record")
+                    .finish(),
             }
         })
         .collect::<Vec<_>>()
@@ -823,6 +822,7 @@ fn resolve_actor_name(
     last_actor_name: &mut Option<(ThreadId, Option<Arc<str>>)>,
     actor_thread_id: ThreadId,
 ) -> Option<Arc<str>> {
+    // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "When actor_names is empty, the lookup path also returns None.")]
     if actor_names.is_empty() {
         None
     } else if let Some((cached_tid, cached_name)) = last_actor_name
@@ -831,6 +831,7 @@ fn resolve_actor_name(
         cached_name.clone()
     } else {
         let looked_up = actor_names.get(&actor_thread_id).cloned();
+        // #[gamma::skip(stmt.delete_assign, assign_value.default, option.some_to_none, tag = "equivalent", reason = "last_actor_name is a single-entry cache avoiding repeated map lookups for consecutive records from the same actor.")]
         *last_actor_name = Some((actor_thread_id, looked_up.clone()));
         looked_up
     }
@@ -851,11 +852,11 @@ impl Model {
         let lifetime_count = lifetime_builders.len();
         let (order, remap) = order_and_remap_lifetimes(lifetime_builders);
 
-        let mut lifetime_records = (0..lifetime_count).map(|_| LifetimeRecordBuilder::Empty).collect::<Vec<_>>();
+        // #[gamma::skip(range.exclusive_to_inclusive, tag = "equivalent", reason = "zip with order only consumes lifetime_count entries, so one trailing None slot is never read.")]
+        let mut lifetime_records: Vec<Option<LifetimeRecordBuilder>> = (0..lifetime_count).map(|_| None).collect();
         let mut records = Vec::with_capacity(event_indices.len());
         let mut hotspot_acc = HotspotAccumulator::new(storage.stacks.len());
         let mut summary = Summary {
-            records: 0,
             lifetimes: u64::try_from(lifetime_count).unwrap_or(
                 // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
                 u64::MAX,
@@ -913,13 +914,15 @@ impl Model {
                 Operation::Reallocation => {
                     summary.reallocations = summary.reallocations.saturating_add(1);
                 }
-                Operation::Deallocation => {
+                _ => {
                     summary.deallocations = summary.deallocations.saturating_add(1);
                 }
-                _ => {}
             }
             records.push(record);
-            lifetime_records[usize::try_from(sorted_lifetime_index).expect("u32 fits in usize")].push(record_index);
+            LifetimeRecordBuilder::push(
+                &mut lifetime_records[usize::try_from(sorted_lifetime_index).expect("u32 fits in usize")],
+                record_index,
+            );
         }
         summary.records = u64::try_from(records.len()).unwrap_or(
             // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]

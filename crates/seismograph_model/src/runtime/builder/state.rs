@@ -102,6 +102,7 @@ impl BusyPeriodBuilder {
             .zip(finished_at)
             .and_then(|(start, finish)| finish.ticks().checked_sub(start.ticks()))
             .map(Duration::from_nanos);
+        // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "Empty and single-element arms are zero-allocation fast-paths; duration_summary computes the exact same summary.")]
         let cycle_duration = match self.cycles.as_slice() {
             [] => DurationSummary::default(),
             [only] => DurationSummary {

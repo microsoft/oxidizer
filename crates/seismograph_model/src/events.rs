@@ -204,12 +204,11 @@ impl EventCollection {
 
     fn chronological(&self) -> &[EventIndex] {
         self.chronological.get_or_init(|| {
-            let mut keys = Vec::with_capacity(self.source_order.len());
-            for index in self.source_order.indices() {
-                if let Some(key) = ChronologicalKey::for_event(index, &self.storage.events[index.as_usize()]) {
-                    keys.push(key);
-                }
-            }
+            let mut keys = self
+                .source_order
+                .indices()
+                .filter_map(|index| ChronologicalKey::for_event(index, &self.storage.events[index.as_usize()]))
+                .collect::<Vec<_>>();
             keys.sort_unstable();
             keys.into_iter().map(|key| key.index).collect::<Vec<_>>().into_boxed_slice()
         })
@@ -524,12 +523,34 @@ fn validate_range(range: &Range<Instant>) -> Result<(), Error> {
 mod tests {
     use std::time::Duration;
 
-    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
+    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::DecodedSnapshot;
 
     use super::{EventId, EventIndex, StackId};
     use crate::Model;
+
+    #[test]
+    fn all_event_collections_report_none_selected_indices_and_exact_first_id() {
+        let empty = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
+        assert_eq!(empty.capture().events().selected_indices(), None);
+        assert_eq!(empty.capture().events().first_id(), None);
+
+        let mut decoded = DecodedSnapshot::new();
+        decoded.events = Events::new();
+        decoded.events.events = vec![
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(1),
+                EventKind::ArcClone,
+                EventPayload::Object(ObjectId::new(1)),
+            )
+            .timestamp(EventTimestamp::from_ticks(1)),
+        ];
+        let populated = Model::from_snapshot(decoded).unwrap();
+        assert_eq!(populated.capture().events().selected_indices(), None);
+        assert_eq!(populated.capture().events().first_id().map(|id| id.get()), Some(0));
+    }
 
     #[test]
     fn public_ids_keep_zero_based_values_and_debug_output() {

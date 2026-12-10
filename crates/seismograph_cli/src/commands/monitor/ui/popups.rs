@@ -54,6 +54,7 @@ impl App {
         let area = frame.area();
         let width = area.width.min(72);
         let fields = popup.fields();
+        // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "RecordingConfigurationPopup has at most 18 fields, which always fits in u16.")]
         let desired_height = u16::try_from(fields.len().saturating_add(2)).unwrap_or(u16::MAX);
         let height = area.height.saturating_sub(2).min(desired_height).max(3);
         let popup_area = centered_rect(area, width, height);
@@ -87,6 +88,7 @@ impl App {
         let inner = block.inner(area);
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
+        // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "Length(1) takes priority over Min, so Min(0) and Min(1) allocate identical remaining height for every terminal height.")]
         let [field, status] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
         frame.render_widget(
             Paragraph::new(format!(

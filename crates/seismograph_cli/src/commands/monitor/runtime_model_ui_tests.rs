@@ -2358,4 +2358,8 @@ fn async_worker_activity_shows_average_cycle_length_and_tasks() {
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     draw_panel(&mut terminal, &MouseRows::default(), 1, &snapshot, RuntimeViewState::new());
     insta::assert_snapshot!("runtime_async_worker_activity_cycles", buffer_text(&terminal));
+
+    let mut view = RuntimeViewState::new();
+    view.task_selected_explicitly = true;
+    assert!(detail_task_visible(&snapshot, view, true, true).is_none());
 }

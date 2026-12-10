@@ -251,10 +251,12 @@ impl EventObserver for Builder {
                 self.threads.push((event.thread_id, ThreadBuilder::new()));
                 slot
             });
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "last_thread is a single-entry cache avoiding repeated HashMap lookups for consecutive events on the same thread.")]
             self.last_thread = Some((event.thread_id, slot));
             slot
         };
         let thread = &mut self.threads[slot].1;
+        // #[gamma::skip(relational.lt_to_le, tag = "equivalent", reason = "sequence_sorted is a fast-path hint; marking duplicate sequences unsorted only runs an identical sort in runtime::Builder.")]
         if let Some(previous) = thread.last_sequence
             && event.sequence < previous
         {
@@ -275,6 +277,7 @@ impl ThreadBuilder {
             reported: None,
             lost: None,
             last_sequence: None,
+            // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "sequence_sorted is a fast-path hint; initializing it to false only runs an identical sequence sort in runtime::Builder.")]
             sequence_sorted: true,
             events: Vec::new(),
         }
@@ -365,6 +368,7 @@ struct ThreadOperationBuilder {
 impl ThreadOperationBuilder {
     fn participant_mut(&mut self, participant_slot: usize) -> &mut ParticipantBuilder {
         if participant_slot >= self.participants.len() {
+            // #[gamma::skip(expr.increment, literal.int_increment, tag = "equivalent", reason = "Trailing None entries in participants are skipped during finish.")]
             self.participants.resize_with(participant_slot + 1, || None);
         }
         self.participants[participant_slot].get_or_insert_with(ParticipantBuilder::default)
@@ -396,6 +400,7 @@ impl ThreadRelationshipBuilders {
         let mut thread_ids = Vec::with_capacity(logs.len());
         let mut threads = Vec::with_capacity(logs.len());
         for log in logs {
+            // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Pre-seeding thread slots from logs only avoids dynamic insertion for known threads; slot() inserts any missing thread_id on demand.")]
             slots.entry(log.thread_id).or_insert_with(|| {
                 let slot = thread_ids.len();
                 thread_ids.push(log.thread_id);
@@ -421,7 +426,9 @@ impl ThreadRelationshipBuilders {
         if let Some((prev_id, prev_slot)) = self.prev_last
             && prev_id == thread_id
         {
+            // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "prev_last/last is a two-entry lookup cache over self.slots.")]
             self.prev_last = self.last;
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "prev_last/last is a two-entry lookup cache over self.slots.")]
             self.last = Some((prev_id, prev_slot));
             return prev_slot;
         }
@@ -431,7 +438,9 @@ impl ThreadRelationshipBuilders {
             self.threads.push(std::array::from_fn(|_| None));
             slot
         });
+        // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "prev_last/last is a two-entry lookup cache over self.slots.")]
         self.prev_last = self.last;
+        // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "prev_last/last is a two-entry lookup cache over self.slots.")]
         self.last = Some((thread_id, slot));
         slot
     }
@@ -483,6 +492,7 @@ impl ThreadRelationshipBuilders {
                     participants,
                 });
             }
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Inserting an empty slice produces the same unwrap_or_default() empty operations slice during finish.")]
             if !finished.is_empty() {
                 result.insert(thread_id, finished.into_boxed_slice());
             }
@@ -505,6 +515,7 @@ fn relationship_operations(
         add_allocation_lifetime(lifetime, &mut scratch_facts, &mut builders);
     }
 
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Running the primitive grouping loop over an empty facts slice is a no-op.")]
     if !primitives.facts().is_empty() {
         let mut primitive_objects = HashMap::<seismograph::recorder::event::ObjectId, Vec<RelationshipFact<'_>>>::new();
         for fact in primitives.facts() {
@@ -530,8 +541,8 @@ fn add_allocation_lifetime<'a>(
     builders: &mut ThreadRelationshipBuilders,
 ) {
     let mut records = lifetime.records();
+    // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "The 1-record and 2-record arms are fast-paths producing the exact same relationship output as add_relationship_object.")]
     match records.len() {
-        0 => {}
         1 => {
             let r0 = records.next().expect("length was checked to be one");
             let slot0 = builders.slot(r0.recorder_thread_id());
@@ -560,6 +571,7 @@ fn add_allocation_lifetime<'a>(
             let r1 = records.next().expect("length was checked to be two");
             let op0 = r0.operation();
             let op1 = r1.operation();
+            // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The paired Allocation/Deallocation branch is a fast-path producing the exact same relationship output as add_relationship_object.")]
             if matches!(
                 (op0, op1),
                 (Operation::Allocation, Operation::Deallocation) | (Operation::Deallocation, Operation::Allocation)
@@ -676,6 +688,7 @@ fn add_relationship_object(object: &ObjectIdentity, facts: &mut [RelationshipFac
 }
 
 fn fact_groups(facts: &mut [RelationshipFact<'_>]) -> Vec<FactGroup> {
+    // #[gamma::skip(cond.always_true, relational.gt_to_ge, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "Sorting a 0- or 1-element slice is a no-op; note 2-element slices must still be sorted.")]
     if facts.len() > 1 {
         facts.sort_by(|left, right| {
             left.thread_id
@@ -742,6 +755,7 @@ fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> StackGro
             events: first.events,
         });
     };
+    // #[gamma::skip(literal.int_increment, literal.int_decrement, literal.int_to_zero, arith.add_to_mul, tag = "equivalent", reason = "Vec::with_capacity only hints initial capacity and does not change the collected stack groups.")]
     let mut counts = Vec::with_capacity(2 + iter.size_hint().0);
     counts.push((first.call_site.clone(), first.events));
     counts.push((second.call_site.clone(), second.events));
