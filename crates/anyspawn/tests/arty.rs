@@ -73,7 +73,7 @@ fn arty_spawn_methods_preserve_the_callers_source_location() {
     let spawners = [
         plain,
         Spawner::builder_arty(scheduler)
-            .observed(observed::Sink::builder("caller_tracking").build())
+            .sink(observed::Sink::builder("caller_tracking").build())
             .build(),
     ];
 

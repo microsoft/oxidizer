@@ -66,50 +66,12 @@ pub(super) fn prepare_with_progress(
 }
 
 #[cfg(test)]
-pub(super) fn release_stacks<T: Send>(events: &mut [T], release: impl Fn(&mut T) + Sync) {
-    // Large captures own tens of millions of independent stack allocations. Bound
-    // reclamation parallelism so freeing them does not monopolize the whole host.
-    const MINIMUM_EVENTS: usize = 1_000_000;
-    const MAXIMUM_WORKERS: usize = 8;
-    if events.len() < MINIMUM_EVENTS {
-        return;
-    }
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(MAXIMUM_WORKERS);
-    let chunk_size = events.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let release = &release;
-        release_chunks(events.chunks_mut(chunk_size), |chunk| {
-            std::thread::Builder::new()
-                .name("seismograph-release".into())
-                .spawn_scoped(scope, move || {
-                    for event in chunk {
-                        release(event);
-                    }
-                })
-                .map(|_| ())
-        });
-    });
-}
-
-#[cfg(test)]
-fn release_chunks<T>(chunks: impl Iterator<Item = T>, mut release: impl FnMut(T) -> std::io::Result<()>) {
-    for chunk in chunks {
-        if release(chunk).is_err() {
-            // Any unprocessed stacks remain owned by their events and drop normally.
-            break;
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot};
 
-    use super::{prepare, release_chunks, release_stacks};
+    use super::prepare;
 
     #[test]
     fn a_capture_without_heap_sources_explains_which_allocation_data_is_available() {
@@ -182,8 +144,8 @@ mod tests {
     #[test]
     fn filtering_a_resize_preserves_the_original_thread_lifetime_relationship() {
         use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
+        use seismograph_model::operations::Operation;
 
-        use super::super::data::Operation;
         use super::super::filter::{FilterSpec, RuntimeStackMode};
 
         let allocation = Allocation::new(
@@ -266,10 +228,13 @@ mod tests {
             .render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
 
         assert_eq!(participants(&filtered), [3]);
-        let allocations = filtered.allocations().unwrap();
-        assert_eq!(allocations.records.len(), 2);
+        let allocations = filtered.model().allocations();
+        assert_eq!(allocations.records().len(), 2);
         assert_eq!(
-            (allocations.hotspots[0].allocations, allocations.hotspots[0].live_allocations),
+            (
+                allocations.hotspots()[0].allocations(),
+                allocations.hotspots()[0].live_allocations(),
+            ),
             (1, 0)
         );
     }
@@ -342,7 +307,7 @@ mod tests {
                 usize::from(expected_native || expected_mimalloc)
             );
             assert_eq!(
-                (capture.test.native.is_some(), capture.test.mimalloc.is_some()),
+                (capture.native_heaps().is_some(), capture.mimalloc_heaps().is_some()),
                 (expected_native, expected_mimalloc)
             );
         }
@@ -358,18 +323,22 @@ mod tests {
         })
         .unwrap();
         assert!(snapshot.native_heaps().is_some());
-        assert!(snapshot.allocations().is_some());
         assert!(snapshot.heap_error.is_none());
-        assert_eq!(snapshot.test.native.as_deref(), Some(&allocator));
+        assert_eq!(
+            snapshot.native_heaps().unwrap().summary().source().session_id(),
+            allocator.session_id
+        );
         let filtered = snapshot
             .filter_index
             .as_ref()
             .unwrap()
             .render(&super::super::filter::FilterSpec::default());
         assert!(filtered.native_heaps().is_some());
-        assert!(filtered.allocations().is_some());
         assert_eq!(filtered.heap_error, snapshot.heap_error);
-        assert_eq!(filtered.test.native, snapshot.test.native);
+        assert_eq!(
+            filtered.native_heaps().unwrap().summary().source().session_id(),
+            allocator.session_id
+        );
     }
 
     fn allocation_capture() -> DecodedSnapshot {
@@ -451,8 +420,8 @@ mod tests {
             .render(&FilterSpec::parse("crate:application", "", false, RuntimeStackMode::Event).unwrap());
 
         assert_eq!(filtered.model().selection().events.selected, 3);
-        assert_eq!(capture.allocations().unwrap().records.len(), 6);
-        assert_eq!(filtered.allocations().unwrap().records.len(), 3);
+        assert_eq!(capture.model().allocations().records().len(), 6);
+        assert_eq!(filtered.model().allocations().records().len(), 3);
         assert!(std::sync::Arc::ptr_eq(
             capture.filter_index.as_ref().unwrap(),
             filtered.filter_index.as_ref().unwrap(),
@@ -521,22 +490,34 @@ mod tests {
     #[test]
     fn allocation_records_keep_actors_stacks_orphans_and_repeated_addresses_without_a_native_source() {
         let capture = prepare(allocation_capture()).unwrap();
-        let allocations = capture.allocations().unwrap();
-        assert_eq!(allocations.records.len(), 6);
-        assert!(allocations.records[0].label().contains("owner #1"));
-        assert!(allocations.records[1].label().contains("remote #2"));
-        assert!(allocations.records[0].label().contains("selection #1"));
-        assert!(allocations.records[1].label().contains("selection #1"));
-        assert!(allocations.records[2].label().contains("selection #3"));
-        assert!(allocations.records[3].label().contains("selection #3"));
-        assert!(allocations.records[4].label().contains("selection #5"));
-        assert!(allocations.records[4].label().contains("orphan free"));
-        assert!(allocations.records[5].label().contains("selection #6"));
+        let records = capture.model().allocations().records().collect::<Vec<_>>();
+        assert_eq!(records.len(), 6);
+        assert_eq!((records[0].actor_name(), records[0].actor_thread_id().get()), (Some("owner"), 1));
+        assert_eq!((records[1].actor_name(), records[1].actor_thread_id().get()), (Some("remote"), 2));
+        assert_eq!(records[0].lifetime_id().get(), 1);
+        assert_eq!(records[1].lifetime_id().get(), 1);
+        assert_eq!(records[2].lifetime_id().get(), 3);
+        assert_eq!(records[3].lifetime_id().get(), 3);
+        assert_eq!(records[4].lifetime_id().get(), 5);
+        assert!(!records[4].allocation_recorded());
+        assert_eq!(records[5].lifetime_id().get(), 6);
+        let stack = capture
+            .model()
+            .capture()
+            .stack(&records[0].call_site().stack_id().unwrap())
+            .unwrap();
+        let index = capture.filter_index.as_ref().unwrap();
+        let addresses = stack.iter().map(|address| address.get()).collect::<Vec<_>>();
         assert_eq!(
-            allocations.records[0].stack(super::super::data::AllocationStackFilter::All),
+            super::super::data::filtered_stack_with(
+                &addresses,
+                |address| index.lookup_address(address),
+                super::super::data::AllocationStackFilter::All,
+                true,
+            ),
             ["application::runtime"]
         );
-        assert!(capture.test.native.is_none());
+        assert!(capture.native_heaps().is_none());
     }
 
     #[test]
@@ -568,19 +549,27 @@ mod tests {
             .unwrap()
             .render(&FilterSpec::parse("function:application::allocate", "", false, RuntimeStackMode::Event).unwrap());
 
-        assert_eq!(
-            capture.allocations().unwrap().records[0].stack(AllocationStackFilter::All),
-            ["application::allocate (allocate.rs:9)"]
-        );
-        let filtered = filtered.allocations().unwrap();
-        assert_eq!(filtered.records.len(), 3);
+        let record_stack = |snapshot: &super::super::data::CapturedSnapshot, record: &seismograph_model::allocations::Record| {
+            let stack = snapshot.model().capture().stack(&record.call_site().stack_id().unwrap()).unwrap();
+            let index = snapshot.filter_index.as_ref().unwrap();
+            let addresses = stack.iter().map(|address| address.get()).collect::<Vec<_>>();
+            super::super::data::filtered_stack_with(
+                &addresses,
+                |address| index.lookup_address(address),
+                AllocationStackFilter::All,
+                true,
+            )
+        };
+        let first = capture.model().allocations().records().next().unwrap();
+        assert_eq!(record_stack(&capture, first), ["application::allocate (allocate.rs:9)"]);
+        let filtered_records = filtered.model().allocations().records().collect::<Vec<_>>();
+        assert_eq!(filtered_records.len(), 3);
         assert!(
-            filtered
-                .records
+            filtered_records
                 .iter()
-                .all(|record| { record.stack(AllocationStackFilter::All) == ["application::allocate (allocate.rs:9)"] })
+                .all(|record| record_stack(&filtered, record) == ["application::allocate (allocate.rs:9)"])
         );
-        assert!(capture.test.native.is_none() && capture.test.mimalloc.is_none());
+        assert!(capture.native_heaps().is_none() && capture.mimalloc_heaps().is_none());
     }
 
     #[test]
@@ -593,17 +582,28 @@ mod tests {
         decoded.symbols = vec![unresolved(16), unresolved(32)];
 
         let capture = prepare(decoded).unwrap();
-        let records = &capture.allocations().unwrap().records;
+        let records = capture.model().allocations().records().collect::<Vec<_>>();
+        let index = capture.filter_index.as_ref().unwrap();
+        let format = |record: &seismograph_model::allocations::Record| {
+            let addresses = capture
+                .model()
+                .capture()
+                .stack(&record.call_site().stack_id().unwrap())
+                .unwrap()
+                .iter()
+                .map(|address| address.get())
+                .collect::<Vec<_>>();
+            super::super::data::filtered_stack_with(
+                &addresses,
+                |address| index.lookup_address(address),
+                AllocationStackFilter::All,
+                true,
+            )
+        };
 
         assert_eq!(
-            (
-                records[0].stack(AllocationStackFilter::All),
-                records[1].stack(AllocationStackFilter::All),
-            ),
-            (
-                ["0x0000000000000010".to_owned()].as_slice(),
-                ["0x0000000000000020".to_owned()].as_slice(),
-            )
+            (format(records[0]), format(records[1])),
+            (vec!["0x0000000000000010".to_owned()], vec!["0x0000000000000020".to_owned()],)
         );
     }
 
@@ -616,19 +616,30 @@ mod tests {
         let capture = prepare(decoded).unwrap();
         let index = capture.filter_index.as_ref().unwrap();
         let allocations = index.render(&FilterSpec::parse("crate:application", "", false, RuntimeStackMode::Event).unwrap());
-        let records = &allocations.allocations().unwrap().records;
+        let records = allocations.model().allocations().records().collect::<Vec<_>>();
         assert_eq!(records.len(), 3);
-        assert!(records[0].label().contains("selection #1") && records[0].label().contains("matched"));
-        assert!(records[1].label().contains("selection #3") && records[1].label().contains("matched"));
-        assert!(records[2].label().contains("selection #6") && records[2].label().contains("unmatched"));
-        assert_eq!(allocations.test.native.as_deref(), Some(&native));
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.lifetime_id().get(), record.allocation_recorded(), record.deallocated()))
+                .collect::<Vec<_>>(),
+            [(1, true, true), (3, true, true), (6, true, false)]
+        );
+        assert_eq!(
+            allocations.native_heaps().unwrap().summary().source().session_id(),
+            native.session_id
+        );
         let frees = index.render(&FilterSpec::parse("", "crate:application", true, RuntimeStackMode::Event).unwrap());
-        let records = &frees.allocations().unwrap().records;
+        let records = frees.model().allocations().records().collect::<Vec<_>>();
         assert_eq!(records.len(), 3);
-        assert!(!records[0].label().contains("orphan"));
-        assert!(!records[1].label().contains("orphan"));
-        assert!(records[2].label().contains("orphan free"));
-        assert_eq!(frees.test.native.as_deref(), Some(&native));
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.lifetime_id().get(), record.allocation_recorded()))
+                .collect::<Vec<_>>(),
+            [(1, true), (3, true), (5, false)]
+        );
+        assert_eq!(frees.native_heaps().unwrap().summary().source().session_id(), native.session_id);
     }
 
     #[test]
@@ -656,52 +667,5 @@ mod tests {
             })
             .is_err()
         );
-    }
-
-    #[test]
-    fn small_event_sets_keep_stacks_for_normal_drop() {
-        let mut stacks = vec![vec![1_u64, 2], vec![3]];
-        release_stacks(&mut stacks, Vec::clear);
-        assert_eq!(stacks, [vec![1, 2], vec![3]]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "million-event parallel release stress test requires native execution")]
-    fn event_sets_at_and_above_the_parallel_release_threshold_are_released() {
-        for count in [1_000_000, 1_000_003] {
-            let mut events = vec![1_u8; count];
-            release_stacks(&mut events, |event| *event = 0);
-            assert_eq!(events, vec![0; count]);
-        }
-    }
-
-    #[test]
-    fn chunk_release_stops_on_spawn_failure_and_preserves_remaining_events() {
-        let mut events = [1, 2, 3, 4];
-        release_chunks(events.iter_mut(), |event| {
-            if *event == 2 {
-                return Err(std::io::ErrorKind::WouldBlock.into());
-            }
-            *event = 0;
-            Ok(())
-        });
-        assert_eq!(events, [0, 2, 3, 4]);
-    }
-
-    #[test]
-    #[cfg_attr(coverage_nightly, coverage(off))] // Manual profiling, not an automated test.
-    #[ignore = "allocation-reclamation timing probe; run serially on the validation host"]
-    fn stack_release_profile() {
-        const COUNT: usize = 1_000_000;
-        for parallel in [false, true] {
-            let mut stacks = (0..COUNT).map(|_| vec![1_u64; 24]).collect::<Vec<_>>();
-            let started = std::time::Instant::now();
-            if parallel {
-                release_stacks(&mut stacks, |stack| drop(std::mem::take(stack)));
-                assert!(stacks.iter().all(Vec::is_empty));
-            }
-            drop(stacks);
-            println!("parallel={parallel}: {:.3}s", started.elapsed().as_secs_f64());
-        }
     }
 }

@@ -251,20 +251,21 @@ impl Worker {
         let action = self.prepare_cycle();
         // A new `WorkerRun` hook must wrap the next cycles, so the worker leaves its run.
         // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "timeout", reason = "A worker that never leaves gets the same request in every later cycle, and a worker that leaves in every cycle never reaches its tasks. Either way it runs no task, so the test run hangs.")]
-        if matches!(action, CycleAction::Rewrap) {
-            return Cycle::Rewrap;
-        }
-
-        let max_wait = match action {
+        match action {
+            CycleAction::Rewrap => return Cycle::Rewrap,
             CycleAction::Shutdown => {
                 _ = self.finish_shutdown();
                 return Cycle::Stopped;
             }
-            CycleAction::WaitForIo(deadline) => self.io_wait(deadline),
-            CycleAction::Poll | CycleAction::WaitForSignal(_) | CycleAction::Rewrap => Duration::ZERO,
-        };
+            CycleAction::Poll | CycleAction::WaitForIo(_) | CycleAction::WaitForSignal(_) => {}
+        }
 
-        if !matches!(action, CycleAction::Poll) {
+        let max_wait = match action {
+            CycleAction::WaitForIo(deadline) => self.io_wait(deadline),
+            CycleAction::Poll | CycleAction::WaitForSignal(_) | CycleAction::Shutdown | CycleAction::Rewrap => Duration::ZERO,
+        };
+        let park_in_io = !max_wait.is_zero();
+        if park_in_io {
             LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
         }
 
@@ -273,19 +274,26 @@ impl Worker {
             return Cycle::Stopped;
         }
 
-        if let CycleAction::WaitForSignal(deadline) = action {
-            match deadline {
-                Some(deadline) => self.signal.wait(self.wait_until(deadline)),
-                None => self.signal.wait_for_notification(),
-            }
-        }
-
-        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Calling unparked while an already-running worker polls leaves its monitoring state unchanged.")]
-        if !matches!(action, CycleAction::Poll) {
+        if park_in_io {
             LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
+        } else if let CycleAction::WaitForSignal(deadline) = action {
+            self.wait_for_signal(deadline);
         }
 
         Cycle::Continue
+    }
+
+    fn wait_for_signal(&self, deadline: Option<Instant>) {
+        let wait = deadline.map(|deadline| self.wait_until(deadline));
+        if wait == Some(Duration::ZERO) || self.signal.take_notification() {
+            return;
+        }
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
+        match wait {
+            Some(timeout) => self.signal.wait(timeout),
+            None => self.signal.wait_for_notification(),
+        }
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
     }
 
     fn prepare_cycle(&mut self) -> CycleAction {
@@ -2485,5 +2493,60 @@ mod tests {
         assert!(worker.process_system_commands().is_none());
         assert_eq!(worker.process_spawn_commands(), BatchProgress::Drained);
         drop(commands);
+    }
+
+    #[cfg(not(miri))]
+    fn park_observations(runtime_id: seismograph::recorder::runtime::RuntimeId) -> Vec<seismograph::recorder::event::EventKind> {
+        use seismograph::recorder::event::EventKind;
+
+        seismograph::recorder::current_thread_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| {
+                let payload = event.runtime()?;
+                (payload.runtime_id == runtime_id && matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerUnparked))
+                    .then_some(event.kind)
+            })
+            .collect()
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn monitoring_signal_shortcuts_only_park_when_waiting() {
+        use seismograph::recorder::event::EventKind;
+        use seismograph::recorder::{Configuration, Policy};
+
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = seismograph_runtime::Runtime::builder("signal-waits").build();
+        let (wait_started, wait_entered) = mpsc::channel();
+        let signal = Arc::new(Signal::with_wait_observer(wait_started));
+        let worker = test_worker_with_monitoring(
+            command_channel(),
+            test_blocking_worker(),
+            ClockControl::new().into(),
+            Arc::clone(&signal),
+            &runtime,
+        );
+        Signal::waker(&signal).wake_by_ref();
+        worker.wait_for_signal(None);
+        worker.wait_for_signal(Some(worker.cycle_clock.instant()));
+        assert!(park_observations(runtime.id()).is_empty());
+
+        let wake = Signal::waker(&signal);
+        let notifier = thread::spawn(move || {
+            if testing_aids::is_mutation_testing() {
+                wait_entered.recv().unwrap();
+            } else {
+                wait_entered.recv_timeout(TEST_TIMEOUT).unwrap();
+            }
+            wake.wake();
+        });
+        worker.wait_for_signal(None);
+        notifier.join().unwrap();
+        let events = park_observations(runtime.id());
+        drop(worker);
+        seismograph::recorder(Configuration::default());
+        assert_eq!(events, [EventKind::WorkerParked, EventKind::WorkerUnparked]);
     }
 }

@@ -4,7 +4,7 @@ expression: render(&app)
 ---
 180x60
 ┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 Runtime: runtime #1 (#1) | Async workers | Blocking workers                                                 ┌ Blocking Worker Activity ────────────────────────────────────────────┐
 ┌ Blocking Workers · 0 of 0 · 0 live tasks ────────────────────────────────────────────────────────────────┐│Select a worker.                                                      │

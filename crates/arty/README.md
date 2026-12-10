@@ -78,26 +78,26 @@ await child tasks before you return. Use [`Scheduler`][__link9] to
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbReKoluhpwt4bieU-s_H7whMbJNT8M_EAvSobxrIsHzbNWp9hZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
- [__link0]: https://docs.rs/arty/0.7.0/arty/?search=runtime::thread::Pool
- [__link1]: https://docs.rs/arty/0.7.0/arty/?search=runtime::hook
- [__link10]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler::spawn
- [__link11]: https://docs.rs/arty/0.7.0/arty/runtime/index.html
- [__link12]: https://docs.rs/arty/0.7.0/arty/task/index.html
- [__link13]: https://docs.rs/arty/0.7.0/arty/time/index.html
- [__link14]: https://docs.rs/arty/0.7.0/arty/io/index.html
- [__link15]: https://docs.rs/arty/0.7.0/arty/core/index.html
- [__link16]: https://docs.rs/arty/0.7.0/arty/runtime/index.html
- [__link17]: https://docs.rs/arty/0.7.0/arty/task/index.html
- [__link18]: https://docs.rs/arty/0.7.0/arty/io/index.html
- [__link19]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
- [__link2]: https://docs.rs/arty/0.7.0/arty/io/index.html
- [__link20]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=test
- [__link21]: https://docs.rs/arty/0.7.0/arty/?search=time::ClockControl
- [__link3]: https://docs.rs/arty/0.7.0/arty/?search=task::Context
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbReKoluhpwt4bieU-s_H7whMbJNT8M_EAvSobxrIsHzbNWp9hZIKCZGFydHllMC44LjCCa2FydHlfbWFjcm9zZTAuOC4w
+ [__link0]: https://docs.rs/arty/0.8.0/arty/?search=runtime::thread::Pool
+ [__link1]: https://docs.rs/arty/0.8.0/arty/?search=runtime::hook
+ [__link10]: https://docs.rs/arty/0.8.0/arty/?search=task::Scheduler::spawn
+ [__link11]: https://docs.rs/arty/0.8.0/arty/runtime/index.html
+ [__link12]: https://docs.rs/arty/0.8.0/arty/task/index.html
+ [__link13]: https://docs.rs/arty/0.8.0/arty/time/index.html
+ [__link14]: https://docs.rs/arty/0.8.0/arty/io/index.html
+ [__link15]: https://docs.rs/arty/0.8.0/arty/core/index.html
+ [__link16]: https://docs.rs/arty/0.8.0/arty/runtime/index.html
+ [__link17]: https://docs.rs/arty/0.8.0/arty/task/index.html
+ [__link18]: https://docs.rs/arty/0.8.0/arty/io/index.html
+ [__link19]: https://docs.rs/arty_macros/0.8.0/arty_macros/?search=main
+ [__link2]: https://docs.rs/arty/0.8.0/arty/io/index.html
+ [__link20]: https://docs.rs/arty_macros/0.8.0/arty_macros/?search=test
+ [__link21]: https://docs.rs/arty/0.8.0/arty/?search=time::ClockControl
+ [__link3]: https://docs.rs/arty/0.8.0/arty/?search=task::Context
  [__link4]: https://docs.rs/arty/latest/arty/runtime/index.html#monitoring
  [__link5]: https://docs.rs/arty_tokio
  [__link6]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
- [__link7]: https://docs.rs/arty/0.7.0/arty/?search=core::ThreadAware
- [__link8]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
- [__link9]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler
+ [__link7]: https://docs.rs/arty/0.8.0/arty/?search=core::ThreadAware
+ [__link8]: https://docs.rs/arty_macros/0.8.0/arty_macros/?search=main
+ [__link9]: https://docs.rs/arty/0.8.0/arty/?search=task::Scheduler

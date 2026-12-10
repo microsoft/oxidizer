@@ -73,6 +73,10 @@ pub struct Executor {
 
 trait PollMode: Copy {
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()>;
+
+    fn cycle_started(self, shared: &ExecutorShared);
+
+    fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize);
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +86,10 @@ impl PollMode for SilentPoll {
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll(shared)
     }
+
+    fn cycle_started(self, _: &ExecutorShared) {}
+
+    fn cycle_finished(self, _: &ExecutorShared, _: usize, _: usize) {}
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +98,24 @@ struct RecordedPoll;
 impl PollMode for RecordedPoll {
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll_recorded(shared)
+    }
+
+    fn cycle_started(self, shared: &ExecutorShared) {
+        shared
+            .monitoring()
+            .expect("execute_cycle selects RecordedPoll only when monitoring is present")
+            .cycle_started(seismograph_runtime::CycleProperties::new());
+    }
+
+    fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize) {
+        shared
+            .monitoring()
+            .expect("execute_cycle selects RecordedPoll only when monitoring is present")
+            .cycle_finished(
+                seismograph_runtime::CycleProperties::new()
+                    .new_tasks(new_tasks)
+                    .woken_tasks(woken_tasks),
+            );
     }
 }
 
@@ -167,12 +193,19 @@ impl Executor {
     fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
         let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
         self.start_cycle();
-        self.accept_new_tasks();
-        self.activate_awakened_tasks();
+        let record_cycle = self.has_work_to_do();
+        if record_cycle {
+            mode.cycle_started(&self.shared);
+        }
+        let new_tasks = self.accept_new_tasks();
+        let woken_tasks = self.activate_awakened_tasks();
         self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
         let outcome = self.cycle_outcome();
         self.finish_cycle();
+        if record_cycle {
+            mode.cycle_finished(&self.shared, new_tasks, woken_tasks);
+        }
         outcome
     }
 
@@ -193,11 +226,12 @@ impl Executor {
         EXECUTOR_PUSHER.with(MetricsPusher::push);
     }
 
-    fn accept_new_tasks(&mut self) {
+    fn accept_new_tasks(&mut self) -> usize {
         let accepted = self.shared.accept_new_tasks(&mut self.active);
         if let Some(accepted) = NonZeroUsize::new(accepted) {
             TASKS_ACCEPTED.with(|event| event.observe(accepted.get()));
         }
+        accepted
     }
 
     fn cancel_if_shutting_down(&mut self) {
@@ -220,7 +254,7 @@ impl Executor {
         }
     }
 
-    fn activate_awakened_tasks(&mut self) {
+    fn activate_awakened_tasks(&mut self) -> usize {
         self.shared.drain_remote_wakes();
 
         let first_awakened = self.active.len();
@@ -230,6 +264,7 @@ impl Executor {
             unsafe { task_handle.as_task() }.clear_queued_notification();
             TASKS_ACTIVATED_VIA_AWAKENED_SET.with(Event::observe_once);
         }
+        self.active.len().saturating_sub(first_awakened)
     }
 
     fn poll_active_tasks(&mut self, mode: impl PollMode) {

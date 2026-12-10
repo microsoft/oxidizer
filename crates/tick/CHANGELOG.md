@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0] - 2026-12-09
+
+- Breaking: Require `performables` `0.6` (with Seismograph `0.7` recorder compatibility when `performables/seismograph` instrumentation is enabled).
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.10.0] - 2026-11-24
 
 - Breaking: Remove legacy formatting wrappers, SystemTimeExt, and fast-instant configuration.

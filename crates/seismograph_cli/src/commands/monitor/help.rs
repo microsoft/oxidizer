@@ -4,6 +4,7 @@
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, MouseEvent, MouseEventKind};
+#[cfg(test)]
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -36,6 +37,7 @@ pub(super) enum Context {
     ThreadParticipants,
     ThreadObjects,
     RuntimeWorkers,
+    RuntimeWorkerDetail,
     RuntimeTask,
     IoResources,
     IoOperations,
@@ -121,7 +123,10 @@ impl App {
                 ThreadFocus::Objects => Context::ThreadObjects,
             },
             MonitorTab::Runtime => Context::RuntimeWorkers,
-            MonitorTab::RuntimeTask => Context::RuntimeTask,
+            MonitorTab::RuntimeTask => match self.runtime_view.detail_mode {
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles => Context::RuntimeWorkerDetail,
+                _ => Context::RuntimeTask,
+            },
             MonitorTab::Io => match self.io_view.focus {
                 IoFocus::Resources => Context::IoResources,
                 IoFocus::Operations => Context::IoOperations,
@@ -170,14 +175,8 @@ impl Help {
 
     pub(super) fn draw(&self, frame: &mut ratatui::Frame<'_>) {
         let screen = frame.area();
-        let width = screen.width.min(110);
-        let height = screen.height.saturating_sub(2).max(1).min(screen.height);
-        let area = Rect::new(
-            screen.x + (screen.width - width) / 2,
-            screen.y + (screen.height - height) / 2,
-            width,
-            height,
-        );
+        let height = screen.height.saturating_sub(2).max(1);
+        let area = super::table_ui::centered_rect(screen, 110, height);
         let block = Block::default()
             .title(format!(" F1 Help: {} ", super::help_content::title(self.context)))
             .borders(Borders::ALL)
@@ -281,8 +280,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-    use std::sync::Arc;
     use std::time::Instant;
 
     use crossterm::event::{KeyEvent, KeyModifiers, MouseButton};
@@ -292,8 +289,6 @@ mod tests {
     use seismograph_protocol::message::RecordingConfiguration;
 
     use super::super::app::{CaptureStep, RecordingConfigurationPopup};
-    use super::super::filter::FilterSpec;
-    use super::super::filter_index::FilterIndex;
     use super::super::help_content::Entry;
     use super::super::test_ui::buffer_text;
     use super::*;
@@ -345,14 +340,7 @@ mod tests {
     }
 
     fn snapshot() -> Box<super::super::data::CapturedSnapshot> {
-        Arc::new(FilterIndex::new(
-            seismograph::snapshot::DecodedSnapshot::default(),
-            None,
-            None,
-            Vec::new(),
-            HashSet::new(),
-        ))
-        .render(&FilterSpec::default())
+        super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap()
     }
 
     fn offline() -> App {
@@ -394,6 +382,15 @@ mod tests {
             assert_eq!(app.panel_help_context(MonitorTab::Threads), expected);
         }
         assert_eq!(app.panel_help_context(MonitorTab::Runtime), Context::RuntimeWorkers);
+        assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeTask);
+        for mode in [
+            super::super::app::RuntimeDetailMode::Worker,
+            super::super::app::RuntimeDetailMode::WorkerCycles,
+        ] {
+            app.runtime_view.detail_mode = mode;
+            assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeWorkerDetail);
+        }
+        app.runtime_view.detail_mode = super::super::app::RuntimeDetailMode::Task;
         assert_eq!(app.panel_help_context(MonitorTab::RuntimeTask), Context::RuntimeTask);
         for (focus, expected) in [
             (IoFocus::Resources, Context::IoResources),

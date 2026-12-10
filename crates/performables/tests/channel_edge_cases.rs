@@ -8,8 +8,9 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Wake, Waker};
 use std::thread::spawn;
+use std::time::Duration;
 
 use performables::sync::channel::{bounded, oneshot, unbounded, watch};
 use support::{DEADLINE, Task, join};
@@ -234,6 +235,115 @@ fn replacing_a_sender_waker_can_close_its_own_channel() {
     assert!(receiver.recv().unwrap_err().is_closed());
 }
 
+struct SendOnDrop(performables::sync::channel::Sender<usize>);
+
+impl Wake for SendOnDrop {
+    fn wake(self: Arc<Self>) {
+        unreachable!("the test replaces this waker before its drop sends a value");
+    }
+}
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        self.0.try_send(5).expect("the waiting receiver leaves the queue empty");
+    }
+}
+
+#[test]
+fn replacing_a_receiver_waker_can_complete_its_own_receive() {
+    let (sender, receiver) = bounded(1);
+    let waker = Waker::from(Arc::new(SendOnDrop(sender.clone())));
+    let mut wait = Box::pin(receiver.recv_async());
+    assert!(wait.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
+    let task = Task::new();
+    assert_eq!(task.poll(wait.as_mut()), Poll::Ready(Ok(5)));
+    assert_eq!(task.wakes(), 1);
+    drop(wait);
+    assert_eq!(task.references(), 2);
+    assert!(!sender.is_closed());
+}
+
+/// Stands for a waker address that one task drops and a new task reuses.
+///
+/// Wakers from `waker` share the address of this value. Each clone is a
+/// separate allocation that keeps the task that was current when it was made.
+/// Waking a clone records that task in `woken`.
+struct ReusedWakerAddress {
+    task: AtomicUsize,
+    woken: AtomicUsize,
+}
+
+impl ReusedWakerAddress {
+    fn waker(&self) -> Waker {
+        let data = std::ptr::from_ref(self).cast::<()>();
+        // SAFETY: TASK only reads this value, and the test drops every waker
+        // and every clone before it drops this value.
+        unsafe { Waker::from_raw(RawWaker::new(data, &TASK)) }
+    }
+}
+
+/// A clone of a task waker: the shared address and the task that it wakes.
+#[derive(Clone, Copy)]
+struct TaskClone(*const ReusedWakerAddress, usize);
+
+fn task_clone(clone: TaskClone) -> RawWaker {
+    RawWaker::new(Box::into_raw(Box::new(clone)).cast(), &CLONE)
+}
+
+unsafe fn clone_task(data: *const ()) -> RawWaker {
+    // SAFETY: `data` points to the live `ReusedWakerAddress` of the waker.
+    let task = unsafe { &*data.cast::<ReusedWakerAddress>() }.task.load(Ordering::Relaxed);
+    task_clone(TaskClone(data.cast(), task))
+}
+
+unsafe fn ignore_task(_data: *const ()) {}
+
+static TASK: RawWakerVTable = RawWakerVTable::new(clone_task, ignore_task, ignore_task, ignore_task);
+
+unsafe fn clone_clone(data: *const ()) -> RawWaker {
+    // SAFETY: `data` points to the live `TaskClone` that the source waker owns.
+    task_clone(unsafe { *data.cast::<TaskClone>() })
+}
+
+unsafe fn wake_clone_by_ref(data: *const ()) {
+    // SAFETY: `data` points to the live `TaskClone` that the waker owns.
+    let TaskClone(address, task) = unsafe { *data.cast::<TaskClone>() };
+    // SAFETY: the test keeps the address alive while any clone exists.
+    unsafe { &*address }.woken.store(task, Ordering::Relaxed);
+}
+
+unsafe fn wake_clone(data: *const ()) {
+    // SAFETY: a consuming wake owns a live clone.
+    unsafe { wake_clone_by_ref(data) };
+    // SAFETY: the consuming wake releases the clone that it owns.
+    unsafe { drop_clone(data) };
+}
+
+unsafe fn drop_clone(data: *const ()) {
+    // SAFETY: each clone owns its allocation, and drops it once.
+    drop(unsafe { Box::from_raw(data.cast_mut().cast::<TaskClone>()) });
+}
+
+static CLONE: RawWakerVTable = RawWakerVTable::new(clone_clone, wake_clone, wake_clone_by_ref, drop_clone);
+
+#[test]
+fn a_oneshot_wakes_a_new_task_that_reuses_the_waker_address_of_an_earlier_task() {
+    let address = ReusedWakerAddress {
+        task: AtomicUsize::new(1),
+        woken: AtomicUsize::new(0),
+    };
+    let (sender, mut receiver) = oneshot();
+    let waker = address.waker();
+    assert!(Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)).is_pending());
+    // The first task ends, and a second task polls with a waker at the same address.
+    address.task.store(2, Ordering::Relaxed);
+    assert!(Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)).is_pending());
+    sender.send(5).unwrap();
+    assert_eq!(address.woken.load(Ordering::Relaxed), 2);
+    assert_eq!(Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)), Poll::Ready(Ok(5)));
+}
+
 #[test]
 fn oneshot_receive_moves_waker_ownership_between_tasks() {
     let (sender, mut receiver) = oneshot();
@@ -261,6 +371,16 @@ fn a_panicking_oneshot_waker_replacement_keeps_the_previous_registration() {
     assert_eq!(task.wakes(), 1);
     assert_eq!(task.poll(Pin::new(&mut receiver)), Poll::Ready(Ok(33)));
     assert_eq!(task.references(), 2);
+}
+
+#[test]
+fn a_oneshot_sent_during_waker_replacement_completes_that_poll() {
+    let (sender, mut receiver) = oneshot();
+    let task = Task::new();
+    assert!(task.poll(Pin::new(&mut receiver)).is_pending());
+    let waker = waker_support::clone_hook_waker(move || sender.send(41).unwrap());
+    assert_eq!(Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)), Poll::Ready(Ok(41)));
+    assert_eq!((task.wakes(), task.references()), (1, 2));
 }
 
 #[test]
@@ -464,6 +584,39 @@ fn oneshot_send_racing_receiver_drop_destroys_each_value_exactly_once() {
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
+
+#[test]
+fn blocking_receives_work_in_thread_local_destructors() {
+    type Report = std::sync::mpsc::Sender<Result<u32, bool>>;
+
+    struct ReceiveOnDrop(Report);
+
+    impl Drop for ReceiveOnDrop {
+        fn drop(&mut self) {
+            // The sender stays alive, so the receive waits and then times out.
+            let (_sender, receiver) = oneshot::<u32>();
+            let result = receiver.recv_timeout(Duration::ZERO).map_err(|error| error.is_timeout());
+            // The test thread waits for this report, so it cannot be gone yet.
+            let _ = self.0.send(result);
+        }
+    }
+
+    thread_local! {
+        static LATE: std::cell::RefCell<Option<ReceiveOnDrop>> = const { std::cell::RefCell::new(None) };
+    }
+
+    let (report, reports) = std::sync::mpsc::channel();
+    join(spawn(move || {
+        LATE.with(|late| *late.borrow_mut() = Some(ReceiveOnDrop(report)));
+        // This wait creates the cached waker of the thread after the destructor
+        // above was registered. On common targets, thread-local destructors run
+        // in reverse order of registration, so the cached waker is gone first.
+        let (_sender, receiver) = oneshot::<u32>();
+        assert!(receiver.recv_timeout(Duration::ZERO).unwrap_err().is_timeout());
+    }));
+    assert_eq!(reports.recv().unwrap(), Err(true));
+}
+
 #[path = "support/edge_cases.rs"]
 mod support;
 #[path = "support/waker.rs"]

@@ -168,7 +168,7 @@ fn once_accesses_and_reinitialization_do_not_invent_contention() {
     use performables::sync::once::OnceLock;
 
     record();
-    let mut cell = OnceLock::from(37);
+    let mut cell = OnceLock::<_>::from(37);
     let contention = count(EventKind::OnceContention);
     assert_eq!(*cell.wait(), 37);
     assert_eq!(count(EventKind::OnceContention), contention);

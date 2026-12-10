@@ -195,7 +195,7 @@ impl State {
             match self.state.compare_exchange(EMPTY, WAITING, Ordering::AcqRel, Ordering::Relaxed) {
                 Ok(_) | Err(WAITING) => {
                     let key = queue.push_back(Arc::clone(waiter));
-                    waiter.position.store(key.index, Ordering::Relaxed);
+                    waiter.position.store(key.index(), Ordering::Relaxed);
                     return;
                 }
                 Err(_) => {}

@@ -133,7 +133,7 @@ fn tokio_transfers_context_for_all_spawn_methods() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let _entered = runtime.enter();
     let (sink, processor) = test_emitter(TEST_ID);
-    let builder = Spawner::builder_tokio(None).observed(Sink::noop()).observed(sink.clone());
+    let builder = Spawner::builder_tokio(None).sink(Sink::noop()).sink(sink.clone());
     let spawner = builder.clone().build();
     assert!(format!("{builder:?}").contains(&format!("{sink:?}")));
     exercise_spawns(&spawner, &Spawner::builder_tokio(None).build(), &sink, &processor).unwrap();
@@ -144,7 +144,7 @@ fn tokio_transfers_context_for_all_spawn_methods() {
 fn tokio_handle_transfers_context_without_an_ambient_runtime() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let (sink, processor) = test_emitter(TEST_ID);
-    let mut spawner = Spawner::builder_tokio(runtime.handle().clone()).observed(sink.clone()).build();
+    let mut spawner = Spawner::builder_tokio(runtime.handle().clone()).sink(sink.clone()).build();
     _ = thread_aware::Relocator::between_threads().relocate(&mut spawner);
     let plain = Spawner::new_tokio(runtime.handle().clone());
     exercise_spawns(&spawner, &plain, &sink, &processor).unwrap();
@@ -156,7 +156,7 @@ fn pending_task_does_not_leak_context_on_the_same_thread() {
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let (sink, processor) = test_emitter(TEST_ID);
-        let spawner = Spawner::builder_tokio(None).observed(sink.clone()).build();
+        let spawner = Spawner::builder_tokio(None).sink(sink.clone()).build();
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, released) = tokio::sync::oneshot::channel();
         let task_sink = sink.clone();
@@ -205,9 +205,7 @@ fn arty_transfers_context_for_all_spawn_methods() {
         .unwrap();
     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
     let (sink, processor) = test_emitter(TEST_ID);
-    let builder = Spawner::builder_arty(scheduler.clone())
-        .observed(Sink::noop())
-        .observed(sink.clone());
+    let builder = Spawner::builder_arty(scheduler.clone()).sink(Sink::noop()).sink(sink.clone());
     let spawner = builder.clone().build();
     assert!(format!("{builder:?}").contains(&format!("{sink:?}")));
     exercise_spawns(&spawner, &Spawner::builder_arty(scheduler).build(), &sink, &processor).unwrap();
@@ -234,7 +232,7 @@ fn arty_relocates_data_before_the_observed_factory() {
         .unwrap();
     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
     let (sink, processor) = test_emitter(TEST_ID);
-    let spawner = Spawner::builder_arty(scheduler).observed(sink.clone()).build();
+    let spawner = Spawner::builder_arty(scheduler).sink(sink.clone()).build();
     let task = (|| {
         spawner.spawn_anywhere(
             Probe {

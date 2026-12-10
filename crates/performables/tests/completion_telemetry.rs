@@ -188,7 +188,7 @@ fn ready_lock_and_cell_events() {
     );
     delta(EventKind::LockPoisonCleared, 1, || poisoned_mutex.clear_poison());
     delta(EventKind::LockPoisonCleared, 0, || poisoned_mutex.clear_poison());
-    let cell = OnceLock::new();
+    let cell = OnceLock::<_>::new();
     delta(EventKind::OnceAccess, 0, || assert_eq!(cell.get(), None));
     delta(EventKind::OnceInitialize, 1, || assert_eq!(cell.set(7), Ok(())));
     delta(EventKind::OnceInitialize, 0, || assert_eq!(cell.set(11), Err(11)));
