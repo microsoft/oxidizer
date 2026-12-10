@@ -241,12 +241,8 @@ ensures that `PollWake` is deactivated and the secondary helper receives a
 shutdown signal even if a user readiness waker unwinds during
 `close_registrations()`.
 
-After closing registrations, `SecondaryDriver::shutdown` waits up to
-`SHUTDOWN_LIMIT` (one second) on the helper's `finished` channel:
-
-- If the helper reports completion or disconnects within the deadline, shutdown
-  joins the thread and re-raises any helper panic via `resume_unwind`.
-- If the deadline expires, shutdown returns `SecondaryShutdownTimeout` without
-  blocking indefinitely on `join()`.
-- In all cases, any retained `WorkerFailure` takes precedence as the final
-  shutdown result.
+After closing registrations, `SecondaryDriver::shutdown` requests helper
+shutdown, deactivates the public poll waker, and directly joins the helper
+thread. If the helper panicked, `join` returns its panic payload and shutdown
+passes that payload to `resume_unwind`. After a normal helper exit, shutdown
+returns any retained `WorkerFailure`.

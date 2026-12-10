@@ -3,7 +3,6 @@
 
 use std::sync::Arc as StdArc;
 use std::task::Waker;
-use std::time::Duration;
 use std::{fmt, io, thread};
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole};
@@ -13,7 +12,7 @@ use performables::arc::Arc;
 use self::poll_wake::PollWake;
 use self::primary::PrimaryDriver;
 use self::secondary::SecondaryDriver;
-use crate::error::{DriverShutdownError, WrongDriverThread};
+use crate::error::WrongDriverThread;
 use crate::telemetry::{self, DriverOperation, DriverOutcome};
 use crate::worker::{ContextState, WorkerState};
 
@@ -36,12 +35,6 @@ const COMPLETION_BUDGET: usize = 256;
 /// This unmeasured throughput value lets the dedicated helper amortize native
 /// poll calls and cross-thread queue transfers across readiness bursts.
 const EVENT_CAPACITY: usize = 1_024;
-
-/// Bounds how long secondary shutdown waits for its helper to finish.
-///
-/// This unmeasured value allows ordinary scheduler delay before returning a
-/// timeout, while avoiding an unbounded join during shutdown.
-const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 /// A Mio poll driver for one Arty worker.
 ///
@@ -235,12 +228,9 @@ impl DriverInner {
         drop(cleanup);
         let result = match mode {
             DriverMode::Primary(driver) => {
-                let control_error = worker.take_failure().map(DriverShutdownError::from);
+                let control_error = worker.take_failure().map_or(Ok(()), Err);
                 drop(driver);
-                match control_error {
-                    Some(error) => Err(error),
-                    None => Ok(()),
-                }
+                control_error
             }
             DriverMode::Secondary(driver) => driver.shutdown(&poll_waker, &worker),
         }

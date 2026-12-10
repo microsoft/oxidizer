@@ -18,6 +18,11 @@ use crate::error::{DriverClosed, DuplicateWorkerDriver, TokenSpaceExhausted, Wor
 use crate::registration::RegistrationEntry;
 use crate::telemetry::{self, SourceOperation};
 
+/// Reserves a sentinel token for internal driver wakes.
+///
+/// `mio::Token` contains a `usize`, so its width fixes the token space. The
+/// sentinel uses the `usize::MAX` boundary. Monotonic registration tokens start
+/// at zero and stop allocating before that boundary.
 pub(crate) const DRIVER_WAKE_TOKEN: Token = Token(usize::MAX);
 
 /// Shared state for all Mio driver contexts in one Arty runtime.

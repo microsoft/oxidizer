@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc as StdArc, mpsc};
 use std::task::{Wake, Waker};
 use std::time::Duration;
@@ -15,8 +14,7 @@ use performables::arc::Arc;
 use super::poll_wake::PollWake;
 use super::primary::{PrimaryDriver, poll_timeout, poll_with};
 use super::secondary::{
-    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, run_secondary_thread,
-    start_secondary, wait_for_finished,
+    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, run_secondary_thread, start_secondary,
 };
 use super::{COMPLETION_BUDGET, DriverMode, EVENT_CAPACITY, PollWakeDeactivation, ShutdownCleanup};
 use crate::registration::RegistrationEntry;
@@ -62,6 +60,30 @@ fn secondary_shutdown_returns_the_worker_first_cause() {
     let error = driver.shutdown(&poll_waker, &worker).unwrap_err();
     assert!(error.to_string().starts_with("scripted first shutdown failure"));
     poll_waker.deactivate();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn secondary_shutdown_deactivates_the_poll_waker() {
+    let (driver, _driver_poll_waker, registry) = SecondaryDriver::new().unwrap();
+    let worker = Arc::new(WorkerState::new(
+        std::thread::current().id(),
+        registry,
+        Waker::noop().clone(),
+        Sink::noop(),
+    ));
+    driver.attach(Arc::clone(&worker));
+
+    let mut poll = Poll::new().unwrap();
+    let mut events = Events::with_capacity(1);
+    let (poll_waker, _native_waker) = PollWake::new_shared(poll.registry()).unwrap();
+
+    worker.close_registrations();
+    driver.shutdown(&poll_waker, &worker).unwrap();
+
+    poll_waker.wake_poll();
+    poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+    assert_eq!(events.iter().count(), 0);
 }
 
 #[test]
@@ -118,56 +140,29 @@ fn secondary_startup_preserves_the_first_shared_cause() {
 fn secondary_startup_reports_creation_and_send_failures() {
     let shared = SecondaryShared::default();
     let (started_tx, started_rx) = mpsc::sync_channel(1);
-    let (finished_tx, finished_rx) = mpsc::channel();
-    assert!(
-        start_secondary(
-            Err(std::io::Error::other("scripted creation failure")),
-            &shared,
-            &started_tx,
-            &finished_tx
-        )
-        .is_none()
-    );
+    assert!(start_secondary(Err(std::io::Error::other("scripted creation failure")), &shared, &started_tx,).is_none());
     assert!(started_rx.recv().unwrap().is_err());
-    finished_rx.recv().unwrap();
 
     let poll = Poll::new().unwrap();
     let (poll_wake, shutdown_waker) = PollWake::new_shared(poll.registry()).unwrap();
     let (started_tx, started_rx) = mpsc::sync_channel(1);
-    let (finished_tx, finished_rx) = mpsc::channel();
     drop(started_rx);
     let registry = poll.registry().try_clone().unwrap();
-    assert!(
-        start_secondary(
-            Ok((poll, StdArc::new(poll_wake), shutdown_waker, registry)),
-            &shared,
-            &started_tx,
-            &finished_tx,
-        )
-        .is_none()
-    );
-    finished_rx.recv().unwrap();
+    assert!(start_secondary(Ok((poll, StdArc::new(poll_wake), shutdown_waker, registry)), &shared, &started_tx,).is_none());
 }
 
 #[test]
 fn secondary_thread_reports_creation_failure_without_spawning() {
     let shared = Arc::new(SecondaryShared::default());
     let (started_tx, started_rx) = mpsc::sync_channel(1);
-    let (finished_tx, finished_rx) = mpsc::channel();
 
-    run_secondary_thread(
-        Err(std::io::Error::other("injected creation failure")),
-        &shared,
-        &started_tx,
-        &finished_tx,
-    );
+    run_secondary_thread(Err(std::io::Error::other("injected creation failure")), &shared, &started_tx);
 
     let started = started_rx.try_recv().unwrap();
     let Err(error) = started else {
         panic!("injected creation failure must be reported through the startup channel");
     };
     assert!(error.to_string().starts_with("injected creation failure"));
-    assert_eq!(finished_rx.try_recv(), Ok(()));
 }
 
 #[test]
@@ -200,48 +195,6 @@ fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
             .to_string()
             .starts_with("scripted first runtime failure")
     );
-}
-
-#[test]
-fn secondary_shutdown_classifies_channel_completion() {
-    wait_for_finished(Ok(())).unwrap();
-    wait_for_finished(Err(RecvTimeoutError::Disconnected)).unwrap();
-    assert!(
-        wait_for_finished(Err(RecvTimeoutError::Timeout))
-            .unwrap_err()
-            .to_string()
-            .starts_with("the secondary Arty Mio poll thread")
-    );
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn secondary_shutdown_propagates_a_real_timeout() {
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let owner_waker = Waker::from(StdArc::new(BlockingWake {
-        entered: entered_tx,
-        release: std::sync::Mutex::new(release_rx),
-    }));
-    let (mut driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
-    let worker = Arc::new(WorkerState::new(std::thread::current().id(), registry, owner_waker, Sink::noop()));
-    driver.attach(Arc::clone(&worker));
-    let mut receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    worker
-        .registry()
-        .register(&mut receiver, Token(0), mio::Interest::READABLE)
-        .unwrap();
-    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    sender.send_to(&[1], receiver.local_addr().unwrap()).unwrap();
-    entered_rx.recv().unwrap();
-
-    let error = driver.shutdown_with_limit(&poll_waker, &worker, Duration::ZERO).unwrap_err();
-    assert!(error.to_string().starts_with("the secondary Arty Mio poll thread"));
-
-    release_tx.send(()).unwrap();
-    driver.finished.recv().unwrap();
-    driver.shutdown(&poll_waker, &worker).unwrap();
-    poll_waker.deactivate();
 }
 
 #[test]
@@ -619,24 +572,5 @@ impl Wake for PanickingWake {
     fn wake_by_ref(self: &StdArc<Self>) {
         let _ = self.0.send(());
         panic!("scripted owner waker panic");
-    }
-}
-
-/// Blocks owner wake delivery until the test releases the secondary helper.
-struct BlockingWake {
-    /// Reports that the helper reached the owner wake call.
-    entered: mpsc::Sender<()>,
-    /// Keeps the helper blocked until the test observes the shutdown timeout.
-    release: std::sync::Mutex<mpsc::Receiver<()>>,
-}
-
-impl Wake for BlockingWake {
-    fn wake(self: StdArc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &StdArc<Self>) {
-        self.entered.send(()).unwrap();
-        self.release.lock().unwrap().recv().unwrap();
     }
 }
