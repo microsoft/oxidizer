@@ -4,7 +4,8 @@ Code in this repository should follow the guidelines specified in the [Microsoft
 
 ## Documentation language
 
-Use the project `simple-english` skill for crate documentation and other
+Use the project `simple-english` skill only when the user explicitly requests
+it. Do not activate it automatically for crate documentation or other
 human-facing documentation.
 
 ## README Files
