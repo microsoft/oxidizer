@@ -7,6 +7,7 @@
 #![cfg(any(windows, target_os = "linux"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::ptr::NonNull;
 use std::sync::{Arc, Barrier};
 
 use rallocator::{Rallocator, backend, collect_mimalloc};
@@ -27,11 +28,13 @@ impl Allocation {
         assert_ne!(layout.size(), 0);
         // SAFETY: The layout is valid and nonzero.
         let pointer = unsafe { ALLOCATOR.alloc(layout) };
-        assert!(!pointer.is_null());
+        let Some(pointer) = NonNull::new(pointer) else {
+            std::alloc::handle_alloc_error(layout)
+        };
         // SAFETY: This allocation exclusively owns every requested byte.
-        unsafe { pointer.write_bytes(0x5a, layout.size()) };
+        unsafe { pointer.as_ptr().write_bytes(0x5a, layout.size()) };
         Self {
-            address: pointer.expose_provenance(),
+            address: pointer.as_ptr().expose_provenance(),
             layout,
         }
     }
@@ -112,20 +115,39 @@ fn releases_burst_local_and_remote_frees_without_invalidating_live_data() {
     let small_layout = Layout::from_size_align(1024, 16).unwrap();
     let blocks: Vec<_> = (0..8192).map(|_| Allocation::new(small_layout)).collect();
     let addresses: Vec<_> = blocks.iter().map(|block| block.address).collect();
+    // The partially filled final page stays caller-owned until collection.
+    let local_cached = *addresses.last().unwrap();
     drop(blocks);
+    assert!(
+        has_backing(local_cached),
+        "caller-owned cache fixture lost backing before collection"
+    );
     let before = backed_samples(&addresses);
     collect_mimalloc();
     let after = backed_samples(&addresses);
     assert!(after < before, "caller-owned backing: {before} before collection, {after} after");
+    assert!(
+        !has_backing(local_cached),
+        "caller-owned cached page still has backing after collection"
+    );
     live.assert_intact();
 
     let blocks: Vec<_> = (0..8192).map(|_| Allocation::new(small_layout)).collect();
     let addresses: Vec<_> = blocks.iter().map(|block| block.address).collect();
+    let remote_cached = *addresses.last().unwrap();
     std::thread::spawn(move || drop(blocks)).join().unwrap();
+    assert!(
+        has_backing(remote_cached),
+        "remote-free cache fixture lost backing before collection"
+    );
     let before = backed_samples(&addresses);
     collect_mimalloc();
     let after = backed_samples(&addresses);
     assert!(after < before, "remotely freed backing: {before} before collection, {after} after");
+    assert!(
+        !has_backing(remote_cached),
+        "remotely freed caller-owned page still has backing after collection"
+    );
     collect_mimalloc();
     collect_mimalloc();
     live.assert_intact();
