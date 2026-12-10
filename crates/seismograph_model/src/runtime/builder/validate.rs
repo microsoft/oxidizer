@@ -79,7 +79,6 @@ pub(super) fn reject_concurrent_polls(candidates: &mut [(TaskKey, PollDraft)]) {
 
 pub(super) fn event_collection(storage: &Arc<Storage>, mut indices: Vec<usize>) -> EventCollection {
     indices.sort_unstable();
-    // #[gamma::skip(iter.remove_dedup, reason = "Poll and execution ranges contain unique indexes, and task indexes come from a BTreeSet.")]
     indices.dedup();
     let retained = count(indices.len());
     EventCollection::new(

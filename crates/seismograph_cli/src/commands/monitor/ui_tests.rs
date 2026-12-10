@@ -2379,3 +2379,107 @@ fn info_wrapping_footer_and_activity_chart_cover_edge_values() {
         "{three_chart}"
     );
 }
+
+#[test]
+fn runtime_keyboard_sort_cycles_visible_columns_and_clears_click_trackers() {
+    use crossterm::event::KeyCode;
+
+    use super::super::app::{RuntimeSectionFocus, RuntimeTaskRowSort, RuntimeTaskTypeSort, RuntimeWorkerSort, RuntimeWorkersFocus};
+
+    let mut app = App::offline("compact-sort.seismograph".into());
+    app.screen = Screen::Offline {
+        path: "compact-sort.seismograph".into(),
+        tab: MonitorTab::Runtime,
+        snapshot: Some(representative_capture()),
+    };
+
+    // Compact 80x30 layout renders 4 async worker columns: Thread, Polls, Avg delay, Max delay.
+    render_sized(&app, 80, 30);
+    assert_eq!(
+        app.panels.rows.runtime_worker_sorts(RuntimeWorkersFocus::Asynchronous),
+        [
+            RuntimeWorkerSort::ThreadId,
+            RuntimeWorkerSort::Polls,
+            RuntimeWorkerSort::AveragePollDelay,
+            RuntimeWorkerSort::MaximumPollDelay,
+        ]
+    );
+    assert!(app.panels.rows.runtime_worker_sorts(RuntimeWorkersFocus::Blocking).is_empty());
+
+    let click_time = Instant::now();
+    app.last_runtime_worker_click = Some((0, click_time));
+    app.last_runtime_task_click = Some((0, click_time));
+    app.handle_key(KeyCode::Down);
+    assert_eq!(app.last_runtime_worker_click, Some((0, click_time)));
+    assert_eq!(app.last_runtime_task_click, Some((0, click_time)));
+
+    app.handle_key(KeyCode::Char('}'));
+    assert_eq!(app.runtime_view.asynchronous_worker_sort, RuntimeWorkerSort::Polls);
+    assert_eq!((app.last_runtime_worker_click, app.last_runtime_task_click), (None, None));
+
+    app.last_runtime_worker_click = Some((0, click_time));
+    app.last_runtime_task_click = Some((0, click_time));
+    app.handle_key(KeyCode::Char('{'));
+    assert_eq!(app.runtime_view.asynchronous_worker_sort, RuntimeWorkerSort::ThreadId);
+    assert_eq!((app.last_runtime_worker_click, app.last_runtime_task_click), (None, None));
+
+    app.last_runtime_worker_click = Some((0, click_time));
+    app.last_runtime_task_click = Some((0, click_time));
+    app.handle_key(KeyCode::Char('r'));
+    assert_eq!((app.last_runtime_worker_click, app.last_runtime_task_click), (None, None));
+
+    // Compact async TaskTypes hides Avg delay, Max delay, and Avg poll, cycling straight from Polls to Max poll.
+    assert!(app.panels.rows.runtime_task_type_sorts(RuntimeWorkersFocus::Blocking).is_empty());
+    app.runtime_view.section = RuntimeSectionFocus::TaskTypes;
+    app.runtime_view.task_type_sort = RuntimeTaskTypeSort::PollsOrRuns;
+    app.handle_key(KeyCode::Char('}'));
+    assert_eq!(app.runtime_view.task_type_sort, RuntimeTaskTypeSort::MaximumDuration);
+
+    // Compact GroupTasks cycles only the rendered task columns; switching to Blocking before redraw falls back to blocking sorts.
+    app.runtime_view.section = RuntimeSectionFocus::GroupTasks;
+    assert_eq!(
+        app.panels.rows.runtime_task_sorts(RuntimeWorkersFocus::Asynchronous),
+        [
+            RuntimeTaskRowSort::Task,
+            RuntimeTaskRowSort::State,
+            RuntimeTaskRowSort::Operations,
+            RuntimeTaskRowSort::Polls,
+            RuntimeTaskRowSort::MaximumPoll,
+        ]
+    );
+    assert!(app.panels.rows.runtime_task_sorts(RuntimeWorkersFocus::Blocking).is_empty());
+    app.panels.rows.begin(Rect::new(0, 0, 40, 10));
+    app.panels.rows.register_item(
+        Rect::new(0, 0, 8, 1),
+        ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Asynchronous, RuntimeWorkerSort::ThreadId),
+        0,
+    );
+    for (col, sort) in [
+        (0, RuntimeTaskRowSort::Task),
+        (10, RuntimeTaskRowSort::State),
+        (20, RuntimeTaskRowSort::Operations),
+    ] {
+        app.panels
+            .rows
+            .register_item(Rect::new(col, 2, 8, 1), ListTarget::RuntimeTaskHeader(sort), 0);
+    }
+    app.runtime_view.task_sort = RuntimeTaskRowSort::Operations;
+    app.handle_key(KeyCode::Char('}'));
+    assert_eq!(app.runtime_view.task_sort, RuntimeTaskRowSort::Task);
+
+    render_sized(&app, 80, 30);
+    app.runtime_view.task_sort = RuntimeTaskRowSort::Operations;
+    app.handle_key(KeyCode::Char('}'));
+    assert_eq!(app.runtime_view.task_sort, RuntimeTaskRowSort::Polls);
+    app.runtime_view.focus = RuntimeWorkersFocus::Blocking;
+    app.runtime_view.task_sort = RuntimeTaskRowSort::Operations;
+    app.handle_key(KeyCode::Char('}'));
+    assert_eq!(app.runtime_view.task_sort, RuntimeTaskRowSort::Queue);
+
+    // Compact Blocking Workers hides State/Canceled/Panicked/Parks/Unparks/Avg columns and cycles rendered blocking columns.
+    app.runtime_view.section = RuntimeSectionFocus::Workers;
+    render_sized(&app, 80, 30);
+    app.runtime_view.blocking_worker_sort = RuntimeWorkerSort::ThreadId;
+    app.handle_key(KeyCode::Char('}'));
+    assert_eq!(app.runtime_view.blocking_worker_sort, RuntimeWorkerSort::Runs);
+}

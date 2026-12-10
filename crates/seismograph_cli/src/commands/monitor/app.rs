@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyModifiers};
 #[cfg(test)]
 use key_handlers::{
-    compare_optional_duration, compare_poll_delays, handle_task_polls_key, reset_runtime_selections, runtime_selection,
+    compare_optional_duration, compare_poll_delays, handle_runtime_key, handle_task_polls_key, reset_runtime_selections, runtime_selection,
     selected_period_index,
 };
 use key_handlers::{
     handle_allocation_key, handle_cache_key, handle_heap_key, handle_hotspot_key, handle_info_key, handle_io_key, handle_primitive_key,
-    handle_runtime_key, handle_runtime_task_key, handle_thread_key,
+    handle_runtime_key_with_rows, handle_runtime_task_key, handle_thread_key,
 };
 pub(super) use key_handlers::{reset_runtime_group_selection, sorted_busy_period_indices, sorted_task_poll_orders};
 use performables::sync::channel::{Receiver, Sender, unbounded};
@@ -519,7 +519,15 @@ impl App {
                     MonitorTab::Allocations => handle_allocation_key(code, &mut self.allocation_view, snapshot.as_deref()),
                     MonitorTab::Primitives => handle_primitive_key(code, &mut self.primitive_view, snapshot.as_deref()),
                     MonitorTab::Threads => handle_thread_key(code, &mut self.thread_view, snapshot.as_deref()),
-                    MonitorTab::Runtime => handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref()),
+                    MonitorTab::Runtime => {
+                        let handled =
+                            handle_runtime_key_with_rows(code, &mut self.runtime_view, snapshot.as_deref(), Some(&self.panels.rows));
+                        if matches!(code, KeyCode::Char('{' | '}' | 'r')) {
+                            self.last_runtime_worker_click = None;
+                            self.last_runtime_task_click = None;
+                        }
+                        handled
+                    }
                     MonitorTab::RuntimeTask => handle_runtime_task_key(code, modifiers, &mut self.runtime_view, snapshot.as_deref()),
                     MonitorTab::Io => handle_io_key(code, &mut self.io_view, snapshot.as_deref()),
                     MonitorTab::Cache => handle_cache_key(code, &mut self.cache_view, snapshot.as_deref()),

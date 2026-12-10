@@ -160,6 +160,52 @@ impl MouseRows {
             .find(|(area, ..)| area.contains((column, row).into()))
             .map(|(_, target, index)| (*target, *index))
     }
+
+    fn has_runtime_focus(&self, focus: RuntimeWorkersFocus) -> bool {
+        self.rows
+            .borrow()
+            .iter()
+            .any(|(_, target, _)| matches!(*target, ListTarget::RuntimeWorkerHeader(target_focus, _) if target_focus == focus))
+    }
+
+    pub(super) fn runtime_worker_sorts(&self, focus: RuntimeWorkersFocus) -> Vec<super::app::RuntimeWorkerSort> {
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|(_, target, _)| match *target {
+                ListTarget::RuntimeWorkerHeader(target_focus, sort) if target_focus == focus => Some(sort),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn runtime_task_type_sorts(&self, focus: RuntimeWorkersFocus) -> Vec<RuntimeTaskTypeSort> {
+        if !self.has_runtime_focus(focus) {
+            return Vec::new();
+        }
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|(_, target, _)| match *target {
+                ListTarget::RuntimeTaskTypeHeader(sort) => Some(sort),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn runtime_task_sorts(&self, focus: RuntimeWorkersFocus) -> Vec<RuntimeTaskRowSort> {
+        if !self.has_runtime_focus(focus) {
+            return Vec::new();
+        }
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|(_, target, _)| match *target {
+                ListTarget::RuntimeTaskHeader(sort) => Some(sort),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 fn select_sort<T: Copy + Eq>(current: &mut T, descending: &mut bool, selected: T, default_descending: bool) {

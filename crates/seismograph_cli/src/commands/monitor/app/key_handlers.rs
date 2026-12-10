@@ -314,7 +314,17 @@ fn cycle_thread_sort(view: &mut ThreadViewState, forward: bool) {
     }
 }
 
+#[cfg(test)]
 pub(super) fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    handle_runtime_key_with_rows(code, view, snapshot, None)
+}
+
+pub(super) fn handle_runtime_key_with_rows(
+    code: KeyCode,
+    view: &mut RuntimeViewState,
+    snapshot: Option<&CapturedSnapshot>,
+    rows: Option<&super::super::mouse::MouseRows>,
+) -> bool {
     // Runtime selection maps both zero and one runtime to index zero.
     // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot enable runtime cycling because the guard still requires more than one runtime.")]
     let runtime_count = snapshot.map_or(0, runtime_model_ui::runtime_count);
@@ -332,7 +342,7 @@ pub(super) fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, sna
         }
         KeyCode::Char('{' | '}') => {
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cycle_runtime_sort returns unit; replacing only its result with Default preserves every sort and selection mutation.")]
-            cycle_runtime_sort(view, code == KeyCode::Char('}'));
+            cycle_runtime_sort(view, code == KeyCode::Char('}'), rows);
         }
         KeyCode::Char('r') => {
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "toggle_runtime_sort_direction returns unit; replacing only its result with Default preserves every direction and selection mutation.")]
@@ -525,38 +535,49 @@ fn reset_after_runtime_sort(view: &mut RuntimeViewState) {
     }
 }
 
-fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
+const TASK_TYPE_SORTS: &[RuntimeTaskTypeSort] = &[
+    RuntimeTaskTypeSort::Location,
+    RuntimeTaskTypeSort::BodySize,
+    RuntimeTaskTypeSort::Total,
+    RuntimeTaskTypeSort::Live,
+    RuntimeTaskTypeSort::PollsOrRuns,
+    RuntimeTaskTypeSort::AverageReadyOrQueue,
+    RuntimeTaskTypeSort::MaximumReadyOrQueue,
+    RuntimeTaskTypeSort::AverageDuration,
+    RuntimeTaskTypeSort::MaximumDuration,
+];
+
+fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool, rows: Option<&super::super::mouse::MouseRows>) {
     match view.section {
         RuntimeSectionFocus::Workers => {
+            let visible = rows
+                .map(|rows| rows.runtime_worker_sorts(view.focus))
+                .filter(|sorts| !sorts.is_empty());
             if view.focus == RuntimeWorkersFocus::Asynchronous {
-                view.asynchronous_worker_sort = cycle_from_visible(view.asynchronous_worker_sort, ASYNC_WORKER_SORTS, forward);
+                let sorts = visible.as_deref().unwrap_or(ASYNC_WORKER_SORTS);
+                view.asynchronous_worker_sort = cycle_from_visible(view.asynchronous_worker_sort, sorts, forward);
             } else {
-                view.blocking_worker_sort = cycle_from_visible(view.blocking_worker_sort, BLOCKING_WORKER_SORTS, forward);
+                let sorts = visible.as_deref().unwrap_or(BLOCKING_WORKER_SORTS);
+                view.blocking_worker_sort = cycle_from_visible(view.blocking_worker_sort, sorts, forward);
             }
         }
         RuntimeSectionFocus::TaskTypes => {
-            view.task_type_sort = cycle(
-                view.task_type_sort,
-                &[
-                    RuntimeTaskTypeSort::Location,
-                    RuntimeTaskTypeSort::BodySize,
-                    RuntimeTaskTypeSort::Total,
-                    RuntimeTaskTypeSort::Live,
-                    RuntimeTaskTypeSort::PollsOrRuns,
-                    RuntimeTaskTypeSort::AverageReadyOrQueue,
-                    RuntimeTaskTypeSort::MaximumReadyOrQueue,
-                    RuntimeTaskTypeSort::AverageDuration,
-                    RuntimeTaskTypeSort::MaximumDuration,
-                ],
-                forward,
-            );
+            let visible = rows
+                .map(|rows| rows.runtime_task_type_sorts(view.focus))
+                .filter(|sorts| !sorts.is_empty());
+            let sorts = visible.as_deref().unwrap_or(TASK_TYPE_SORTS);
+            view.task_type_sort = cycle_from_visible(view.task_type_sort, sorts, forward);
         }
         RuntimeSectionFocus::GroupTasks => {
-            let sorts = if view.focus == RuntimeWorkersFocus::Blocking {
+            let fallback = if view.focus == RuntimeWorkersFocus::Blocking {
                 BLOCKING_TASK_SORTS
             } else {
                 ASYNC_TASK_SORTS
             };
+            let visible = rows
+                .map(|rows| rows.runtime_task_sorts(view.focus))
+                .filter(|sorts| !sorts.is_empty());
+            let sorts = visible.as_deref().unwrap_or(fallback);
             view.task_sort = cycle_from_visible(view.task_sort, sorts, forward);
         }
     }

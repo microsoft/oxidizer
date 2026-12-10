@@ -362,16 +362,12 @@ struct ParticipantHistory {
 struct ThreadOperationBuilder {
     events: u64,
     objects: u64,
-    participants: Vec<Option<ParticipantBuilder>>,
+    participants: HashMap<usize, ParticipantBuilder>,
 }
 
 impl ThreadOperationBuilder {
     fn participant_mut(&mut self, participant_slot: usize) -> &mut ParticipantBuilder {
-        if participant_slot >= self.participants.len() {
-            // #[gamma::skip(expr.increment, literal.int_increment, tag = "equivalent", reason = "Trailing None entries in participants are skipped during finish.")]
-            self.participants.resize_with(participant_slot + 1, || None);
-        }
-        self.participants[participant_slot].get_or_insert_with(ParticipantBuilder::default)
+        self.participants.entry(participant_slot).or_default()
     }
 }
 
@@ -459,12 +455,11 @@ impl ThreadRelationshipBuilders {
                 let Some(builder) = operations[operation as usize].take() else {
                     continue;
                 };
-                let mut sorted_participants = Vec::new();
-                for (participant_slot, participant) in builder.participants.into_iter().enumerate() {
-                    if let Some(participant) = participant {
-                        sorted_participants.push((thread_ids[participant_slot], participant));
-                    }
-                }
+                let mut sorted_participants = builder
+                    .participants
+                    .into_iter()
+                    .map(|(participant_slot, participant)| (thread_ids[participant_slot], participant))
+                    .collect::<Vec<_>>();
                 sorted_participants.sort_unstable_by_key(|(participant_id, _)| *participant_id);
                 let participants = sorted_participants
                     .into_iter()
