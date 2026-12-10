@@ -5,7 +5,7 @@ use std::task::Waker;
 use std::time::Duration;
 
 use arty_io_core::IoContext;
-use arty_io_host::{DriverHost, IoRuntime};
+use arty_io_host::{ContextError, DriverHost, IoRuntime};
 use thread_aware::Thread;
 
 use super::handle::{fail_runtime, runtime_error};
@@ -72,7 +72,7 @@ impl RuntimeDriverHost {
     pub(crate) fn try_context_current<C, F>(runtime: &IoRuntime, thread: &Thread, options_provider: F) -> ContextLookup<C, F>
     where
         C: IoContext,
-        F: FnOnce() -> C::ContextOptions,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>>,
     {
         if Self::with_current(runtime, thread, |_| ()).is_none() {
             return ContextLookup::NoMatchingHost(options_provider);
@@ -81,10 +81,10 @@ impl RuntimeDriverHost {
         // No user code runs between these thread-local lookups, so the host
         // cannot be uninstalled before this call consumes the provider.
         let result = Self::with_current(runtime, thread, |host| {
-            let context = host
-                .host
-                .context_with::<C>(options_provider)
-                .map_err(|error| fail_runtime(&host.dispatcher, error))?;
+            let context = host.host.context_with::<C, _>(options_provider).map_err(|error| match error {
+                ContextError::Options(error) => Error::new(error),
+                ContextError::Driver(error) => fail_runtime(&host.dispatcher, error),
+            })?;
             runtime_error(&host.dispatcher).map_or(Ok(context), Err)
         })
         .expect("a matching driver host cannot disappear during synchronous lookup");
@@ -235,7 +235,8 @@ mod tests {
     fn current_context_is_returned_from_the_matching_host() {
         let (runtime, thread, _host) = host();
 
-        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || false) else {
+        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(false))
+        else {
             panic!("matching host lookup returned the options provider");
         };
         let context = result.unwrap();
@@ -252,14 +253,14 @@ mod tests {
         let ContextLookup::NoMatchingHost(provider) =
             RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &ThreadBuilder::default().build(thread.id()), move || {
                 lookup_provider_calls.fetch_add(1, Ordering::SeqCst);
-                false
+                Ok(false)
             })
         else {
             panic!("a different thread coordinate must not consume the provider");
         };
 
         assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
-        assert!(!provider());
+        assert!(!provider().unwrap());
         assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
     }
 
@@ -268,7 +269,8 @@ mod tests {
         let (runtime, thread, _host) = host();
         let before_initialization = RuntimeDriverHost::has_primary_current();
 
-        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || false) else {
+        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(false))
+        else {
             panic!("matching host lookup returned the options provider");
         };
         _ = result.unwrap();
@@ -279,7 +281,8 @@ mod tests {
     #[test]
     fn driver_cycle_failures_are_returned() {
         let (runtime, thread, _host) = host();
-        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || true) else {
+        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(true))
+        else {
             panic!("matching host lookup returned the options provider");
         };
         _ = result.unwrap();

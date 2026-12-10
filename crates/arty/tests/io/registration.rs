@@ -6,6 +6,88 @@
 use crate::*;
 
 #[test]
+fn options_failure_preserves_error_and_allows_primary_retry_order() {
+    let runtime = runtime(1);
+    let worker = worker_schedulers(&runtime, 1).pop().unwrap();
+    let failed = Scenario::options(RolePlan::PreferPrimary);
+    let next = Scenario::options(RolePlan::PreferPrimary);
+
+    let error = worker
+        .spawn(async |cx| {
+            cx.io()
+                .context::<TestContext<OptionsFailure>>(|| {
+                    Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+                })
+                .unwrap_err()
+        })
+        .join()
+        .unwrap();
+    let source = error.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
+    assert_eq!(source.kind(), std::io::ErrorKind::Other);
+    assert_eq!(source.to_string(), "options failed");
+    assert_eq!(failed.context_constructions.load(Ordering::SeqCst), 0);
+
+    worker
+        .spawn({
+            let next = next.clone();
+            async move |cx| {
+                cx.io().context::<TestContext<CacheContext>>(move || Ok(next)).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+    worker
+        .spawn({
+            let failed = failed.clone();
+            async move |cx| {
+                cx.io().context::<TestContext<OptionsFailure>>(move || Ok(failed)).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+
+    assert_eq!(next.roles(), vec![DriverRole::Primary]);
+    assert_eq!(failed.roles(), vec![DriverRole::Secondary]);
+    runtime.stop().unwrap();
+}
+
+#[test]
+fn concurrent_request_retries_after_options_failure_as_primary() {
+    let runtime = runtime(WORKERS);
+    let workers = worker_schedulers(&runtime, WORKERS);
+    let scenario = Scenario::options(RolePlan::PreferPrimary);
+    let (provider_started_tx, provider_started_rx) = mpsc::channel();
+    let (release_provider_tx, release_provider_rx) = mpsc::channel();
+
+    let first = workers[0].spawn(async move |cx| {
+        cx.io()
+            .context::<TestContext<OptionsFailure>>(move || {
+                provider_started_tx.send(()).unwrap();
+                release_provider_rx.recv().unwrap();
+                Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+            })
+            .unwrap_err()
+    });
+    provider_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+
+    let (request_started_tx, request_started_rx) = mpsc::channel();
+    let second = workers[1].spawn({
+        let scenario = scenario.clone();
+        async move |cx| {
+            request_started_tx.send(()).unwrap();
+            cx.io().context::<TestContext<OptionsFailure>>(move || Ok(scenario)).unwrap()
+        }
+    });
+    request_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    release_provider_tx.send(()).unwrap();
+
+    assert_eq!(first.join().unwrap().to_string(), "options failed");
+    second.join().unwrap();
+    assert_eq!(scenario.roles(), vec![DriverRole::Primary]);
+    runtime.stop().unwrap();
+}
+
+#[test]
 fn each_worker_initializes_its_driver_on_first_retrieval() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
@@ -14,9 +96,10 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
     let first = workers[0]
         .spawn({
             let scenario = scenario.clone();
-            async move |cx| cx.io().context::<TestContext<CacheContext>>(move || scenario)
+            async move |cx| cx.io().context::<TestContext<CacheContext>>(move || Ok(scenario))
         })
         .join()
+        .unwrap()
         .unwrap();
     assert_eq!(
         first.thread.as_ref().unwrap().id(),
@@ -32,17 +115,17 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
 
     workers[0]
         .spawn(async |cx| {
-            let _ = cx
-                .io()
-                .context::<TestContext<CacheContext>>(|| Scenario::options(RolePlan::PreferPrimary));
+            cx.io()
+                .context::<TestContext<CacheContext>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                .unwrap();
         })
         .join()
         .unwrap();
     workers[1]
         .spawn(async |cx| {
-            let _ = cx
-                .io()
-                .context::<TestContext<CacheContext>>(|| Scenario::options(RolePlan::PreferPrimary));
+            cx.io()
+                .context::<TestContext<CacheContext>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                .unwrap();
         })
         .join()
         .unwrap();
@@ -67,7 +150,7 @@ fn runtime_registries_are_isolated() {
         .block_on({
             let first = first.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<IsolatedContext>>(move || first);
+                cx.io().context::<TestContext<IsolatedContext>>(move || Ok(first)).unwrap();
             }
         })
         .unwrap();
@@ -76,7 +159,7 @@ fn runtime_registries_are_isolated() {
         .block_on({
             let second = second.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<IsolatedContext>>(move || second);
+                cx.io().context::<TestContext<IsolatedContext>>(move || Ok(second)).unwrap();
             }
         })
         .unwrap();
@@ -106,7 +189,7 @@ fn waiting_registration_observes_another_workers_failure() {
             let _registration_exit = registration_exit;
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ConcurrentFirstFailure>>(move || scenario)
+                .context::<TestContext<ConcurrentFirstFailure>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             first_outcome_tx.send(outcome).unwrap();
         }
@@ -118,7 +201,7 @@ fn waiting_registration_observes_another_workers_failure() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ConcurrentFirstFailure>>(move || scenario)
+                .context::<TestContext<ConcurrentFirstFailure>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             second_outcome_tx.send(outcome).unwrap();
         }
@@ -153,10 +236,12 @@ fn cached_context_skips_provider_during_other_worker_driver_setup() {
         let registration_exit = scenario.observe_registration_exit();
         async move |cx| {
             let _registration_exit = registration_exit;
-            let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(move || {
-                provider_calls.fetch_add(1, Ordering::SeqCst);
-                scenario
-            });
+            cx.io()
+                .context::<TestContext<ConcurrentSameContext>>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(scenario)
+                })
+                .unwrap();
         }
     });
     // The shared context exists before the second request, but this worker
@@ -167,10 +252,12 @@ fn cached_context_skips_provider_during_other_worker_driver_setup() {
         let scenario = scenario.clone();
         let provider_calls = Arc::clone(&provider_calls);
         async move |cx| {
-            let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(move || {
-                provider_calls.fetch_add(1, Ordering::SeqCst);
-                scenario
-            });
+            cx.io()
+                .context::<TestContext<ConcurrentSameContext>>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(scenario)
+                })
+                .unwrap();
             second_done_tx.send(()).unwrap();
         }
     });
@@ -191,7 +278,7 @@ fn cached_context_skips_provider_during_other_worker_driver_setup() {
 }
 
 #[test]
-fn nested_context_retrieval_panics_and_stops_the_runtime() {
+fn nested_context_retrieval_returns_error_and_stops_the_runtime() {
     let runtime = runtime(1);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
 
@@ -201,17 +288,17 @@ fn nested_context_retrieval_panics_and_stops_the_runtime() {
             let scenario = scenario.clone();
             async move |cx| {
                 scenario.register_self_from_context(cx.io().clone());
-                let _ = cx.io().context::<TestContext<RecursiveContext>>(move || scenario);
+                cx.io().context::<TestContext<RecursiveContext>>(move || Ok(scenario))
             }
         })
+        .unwrap()
         .unwrap_err();
 
-    assert!(
-        error
-            .source()
-            .and_then(|source| source.downcast_ref::<arty::task::JoinError>())
-            .is_some_and(arty::task::JoinError::is_panic)
-    );
+    assert!(error.source().is_some_and(|source| {
+        source
+            .to_string()
+            .contains("I/O context retrieval cannot be nested during initialization")
+    }));
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -232,7 +319,7 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<InconsistentPrimary>>(move || scenario);
+                cx.io().context::<TestContext<InconsistentPrimary>>(move || Ok(scenario)).unwrap();
             }
         })
         .join()
@@ -242,7 +329,7 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<InconsistentPrimary>>(move || scenario)
+                    .context::<TestContext<InconsistentPrimary>>(move || Ok(scenario))
                     .unwrap_err()
                     .to_string()
             }
@@ -285,9 +372,13 @@ fn additional_drivers_are_secondary_on_every_worker() {
             let first_additional = first_additional.clone();
             let second_additional = second_additional.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<CacheContext>>(move || primary);
-                let _ = cx.io().context::<TestContext<AdditionalSecondaryA>>(move || first_additional);
-                let _ = cx.io().context::<TestContext<AdditionalSecondaryB>>(move || second_additional);
+                cx.io().context::<TestContext<CacheContext>>(move || Ok(primary)).unwrap();
+                cx.io()
+                    .context::<TestContext<AdditionalSecondaryA>>(move || Ok(first_additional))
+                    .unwrap();
+                cx.io()
+                    .context::<TestContext<AdditionalSecondaryB>>(move || Ok(second_additional))
+                    .unwrap();
             }
         })
         .join()
@@ -297,15 +388,15 @@ fn additional_drivers_are_secondary_on_every_worker() {
     for worker in &workers {
         worker
             .spawn(async |cx| {
-                let _ = cx
-                    .io()
-                    .context::<TestContext<CacheContext>>(|| Scenario::options(RolePlan::PreferPrimary));
-                let _ = cx
-                    .io()
-                    .context::<TestContext<AdditionalSecondaryA>>(|| Scenario::options(RolePlan::PreferPrimary));
-                let _ = cx
-                    .io()
-                    .context::<TestContext<AdditionalSecondaryB>>(|| Scenario::options(RolePlan::PreferPrimary));
+                cx.io()
+                    .context::<TestContext<CacheContext>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                    .unwrap();
+                cx.io()
+                    .context::<TestContext<AdditionalSecondaryA>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                    .unwrap();
+                cx.io()
+                    .context::<TestContext<AdditionalSecondaryB>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                    .unwrap();
             })
             .join()
             .unwrap();
@@ -331,7 +422,7 @@ fn driver_can_reject_the_assigned_primary_role() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<ReservedSecondary>>(move || scenario)
+                    .context::<TestContext<ReservedSecondary>>(move || Ok(scenario))
                     .unwrap_err()
                     .to_string()
             }
@@ -361,7 +452,7 @@ fn race_primary_registration_once() {
         let barrier = Arc::clone(&barrier);
         async move |cx| {
             barrier.wait();
-            let _ = cx.io().context::<TestContext<RacePrimaryA>>(move || first);
+            cx.io().context::<TestContext<RacePrimaryA>>(move || Ok(first)).unwrap();
         }
     });
     let second_registration = workers[1].spawn({
@@ -369,7 +460,7 @@ fn race_primary_registration_once() {
         let barrier = Arc::clone(&barrier);
         async move |cx| {
             barrier.wait();
-            let _ = cx.io().context::<TestContext<RacePrimaryB>>(move || second);
+            cx.io().context::<TestContext<RacePrimaryB>>(move || Ok(second)).unwrap();
         }
     });
     first_registration.join().unwrap();
@@ -379,12 +470,12 @@ fn race_primary_registration_once() {
     for worker in &workers {
         worker
             .spawn(async |cx| {
-                let _ = cx
-                    .io()
-                    .context::<TestContext<RacePrimaryA>>(|| Scenario::options(RolePlan::PreferPrimary));
-                let _ = cx
-                    .io()
-                    .context::<TestContext<RacePrimaryB>>(|| Scenario::options(RolePlan::PreferPrimary));
+                cx.io()
+                    .context::<TestContext<RacePrimaryA>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                    .unwrap();
+                cx.io()
+                    .context::<TestContext<RacePrimaryB>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                    .unwrap();
             })
             .join()
             .unwrap();

@@ -46,9 +46,10 @@ impl Io {
     /// An I/O library calls this method internally, and keeps `C` and its options out of its
     /// public API.
     ///
-    /// `options_provider` creates the configuration for a new context. Arty
-    /// calls it when it attempts to initialize the runtime's first context of
-    /// type `C`.
+    /// `options_provider` creates the configuration for a new context. It
+    /// returns the options or a boxed, thread-safe error. Arty preserves that
+    /// error as the source of the returned [`Error`]. Arty calls the provider
+    /// only when it attempts the runtime's first initialization of `C`.
     ///
     /// Arty creates each context type once per runtime. The first successful
     /// initialization determines that context's options. Calls that reuse an
@@ -65,32 +66,6 @@ impl Io {
     /// this move, and `'static` keeps queued access from borrowing data that
     /// can expire before the worker runs it.
     ///
-    /// # Panics
-    ///
-    /// Panics if context access cannot complete. This can occur during shutdown,
-    /// when called from another Arty async worker, or when driver creation fails.
-    /// When this method runs on the worker identified by this `Io` value's
-    /// thread coordinate, panics from `options_provider`, the I/O library,
-    /// runtime-reporting code, or broken internal assumptions pass through this
-    /// method. When the call originates on a thread that is not an Arty worker,
-    /// a provider panic stops the worker and the caller receives a separate
-    /// context-access panic.
-    #[must_use]
-    pub fn context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> C
-    where
-        C: IoContext,
-    {
-        match self.try_context(options_provider) {
-            Ok(context) => context,
-            Err(error) => panic_context(&error),
-        }
-    }
-
-    /// Returns the context of type `C` like [`context`](Self::context), but reports failures as errors.
-    ///
-    /// The driver of the requesting worker is ready before this method returns.
-    /// Other workers create their driver when they first request the context.
-    ///
     /// # Errors
     ///
     /// Returns an [`Error`] in these cases:
@@ -100,7 +75,22 @@ impl Io {
     /// - This `Io` value does not belong to an active worker.
     /// - Another Arty async worker, of this or a different runtime, calls this method.
     /// - Code that creates a context requests another context before it finishes.
-    pub(crate) fn try_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, Error>
+    /// - `options_provider` returns an error. This does not stop the runtime, does
+    ///   not claim the primary driver role, and a later call can retry.
+    ///
+    /// A driver error stops the runtime. When a call from outside an Arty worker
+    /// reaches a panicking options provider, the worker stops and the call
+    /// returns an error instead of the provider's panic. That path does not use
+    /// the task panic hook.
+    ///
+    /// # Panics
+    ///
+    /// Panics from `options_provider` and broken internal assumptions propagate
+    /// when this call runs directly on the assigned Arty worker.
+    pub fn context<C>(
+        &self,
+        options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
+    ) -> Result<C, Error>
     where
         C: IoContext,
     {
@@ -135,7 +125,7 @@ impl Io {
     fn dispatch_context_to_worker<C>(
         &self,
         worker: &WorkerRef,
-        options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static,
+        options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
     ) -> Result<C, Error>
     where
         C: IoContext,
@@ -189,13 +179,6 @@ pub(super) fn fail_runtime(dispatcher: &DispatcherClient, error: DriverError) ->
     Error::io_failure(error)
 }
 
-#[cold]
-#[inline(never)]
-#[expect(clippy::panic, reason = "context intentionally converts returned runtime errors into panics")]
-fn panic_context(error: &Error) -> ! {
-    panic!("failed to access Arty I/O context: {error}");
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 // This teardown check installs a private worker marker on a thread that is not otherwise an Arty worker.
@@ -222,7 +205,7 @@ mod tests {
 
     impl Drop for IoOnDrop {
         fn drop(&mut self) {
-            _ = self.io.context::<TestContext>(|| ());
+            self.io.context::<TestContext>(|| Ok(())).unwrap();
             self.completed.send(()).unwrap();
         }
     }
@@ -329,10 +312,12 @@ mod tests {
             .block_on({
                 let provider_calls = Arc::clone(&provider_calls);
                 async move |cx| {
-                    _ = cx.io().context::<MoveOnlyContext>(move || {
-                        provider_calls.fetch_add(1, Ordering::SeqCst);
-                        MoveOnlyOptions
-                    });
+                    cx.io()
+                        .context::<MoveOnlyContext>(move || {
+                            provider_calls.fetch_add(1, Ordering::SeqCst);
+                            Ok(MoveOnlyOptions)
+                        })
+                        .unwrap();
                 }
             })
             .unwrap();
@@ -378,7 +363,7 @@ mod tests {
             .find(|thread| *thread != io.thread)
             .unwrap();
 
-        let error = io.try_context::<TestContext>(|| ()).err().unwrap();
+        let error = io.context::<TestContext>(|| Ok(())).err().unwrap();
 
         assert_eq!(error.to_string(), Error::io_outside_worker().to_string());
         runtime.stop().unwrap();

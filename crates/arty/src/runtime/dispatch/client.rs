@@ -179,15 +179,16 @@ mod tests {
             worker_shutdown.begin(ShutdownCause::default());
             drop(access);
         });
-        let result = io.try_context::<TestIo>(|| ());
+        let result = io.context::<TestIo>(|| Ok(()));
         assert_eq!(result.err().unwrap().to_string(), Error::runtime_shutting_down().to_string());
         worker.join().unwrap();
         let provider_calls = StdArc::new(AtomicUsize::new(0));
         assert!(
-            io.try_context::<TestIo>({
+            io.context::<TestIo>({
                 let provider_calls = StdArc::clone(&provider_calls);
                 move || {
                     provider_calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
                 }
             })
             .is_err()
@@ -452,11 +453,11 @@ mod tests {
 
     #[test]
     fn context_access_rejects_an_unregistered_worker() {
-        assert!(io(false).try_context::<TestIo>(|| ()).is_err());
+        assert!(io(false).context::<TestIo>(|| Ok(())).is_err());
     }
 
     #[test]
     fn context_access_rejects_a_closed_worker_channel() {
-        assert!(io(true).try_context::<TestIo>(|| ()).is_err());
+        assert!(io(true).context::<TestIo>(|| Ok(())).is_err());
     }
 }

@@ -7,6 +7,7 @@ use std::fmt::{self, Display};
 use arty_executor::{ShutdownCause, ShutdownError};
 use arty_io_core::DriverError;
 use performables::arc::Arc;
+use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::shutdown::Shutdown;
 
@@ -16,6 +17,9 @@ use crate::runtime::shutdown::Shutdown;
 /// [`RuntimeScheduler`](crate::task::RuntimeScheduler) fails in
 /// [`block_on`](crate::task::RuntimeScheduler::block_on) because a task panicked or was cancelled,
 /// the source is a [`JoinError`](crate::task::JoinError).
+///
+/// This error is thread-neutral. Relocation keeps its boxed source unchanged,
+/// including an error from an I/O options provider.
 #[derive(Debug)]
 pub struct Error {
     source: Box<dyn StdError + Send + Sync>,
@@ -84,6 +88,10 @@ impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self.source.as_ref())
     }
+}
+
+impl ThreadAware for Error {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

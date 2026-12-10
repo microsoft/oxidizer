@@ -694,7 +694,7 @@ mod tests {
             ClockControl::new().into(),
             Arc::new(Signal::default()),
         );
-        let error = worker_context(&worker).io().try_context::<FailedContext>(|| ()).err().unwrap();
+        let error = worker_context(&worker).io().context::<FailedContext>(|| Ok(())).err().unwrap();
         assert!(error.to_string().contains("round2 driver construction failure"));
         let shutdown = worker_executor(&worker).shutdown();
         assert!(shutdown.is_triggered());
@@ -1753,11 +1753,14 @@ mod tests {
         assert!(polled.get());
 
         let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _io = worker_context(&worker).io().context::<ProbeContext>({
-            let observed = Arc::clone(&observed);
-            let runtime_id = runtime.id();
-            move || ProbeContext { runtime_id, observed }
-        });
+        worker_context(&worker)
+            .io()
+            .context::<ProbeContext>({
+                let observed = Arc::clone(&observed);
+                let runtime_id = runtime.id();
+                move || Ok(ProbeContext { runtime_id, observed })
+            })
+            .unwrap();
         assert!(worker.execute_step().is_continue());
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
@@ -2033,10 +2036,13 @@ mod tests {
             Arc::clone(&signal),
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _context = worker_context(&worker).io().context::<WaitRecordingContext>({
-            let waits = Arc::clone(&waits);
-            move || waits
-        });
+        worker_context(&worker)
+            .io()
+            .context::<WaitRecordingContext>({
+                let waits = Arc::clone(&waits);
+                move || Ok(waits)
+            })
+            .unwrap();
         assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForIo(None)));
 
         for _ in 0..=COMMANDS_PER_CYCLE {

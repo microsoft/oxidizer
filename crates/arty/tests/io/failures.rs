@@ -13,15 +13,38 @@ fn provider_panic_passes_through_on_the_assigned_worker() {
         .scheduler()
         .block_on(async |cx| {
             catch_unwind(AssertUnwindSafe(|| {
-                let _ = cx
-                    .io()
-                    .context::<TestContext<CacheContext>>(|| panic!("local options provider failed"));
+                cx.io()
+                    .context::<TestContext<CacheContext>>(|| panic!("local options provider failed"))
+                    .unwrap();
             }))
             .unwrap_err()
         })
         .unwrap();
 
     assert_eq!(*panic.downcast::<&str>().unwrap(), "local options provider failed");
+    runtime.stop().unwrap();
+}
+
+#[test]
+fn scheduler_spawn_methods_accept_io_errors_as_outputs() {
+    let runtime = runtime(1);
+    let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
+    let io = cx.io().clone();
+    let worker = cx.thread().clone();
+
+    let anywhere = cx.scheduler().spawn_anywhere(io.clone(), |io| async move {
+        io.context::<TestContext<OptionsFailure>>(|| {
+            Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+        })
+    });
+    assert_eq!(anywhere.join().unwrap().unwrap_err().to_string(), "options failed");
+
+    let at = cx.scheduler().spawn_at(&worker, io, |io| async move {
+        io.context::<TestContext<OptionsFailure>>(|| {
+            Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+        })
+    });
+    assert_eq!(at.join().unwrap().unwrap_err().to_string(), "options failed");
     runtime.stop().unwrap();
 }
 
@@ -36,7 +59,7 @@ fn external_initialization_failure_is_returned_and_stops_runtime() {
         let scenario = scenario.clone();
         thread::spawn(move || {
             cx.io()
-                .try_context::<TestContext<ExternalConstructionFailure>>(move || scenario)
+                .context::<TestContext<ExternalConstructionFailure>>(move || Ok(scenario))
                 .unwrap_err()
                 .to_string()
         })
@@ -51,7 +74,7 @@ fn external_initialization_failure_is_returned_and_stops_runtime() {
 }
 
 #[test]
-fn try_context_reports_driver_construction_failure_and_stops_runtime() {
+fn context_reports_driver_construction_failure_and_stops_runtime() {
     let runtime = runtime(1);
     let worker = worker_schedulers(&runtime, 1).pop().unwrap();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
@@ -62,7 +85,7 @@ fn try_context_reports_driver_construction_failure_and_stops_runtime() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<ConstructionFailure>>(move || scenario)
+                    .context::<TestContext<ConstructionFailure>>(move || Ok(scenario))
                     .unwrap_err()
                     .to_string()
             }
@@ -90,7 +113,7 @@ fn driver_failure_is_attached_to_tasks_cancelled_by_shutdown() {
     let failure = worker.spawn({
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConstructionFailure>>(move || scenario)
+                .context::<TestContext<ConstructionFailure>>(move || Ok(scenario))
                 .unwrap_err()
                 .to_string()
         }
@@ -139,31 +162,24 @@ async fn macro_panic_includes_the_runtime_shutdown_cause(cx: arty::task::Context
 
     let error = cx
         .io()
-        .try_context::<TestContext<ConstructionFailure>>(move || scenario)
+        .context::<TestContext<ConstructionFailure>>(move || Ok(scenario))
         .unwrap_err();
     assert_eq!(error.to_string(), "driver construction failed");
     std::future::pending::<()>().await;
 }
 
 #[test]
-fn context_panics_after_requesting_shutdown_on_initialization_failure() {
+fn context_returns_error_after_requesting_shutdown_on_initialization_failure() {
     let runtime = runtime(1);
     let worker = worker_schedulers(&runtime, 1).pop().unwrap();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
     scenario.fail_driver_at.store(1, Ordering::SeqCst);
 
-    let panicked = worker
-        .spawn({
-            async move |cx| {
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = cx.io().context::<TestContext<GetFailure>>(move || scenario);
-                }))
-                .is_err()
-            }
-        })
+    let failed = worker
+        .spawn(async move |cx| cx.io().context::<TestContext<GetFailure>>(move || Ok(scenario)).is_err())
         .join()
         .unwrap();
-    assert!(panicked);
+    assert!(failed);
     assert_eq!(runtime.stop().unwrap_err().to_string(), "driver construction failed");
 }
 
@@ -178,7 +194,9 @@ fn worker_driver_construction_failure_stops_an_already_registered_context() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<LateConstructionFailure>>(move || scenario);
+                cx.io()
+                    .context::<TestContext<LateConstructionFailure>>(move || Ok(scenario))
+                    .unwrap();
             }
         })
         .join()
@@ -188,7 +206,7 @@ fn worker_driver_construction_failure_stops_an_already_registered_context() {
             let scenario = scenario.clone();
             async move |cx| {
                 cx.io()
-                    .try_context::<TestContext<LateConstructionFailure>>(move || scenario)
+                    .context::<TestContext<LateConstructionFailure>>(move || Ok(scenario))
                     .unwrap_err()
                     .to_string()
             }
@@ -215,7 +233,7 @@ fn shutdown_during_first_registration_is_not_reported_as_driver_failure() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownDuringFirstRegistration>>(move || scenario)
+                .context::<TestContext<ShutdownDuringFirstRegistration>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             outcome_tx.send(outcome).unwrap();
         }
@@ -245,7 +263,9 @@ fn shutdown_during_late_initialization_is_observed_by_the_request() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<ShutdownDuringLateInitialization>>(move || scenario);
+                cx.io()
+                    .context::<TestContext<ShutdownDuringLateInitialization>>(move || Ok(scenario))
+                    .unwrap();
             }
         })
         .join()
@@ -257,7 +277,7 @@ fn shutdown_during_late_initialization_is_observed_by_the_request() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownDuringLateInitialization>>(move || scenario)
+                .context::<TestContext<ShutdownDuringLateInitialization>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             outcome_tx.send(outcome).unwrap();
         }
@@ -293,7 +313,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<ConcurrentLateFailure>>(move || scenario);
+                cx.io().context::<TestContext<ConcurrentLateFailure>>(move || Ok(scenario)).unwrap();
             }
         })
         .join()
@@ -304,7 +324,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         let scenario = scenario.clone();
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConcurrentLateFailure>>(move || scenario)
+                .context::<TestContext<ConcurrentLateFailure>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned())
         }
     });
@@ -315,7 +335,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ConcurrentLateFailure>>(move || scenario)
+                .context::<TestContext<ConcurrentLateFailure>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             outcome_tx.send(outcome).unwrap();
         }
@@ -349,7 +369,7 @@ fn concurrent_failures_preserve_the_first_shutdown_cause() {
         let first = first.clone();
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConcurrentFailureA>>(move || first)
+                .context::<TestContext<ConcurrentFailureA>>(move || Ok(first))
                 .unwrap_err()
                 .to_string()
         }
@@ -359,7 +379,7 @@ fn concurrent_failures_preserve_the_first_shutdown_cause() {
         let second = second.clone();
         async move |cx| {
             cx.io()
-                .try_context::<TestContext<ConcurrentFailureB>>(move || second)
+                .context::<TestContext<ConcurrentFailureB>>(move || Ok(second))
                 .unwrap_err()
                 .to_string()
         }
@@ -390,7 +410,7 @@ fn shutdown_does_not_couple_independent_worker_initialization() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownWhileWaiting>>(move || scenario)
+                .context::<TestContext<ShutdownWhileWaiting>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             first_outcome_tx.send(outcome).unwrap();
         }
@@ -402,7 +422,7 @@ fn shutdown_does_not_couple_independent_worker_initialization() {
         async move |cx| {
             let outcome = cx
                 .io()
-                .try_context::<TestContext<ShutdownWhileWaiting>>(move || scenario)
+                .context::<TestContext<ShutdownWhileWaiting>>(move || Ok(scenario))
                 .map_or_else(|error| error.to_string(), |_| "ok".to_owned());
             second_outcome_tx.send(outcome).unwrap();
         }

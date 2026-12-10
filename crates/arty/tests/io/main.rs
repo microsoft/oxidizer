@@ -53,44 +53,6 @@ assert_impl_all!(Io: Clone, Send, ThreadAware);
 assert_not_impl_any!(Io: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(RuntimeBuilder: Send, Sync);
 
-#[derive(Debug)]
-struct IoError(String);
-
-impl fmt::Display for IoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-trait IoTestExt {
-    fn try_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, IoError>
-    where
-        C: IoContext;
-}
-
-impl IoTestExt for Io {
-    fn try_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, IoError>
-    where
-        C: IoContext,
-    {
-        catch_unwind(AssertUnwindSafe(move || self.context::<C>(options_provider))).map_err(|panic| {
-            let message = match panic.downcast::<String>() {
-                Ok(message) => *message,
-                Err(panic) => match panic.downcast::<&'static str>() {
-                    Ok(message) => (*message).to_owned(),
-                    Err(panic) => std::panic::resume_unwind(panic),
-                },
-            };
-            IoError(
-                message
-                    .strip_prefix("failed to access Arty I/O context: ")
-                    .unwrap_or(&message)
-                    .to_owned(),
-            )
-        })
-    }
-}
-
 trait Marker: Send + 'static {
     const NAME: &'static str;
 }
@@ -146,6 +108,7 @@ markers!(
     ShutdownWhileWaiting,
     ShutdownTaskCleanup,
     SystemBeforeSpawn,
+    OptionsFailure,
 );
 
 #[derive(Clone, Copy)]
@@ -434,9 +397,9 @@ impl<M: Marker> IoContext for TestContext<M> {
         match action {
             Some(ContextAction::RegisterSelf { io }) => {
                 let error = io
-                    .try_context::<Self>({
+                    .context::<Self>({
                         let options = options.clone();
-                        move || options
+                        move || Ok(options)
                     })
                     .unwrap_err();
                 assert_eq!(error.to_string(), "I/O context retrieval cannot be nested during initialization");

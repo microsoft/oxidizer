@@ -883,8 +883,26 @@ fn context_construction_can_reenter_the_runtime_registry() {
 
     assert_eq!(
         state.roles.lock().unwrap().iter().map(|(_, role)| *role).collect::<Vec<_>>(),
-        [DriverRole::Secondary, DriverRole::Primary]
+        [DriverRole::Primary, DriverRole::Secondary]
     );
+}
+
+#[test]
+fn options_failure_does_not_poison_runtime_or_claim_primary() {
+    let runtime = test_runtime();
+    let host = host(&runtime);
+    let failed = Arc::new(State::default());
+    let next = Arc::new(State::default());
+
+    let Err(error) = host.context_with::<Context<false>, std::io::Error>(|| Err(std::io::Error::other("options failed"))) else {
+        panic!("the options provider must fail");
+    };
+    assert!(matches!(error, arty_io_host::ContextError::Options(_)));
+    host.context::<Context<true>>(Arc::clone(&next)).unwrap();
+    host.context::<Context<false>>(Arc::clone(&failed)).unwrap();
+
+    assert_eq!(next.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
+    assert_eq!(failed.roles.lock().unwrap().as_slice(), [(Kind::First, DriverRole::Secondary)]);
 }
 
 #[test]
@@ -920,7 +938,7 @@ fn same_type_retrieval_during_context_construction_rejects_reentrant_initializat
 }
 
 #[test]
-fn handled_inner_failure_rejects_outer_retrieval_and_keeps_driver_until_drop() {
+fn handled_inner_failure_rejects_outer_retrieval_without_creating_driver() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
@@ -933,7 +951,7 @@ fn handled_inner_failure_rejects_outer_retrieval_and_keeps_driver_until_drop() {
 
     drop(host);
 
-    assert_eq!(state.shutdowns.load(Ordering::SeqCst), 1);
+    assert_eq!(state.shutdowns.load(Ordering::SeqCst), 0);
 }
 
 #[test]

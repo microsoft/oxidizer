@@ -18,6 +18,7 @@
 //! # use std::task::Waker;
 //! # use arty::core::{Thread, ThreadAware};
 //! # use arty::io::Io;
+//! # use arty::runtime::Error;
 //! # use arty::task::Context;
 //! # use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
 //! # #[derive(Clone)]
@@ -58,8 +59,8 @@
 //! #     context: ExampleIo,
 //! # }
 //! # impl ExampleEndpoint {
-//! #     fn new(io: &Io) -> Self {
-//! #         Self { context: io.context::<ExampleIo>(|| ()) }
+//! #     fn new(io: &Io) -> Result<Self, Error> {
+//! #         Ok(Self { context: io.context::<ExampleIo>(|| Ok(()))? })
 //! #     }
 //! #
 //! #     fn submit(&self, request: &str) {
@@ -68,8 +69,9 @@
 //! # }
 //! # #[cfg(all(feature = "macros", feature = "rt"))]
 //! #[arty::main]
-//! async fn main(cx: Context) {
-//!     ExampleEndpoint::new(cx.io()).submit("request");
+//! async fn main(cx: Context) -> Result<(), Error> {
+//!     ExampleEndpoint::new(cx.io())?.submit("request");
+//!     Ok(())
 //! }
 //! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
 //! ```
@@ -81,7 +83,10 @@
 //! instead of exposing [`IoContext::ContextOptions`](arty_io_core::IoContext::ContextOptions).
 //! The builder keeps the [`Io`] and the other dependencies. When it builds the endpoint, it
 //! passes a provider that assembles the context options to [`context`](Io::context). Arty calls
-//! the provider only if it needs to initialize the context.
+//! the provider only if it needs to initialize the context. The provider returns
+//! options or a boxed error. An options error does not stop the runtime, claim a
+//! driver role, or cache failure. A later call can try again. A driver creation
+//! error stops the runtime.
 //!
 //! # Driver roles
 //!

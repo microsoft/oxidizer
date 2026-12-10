@@ -112,7 +112,9 @@ The runtime has four groups of supporting services:
   requests. Arty creates contexts once per runtime and drivers once per worker.
   Callers provide an options provider. Arty calls the provider when it attempts
   to initialize the context. The first successful initialization determines
-  its options.
+  its options. A provider error returns through `Io::context` without stopping
+  the runtime or claiming a driver role, so a later request can retry. A driver
+  creation error stops the runtime.
   Applications pass `Io` to an I/O library. The library's builder collects its
   other dependencies and keeps the concrete context and context options inside
   its implementation.
