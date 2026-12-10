@@ -143,6 +143,8 @@ impl Driver for MioDriver {
         Waker::from(StdArc::clone(&self.inner().poll_waker))
     }
 
+    // Inlining removes a forwarding call on the driver cycle hot path measured by the driver benchmarks.
+    #[inline]
     fn execute_cycle(&mut self, cycle: &mut Cycle) -> Result<(), DriverError> {
         self.inner_mut().execute_cycle(cycle)
     }

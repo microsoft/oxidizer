@@ -12,7 +12,7 @@ use std::io;
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
-use arty_io_core::{Driver, DriverOptions, DriverRole, IoContext};
+use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioDriver, MioOptions, Registered};
 use criterion::Criterion;
 use mio::event::Source;
@@ -129,11 +129,26 @@ impl UdpRegistrationState {
             .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
             .unwrap();
         let source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        Self {
+        let mut state = Self {
             io,
             source: Some(source),
             driver: Some(driver),
-        }
+        };
+        let registration = state.io.register(state.source.take().unwrap(), Interest::READABLE).unwrap();
+        drop(registration);
+        state
+            .driver
+            .as_mut()
+            .unwrap()
+            .execute_cycle(&mut Cycle::new(Duration::ZERO))
+            .unwrap();
+        state.prepare();
+        state
+    }
+
+    /// Prepares a fresh socket outside the measured registration operation.
+    fn prepare(&mut self) {
+        self.source = Some(UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap());
     }
 }
 
@@ -250,13 +265,27 @@ fn enabled_telemetry_state() -> Box<RegistrationState> {
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut udp = criterion.benchmark_group(REGISTER_UDP_GROUP);
+    let mut state = UdpRegistrationState::new();
     udp.bench_function(REGISTER_UDP.benchmark_name(), |bencher| {
-        bencher.iter_batched_ref(
-            UdpRegistrationState::new,
-            |state| register_udp(black_box(state)).0,
-            criterion::BatchSize::PerIteration,
-        );
+        bencher.iter_custom(|iterations| {
+            let mut elapsed = Duration::ZERO;
+            for _ in 0..iterations {
+                let start = Instant::now();
+                let registration = register_udp(black_box(&mut state)).0;
+                elapsed += start.elapsed();
+                drop(registration);
+                state
+                    .driver
+                    .as_mut()
+                    .unwrap()
+                    .execute_cycle(&mut Cycle::new(Duration::ZERO))
+                    .unwrap();
+                state.prepare();
+            }
+            elapsed
+        });
     });
+    drop(state);
     udp.finish();
 
     for (group_name, role, cases) in [
