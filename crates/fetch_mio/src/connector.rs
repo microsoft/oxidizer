@@ -31,10 +31,8 @@ use crate::stream::registration_closed;
 /// Gives the first connection attempt a brief chance to progress before the
 /// connector starts another address attempt.
 ///
-/// This is an initial conservative policy chosen to limit needless parallel
-/// connection attempts without allowing a slow address to delay fallback.
-/// Change it only with measured endpoint-latency evidence.
-const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(300);
+/// This is the recommended default Connection Attempt Delay from RFC 8305 Section 5.
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 
 /// Resolves an endpoint host into addresses for connection attempts.
 trait Resolver {
@@ -525,6 +523,7 @@ fn is_in_progress(error: &io::Error) -> bool {
 
 #[cfg(windows)]
 fn is_in_progress(error: &io::Error) -> bool {
+    // Defined in Windows `WinError.h` under Windows Sockets Error Codes.
     const WSAEINPROGRESS: i32 = 10_036;
     error.raw_os_error() == Some(WSAEINPROGRESS)
 }
@@ -614,7 +613,7 @@ pub mod benchmark {
         OneAddress,
         /// The first of two addresses succeeds.
         TwoAddressesFirstSuccess,
-        /// The second address starts after the 300 ms delay.
+        /// The second address starts after the 250 ms delay.
         DelayedSecondLaunch,
         /// The first address fails and the second address succeeds.
         FastFailureThenSuccess,
@@ -655,7 +654,7 @@ pub mod benchmark {
                 Self::AllFailures => {
                     "attempt 0 is scripted to fail immediately, launching attempt 1, which is scripted to fail immediately"
                 }
-                Self::DelayedSecondLaunch => "the 300 ms Happy Eyeballs delay launches attempt 1, which is scripted to succeed immediately",
+                Self::DelayedSecondLaunch => "the 250 ms Happy Eyeballs delay launches attempt 1, which is scripted to succeed immediately",
             }
         }
     }
@@ -1354,7 +1353,7 @@ mod tests {
     }
 
     #[test]
-    fn happy_eyeballs_launches_second_address_after_300_ms() {
+    fn happy_eyeballs_launches_second_address_after_250_ms() {
         let first = ManualAttempt::new(AttemptPhase::Connect);
         let dialer = ScriptedDialer::new(vec![AttemptScript::Pending(first.future()), AttemptScript::Success("second")]);
         let control = ClockControl::new();
@@ -1365,7 +1364,7 @@ mod tests {
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), vec![addresses[0]]);
 
-        control.advance(Duration::from_millis(299));
+        control.advance(Duration::from_millis(249));
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), vec![addresses[0]]);
 
@@ -1405,7 +1404,7 @@ mod tests {
         control.advance(Duration::from_millis(100));
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..2]);
-        control.advance(Duration::from_millis(299));
+        control.advance(Duration::from_millis(249));
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..2]);
         control.advance(Duration::from_millis(1));
@@ -1429,13 +1428,13 @@ mod tests {
         let mut future = std::pin::pin!(race_connections(&clock, addresses.clone(), &dialer));
 
         assert!(poll(future.as_mut()).is_pending());
-        control.advance(Duration::from_millis(299));
+        control.advance(Duration::from_millis(249));
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..1]);
         control.advance(Duration::from_millis(1));
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..2]);
-        control.advance(Duration::from_millis(299));
+        control.advance(Duration::from_millis(249));
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..2]);
         control.advance(Duration::from_millis(1));

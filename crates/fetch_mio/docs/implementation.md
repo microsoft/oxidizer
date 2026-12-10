@@ -51,10 +51,10 @@ preserving every attempt's failure internally on `ConnectFailures`.
 ## Staggered Happy Eyeballs loop and immediate cancellation
 
 `race_connections` immediately launches attempt `0` and arms a
-`clock.delay(HAPPY_EYEBALLS_DELAY)` timer (`300 ms`). This delay is an internal
-conservative tuning choice that gives the preferred address a brief head start
-without letting a black-holed family stall the request; it should only change
-with measured endpoint-latency evidence rather than as a public API contract.
+`clock.delay(HAPPY_EYEBALLS_DELAY)` timer (`250 ms`). This is the recommended
+default Connection Attempt Delay from RFC 8305 Section 5. It gives the
+preferred address a brief head start without letting a black-holed family stall
+the request.
 
 While unlaunched addresses remain, each iteration races `attempts.poll_next(cx)`
 against the delay timer inside a single `poll_fn`, polling active attempts
