@@ -482,6 +482,12 @@ impl<A: Allocator + Clone> Arena<A> {
         Vec::new_in(self)
     }
 
+    #[doc(hidden)]
+    #[inline]
+    pub fn alloc_vec_from_iter<T, I: IntoIterator<Item = T>>(&self, iter: I) -> Vec<'_, T, A> {
+        Vec::from_iter_in(iter, self)
+    }
+
     /// Create a new growable arena-backed [`Vec`](crate::vec::Vec) with capacity.
     ///
     /// At least `cap` elements of capacity are pre-allocated.

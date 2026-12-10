@@ -27,7 +27,7 @@
 #[cfg(any(test, feature = "utf16"))]
 macro_rules! __multitude_format_utf16 {
     (in $arena:expr, $($arg:tt)*) => {{
-        let mut __multitude_buf = $crate::Arena::alloc_utf16_string($arena);
+        let mut __multitude_buf = ($arena).alloc_utf16_string();
         ::core::fmt::Write::write_fmt(
             &mut __multitude_buf,
             ::core::format_args!($($arg)*),

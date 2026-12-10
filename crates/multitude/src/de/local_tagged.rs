@@ -1,0 +1,637 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Temporary Serde data for local tagged-enum derives.
+
+#![expect(
+    clippy::renamed_function_params,
+    reason = "visitor parameter names describe the captured tagged-enum data"
+)]
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt;
+use core::marker::PhantomData;
+
+use serde::de::{self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
+
+/// Temporary data that tagged-enum derives replay through arena-aware seeds.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum LocalTaggedContent<'de> {
+    Bool(bool),
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    I128(i128),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    U128(u128),
+    F32(f32),
+    F64(f64),
+    Char(char),
+    String(String),
+    Str(&'de str),
+    ByteBuf(Vec<u8>),
+    Bytes(&'de [u8]),
+    None,
+    Some(Box<Self>),
+    Unit,
+    Newtype(Box<Self>),
+    Seq(Vec<Self>),
+    Map(Vec<(Self, Self)>),
+}
+
+impl<'de> LocalTaggedContent<'de> {
+    /// Captures one format value for a subsequent arena-aware decode.
+    #[doc(hidden)]
+    pub fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(LocalTaggedVisitor(PhantomData))
+    }
+
+    /// Wraps this captured value in a Serde deserializer with the caller's error.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn into_deserializer<E>(self) -> LocalTaggedDeserializer<'de, E> {
+        LocalTaggedDeserializer {
+            content: self,
+            marker: PhantomData,
+        }
+    }
+
+    /// Separates an internally tagged map into its tag and variant payload.
+    #[doc(hidden)]
+    pub fn into_internally_tagged<E>(self, tag: &'static str) -> Result<(Self, Self), E>
+    where
+        E: de::Error,
+    {
+        let Self::Map(entries) = self else {
+            return Err(E::custom("internally tagged enum expected a map"));
+        };
+        let mut tag_value = None;
+        let mut payload = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            if key.as_str() == Some(tag) {
+                if tag_value.replace(value).is_some() {
+                    return Err(E::duplicate_field(tag));
+                }
+            } else {
+                payload.push((key, value));
+            }
+        }
+        let tag_value = tag_value.ok_or_else(|| E::missing_field(tag))?;
+        Ok((tag_value, Self::Map(payload)))
+    }
+
+    /// Separates an adjacently tagged map into tag and optional payload.
+    #[doc(hidden)]
+    pub fn into_adjacently_tagged<E>(self, tag: &'static str, content: &'static str, deny_unknown: bool) -> Result<(Self, Self), E>
+    where
+        E: de::Error,
+    {
+        let Self::Map(entries) = self else {
+            return Err(E::custom("adjacently tagged enum expected a map"));
+        };
+        let mut tag_value = None;
+        let mut content_value = None;
+        let mut unknown = Vec::new();
+        for (key, value) in entries {
+            match key.as_str() {
+                Some(name) if name == tag => {
+                    if tag_value.replace(value).is_some() {
+                        return Err(E::duplicate_field(tag));
+                    }
+                }
+                Some(name) if name == content => {
+                    if content_value.replace(value).is_some() {
+                        return Err(E::duplicate_field(content));
+                    }
+                }
+                Some(name) if deny_unknown => return Err(E::custom(format_args!("unknown field `{name}`"))),
+                _ => unknown.push((key, value)),
+            }
+        }
+        if deny_unknown && !unknown.is_empty() {
+            return Err(E::custom("adjacently tagged enum contains a non-string field"));
+        }
+        let tag_value = tag_value.ok_or_else(|| E::missing_field(tag))?;
+        Ok((tag_value, content_value.unwrap_or(Self::Unit)))
+    }
+
+    /// Checks the map payload of an internally tagged unit variant.
+    #[doc(hidden)]
+    pub fn into_internally_tagged_unit<E>(self, deny_unknown: bool) -> Result<(), E>
+    where
+        E: de::Error,
+    {
+        match self {
+            Self::Unit => Ok(()),
+            Self::Map(mut entries) => {
+                if entries.is_empty() || !deny_unknown {
+                    Ok(())
+                } else {
+                    let (key, _) = entries.remove(0);
+                    let name = key.as_str().ok_or_else(|| E::custom("unit variant contains a non-string field"))?;
+                    Err(E::custom(format_args!("unknown field `{name}`")))
+                }
+            }
+            _ => Err(E::custom("unit variant expected an empty map")),
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            Self::Str(value) => Some(value),
+            Self::ByteBuf(value) => core::str::from_utf8(value).ok(),
+            Self::Bytes(value) => core::str::from_utf8(value).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// Visitor that captures format values without using an arena.
+struct LocalTaggedVisitor<'de>(PhantomData<&'de ()>);
+
+impl<'de> Visitor<'de> for LocalTaggedVisitor<'de> {
+    type Value = LocalTaggedContent<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a Serde value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(Self::Value::Bool(value))
+    }
+
+    fn visit_i8<E>(self, value: i8) -> Result<Self::Value, E> {
+        Ok(Self::Value::I8(value))
+    }
+
+    fn visit_i16<E>(self, value: i16) -> Result<Self::Value, E> {
+        Ok(Self::Value::I16(value))
+    }
+
+    fn visit_i32<E>(self, value: i32) -> Result<Self::Value, E> {
+        Ok(Self::Value::I32(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(Self::Value::I64(value))
+    }
+
+    fn visit_i128<E>(self, value: i128) -> Result<Self::Value, E> {
+        Ok(Self::Value::I128(value))
+    }
+
+    fn visit_u8<E>(self, value: u8) -> Result<Self::Value, E> {
+        Ok(Self::Value::U8(value))
+    }
+
+    fn visit_u16<E>(self, value: u16) -> Result<Self::Value, E> {
+        Ok(Self::Value::U16(value))
+    }
+
+    fn visit_u32<E>(self, value: u32) -> Result<Self::Value, E> {
+        Ok(Self::Value::U32(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(Self::Value::U64(value))
+    }
+
+    fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E> {
+        Ok(Self::Value::U128(value))
+    }
+
+    fn visit_f32<E>(self, value: f32) -> Result<Self::Value, E> {
+        Ok(Self::Value::F32(value))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(Self::Value::F64(value))
+    }
+
+    fn visit_char<E>(self, value: char) -> Result<Self::Value, E> {
+        Ok(Self::Value::Char(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(Self::Value::String(value.into()))
+    }
+
+    fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(Self::Value::Str(value))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(Self::Value::String(value))
+    }
+
+    fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(Self::Value::ByteBuf(value.into()))
+    }
+
+    fn visit_borrowed_bytes<E>(self, value: &'de [u8]) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(Self::Value::Bytes(value))
+    }
+
+    fn visit_byte_buf<E>(self, value: Vec<u8>) -> Result<Self::Value, E> {
+        Ok(Self::Value::ByteBuf(value))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(Self::Value::None)
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = LocalTaggedContent::deserialize(deserializer)?;
+        Ok(Self::Value::Some(Box::new(value)))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Self::Value::Unit)
+    }
+
+    fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = LocalTaggedContent::deserialize(deserializer)?;
+        Ok(Self::Value::Newtype(Box::new(value)))
+    }
+
+    fn visit_seq<S>(self, mut sequence: S) -> Result<Self::Value, S::Error>
+    where
+        S: SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element_seed(LocalContentSeed(PhantomData))? {
+            values.push(value);
+        }
+        Ok(Self::Value::Seq(values))
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut entries = Vec::new();
+        while let Some(key) = map.next_key_seed(LocalContentSeed(PhantomData))? {
+            let value = map.next_value_seed(LocalContentSeed(PhantomData))?;
+            entries.push((key, value));
+        }
+        Ok(Self::Value::Map(entries))
+    }
+}
+
+/// Seed that adapts captured values to Serde's seed interface.
+struct LocalContentSeed<'de>(PhantomData<&'de ()>);
+
+impl<'de> DeserializeSeed<'de> for LocalContentSeed<'de> {
+    type Value = LocalTaggedContent<'de>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        LocalTaggedContent::deserialize(deserializer)
+    }
+}
+
+/// Deserializer for a captured tagged-enum fragment.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct LocalTaggedDeserializer<'de, E> {
+    content: LocalTaggedContent<'de>,
+    marker: PhantomData<fn() -> E>,
+}
+
+impl<'de, E> Deserializer<'de> for LocalTaggedDeserializer<'de, E>
+where
+    E: de::Error,
+{
+    type Error = E;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::Bool(value) => visitor.visit_bool(value),
+            LocalTaggedContent::I8(value) => visitor.visit_i8(value),
+            LocalTaggedContent::I16(value) => visitor.visit_i16(value),
+            LocalTaggedContent::I32(value) => visitor.visit_i32(value),
+            LocalTaggedContent::I64(value) => visitor.visit_i64(value),
+            LocalTaggedContent::I128(value) => visitor.visit_i128(value),
+            LocalTaggedContent::U8(value) => visitor.visit_u8(value),
+            LocalTaggedContent::U16(value) => visitor.visit_u16(value),
+            LocalTaggedContent::U32(value) => visitor.visit_u32(value),
+            LocalTaggedContent::U64(value) => visitor.visit_u64(value),
+            LocalTaggedContent::U128(value) => visitor.visit_u128(value),
+            LocalTaggedContent::F32(value) => visitor.visit_f32(value),
+            LocalTaggedContent::F64(value) => visitor.visit_f64(value),
+            LocalTaggedContent::Char(value) => visitor.visit_char(value),
+            LocalTaggedContent::String(value) => visitor.visit_string(value),
+            LocalTaggedContent::Str(value) => visitor.visit_borrowed_str(value),
+            LocalTaggedContent::ByteBuf(value) => visitor.visit_byte_buf(value),
+            LocalTaggedContent::Bytes(value) => visitor.visit_borrowed_bytes(value),
+            LocalTaggedContent::None => visitor.visit_none(),
+            LocalTaggedContent::Some(value) => visitor.visit_some((*value).into_deserializer::<E>()),
+            LocalTaggedContent::Unit => visitor.visit_unit(),
+            LocalTaggedContent::Newtype(value) => visitor.visit_newtype_struct((*value).into_deserializer::<E>()),
+            LocalTaggedContent::Seq(values) => deserialize_sequence(values, visitor),
+            LocalTaggedContent::Map(entries) => visitor.visit_map(LocalTaggedMap {
+                entries: entries.into_iter(),
+                value: None,
+                marker: PhantomData,
+            }),
+        }
+    }
+
+    fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::None | LocalTaggedContent::Unit => visitor.visit_none(),
+            LocalTaggedContent::Some(value) => visitor.visit_some((*value).into_deserializer::<E>()),
+            content => visitor.visit_some(content.into_deserializer::<E>()),
+        }
+    }
+
+    fn deserialize_newtype_struct<V>(self, _name: &'static str, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::Newtype(value) => visitor.visit_newtype_struct((*value).into_deserializer::<E>()),
+            content => visitor.visit_newtype_struct(content.into_deserializer::<E>()),
+        }
+    }
+
+    fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        let LocalTaggedContent::Seq(values) = self.content else {
+            return Err(E::custom("expected a sequence"));
+        };
+        deserialize_sequence(values, visitor)
+    }
+
+    fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        let LocalTaggedContent::Seq(values) = self.content else {
+            return Err(E::custom("expected a tuple"));
+        };
+        if values.len() != len {
+            return Err(E::invalid_length(values.len(), &ExpectedSequenceLength(len)));
+        }
+        deserialize_sequence(values, visitor)
+    }
+
+    fn deserialize_tuple_struct<V>(self, _name: &'static str, len: usize, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        self.deserialize_tuple(len, visitor)
+    }
+
+    fn deserialize_struct<V>(self, _name: &'static str, _fields: &'static [&'static str], visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::Map(entries) => visitor.visit_map(LocalTaggedMap {
+                entries: entries.into_iter(),
+                value: None,
+                marker: PhantomData,
+            }),
+            LocalTaggedContent::Seq(values) => deserialize_sequence(values, visitor),
+            _ => Err(E::custom("expected a map or sequence")),
+        }
+    }
+
+    fn deserialize_enum<V>(self, _name: &'static str, _variants: &'static [&'static str], visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        let replay = match self.content {
+            variant @ (LocalTaggedContent::String(_) | LocalTaggedContent::Str(_)) => LocalTaggedEnum::unit(variant),
+            LocalTaggedContent::Map(mut entries) if entries.len() == 1 => {
+                let (variant, payload) = entries.pop().expect("guarded by the preceding length check");
+                LocalTaggedEnum {
+                    variant,
+                    payload: Some(payload),
+                    marker: PhantomData,
+                }
+            }
+            _ => return Err(E::custom("expected an externally tagged enum")),
+        };
+        visitor.visit_enum(replay)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct map identifier ignored_any
+    }
+}
+
+/// Replays a sequence and rejects values that the visitor does not consume.
+fn deserialize_sequence<'de, E, V>(values: Vec<LocalTaggedContent<'de>>, visitor: V) -> Result<V::Value, E>
+where
+    E: de::Error,
+    V: Visitor<'de>,
+{
+    let mut values = values.into_iter();
+    let value = visitor.visit_seq(LocalTaggedSeq {
+        values: &mut values,
+        marker: PhantomData,
+    })?;
+    if values.len() != 0 {
+        return Err(E::custom("sequence contains trailing elements"));
+    }
+    Ok(value)
+}
+
+/// Describes the fixed sequence length expected by a tuple replay.
+struct ExpectedSequenceLength(usize);
+
+impl de::Expected for ExpectedSequenceLength {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "a sequence of length {}", self.0)
+    }
+}
+
+/// Sequence access over captured values.
+struct LocalTaggedSeq<'de, 'a, E> {
+    values: &'a mut alloc::vec::IntoIter<LocalTaggedContent<'de>>,
+    marker: PhantomData<fn() -> E>,
+}
+
+impl<'de, E> SeqAccess<'de> for LocalTaggedSeq<'de, '_, E>
+where
+    E: de::Error,
+{
+    type Error = E;
+
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, E>
+    where
+        T: DeserializeSeed<'de>,
+    {
+        self.values
+            .next()
+            .map(|value| seed.deserialize(value.into_deserializer::<E>()))
+            .transpose()
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.values.len())
+    }
+}
+
+/// Replays an externally tagged enum captured as a unit name or one-entry map.
+struct LocalTaggedEnum<'de, E> {
+    variant: LocalTaggedContent<'de>,
+    payload: Option<LocalTaggedContent<'de>>,
+    marker: PhantomData<fn() -> E>,
+}
+
+/// Holds the payload after a replayed enum variant has been identified.
+struct LocalTaggedVariant<'de, E> {
+    payload: Option<LocalTaggedContent<'de>>,
+    marker: PhantomData<fn() -> E>,
+}
+
+impl<'de, E> LocalTaggedEnum<'de, E> {
+    /// Creates replay data for an externally tagged unit variant.
+    fn unit(variant: LocalTaggedContent<'de>) -> Self {
+        Self {
+            variant,
+            payload: None,
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<'de, E> EnumAccess<'de> for LocalTaggedEnum<'de, E>
+where
+    E: de::Error,
+{
+    type Error = E;
+    type Variant = LocalTaggedVariant<'de, E>;
+
+    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        let variant = seed.deserialize(self.variant.into_deserializer::<E>())?;
+        Ok((
+            variant,
+            LocalTaggedVariant {
+                payload: self.payload,
+                marker: PhantomData,
+            },
+        ))
+    }
+}
+
+impl<'de, E> VariantAccess<'de> for LocalTaggedVariant<'de, E>
+where
+    E: de::Error,
+{
+    type Error = E;
+
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        match self.payload {
+            None | Some(LocalTaggedContent::Unit) => Ok(()),
+            _ => Err(E::custom("expected a unit enum payload")),
+        }
+    }
+
+    fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
+    where
+        T: DeserializeSeed<'de>,
+    {
+        let payload = self.payload.ok_or_else(|| E::custom("expected a newtype enum payload"))?;
+        seed.deserialize(payload.into_deserializer::<E>())
+    }
+
+    fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        let payload = self.payload.ok_or_else(|| E::custom("expected a tuple enum payload"))?;
+        Deserializer::deserialize_tuple(payload.into_deserializer::<E>(), len, visitor)
+    }
+
+    fn struct_variant<V>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        let payload = self.payload.ok_or_else(|| E::custom("expected a struct enum payload"))?;
+        Deserializer::deserialize_struct(payload.into_deserializer::<E>(), "", fields, visitor)
+    }
+}
+
+/// Map access over captured key-value pairs.
+struct LocalTaggedMap<'de, E> {
+    entries: alloc::vec::IntoIter<(LocalTaggedContent<'de>, LocalTaggedContent<'de>)>,
+    value: Option<LocalTaggedContent<'de>>,
+    marker: PhantomData<fn() -> E>,
+}
+
+impl<'de, E> MapAccess<'de> for LocalTaggedMap<'de, E>
+where
+    E: de::Error,
+{
+    type Error = E;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, E>
+    where
+        K: DeserializeSeed<'de>,
+    {
+        let Some((key, value)) = self.entries.next() else {
+            return Ok(None);
+        };
+        self.value = Some(value);
+        seed.deserialize(key.into_deserializer::<E>()).map(Some)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, E>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        let value = self.value.take().expect("Serde requests a map value after its key");
+        seed.deserialize(value.into_deserializer::<E>())
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.entries.len())
+    }
+}

@@ -55,6 +55,7 @@ mod string_common;
 
 #[cfg(any(test, feature = "utf16"))]
 mod format_utf16_macro;
+mod local;
 #[cfg(any(test, feature = "utf16"))]
 mod utf16_str;
 #[cfg(any(test, feature = "utf16"))]
@@ -63,6 +64,9 @@ mod utf16_str_impls;
 mod utf16_string;
 
 pub use from_utf16_error::FromUtf16Error;
+pub use local::{LocalDrain, LocalString};
+#[cfg(any(test, feature = "utf16"))]
+pub use local::{LocalUtf16Drain, LocalUtf16String};
 pub use string::{Drain, String};
 #[cfg(any(test, feature = "utf16"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "utf16")))]

@@ -5,8 +5,8 @@
 
 use std::hint::black_box;
 
-use multitude::de::{DeserializeIn, Value};
-use multitude::{Arena, Box};
+use multitude::de::{DeserializeIn, LocalDeserializeIn, Value};
+use multitude::{Arena, Box, LocalArena, LocalBox};
 use serde::de::DeserializeSeed;
 
 #[path = "shared/bumpalo_record.rs"]
@@ -38,6 +38,20 @@ pub(crate) struct ArenaRecord {
     metadata: ArenaMetadata,
 }
 
+#[derive(LocalDeserializeIn)]
+pub(crate) struct LocalMetadata {
+    active: bool,
+    description: LocalBox<str>,
+}
+
+#[derive(LocalDeserializeIn)]
+pub(crate) struct LocalRecord {
+    id: u64,
+    name: LocalBox<str>,
+    tags: LocalBox<[LocalBox<str>]>,
+    metadata: LocalMetadata,
+}
+
 #[derive(serde::Deserialize)]
 pub(crate) struct StandardMetadata {
     active: bool,
@@ -57,10 +71,23 @@ pub(crate) struct ArenaOutput<T> {
     value: Option<T>,
 }
 
+pub(crate) struct LocalOutput<T> {
+    arena: LocalArena,
+    value: Option<T>,
+}
+
 /// Preallocate and fault in arena storage, then prime smart-pointer allocation.
 pub(crate) fn warm_arena() -> Arena {
     let arena = Arena::builder().with_capacity(ARENA_CAPACITY).build();
-    let _ = arena.alloc_box(0_u64);
+    let value = arena.alloc_box(0_u64);
+    drop(value);
+    arena
+}
+
+pub(crate) fn warm_local_arena() -> LocalArena {
+    let arena = LocalArena::builder().with_capacity(ARENA_CAPACITY).build();
+    let value = arena.alloc_box(0_u64);
+    drop(value);
     arena
 }
 
@@ -77,10 +104,23 @@ pub(crate) fn arena_output<T>() -> ArenaOutput<T> {
     }
 }
 
+pub(crate) fn local_output<T>() -> LocalOutput<T> {
+    LocalOutput {
+        arena: warm_local_arena(),
+        value: None,
+    }
+}
+
 // Keep both harnesses on the same out-of-line routines so optimization cannot
 // make Criterion and Callgrind measure different bodies.
 #[inline(never)]
 pub(crate) fn typed_arena_hot_path(output: &mut ArenaOutput<ArenaRecord>) {
+    output.value = Some(output.arena.deserialize_json(black_box(INPUT)).unwrap());
+    let _ = black_box(output.value.as_ref());
+}
+
+#[inline(never)]
+pub(crate) fn typed_local_hot_path(output: &mut LocalOutput<LocalRecord>) {
     output.value = Some(output.arena.deserialize_json(black_box(INPUT)).unwrap());
     let _ = black_box(output.value.as_ref());
 }

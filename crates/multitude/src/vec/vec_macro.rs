@@ -25,15 +25,15 @@
 #[macro_export]
 macro_rules! __multitude_vec {
     (in $arena:expr) => {
-        $crate::Arena::alloc_vec($arena)
+        ($arena).alloc_vec()
     };
     (in $arena:expr; $elem:expr; $n:expr) => {{
         let __multitude_n: ::core::primitive::usize = $n;
-        let mut __multitude_buf = $crate::Arena::alloc_vec_with_capacity($arena, __multitude_n);
+        let mut __multitude_buf = ($arena).alloc_vec_with_capacity(__multitude_n);
         __multitude_buf.resize(__multitude_n, $elem);
         __multitude_buf
     }};
     (in $arena:expr; $($x:expr),+ $(,)?) => {{
-        $crate::vec::Vec::from_iter_in([$($x),+], $arena)
+        ($arena).alloc_vec_from_iter([$($x),+])
     }};
 }

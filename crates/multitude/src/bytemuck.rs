@@ -32,6 +32,8 @@ use allocator_api2::alloc::{Allocator, Global};
 use bytemuck::Zeroable;
 
 use crate::AllocError;
+#[cfg(any(test, feature = "bytemuck"))]
+pub use crate::local_bytemuck::LocalBytemuckView;
 
 /// Zero-cost view over an [`Arena`](crate::Arena) for safe zero-initialized allocation.
 ///

@@ -288,24 +288,12 @@ pub(crate) const fn arc_block_align(value_align: usize) -> usize {
     if value_align >= STRONG_ALIGN { value_align } else { STRONG_ALIGN }
 }
 
-/// Policy describing how a thin shared smart pointer's strong reference
-/// count is stored in the chunk prefix.
+/// Policy for reserving and initializing a thin smart-pointer prefix.
 ///
-/// [`Arc`](crate::Arc) uses [`AtomicStrong`] (a thread-safe [`AtomicU32`] that
-/// must be naturally aligned); [`Rc`](crate::Rc) uses [`LocalStrong`] (a
-/// non-atomic `u32` accessed through unaligned loads/stores, so its reservation
-/// needs no `STRONG_ALIGN` floor and packs tighter for `str` / `[u8]`).
-///
-/// The count is always 4 bytes ([`STRONG_BYTES`]); only the reservation
-/// alignment and the read/write discipline differ.
-pub(crate) trait Strong {
-    /// The thin smart-pointer type that adopts allocations made under this
-    /// policy: [`Arc`](crate::Arc) for [`AtomicStrong`], [`Rc`](crate::Rc) for
-    /// [`LocalStrong`]. Lets the shared allocation helpers return the finished
-    /// handle directly, so the conversion from a raw payload pointer lives in
-    /// exactly one place ([`Self::adopt`]) rather than at every call site.
-    type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>;
-
+/// This operation set is deliberately independent of chunk-family-typed
+/// handle adoption. Callers that own atomic chunks adopt through [`Strong`];
+/// local-chunk callers construct `LocalRc` directly.
+pub(crate) trait StrongPrefix {
     /// Reservation block alignment given the value's alignment.
     fn block_align(value_align: usize) -> usize;
 
@@ -316,6 +304,20 @@ pub(crate) trait Strong {
     /// `base` must address [`STRONG_BYTES`] writable bytes at the start of a
     /// reservation aligned to [`Self::block_align`].
     unsafe fn write_one(base: *mut u8);
+}
+
+/// Policy for adopting an atomic-chunk smart-pointer allocation.
+///
+/// Prefix layout belongs to [`StrongPrefix`]; this trait remains limited to
+/// the atomic-chunk handle family, which prevents local and atomic raw pointers
+/// from being cross-adopted through a generic type parameter.
+pub(crate) trait Strong: StrongPrefix {
+    /// The thin smart-pointer type that adopts allocations made under this
+    /// policy: [`Arc`](crate::Arc) for [`AtomicStrong`], [`Rc`](crate::Rc) for
+    /// [`LocalStrong`]. Lets the shared allocation helpers return the finished
+    /// handle directly, so the conversion from a raw payload pointer lives in
+    /// exactly one place ([`Self::adopt`]) rather than at every call site.
+    type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>;
 
     /// Adopts a freshly bump-allocated thin payload pointer into this policy's
     /// smart pointer, taking ownership of the value and the family's chunk
@@ -352,9 +354,7 @@ pub(crate) enum AtomicStrong {}
 /// Non-atomic, unaligned strong-count policy for [`Rc`](crate::Rc).
 pub(crate) enum LocalStrong {}
 
-impl Strong for AtomicStrong {
-    type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> = crate::Arc<T, A>;
-
+impl StrongPrefix for AtomicStrong {
     #[inline]
     fn block_align(value_align: usize) -> usize {
         arc_block_align(value_align)
@@ -369,6 +369,10 @@ impl Strong for AtomicStrong {
         // SAFETY: per the contract, `base` is `STRONG_ALIGN`-aligned.
         unsafe { base.cast::<AtomicU32>().write(AtomicU32::new(1)) };
     }
+}
+
+impl Strong for AtomicStrong {
+    type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> = crate::Arc<T, A>;
 
     #[inline]
     unsafe fn adopt<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>(thin: NonNull<u8>) -> crate::Arc<T, A> {
@@ -390,9 +394,7 @@ impl Strong for AtomicStrong {
     }
 }
 
-impl Strong for LocalStrong {
-    type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> = crate::Rc<T, A>;
-
+impl StrongPrefix for LocalStrong {
     #[inline]
     fn block_align(value_align: usize) -> usize {
         // No atomic alignment floor: a non-atomic count may be unaligned.
@@ -405,6 +407,10 @@ impl Strong for LocalStrong {
         // non-atomic, so an unaligned store is sound.
         unsafe { ptr::write_unaligned(base.cast::<u32>(), 1) };
     }
+}
+
+impl Strong for LocalStrong {
+    type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> = crate::Rc<T, A>;
 
     #[inline]
     unsafe fn adopt<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>(thin: NonNull<u8>) -> crate::Rc<T, A> {

@@ -138,15 +138,17 @@ mod freeze;
 mod from_in;
 mod from_iterator_in;
 mod into_iter;
+mod local;
 mod mutate;
 mod splice;
 mod traits;
 mod vec_macro;
 
-pub use collect_in::CollectIn;
+pub use collect_in::{CollectIn, LocalCollectIn};
 pub use drain::Drain;
-pub use from_iterator_in::FromIteratorIn;
+pub use from_iterator_in::{FromIteratorIn, LocalFromIteratorIn};
 pub use into_iter::IntoIter;
+pub use local::{LocalDrain, LocalIntoIter, LocalSplice, LocalVec};
 pub use splice::Splice;
 
 #[doc(inline)]
@@ -261,7 +263,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
             if self.arena.is_oversized(refill_hint) {
                 let (new_ptr, new_cap_actual) = self.arena.alloc_oversized_local_with(refill_hint, |mutator| {
                     let ticket = if const { buffer_freezable::<T>() } {
-                        mutator.try_alloc_freezable_slice::<T>(new_cap)
+                        mutator.try_alloc_freezable_slice::<crate::internal::thin_dst::AtomicStrong, T>(new_cap)
                     } else {
                         mutator.try_alloc_uninit_slice::<T>(new_cap)
                     };

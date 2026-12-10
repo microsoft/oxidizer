@@ -9,6 +9,121 @@
 
 mod common;
 
+mod bolero_local_arena {
+    #![allow(clippy::std_instead_of_core, reason = "Bolero fuzz test uses host collections")]
+    #![allow(clippy::std_instead_of_alloc, reason = "Bolero fuzz test uses host collections")]
+    #![allow(clippy::cast_possible_truncation, reason = "bounded operation indices")]
+    #![allow(clippy::min_ident_chars, reason = "short operation indices improve fuzz readability")]
+    #![allow(clippy::unwrap_used, reason = "fuzz driver invariants")]
+    #![allow(clippy::collection_is_never_read, reason = "retained handles exercise arbitrary drop order")]
+
+    use std::cell::Cell;
+    use std::rc::Rc as StdRc;
+
+    use bolero::TypeGenerator;
+    use multitude::{LocalArena, LocalBox, LocalRc};
+
+    #[derive(Clone, Copy, Debug, TypeGenerator)]
+    enum LocalOp {
+        Alloc(u64),
+        Box(u64),
+        Rc(u64),
+        CloneRc(u8),
+        DropBox(u8),
+        DropRc(u8),
+        VecBox(u8),
+        VecRc(u8),
+        DropSliceBox(u8),
+        DropSliceRc(u8),
+        Reset,
+    }
+
+    #[derive(Clone)]
+    struct Payload(StdRc<Cell<usize>>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn local_lifecycle_invariants() {
+        bolero::check!().with_type::<Vec<LocalOp>>().for_each(|ops| {
+            let mut arena = LocalArena::new();
+            let drops = StdRc::new(Cell::new(0));
+            let mut boxes: Vec<LocalBox<Payload>> = Vec::new();
+            let mut shared: Vec<LocalRc<Payload>> = Vec::new();
+            let mut slices: Vec<LocalBox<[u64]>> = Vec::new();
+            let mut shared_slices: Vec<LocalRc<[u64]>> = Vec::new();
+            let mut handles = 0_usize;
+            let mut created = 0_usize;
+
+            for op in ops.iter().take(128) {
+                match *op {
+                    LocalOp::Alloc(value) => {
+                        let allocation = arena.alloc(value);
+                        handles += 1;
+                        drop(allocation);
+                    }
+                    LocalOp::Box(_) => {
+                        boxes.push(arena.alloc_box(Payload(StdRc::clone(&drops))));
+                        created += 1;
+                    }
+                    LocalOp::Rc(_) => {
+                        shared.push(arena.alloc_rc(Payload(StdRc::clone(&drops))));
+                        created += 1;
+                    }
+                    LocalOp::CloneRc(index) => {
+                        if !shared.is_empty() {
+                            shared.push(shared[usize::from(index) % shared.len()].clone());
+                        }
+                    }
+                    LocalOp::DropBox(index) => {
+                        if !boxes.is_empty() {
+                            let index = usize::from(index) % boxes.len();
+                            drop(boxes.swap_remove(index));
+                        }
+                    }
+                    LocalOp::DropRc(index) => {
+                        if !shared.is_empty() {
+                            let index = usize::from(index) % shared.len();
+                            drop(shared.swap_remove(index));
+                        }
+                    }
+                    LocalOp::VecBox(count) => {
+                        let mut values = arena.alloc_vec();
+                        values.extend((0..usize::from(count).min(16)).map(|value| value as u64));
+                        slices.push(values.into_boxed_slice());
+                    }
+                    LocalOp::VecRc(count) => {
+                        let mut values = arena.alloc_vec();
+                        values.extend((0..usize::from(count).min(16)).map(|value| value as u64));
+                        shared_slices.push(values.into_rc_slice());
+                    }
+                    LocalOp::DropSliceBox(index) => {
+                        if !slices.is_empty() {
+                            let index = usize::from(index) % slices.len();
+                            drop(slices.swap_remove(index));
+                        }
+                    }
+                    LocalOp::DropSliceRc(index) => {
+                        if !shared_slices.is_empty() {
+                            let index = usize::from(index) % shared_slices.len();
+                            drop(shared_slices.swap_remove(index));
+                        }
+                    }
+                    LocalOp::Reset => arena.reset(),
+                }
+            }
+
+            drop(boxes);
+            drop(shared);
+            assert_eq!(drops.get(), created);
+            assert!(handles <= 128);
+        });
+    }
+}
+
 mod bolero_lifecycle {
     #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
     #![allow(clippy::std_instead_of_alloc, reason = "test code uses std")]

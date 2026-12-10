@@ -30,7 +30,29 @@
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::Arena;
+use crate::{Arena, LocalArena};
+
+/// Local-arena counterpart to [`From`] for single-threaded storage.
+pub trait LocalFromIn<'a, T, A: Allocator + Clone = Global>: Sized {
+    /// Builds `Self` from `value`, allocating into `arena`.
+    fn from_in(value: T, arena: &'a LocalArena<A>) -> Self;
+}
+
+/// Local-arena counterpart to [`Into`].
+pub trait LocalIntoIn<'a, C, A: Allocator + Clone = Global>: Sized {
+    /// Converts `self` into `C`, allocating into `arena`.
+    fn into_in(self, arena: &'a LocalArena<A>) -> C;
+}
+
+impl<'a, T, C, A: Allocator + Clone> LocalIntoIn<'a, C, A> for T
+where
+    C: LocalFromIn<'a, T, A>,
+{
+    #[inline]
+    fn into_in(self, arena: &'a LocalArena<A>) -> C {
+        C::from_in(self, arena)
+    }
+}
 
 /// Arena-aware counterpart to [`From`].
 ///

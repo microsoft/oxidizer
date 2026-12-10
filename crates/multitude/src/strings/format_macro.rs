@@ -23,7 +23,7 @@
 #[macro_export]
 macro_rules! __multitude_format {
     (in $arena:expr, $($arg:tt)*) => {{
-        let mut __multitude_buf = $crate::Arena::alloc_string($arena);
+        let mut __multitude_buf = ($arena).alloc_string();
         ::core::fmt::Write::write_fmt(
             &mut __multitude_buf,
             ::core::format_args!($($arg)*),

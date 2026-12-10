@@ -117,6 +117,15 @@ pub(crate) struct ContainerAttrs {
     pub(crate) deserialize_bounds: Option<Vec<WherePredicate>>,
     pub(crate) expecting: Option<String>,
     pub(crate) transparent: bool,
+    pub(crate) tag: Option<String>,
+    pub(crate) content: Option<String>,
+    pub(crate) untagged: bool,
+}
+
+impl ContainerAttrs {
+    pub(crate) fn is_tagged_enum(&self) -> bool {
+        self.tag.is_some() || self.content.is_some() || self.untagged
+    }
 }
 
 fn parse_rename(meta: syn::meta::ParseNestedMeta<'_>, target: &mut Option<String>) -> syn::Result<()> {
@@ -318,17 +327,23 @@ pub(crate) fn parse_container(attrs: &[Attribute]) -> syn::Result<ContainerAttrs
                         return Err(meta.error("duplicate serde `transparent`"));
                     }
                     result.transparent = true;
-                } else if meta.path.is_ident("tag") || meta.path.is_ident("content") || meta.path.is_ident("untagged") {
-                    return Err(meta.error(
-                        "tagged and untagged serde enums cannot replay buffered Value payloads because `&Value<A>` ties the Deserializer lifetime to its temporary borrow",
-                    ));
+                } else if meta.path.is_ident("tag") {
+                    let value = meta.value()?.parse::<LitStr>()?.value();
+                    if result.tag.replace(value).is_some() {
+                        return Err(meta.error("duplicate serde enum tag"));
+                    }
+                } else if meta.path.is_ident("content") {
+                    let value = meta.value()?.parse::<LitStr>()?.value();
+                    if result.content.replace(value).is_some() {
+                        return Err(meta.error("duplicate serde enum content field"));
+                    }
+                } else if meta.path.is_ident("untagged") {
+                    result.untagged = true;
                 } else if meta.path.is_ident("remote") {
                     return Err(meta.error(
                         "serde `remote` cannot implement the foreign `DeserializeIn` trait for a foreign type under Rust's orphan rules",
                     ));
-                } else if meta.path.is_ident("from")
-                    || meta.path.is_ident("try_from")
-                {
+                } else if meta.path.is_ident("from") || meta.path.is_ident("try_from") {
                     return Err(meta.error("this serde container representation is not supported by `DeserializeIn`"));
                 } else if meta.path.is_ident("bound") {
                     let deserialize = if meta.input.peek(syn::Token![=]) {
@@ -444,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_transparent_and_rejects_buffered_representations() {
+    fn parses_transparent_and_tagged_representations() {
         let transparent: Vec<Attribute> = vec![parse_quote!(#[serde(transparent)])];
         assert!(parse_container(&transparent).unwrap().transparent);
 
@@ -453,13 +468,7 @@ mod tests {
             parse_quote!(#[serde(tag = "kind")]),
             parse_quote!(#[serde(tag = "kind", content = "value")]),
         ] {
-            assert!(
-                parse_container(&[attribute])
-                    .err()
-                    .expect("representation must be rejected")
-                    .to_string()
-                    .contains("temporary borrow")
-            );
+            assert!(parse_container(&[attribute]).unwrap().is_tagged_enum());
         }
         let flatten: Vec<Attribute> = vec![parse_quote!(#[serde(flatten)])];
         assert!(

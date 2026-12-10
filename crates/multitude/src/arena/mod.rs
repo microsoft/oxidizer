@@ -60,7 +60,7 @@ mod alloc_unsized;
 mod alloc_utf16;
 pub(crate) mod alloc_value;
 mod reserve;
-mod retired_local;
+pub(crate) mod retired_local;
 
 use retired_local::RetiredLocalChunks;
 
@@ -818,13 +818,13 @@ impl<A: Allocator + Clone> Arena<A> {
     /// the chunk cannot be torn down while we hold any of the surplus.
     #[expect(clippy::inline_always, reason = "hot-path entry; must inline fully for arena performance")]
     #[inline(always)]
-    pub(crate) fn acquire_current_chunk_ref(&self, chunk_ptr: NonNull<Chunk<A>>) -> ChunkRef<A> {
+    pub(crate) fn acquire_current_chunk_ref(&self, chunk_ptr: NonNull<Chunk<A>>) -> ChunkRef<A, Chunk<A>> {
         // Wrap-protected: per-chunk handouts are bounded by the
         // chunk's u16-capped allocation count, well below `u32::MAX`.
         self.local_shared_count.set(self.local_shared_count.get().wrapping_add(1));
         // SAFETY: we hold (and are handing out) one of the
         // pre-credited surplus refs on `chunk_ptr`.
-        unsafe { ChunkRef::<A>::adopt(chunk_ptr) }
+        unsafe { ChunkRef::<A, Chunk<A>>::adopt(chunk_ptr) }
     }
 
     /// Acquire one strong reference on the chunk hosting `value_ptr` for a
@@ -842,7 +842,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// arena reserved (so it lies within the first `CHUNK_ALIGN` bytes of a
     /// live chunk this arena keeps pinned for the buffer's lifetime).
     #[inline]
-    pub(crate) unsafe fn freeze_acquire_chunk_ref(&self, value_ptr: NonNull<u8>) -> ChunkRef<A> {
+    pub(crate) unsafe fn freeze_acquire_chunk_ref(&self, value_ptr: NonNull<u8>) -> ChunkRef<A, Chunk<A>> {
         let header = Chunk::<A>::header_from_value_ptr(value_ptr);
         // SAFETY: `header` carries full chunk-allocation provenance (caller
         // contract: `value_ptr` lies in a live chunk this arena pinned).

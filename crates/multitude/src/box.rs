@@ -11,6 +11,7 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::internal::chunk::Chunk;
 use crate::internal::chunk_ref::ChunkRef;
 use crate::thin_smart_ptr_common::impl_thin_smart_ptr_common;
 use crate::vec::Vec;
@@ -240,7 +241,7 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // releases it on drop. `T::drop` then runs in place (elided when
         // `needs_drop::<T>()` is false).
         unsafe {
-            let _ref: ChunkRef<A> = ChunkRef::from_value_ptr(self.ptr);
+            let _ref: ChunkRef<A, Chunk<A>> = ChunkRef::from_value_ptr(self.ptr);
             let fat = self.as_fat_ptr();
             ptr::drop_in_place(fat.as_ptr());
         }

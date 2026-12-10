@@ -10,6 +10,13 @@ fn generated(source: &str) -> TokenStream2 {
     output
 }
 
+fn generated_local(source: &str) -> TokenStream2 {
+    let input = syn::parse_str::<DeriveInput>(source).unwrap();
+    let output = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
+    syn::parse2::<syn::File>(output.clone()).unwrap();
+    output
+}
+
 fn contains(output: &TokenStream2, expected: TokenStream2) {
     assert!(output.to_string().contains(&expected.to_string()), "missing {expected} in {output}");
 }
@@ -45,6 +52,77 @@ fn identifiers_and_lifetimes_do_not_collide() {
         struct Lifetime<'de, 'de_, '__arena>(&'de str, &'de_ str, &'__arena str);
     );
     assert_eq!(fresh_lifetime(&input, "de").to_string(), "'de__");
+}
+
+#[test]
+fn local_derive_uses_local_arena_in_the_shared_generator() {
+    let output = generated_local(
+        r#"
+        struct Input<T> {
+            #[serde(rename = "renamed")]
+            value: T,
+            #[multitude(via_serde)]
+            ordinary: u64,
+        }
+        "#,
+    );
+
+    contains(
+        &output,
+        quote! {
+            impl<'de, T, __A>
+                ::multitude::de::__local_private::DeserializeIn<'de, __A>
+                for Input<T>
+        },
+    );
+    contains(
+        &output,
+        quote! {
+            arena: &'de ::multitude::de::__local_private::Arena<__A>
+        },
+    );
+    contains(&output, quote! { T: ::multitude::de::__local_private::DeserializeIn<'de, __A> });
+    contains(
+        &output,
+        quote! { u64: ::multitude::de::__local_private::__private::serde::Deserialize<'de> },
+    );
+}
+
+#[test]
+fn local_derive_reports_its_trait_name() {
+    let input: DeriveInput = parse_quote!(union Input { value: u64 });
+    let error = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap_err();
+    assert!(error.to_string().contains("#[derive(LocalDeserializeIn)]"));
+
+    let input: DeriveInput = parse_quote!(
+        struct Input<__MultitudeValue>(__MultitudeValue);
+    );
+    let error = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap_err();
+    assert!(error.to_string().contains("`LocalDeserializeIn` reserves"));
+}
+
+#[test]
+fn local_tagged_derive_preserves_arena_specific_fields() {
+    let output = generated_local(
+        r#"
+        #[serde(tag = "kind")]
+        enum Input {
+            Value {
+                #[multitude(deserialize_with = "decode")]
+                value: LocalBox<str>,
+            }
+        }
+        "#,
+    );
+
+    contains(
+        &output,
+        quote! {
+            ::multitude::de::__local_private::LocalTaggedContent::deserialize(deserializer)?
+        },
+    );
+    contains(&output, quote! { decode(self.arena, deserializer) });
+    assert!(!output.to_string().contains("< Self as __Serde :: Deserialize"));
 }
 
 #[test]

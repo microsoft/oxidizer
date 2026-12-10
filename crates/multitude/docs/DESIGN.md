@@ -81,6 +81,34 @@ handle finalizes its own value when it drops, a chunk never has to
 remember which slots still need a destructor at reset. Reset becomes a
 pure cursor rewind.
 
+## The single-threaded local family
+
+`LocalArena` applies the same allocation model without thread-synchronization
+machinery. `LocalBox` provides unique escaping ownership and `LocalRc` provides
+shared escaping ownership with direct `Cell`-based reference counting.
+`LocalVec`, `LocalString`, `LocalUtf16String`, and `LocalCow` provide the
+growable and borrowed-or-owned collection forms for local storage. All of these
+types are `!Send` and `!Sync`, regardless of the values they contain or the
+backing allocator they use.
+
+`Alloc` remains shared by both arena families. It borrows the arena and runs no
+independent chunk reference count, so it needs no atomic or local
+synchronization object. The arena family selected by its lifetime still owns
+the chunk.
+
+`LocalDeserializeIn` derives the same externally visible decoding contract as
+`DeserializeIn`, but it can return local growable values that retain their
+arena borrow. It accepts custom allocators with the same capability boundary as
+`LocalArena`; a single-threaded allocator does not need to implement `Send` or
+`Sync`.
+
+The local family deliberately has no `Arc` owner. An atomic value reference
+count would not make the arena's chunk provider, intrusive cache links, and
+chunk reference count safe to move between threads. The `bytes` and `bytesbuf`
+integrations also remain `Arena`-only because those adapters expose
+cross-thread ownership. Callers that require either capability select the
+multithreaded family.
+
 ## Rust pinning model
 
 The crate's Rust `Pin` support follows the ownership of the allocation,

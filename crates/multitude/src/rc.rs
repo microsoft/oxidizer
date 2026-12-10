@@ -8,6 +8,7 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::internal::chunk::Chunk;
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::constants::refcount_overflow_abort;
 use crate::internal::thin_dst;
@@ -425,7 +426,7 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // The value is a valid `T` and is dropped exactly once (on the strong →
         // 0 transition).
         unsafe {
-            let _chunk: ChunkRef<A> = ChunkRef::from_value_ptr(self.ptr);
+            let _chunk: ChunkRef<A, Chunk<A>> = ChunkRef::from_value_ptr(self.ptr);
             let fat = self.as_fat_ptr();
             ptr::drop_in_place(fat.as_ptr());
         }

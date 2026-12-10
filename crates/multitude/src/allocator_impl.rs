@@ -8,6 +8,7 @@ use allocator_api2::alloc::{AllocError, Allocator};
 
 use crate::Arena;
 use crate::arena::alloc_value::acquire_chunk_ref;
+use crate::internal::chunk::Chunk;
 use crate::internal::chunk_ref::ChunkRef;
 
 /// `&Arena<A>` is the allocator handle: cheap to copy and backed by
@@ -74,7 +75,7 @@ unsafe impl<A: Allocator + Clone> Allocator for &Arena<A> {
         // on the same arena, so it is hosted in a `Chunk<A>` we hold
         // a +1 strong reference on. `ChunkRef::from_value_ptr` adopts that
         // +1 and releases it on drop.
-        let _ref: ChunkRef<A> = unsafe { ChunkRef::from_value_ptr(ptr) };
+        let _ref: ChunkRef<A, Chunk<A>> = unsafe { ChunkRef::from_value_ptr(ptr) };
     }
 
     unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {

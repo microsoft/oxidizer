@@ -7,6 +7,12 @@
 //! [`Arena`] method. The trait method and Serde seed APIs are for custom
 //! implementations.
 //!
+//! Single-threaded values use [`LocalDeserializeIn`](derive@LocalDeserializeIn)
+//! with [`LocalArena`](crate::LocalArena). The local derive uses the same
+//! field attributes as [`DeserializeIn`](derive@DeserializeIn), but its arena
+//! borrow is tied to the deserializer input lifetime so local growable values
+//! can retain the supplied storage directly.
+//!
 //! ```
 //! # #[cfg(feature = "serde_json")]
 //! # fn main() -> Result<(), serde_json::Error> {
@@ -215,6 +221,15 @@ mod json_each_error;
 mod json_error;
 mod limit_exceeded;
 mod limits;
+mod local;
+mod local_containers;
+mod local_deserialize_in;
+mod local_deserialize_in_seed;
+mod local_deserialize_seed;
+#[cfg(any(test, feature = "serde_json"))]
+mod local_json;
+mod local_reuse;
+mod local_tagged;
 mod reuse;
 mod slice_visitor;
 mod str_visitor;
@@ -245,6 +260,10 @@ pub use json_error::JsonError;
 pub use limit_exceeded::{DeserializationResource, LimitExceeded};
 pub use limits::DeserializationLimits;
 use limits::deserialize_seed_with_limits;
+pub use local_deserialize_in::LocalDeserializeIn;
+pub use local_deserialize_in_seed::LocalDeserializeInSeed;
+#[doc(hidden)]
+pub use local_deserialize_seed::LocalDeserializeSeed;
 use slice_visitor::SliceVisitor;
 use str_visitor::StrVisitor;
 pub use value::{Entry, EnumValue, Map, Number, Value};
@@ -253,6 +272,21 @@ pub use value::{Entry, EnumValue, Map, Number, Value};
 pub mod __private {
     pub use allocator_api2;
     pub use serde;
+}
+
+#[doc(hidden)]
+pub mod __local_private {
+    pub use super::{
+        LocalDeserializeIn as DeserializeIn, LocalDeserializeInSeed as DeserializeInSeed, LocalDeserializeSeed as DeserializeSeed,
+    };
+    pub use crate::LocalArena as Arena;
+
+    pub mod __private {
+        pub use allocator_api2;
+        pub use serde;
+    }
+
+    pub use super::local_tagged::LocalTaggedContent;
 }
 
 /// Derive arena-aware deserialization for a type.
@@ -276,6 +310,7 @@ pub mod __private {
 /// # }
 /// ```
 pub use multitude_macros::DeserializeIn;
+pub use multitude_macros::LocalDeserializeIn;
 
 impl<'de, A: Allocator + Clone> DeserializeIn<'de, A> for Cow<'de, str, A> {
     fn deserialize_in<D>(arena: &Arena<A>, deserializer: D) -> Result<Self, D::Error>

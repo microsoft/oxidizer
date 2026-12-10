@@ -1005,7 +1005,7 @@ impl<A: Allocator + Clone> Arena<A> {
 /// Factored out of the normal and oversized allocation paths so every
 /// closure-panic path runs the chunk-reference release guard.
 #[inline(always)]
-fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(uninit: Uninit<'_, T>, chunk_ref: ChunkRef<A>, f: F) -> NonNull<T> {
+fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(uninit: Uninit<'_, T>, chunk_ref: ChunkRef<A, Chunk<A>>, f: F) -> NonNull<T> {
     let value = f();
     let _ = chunk_ref.forget();
     uninit.init_raw(value)
@@ -1017,7 +1017,7 @@ fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(uninit: Uninit<'_,
 /// [`Arena::init_arc_slot`] so the unsafe `inc_ref`/`adopt` pair lives
 /// in one place.
 #[inline(always)]
-pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A>>) -> ChunkRef<A> {
+pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A>>) -> ChunkRef<A, Chunk<A>> {
     // SAFETY: `chunk_ptr` belongs to a currently-installed shared
     // mutator and the arena holds a +1 on it for the duration of
     // `&self`; we bump for the soon-to-be smart pointer and adopt
@@ -1027,7 +1027,7 @@ pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A
     // semantics of the `alloc_box_with` / `alloc_arc_with` family).
     unsafe {
         chunk_ptr.as_ref().inc_ref();
-        ChunkRef::<A>::adopt(chunk_ptr)
+        ChunkRef::<A, Chunk<A>>::adopt(chunk_ptr)
     }
 }
 

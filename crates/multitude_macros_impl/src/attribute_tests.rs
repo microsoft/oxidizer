@@ -120,11 +120,7 @@ fn attribute_diagnostics() {
         assert_eq!(parse_container(&attributes(source)).err().unwrap().to_string(), message, "{source}");
     }
     for source in [r#"#[serde(tag = "kind")]"#, r#"#[serde(content = "data")]"#, "#[serde(untagged)]"] {
-        assert_eq!(
-            parse_container(&attributes(source)).err().unwrap().to_string(),
-            "tagged and untagged serde enums cannot replay buffered Value payloads because `&Value<A>` ties the Deserializer lifetime to its temporary borrow",
-            "{source}",
-        );
+        assert!(parse_container(&attributes(source)).unwrap().is_tagged_enum(), "{source}");
     }
     let modes = [
         "#[multitude(via_serde)]",

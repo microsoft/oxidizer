@@ -8,16 +8,18 @@
 //! trigger [`Chunk::teardown_and_release`].
 
 use core::cell::Cell;
+use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
 use core::{hint, mem};
 
 use allocator_api2::alloc::Allocator;
 
 use super::chunk::Chunk;
+use super::chunk_ops::ChunkOps;
 use super::in_chunk::InChunk;
 use super::uninit::Uninit;
 
-type ByteAllocation<'a, A> = (Uninit<'a, [u8]>, NonNull<Chunk<A>>);
+type ByteAllocation<'a, C> = (Uninit<'a, [u8]>, NonNull<C>);
 
 /// This transition occurs at most once per local generation. Marking it cold
 /// keeps the already-set branch as the steady-state fall-through.
@@ -48,8 +50,8 @@ fn mark_local_reference(marker: &Cell<bool>) {
 ///
 /// Hot-path layout stores only `chunk`, `bump`, and `end`; cold paths
 /// re-derive payload bounds from `chunk`.
-pub(crate) struct ChunkMutator<A: Allocator + Clone> {
-    chunk: Option<NonNull<Chunk<A>>>,
+pub(crate) struct ChunkMutator<A: Allocator + Clone, C: ?Sized + ChunkOps<A> = Chunk<A>> {
+    chunk: Option<NonNull<C>>,
     /// Bump cursor stored as a pointer to preserve chunk provenance under
     /// Stacked / Tree Borrows.
     bump: Cell<NonNull<u8>>,
@@ -57,6 +59,7 @@ pub(crate) struct ChunkMutator<A: Allocator + Clone> {
     /// the bump cursor may advance up to (but not past) it. Same
     /// pointer-preserves-provenance rationale as `bump`.
     end: Cell<NonNull<u8>>,
+    _allocator: PhantomData<A>,
 }
 
 // SAFETY: the mutator owns one strong chunk ref and moves that ownership
@@ -65,7 +68,7 @@ pub(crate) struct ChunkMutator<A: Allocator + Clone> {
 // fields intentionally make this `!Sync`.
 unsafe impl<A: Allocator + Clone + Send + Sync> Send for ChunkMutator<A> {}
 
-impl<A: Allocator + Clone> ChunkMutator<A> {
+impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
     /// Builds a mutator owning the +1 already on `chunk`.
     ///
     /// # Safety
@@ -73,12 +76,12 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// `chunk` must reference a live chunk whose refcount is already
     /// incremented in this mutator's name. The mutator becomes the unique
     /// owner of that +1 and will release it on drop.
-    pub(crate) unsafe fn from_owned(chunk: NonNull<Chunk<A>>) -> Self {
+    pub(crate) unsafe fn from_owned(chunk: NonNull<C>) -> Self {
         // SAFETY: caller asserts `chunk` is live; `payload_range_for` only
         // dereferences `chunk` to read `payload_ptr()` and `capacity()`.
         let (start_addr, end_addr) = unsafe { Self::payload_range_for(chunk) };
         // SAFETY: caller asserts `chunk` is live.
-        let start = unsafe { Chunk::payload_ptr(chunk) };
+        let start = unsafe { C::payload_ptr(chunk) };
         let end_offset = end_addr - start_addr;
         // SAFETY: `end_offset <= cap`; `start.byte_add` lands within (or at
         // one-past-end of) the chunk payload.
@@ -87,6 +90,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
             chunk: Some(chunk),
             bump: Cell::new(start),
             end: Cell::new(end),
+            _allocator: PhantomData,
         }
     }
 
@@ -99,6 +103,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
             // explicit `self.chunk?`. These pointers are never dereferenced.
             bump: Cell::new(NonNull::<u16>::dangling().cast::<u8>()),
             end: Cell::new(NonNull::<u8>::dangling()),
+            _allocator: PhantomData,
         }
     }
 
@@ -129,9 +134,9 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     ///
     /// `chunk` must reference a live chunk.
     #[inline]
-    unsafe fn payload_range_for(chunk: NonNull<Chunk<A>>) -> (usize, usize) {
+    unsafe fn payload_range_for(chunk: NonNull<C>) -> (usize, usize) {
         // SAFETY: caller asserts `chunk` is live.
-        let (start, cap) = unsafe { (Chunk::<A>::payload_ptr(chunk), chunk.as_ref().capacity()) };
+        let (start, cap) = unsafe { (C::payload_ptr(chunk), C::capacity(chunk)) };
         let start_addr = start.as_ptr() as usize;
         let end_addr = start_addr + cap;
         (start_addr, end_addr)
@@ -147,7 +152,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// `try_reserve_*` on this mutator immediately prior (without
     /// intervening `CurrentChunk::replace`).
     #[inline]
-    pub(crate) unsafe fn chunk_ptr_unchecked(&self) -> NonNull<Chunk<A>> {
+    pub(crate) unsafe fn chunk_ptr_unchecked(&self) -> NonNull<C> {
         // SAFETY: the caller guarantees (via this fn's `# Safety` contract) that
         // a `try_alloc*` / `try_reserve_*` on this mutator succeeded immediately
         // prior with no intervening chunk replacement, so `self.chunk` is `Some`.
@@ -157,7 +162,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// Returns the chunk this mutator owns, or `None` for the empty
     /// (sentinel) mutator that has no chunk installed.
     #[inline]
-    pub(crate) fn chunk_ptr(&self) -> Option<NonNull<Chunk<A>>> {
+    pub(crate) fn chunk_ptr(&self) -> Option<NonNull<C>> {
         self.chunk
     }
 
@@ -170,7 +175,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
             return false;
         };
         // SAFETY: this mutator owns a strong reference to `chunk`.
-        self.bump.set(unsafe { Chunk::<A>::payload_ptr(chunk) });
+        self.bump.set(unsafe { C::payload_ptr(chunk) });
         true
     }
 
@@ -263,7 +268,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// caller doesn't need to use [`Self::chunk_ptr_unchecked`] (which
     /// would require an `unsafe` block) afterwards.
     #[inline]
-    pub(crate) fn try_alloc_with_chunk(&self, size: usize, align: usize) -> Option<(InChunk<u8>, NonNull<Chunk<A>>)> {
+    pub(crate) fn try_alloc_with_chunk(&self, size: usize, align: usize) -> Option<(InChunk<u8>, NonNull<C>)> {
         let in_chunk = self.try_alloc(size, align)?;
         // SAFETY: a successful `try_alloc` proves the mutator owns a
         // chunk.
@@ -308,7 +313,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
 
     /// [`Self::try_alloc_bytes`] paired with the owning chunk pointer.
     #[inline]
-    pub(crate) fn try_alloc_bytes_with_chunk(&self, len: usize) -> Option<ByteAllocation<'_, A>> {
+    pub(crate) fn try_alloc_bytes_with_chunk(&self, len: usize) -> Option<ByteAllocation<'_, C>> {
         let uninit = self.try_alloc_bytes(len)?;
         // SAFETY: a successful byte reservation proves the mutator owns a
         // chunk.
@@ -390,7 +395,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// `payload_bytes` is floored to 1 so the value pointer stays inside the
     /// chunk and preserves header recovery by mask.
     #[inline]
-    fn try_alloc_smart_prefixed<S: super::thin_dst::Strong>(
+    fn try_alloc_smart_prefixed<S: super::thin_dst::StrongPrefix>(
         &self,
         payload_bytes: usize,
         value_align: usize,
@@ -401,7 +406,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
 
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     #[inline]
-    fn try_alloc_smart_prefixed_local<S: super::thin_dst::Strong>(
+    fn try_alloc_smart_prefixed_local<S: super::thin_dst::StrongPrefix>(
         &self,
         payload_bytes: usize,
         value_align: usize,
@@ -413,7 +418,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     }
 
     #[inline]
-    fn try_alloc_smart_prefixed_before_commit<S: super::thin_dst::Strong>(
+    fn try_alloc_smart_prefixed_before_commit<S: super::thin_dst::StrongPrefix>(
         &self,
         payload_bytes: usize,
         value_align: usize,
@@ -435,7 +440,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
 
     /// [`Self::try_alloc_smart_prefixed`] plus the owning chunk pointer.
     #[inline]
-    pub(crate) fn try_alloc_arc_value<S: super::thin_dst::Strong, T>(&self) -> Option<(Uninit<'_, T>, NonNull<Chunk<A>>)> {
+    pub(crate) fn try_alloc_arc_value<S: super::thin_dst::StrongPrefix, T>(&self) -> Option<(Uninit<'_, T>, NonNull<C>)> {
         let value_ptr = self.try_alloc_smart_prefixed::<S>(mem::size_of::<T>(), mem::align_of::<T>(), 0)?;
         // SAFETY: a successful reservation proves the mutator owns a chunk.
         Some((Uninit::new(InChunk::from_raw(value_ptr).cast::<T>()), unsafe {
@@ -446,11 +451,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// Slice form of [`Self::try_alloc_arc_value`], including the strong
     /// prefix and slice-length metadata word.
     #[inline]
-    #[expect(
-        clippy::type_complexity,
-        reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
-    )]
-    pub(crate) fn try_alloc_arc_slice<S: super::thin_dst::Strong, T>(&self, len: usize) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
+    pub(crate) fn try_alloc_arc_slice<S: super::thin_dst::StrongPrefix, T>(&self, len: usize) -> Option<(Uninit<'_, [T]>, NonNull<C>)> {
         let payload_bytes = mem::size_of::<T>().checked_mul(len)?;
         // SAFETY: `payload_bytes == size_of::<T>() * len` (just checked).
         unsafe { self.try_alloc_arc_slice_with_size::<S, T>(len, payload_bytes) }
@@ -462,15 +463,11 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     ///
     /// `payload_bytes` must equal `size_of::<T>() * len` (without overflow).
     #[inline]
-    #[expect(
-        clippy::type_complexity,
-        reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
-    )]
-    pub(crate) unsafe fn try_alloc_arc_slice_with_size<S: super::thin_dst::Strong, T>(
+    pub(crate) unsafe fn try_alloc_arc_slice_with_size<S: super::thin_dst::StrongPrefix, T>(
         &self,
         len: usize,
         payload_bytes: usize,
-    ) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
+    ) -> Option<(Uninit<'_, [T]>, NonNull<C>)> {
         debug_assert_eq!(payload_bytes, mem::size_of::<T>().wrapping_mul(len));
         let value_ptr = self.try_alloc_smart_prefixed::<S>(payload_bytes, mem::align_of::<T>(), mem::size_of::<usize>())?;
         // SAFETY: the reservation placed `size_of::<usize>()` metadata
@@ -499,35 +496,37 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     ///
     /// `payload_bytes` must equal `size_of::<T>() * len` without overflow.
     #[inline]
-    unsafe fn try_alloc_freezable_slice_with_size<T>(&self, len: usize, payload_bytes: usize) -> Option<Uninit<'_, [T]>> {
+    unsafe fn try_alloc_freezable_slice_with_size<S: super::thin_dst::StrongPrefix, T>(
+        &self,
+        len: usize,
+        payload_bytes: usize,
+    ) -> Option<Uninit<'_, [T]>> {
         debug_assert_eq!(payload_bytes, mem::size_of::<T>().wrapping_mul(len));
-        let value_ptr =
-            self.try_alloc_smart_prefixed::<super::thin_dst::AtomicStrong>(payload_bytes, mem::align_of::<T>(), mem::size_of::<usize>())?;
+        let value_ptr = self.try_alloc_smart_prefixed::<S>(payload_bytes, mem::align_of::<T>(), mem::size_of::<usize>())?;
         // The returned pointer addresses `len` `T` slots after the freeze prefix.
         Some(Uninit::new(InChunk::from_raw(value_ptr).into_slice::<T>(len)))
     }
 
     /// Checked form of [`Self::try_alloc_freezable_slice_with_size`].
     #[inline]
-    pub(crate) fn try_alloc_freezable_slice<T>(&self, len: usize) -> Option<Uninit<'_, [T]>> {
+    pub(crate) fn try_alloc_freezable_slice<S: super::thin_dst::StrongPrefix, T>(&self, len: usize) -> Option<Uninit<'_, [T]>> {
         let payload_bytes = mem::size_of::<T>().checked_mul(len)?;
         // SAFETY: `payload_bytes == size_of::<T>() * len` (just checked).
-        unsafe { self.try_alloc_freezable_slice_with_size::<T>(len, payload_bytes) }
+        unsafe { self.try_alloc_freezable_slice_with_size::<S, T>(len, payload_bytes) }
     }
 
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     /// [`Self::try_alloc_freezable_slice`] that also records the reservation
     /// in `marker`. See [`mark_local_reference`].
     #[inline]
-    pub(crate) fn try_alloc_freezable_slice_local<T>(&self, len: usize, marker: &Cell<bool>) -> Option<Uninit<'_, [T]>> {
+    pub(crate) fn try_alloc_freezable_slice_local<S: super::thin_dst::StrongPrefix, T>(
+        &self,
+        len: usize,
+        marker: &Cell<bool>,
+    ) -> Option<Uninit<'_, [T]>> {
         let payload_bytes = mem::size_of::<T>().checked_mul(len)?;
         debug_assert_eq!(payload_bytes, mem::size_of::<T>().wrapping_mul(len));
-        let value_ptr = self.try_alloc_smart_prefixed_local::<super::thin_dst::AtomicStrong>(
-            payload_bytes,
-            mem::align_of::<T>(),
-            mem::size_of::<usize>(),
-            marker,
-        )?;
+        let value_ptr = self.try_alloc_smart_prefixed_local::<S>(payload_bytes, mem::align_of::<T>(), mem::size_of::<usize>(), marker)?;
         Some(Uninit::new(InChunk::from_raw(value_ptr).into_slice::<T>(len)))
     }
 
@@ -535,12 +534,12 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// before the returned value pointer and initializes the payload.
     #[inline]
     #[cfg(any(test, feature = "dst"))]
-    pub(crate) fn try_alloc_arc_dst<S: super::thin_dst::Strong>(
+    pub(crate) fn try_alloc_arc_dst<S: super::thin_dst::StrongPrefix>(
         &self,
         payload_bytes: usize,
         value_align: usize,
         meta_bytes: usize,
-    ) -> Option<(NonNull<u8>, NonNull<Chunk<A>>)> {
+    ) -> Option<(NonNull<u8>, NonNull<C>)> {
         let value_ptr = self.try_alloc_smart_prefixed::<S>(payload_bytes, value_align, meta_bytes)?;
         // SAFETY: a successful reservation proves the mutator owns a chunk.
         Some((value_ptr, unsafe { self.chunk_ptr_unchecked() }))
@@ -620,7 +619,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         {
             // SAFETY: the `self.chunk.is_none()` early return above
             // guarantees a live chunk; `payload_ptr` only reads its header.
-            let payload_start = unsafe { Chunk::<A>::payload_ptr(self.chunk_ptr_unchecked()) }.as_ptr() as usize;
+            let payload_start = unsafe { C::payload_ptr(self.chunk_ptr_unchecked()) }.as_ptr() as usize;
             debug_assert!(
                 (cur.as_ptr() as usize) - payload_start >= bytes,
                 "try_reclaim_tail: rewind underflows chunk payload",
@@ -668,13 +667,13 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// Returns `None` for the empty (sentinel) mutator that has no
     /// chunk installed.
     #[inline]
-    pub(crate) fn forget_into_chunk(self) -> Option<NonNull<Chunk<A>>> {
+    pub(crate) fn forget_into_chunk(self) -> Option<NonNull<C>> {
         let chunk = self.chunk;
         #[cfg(any(test, feature = "stats"))]
         if let Some(chunk) = chunk {
             // SAFETY: chunk is live; the mutator still holds its +1
             // (ownership transfers to the caller via `mem::forget` below).
-            unsafe { Chunk::<A>::record_retire(chunk, self.wasted_tail_for_stats()) };
+            unsafe { C::record_retire(chunk, self.wasted_tail_for_stats()) };
         }
         mem::forget(self);
         chunk
@@ -696,20 +695,20 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         #[cfg(any(test, feature = "stats"))]
         {
             // SAFETY: the mutator still owns its +1 and the chunk is live.
-            unsafe { Chunk::<A>::record_retire(chunk, self.wasted_tail_for_stats()) };
+            unsafe { C::record_retire(chunk, self.wasted_tail_for_stats()) };
         }
         mem::forget(self);
         // SAFETY: guaranteed by the caller; this mutator owns the additional
         // +1 released by the same atomic operation.
         unsafe {
-            if Chunk::<A>::refund_refs_and_release_one(chunk, refund) {
-                Chunk::<A>::teardown_and_release(chunk);
+            if C::refund_refs_and_release_one(chunk, refund) {
+                C::teardown_and_release(chunk);
             }
         }
     }
 }
 
-impl<A: Allocator + Clone> Drop for ChunkMutator<A> {
+impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> Drop for ChunkMutator<A, C> {
     fn drop(&mut self) {
         let Some(chunk) = self.chunk else {
             return;
@@ -721,10 +720,10 @@ impl<A: Allocator + Clone> Drop for ChunkMutator<A> {
                 // Record wasted tail before `dec_ref`; release may happen
                 // immediately and subtract the stashed value.
                 let wasted = self.wasted_tail_for_stats();
-                Chunk::<A>::record_retire(chunk, wasted);
+                C::record_retire(chunk, wasted);
             }
-            if Chunk::<A>::dec_ref(chunk) {
-                Chunk::<A>::teardown_and_release(chunk);
+            if C::dec_ref(chunk) {
+                C::teardown_and_release(chunk);
             }
         }
     }
@@ -787,7 +786,9 @@ mod tests {
         for len in [0_usize, 1, 7] {
             assert!(mutator.rewind());
             let before = mutator.bump.get().as_ptr().addr();
-            let ticket = mutator.try_alloc_freezable_slice::<u8>(len).unwrap();
+            let ticket = mutator
+                .try_alloc_freezable_slice::<crate::internal::thin_dst::AtomicStrong, u8>(len)
+                .unwrap();
             let values = ticket.init_copy_from_slice(&[0x71; 7][..len]);
             let payload = before.div_ceil(4) * 4 + 4 + mem::size_of::<usize>();
             assert_eq!(values.as_ptr().addr(), payload);
@@ -795,7 +796,11 @@ mod tests {
             assert_eq!(mutator.bump.get().as_ptr().addr(), payload + len.max(1));
         }
         let empty = empty_mutator();
-        assert!(empty.try_alloc_freezable_slice::<u8>(1).is_none());
+        assert!(
+            empty
+                .try_alloc_freezable_slice::<crate::internal::thin_dst::AtomicStrong, u8>(1)
+                .is_none()
+        );
         assert!(empty.try_alloc_prefixed_slice_payload::<u8>(usize::MAX).is_none());
     }
 
@@ -895,6 +900,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the boundary test checks the complete mutable chunk-ticket matrix in one scenario"
+    )]
     fn mutator_prefixed_slice_tickets_and_local_markers() {
         use crate::internal::thin_dst::AtomicStrong;
 
@@ -942,7 +951,9 @@ mod tests {
         let marker = Cell::new(false);
         assert!(mutator.rewind());
         let before = mutator.bump.get().as_ptr().addr();
-        let ticket = mutator.try_alloc_freezable_slice_local::<u8>(3, &marker).unwrap();
+        let ticket = mutator
+            .try_alloc_freezable_slice_local::<crate::internal::thin_dst::AtomicStrong, u8>(3, &marker)
+            .unwrap();
         assert_eq!(
             mutator.bump.get().as_ptr().addr(),
             before.div_ceil(4) * 4 + 4 + mem::size_of::<usize>() + 3
@@ -966,7 +977,9 @@ mod tests {
                                 .is_some()
                         }
                     }
-                    _ => mutator.try_alloc_freezable_slice_local::<u16>(len, &marker).is_some(),
+                    _ => mutator
+                        .try_alloc_freezable_slice_local::<crate::internal::thin_dst::AtomicStrong, u16>(len, &marker)
+                        .is_some(),
                 };
                 assert!(success);
                 assert!(marker.get(), "family {family}, len {len}");
@@ -980,8 +993,16 @@ mod tests {
         }
         marker.set(false);
         let before = mutator.bump.get();
-        assert!(mutator.try_alloc_freezable_slice::<u16>(usize::MAX).is_none());
-        assert!(mutator.try_alloc_freezable_slice_local::<u16>(usize::MAX, &marker).is_none());
+        assert!(
+            mutator
+                .try_alloc_freezable_slice::<crate::internal::thin_dst::AtomicStrong, u16>(usize::MAX)
+                .is_none()
+        );
+        assert!(
+            mutator
+                .try_alloc_freezable_slice_local::<crate::internal::thin_dst::AtomicStrong, u16>(usize::MAX, &marker)
+                .is_none()
+        );
         assert!(mutator.try_alloc_uninit_slice_local::<u16>(usize::MAX, &marker).is_none());
         assert!(!marker.get());
         assert_eq!(mutator.bump.get(), before);

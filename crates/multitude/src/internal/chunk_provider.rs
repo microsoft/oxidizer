@@ -59,6 +59,12 @@ impl ChunkProviderConfig {
     pub(crate) fn max_normal_alloc(&self) -> usize {
         self.max_normal_alloc
     }
+
+    /// Maximum outstanding allocation footprint.
+    #[inline]
+    pub(crate) fn byte_budget(&self) -> usize {
+        self.byte_budget
+    }
 }
 
 impl Default for ChunkProviderConfig {

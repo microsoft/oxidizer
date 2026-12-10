@@ -3,8 +3,8 @@
 
 use allocator_api2::alloc::Allocator;
 
-use crate::Arena;
-use crate::vec::FromIteratorIn;
+use crate::vec::{FromIteratorIn, LocalFromIteratorIn};
+use crate::{Arena, LocalArena};
 
 /// Collects iterators directly into arena-backed collections.
 ///
@@ -27,3 +27,13 @@ pub trait CollectIn: IntoIterator + Sized {
 }
 
 impl<I: IntoIterator + Sized> CollectIn for I {}
+
+/// Collects an iterator into a single-threaded local-arena collection.
+pub trait LocalCollectIn: IntoIterator + Sized {
+    /// Collects this iterator, allocating into `arena`.
+    fn collect_in<'a, A: Allocator + Clone, C: LocalFromIteratorIn<'a, Self::Item, A>>(self, arena: &'a LocalArena<A>) -> C {
+        C::from_iter_in(self, arena)
+    }
+}
+
+impl<I: IntoIterator + Sized> LocalCollectIn for I {}

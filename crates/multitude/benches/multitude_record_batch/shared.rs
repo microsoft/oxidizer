@@ -8,8 +8,8 @@ use std::hint::black_box;
 
 #[cfg(feature = "stats")]
 use multitude::ArenaStats;
-use multitude::de::{DeserializationLimits, DeserializeIn};
-use multitude::{Arena, Box as ArenaBox};
+use multitude::de::{DeserializationLimits, DeserializeIn, LocalDeserializeIn};
+use multitude::{Arena, Box as ArenaBox, LocalArena, LocalBox};
 
 pub(crate) const BATCH_RECORDS: usize = 16;
 pub(crate) const REFRESH_RECORDS: usize = 1_000;
@@ -175,8 +175,56 @@ pub(crate) struct ArenaRecord {
     checksum: ArenaBox<str>,
 }
 
+#[derive(LocalDeserializeIn)]
+struct LocalMetadata {
+    region: LocalBox<str>,
+    zone: LocalBox<str>,
+    annotations: BTreeMap<LocalBox<str>, LocalBox<str>>,
+}
+
+#[derive(LocalDeserializeIn)]
+struct LocalEndpoint {
+    host: LocalBox<str>,
+    port: u16,
+    secure: bool,
+}
+
+#[derive(LocalDeserializeIn)]
+struct LocalRecord {
+    generation: u32,
+    shard: u16,
+    priority: i32,
+    enabled: bool,
+    archived: bool,
+    ratio: f64,
+    weight: u64,
+    retries: u8,
+    timeout_ms: u32,
+    created_at: u64,
+    updated_at: u64,
+    pub(crate) id: u64,
+    pub(crate) name: LocalBox<str>,
+    namespace: LocalBox<str>,
+    description: LocalBox<str>,
+    owner: Option<LocalBox<str>>,
+    note: Option<LocalBox<str>>,
+    tags: LocalBox<[LocalBox<str>]>,
+    samples: LocalBox<[u32]>,
+    labels: BTreeMap<LocalBox<str>, LocalBox<str>>,
+    capabilities: BTreeSet<LocalBox<str>>,
+    endpoint: LocalEndpoint,
+    payload: LocalBox<str>,
+    metadata: LocalMetadata,
+    checksum: LocalBox<str>,
+}
+
 pub(crate) struct RecordBatchState {
     pub(crate) arena: Arena,
+    pub(crate) input: Vec<u8>,
+}
+
+pub(crate) struct LocalRecordBatchState {
+    pub(crate) arena: LocalArena,
     pub(crate) input: Vec<u8>,
 }
 
@@ -279,6 +327,12 @@ pub(crate) fn warm_cached_arena(input: &[u8]) -> Arena {
     arena
 }
 
+pub(crate) fn warm_box_cached_arena(input: &[u8]) -> Arena {
+    let mut arena = warm_arena();
+    arena_box_slice_hot_path(&mut arena, input);
+    arena
+}
+
 pub(crate) fn warm_streaming_arena(input: &[u8]) -> Arena {
     let mut arena = warm_arena();
     arena
@@ -295,6 +349,23 @@ pub(crate) fn unescaped_state() -> RecordBatchState {
         arena: warm_cached_arena(&input),
         input,
     }
+}
+
+pub(crate) fn box_unescaped_state() -> RecordBatchState {
+    let input = workload_json(false);
+    RecordBatchState {
+        arena: warm_box_cached_arena(&input),
+        input,
+    }
+}
+
+pub(crate) fn local_unescaped_state() -> LocalRecordBatchState {
+    let input = workload_json(false);
+    let mut arena = LocalArena::builder().with_capacity(ARENA_CAPACITY).build();
+    let value = arena.alloc_box(0_u64);
+    drop(value);
+    local_box_slice_hot_path(&mut arena, &input);
+    LocalRecordBatchState { arena, input }
 }
 
 pub(crate) fn escaped_state() -> RecordBatchState {
@@ -388,6 +459,15 @@ pub(crate) fn standard_vec_hot_path(input: &[u8]) {
 #[inline(never)]
 pub(crate) fn arena_box_slice_hot_path(arena: &mut Arena, input: &[u8]) {
     let values: ArenaBox<[ArenaRecord]> = arena.deserialize_json(black_box(input)).expect("benchmark JSON is valid");
+    let summary = (values.len(), values.first().map_or(0, |record| record.name.len()));
+    black_box(summary);
+    drop(values);
+    arena.reset();
+}
+
+#[inline(never)]
+pub(crate) fn local_box_slice_hot_path(arena: &mut LocalArena, input: &[u8]) {
+    let values: LocalBox<[LocalRecord]> = arena.deserialize_json(black_box(input)).expect("benchmark JSON is valid");
     let summary = (values.len(), values.first().map_or(0, |record| record.name.len()));
     black_box(summary);
     drop(values);

@@ -19,24 +19,26 @@ use core::cell::UnsafeCell;
 
 use allocator_api2::alloc::Allocator;
 
+use super::chunk::Chunk;
 use super::chunk_mutator::ChunkMutator;
+use super::chunk_ops::ChunkOps;
 
 /// Interior-mutable single-slot holder for a [`ChunkMutator`]. See
 /// module docs for the soundness contract.
 #[repr(transparent)]
-pub(crate) struct CurrentChunk<A: Allocator + Clone>(UnsafeCell<ChunkMutator<A>>);
+pub(crate) struct CurrentChunk<A: Allocator + Clone, C: ?Sized + ChunkOps<A> = Chunk<A>>(UnsafeCell<ChunkMutator<A, C>>);
 
-impl<A: Allocator + Clone> CurrentChunk<A> {
+impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> CurrentChunk<A, C> {
     /// Wrap an owned mutator.
     #[inline]
-    pub(crate) const fn new(mutator: ChunkMutator<A>) -> Self {
+    pub(crate) const fn new(mutator: ChunkMutator<A, C>) -> Self {
         Self(UnsafeCell::new(mutator))
     }
 
     /// Borrow the mutator until the next `replace`.
     #[expect(clippy::inline_always, reason = "hot-path entry; must inline fully for arena performance")]
     #[inline(always)]
-    pub(crate) fn borrow(&self) -> &ChunkMutator<A> {
+    pub(crate) fn borrow(&self) -> &ChunkMutator<A, C> {
         // SAFETY: The holder is !Sync (single-threaded access) and the
         // documented "no re-entry during borrow" contract ensures no
         // overlapping mutable access via `replace`.
@@ -45,7 +47,7 @@ impl<A: Allocator + Clone> CurrentChunk<A> {
 
     /// Replace the contained mutator and return the previous one.
     #[inline]
-    pub(crate) fn replace(&self, new: ChunkMutator<A>) -> ChunkMutator<A> {
+    pub(crate) fn replace(&self, new: ChunkMutator<A, C>) -> ChunkMutator<A, C> {
         // SAFETY: the holder is `!Sync`, so access is single-threaded; the
         // caller must not hold any reference handed out by `borrow` across this
         // call, so replacing the value through `UnsafeCell` introduces no aliasing.
@@ -55,7 +57,7 @@ impl<A: Allocator + Clone> CurrentChunk<A> {
     /// Replace the contained mutator through an exclusive borrow and return
     /// the previous one.
     #[inline]
-    pub(crate) fn replace_mut(&mut self, new: ChunkMutator<A>) -> ChunkMutator<A> {
+    pub(crate) fn replace_mut(&mut self, new: ChunkMutator<A, C>) -> ChunkMutator<A, C> {
         core::mem::replace(self.0.get_mut(), new)
     }
 }

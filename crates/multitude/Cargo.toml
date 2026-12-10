@@ -102,6 +102,7 @@ multitude_macros = { path = "../multitude_macros" }
 ptr_meta = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["alloc", "raw_value"] }
+static_assertions = { workspace = true }
 widestring = { workspace = true, features = ["alloc"] }
 zerocopy = { workspace = true, features = ["derive"] }
 
@@ -137,6 +138,26 @@ required-features = ["serde_json"]
 name = "loom_arena"
 path = "tests/loom_arena.rs"
 required-features = ["loom", "dst", "bytesbuf"]
+
+[[test]]
+name = "local_arena"
+required-features = ["stats"]
+
+[[test]]
+name = "local_box"
+required-features = ["dst", "serde", "utf16"]
+
+[[test]]
+name = "local_rc"
+required-features = ["dst", "serde", "utf16"]
+
+[[test]]
+name = "local_collections"
+required-features = ["bytemuck", "hashbrown", "serde", "stats", "utf16", "zerocopy", "dst"]
+
+[[test]]
+name = "local_serde"
+required-features = ["serde_json", "utf16"]
 
 [[test]]
 name = "alloc_ref"

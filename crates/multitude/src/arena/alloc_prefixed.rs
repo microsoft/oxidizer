@@ -16,6 +16,7 @@ use allocator_api2::alloc::Allocator;
 use super::Arena;
 use super::alloc_value::acquire_chunk_ref;
 use crate::AllocError;
+use crate::internal::chunk::Chunk;
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::thin_dst::{self, Strong};
 use crate::internal::uninit::copy_bytes_nonoverlapping;
@@ -55,7 +56,7 @@ impl<A: Allocator + Clone> Arena<A> {
         let total = PREFIX_BYTES.checked_add(payload_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
         loop {
             if let Some((uninit, chunk_ptr)) = self.current().try_alloc_bytes_with_chunk(total) {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
+                let chunk_ref: ChunkRef<A, Chunk<A>> = self.acquire_current_chunk_ref(chunk_ptr);
                 let (base, _) = uninit.into_raw_buffer();
                 let payload = write_prefixed_payload::<u8>(base, src);
                 let _ = chunk_ref.forget();
@@ -66,7 +67,7 @@ impl<A: Allocator + Clone> Arena<A> {
                     let ticket = mutator
                         .try_alloc_bytes(total)
                         .expect("dedicated oversized chunk sized to fit prefixed byte payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
+                    let chunk_ref: ChunkRef<A, Chunk<A>> = acquire_chunk_ref::<A>(chunk_ptr);
                     let (base, _) = ticket.into_raw_buffer();
                     let payload = write_prefixed_payload::<u8>(base, src);
                     let _ = chunk_ref.forget();
@@ -112,7 +113,7 @@ impl<A: Allocator + Clone> Arena<A> {
             // payload (at offset PREFIX_BYTES, a multiple of any align
             // ≤ usize's) ends up naturally aligned for `T` reads/writes.
             if let Some((uninit, chunk_ptr)) = self.current().try_alloc_with_chunk(total, elem_align) {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
+                let chunk_ref: ChunkRef<A, Chunk<A>> = self.acquire_current_chunk_ref(chunk_ptr);
                 let payload = write_prefixed_payload::<T>(uninit.as_non_null(), src);
                 // Hand the +1 over to the caller's smart pointer.
                 let _ = chunk_ref.forget();
@@ -123,7 +124,7 @@ impl<A: Allocator + Clone> Arena<A> {
                     let (base, _chunk_unused) = mutator
                         .try_alloc_with_chunk(total, elem_align)
                         .expect("dedicated oversized chunk sized to fit prefixed payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
+                    let chunk_ref: ChunkRef<A, Chunk<A>> = acquire_chunk_ref::<A>(chunk_ptr);
                     let payload = write_prefixed_payload::<T>(base.as_non_null(), src);
                     let _ = chunk_ref.forget();
                     payload
@@ -152,7 +153,7 @@ impl<A: Allocator + Clone> Arena<A> {
         let payload_bytes = mem::size_of_val(src);
         // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
         if let Some((uninit, chunk_ptr)) = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) } {
-            let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
+            let chunk_ref: ChunkRef<A, Chunk<A>> = self.acquire_current_chunk_ref(chunk_ptr);
             let slice_ptr = uninit.init_copy_from_slice_ptr(src);
             let _ = chunk_ref.forget();
             return Ok(slice_ptr.cast::<T>());
@@ -174,7 +175,7 @@ impl<A: Allocator + Clone> Arena<A> {
             // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
             let reserved = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) };
             if let Some((uninit, chunk_ptr)) = reserved {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
+                let chunk_ref: ChunkRef<A, Chunk<A>> = self.acquire_current_chunk_ref(chunk_ptr);
                 let slice_ptr = uninit.init_copy_from_slice_ptr(src);
                 let _ = chunk_ref.forget();
                 return Ok(slice_ptr.cast::<T>());
@@ -184,7 +185,7 @@ impl<A: Allocator + Clone> Arena<A> {
                     let (ticket, _chunk) = mutator
                         .try_alloc_arc_slice::<S, T>(len)
                         .expect("dedicated oversized chunk sized to fit prefixed Arc payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
+                    let chunk_ref: ChunkRef<A, Chunk<A>> = acquire_chunk_ref::<A>(chunk_ptr);
                     let slice_ptr = ticket.init_copy_from_slice_ptr(src);
                     let _ = chunk_ref.forget();
                     slice_ptr.cast::<T>()

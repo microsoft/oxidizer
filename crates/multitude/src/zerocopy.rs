@@ -29,6 +29,8 @@ use allocator_api2::alloc::{Allocator, Global};
 use zerocopy::FromZeros;
 
 use crate::AllocError;
+#[cfg(any(test, feature = "zerocopy"))]
+pub use crate::local_zerocopy::LocalZerocopyView;
 
 /// Zero-cost view over an [`Arena`](crate::Arena) for safe zero-initialized allocation.
 ///
