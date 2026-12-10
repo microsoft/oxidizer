@@ -22,6 +22,7 @@ mod receive_loop;
 mod spawn_location;
 #[cfg(not(miri))] // safe stream batching tests are covered natively and under cargo careful.
 mod stream;
+#[cfg(not(miri))] // safe actor supervision tests are covered natively and under cargo careful.
 mod supervision;
 mod support;
 #[cfg(not(miri))] // safe timer scheduling tests are covered natively and under cargo careful.

@@ -1059,6 +1059,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe exhaustive basic-auth oracle sweep is covered natively and under cargo careful"
+    )]
     fn basic_validator_matches_the_decoder_and_colon_oracle() {
         let valid = b"dXNlcjpwYXNzd29yZA==";
         for index in 0..valid.len() - 4 {

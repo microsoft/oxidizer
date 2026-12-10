@@ -1437,6 +1437,7 @@ mod validation_tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "pure safe word-comparison sweep is covered natively and under cargo careful")]
     fn word_comparisons_cover_misaligned_tails_and_unequal_lengths() {
         for length in 0..=48 {
             let expected = vec![b'a'; length];
@@ -1697,6 +1698,7 @@ mod weighted_token_tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "pure safe weighted-token sweep is covered natively and under cargo careful")]
     fn fast_path_matches_the_general_segment_walk() {
         let validators: [fn(&[u8]) -> bool; 2] = [validate::token, |bytes| !bytes.is_empty()];
 
