@@ -79,17 +79,10 @@ fn lazy_capture() -> Box<CapturedSnapshot> {
     .unwrap()
 }
 
-// These private states prove that hidden analyses did not run, without timing
-// thresholds or adding inspection APIs to the CLI.
-fn analyses(capture: &CapturedSnapshot) -> [bool; 6] {
-    [
-        capture.test.allocations.get().is_some(),
-        capture.test.primitives.get().is_some(),
-        capture.test.io.get().is_some(),
-        capture.test.cache.get().is_some(),
-        capture.test.threads.get().is_some(),
-        capture.hotspots.get().is_some(),
-    ]
+// This private state proves that hotspot analysis did not run until requested,
+// without timing thresholds or adding inspection APIs to the CLI.
+fn hotspots_initialized(capture: &CapturedSnapshot) -> bool {
+    capture.hotspots.get().is_some()
 }
 
 fn loaded(app: &App) -> &CapturedSnapshot {
@@ -103,44 +96,40 @@ fn loaded(app: &App) -> &CapturedSnapshot {
 }
 
 #[test]
-fn preparation_and_info_leave_legacy_analyses_uninitialized() {
+fn preparation_and_info_leave_hotspots_uninitialized() {
     let capture = lazy_capture();
-    assert_eq!(analyses(&capture), [false; 6]);
+    assert!(!hotspots_initialized(&capture));
     let mut app = App::offline("lazy.seismograph".into());
     app.finish_offline_load(capture);
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
     let info = render(&app, 180, 60);
     insta::assert_snapshot!("backend_lazy_info", info);
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
 
     app.handle_key(KeyCode::Char('9'));
     insta::assert_snapshot!("backend_lazy_cache", render(&app, 180, 60));
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
     assert_eq!(loaded(&app).model().cache().tiers().len(), 1);
     insta::assert_snapshot!("backend_lazy_cache", render(&app, 180, 60));
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
 }
 
 #[test]
 fn visible_views_initialize_only_their_own_analysis_and_reuse_it_on_redraw() {
-    for (key, slots, snapshot) in [
-        ('3', &[][..], "backend_lazy_allocations"),
-        ('4', &[][..], "backend_lazy_primitives"),
-        ('5', &[][..], "backend_lazy_threads"),
-        ('6', &[][..], "backend_lazy_runtime"),
-        ('8', &[][..], "backend_lazy_io"),
-        ('0', &[5][..], "backend_lazy_hotspots"),
+    for (key, expects_hotspots, snapshot) in [
+        ('3', false, "backend_lazy_allocations"),
+        ('4', false, "backend_lazy_primitives"),
+        ('5', false, "backend_lazy_threads"),
+        ('6', false, "backend_lazy_runtime"),
+        ('8', false, "backend_lazy_io"),
+        ('0', true, "backend_lazy_hotspots"),
     ] {
         let mut app = App::offline("lazy.seismograph".into());
         app.finish_offline_load(lazy_capture());
         render(&app, 180, 60);
         app.handle_key(KeyCode::Char(key));
         insta::assert_snapshot!(snapshot, render(&app, 180, 60));
-        let mut expected = [false; 6];
-        for &slot in slots {
-            expected[slot] = true;
-        }
-        assert_eq!(analyses(loaded(&app)), expected, "{key}");
+        assert_eq!(hotspots_initialized(loaded(&app)), expects_hotspots, "{key}");
         if key == '6' {
             assert_eq!(super::runtime_model_ui::runtime_count(loaded(&app)), 0);
         }
@@ -151,19 +140,19 @@ fn visible_views_initialize_only_their_own_analysis_and_reuse_it_on_redraw() {
             assert_eq!(super::allocation_ui::total(loaded(&app), false), 0);
         }
         insta::assert_snapshot!(snapshot, render(&app, 180, 60));
-        assert_eq!(analyses(loaded(&app)), expected, "{key}");
+        assert_eq!(hotspots_initialized(loaded(&app)), expects_hotspots, "{key}");
     }
 }
 
 #[test]
 fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     let original = lazy_capture();
-    assert_eq!(original.primitives().groups.len(), 2);
+    assert_eq!(original.model().primitives().families().len(), 2);
     let index = original.filter_index.as_ref().unwrap();
     let app_filter = FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap();
     let noise_filter = FilterSpec::parse("crate:noise", "", false, RuntimeStackMode::Event).unwrap();
     let filtered = index.render(&app_filter);
-    assert_eq!(analyses(&filtered), [false; 6]);
+    assert!(!hotspots_initialized(&filtered));
     assert_eq!(
         filtered
             .model()
@@ -179,18 +168,15 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     render(&app, 180, 60);
     app.handle_key(KeyCode::Char('9'));
     insta::assert_snapshot!("backend_filtered_cache", render(&app, 180, 60));
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
     app.handle_key(KeyCode::Char('4'));
     insta::assert_snapshot!("backend_filtered_primitives", render(&app, 180, 60));
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
     assert_eq!(loaded(&app).model().primitives().families().len(), 1);
-    let primitives = std::ptr::from_ref(loaded(&app).primitives());
-    assert_eq!(loaded(&app).primitives().groups.len(), 1);
     insta::assert_snapshot!("backend_filtered_primitives", render(&app, 180, 60));
-    assert_eq!(std::ptr::from_ref(loaded(&app).primitives()), primitives);
 
     let other = index.render(&noise_filter);
-    assert_eq!(analyses(&other), [false; 6]);
+    assert!(!hotspots_initialized(&other));
     assert_eq!(
         other
             .model()
@@ -201,12 +187,15 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
             .collect::<Vec<_>>(),
         [1],
     );
-    assert_eq!(other.primitives().groups.len(), 1);
-    assert_eq!(other.primitives().groups[0].kind, super::data::PrimitiveKind::Mutex);
-    assert_eq!(original.primitives().groups.len(), 2);
+    assert_eq!(other.model().primitives().families().len(), 1);
+    assert_eq!(
+        other.model().primitives().families()[0].kind(),
+        seismograph_model::operations::Family::Mutex
+    );
+    assert_eq!(original.model().primitives().families().len(), 2);
 
     app.finish_offline_load(lazy_capture());
-    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!hotspots_initialized(loaded(&app)));
     assert!(!std::sync::Arc::ptr_eq(loaded(&app).filter_index.as_ref().unwrap(), index));
 }
 
@@ -222,18 +211,19 @@ fn filtering_real_container_events_preserves_both_original_typed_backend_snapsho
 
     assert_eq!(
         (
-            filtered.test.native.as_deref(),
-            filtered.test.mimalloc.as_deref(),
+            filtered.native_heaps().is_some(),
+            filtered.mimalloc_heaps().is_some(),
             filtered.model().selection().events.reported,
             filtered.model().selection().events.selected,
             filtered.heap_error.as_deref(),
         ),
-        (Some(&native), Some(&mimalloc), 1, 0, None),
+        (true, true, 1, 0, None),
     );
-    assert!(std::sync::Arc::ptr_eq(
-        original.test.mimalloc.as_ref().unwrap(),
-        filtered.test.mimalloc.as_ref().unwrap()
-    ));
+    assert_eq!(filtered.native_heaps().unwrap().summary().source().session_id(), native.session_id,);
+    assert_eq!(
+        filtered.mimalloc_heaps().unwrap().summary().source().session_id(),
+        mimalloc.header.session_id,
+    );
 }
 
 #[test]

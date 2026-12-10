@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.6] - 2026-12-09
+
+- Pin `ohno_macros_impl` directly in the crate manifest and update test dependencies.
+- Update the local requirement for `ohno_macros_impl` from `=0.5.5` to `=0.5.6`.
+
 ## [0.5.5] - 2026-11-24
 
 - Update the private error macro shim and mutation-testing guidance.

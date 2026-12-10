@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.6] - 2026-12-09
+
+- Update test naming and inherited procedural-macro dependency requirements.
+
 ## [0.5.5] - 2026-11-24
 
 - Expand error templates, core selection, conversions, and malformed-input regression coverage.

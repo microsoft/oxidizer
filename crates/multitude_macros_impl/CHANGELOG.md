@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.16.0] - 2026-12-09
+
+- Update test naming, inherited procedural-macro dependency requirements, and align with the `multitude` version group at `0.16.0`.
+
 ## [0.15.0] - 2026-11-24
 
 - Expand deserialization attributes, generic bounds, defaults, and generated visitor regression coverage.

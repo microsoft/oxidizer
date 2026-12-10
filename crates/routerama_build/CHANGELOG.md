@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited procedural-macro dependency requirements.
+- Update the local requirement for `http_path_template` from `^0.2.4` to `^0.2.5`.
+
 ## [0.3.2] - 2026-11-24
 
 - Generate matched route templates and named parameters for static and dynamic resolver consumers.

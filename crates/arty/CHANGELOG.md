@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Breaking: Replace `WorkersPolicy`, `BlockingPoolPolicy`, and `WorkerSpawn` with pluggable thread pools (`ThreadPool`, `Pool`), `WorkerRun`, and `RuntimeControl`.
+- Breaking: Make hook callbacks fallible (`Result<(), hook::Error>`) and mark hook event types `!Send` and `!Sync`.
+- Breaking: Require `seismograph` `0.7` and `seismograph_runtime` `0.7` for runtime diagnostics.
+- Make task identity lightweight and always available, support argumentless `#[arty::main]` and `#[arty::test]` entry points, record inline stored future sizes consistently on late recordings, and refine async worker park/unpark boundaries.
+- Expand Seismograph monitoring documentation.
+- Update the local requirement for `arty_executor` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `arty_io_core` from `^0.5.0` to `^0.5.1`.
+- Update the local requirement for `arty_io_host` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `arty_macros` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_runtime` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+- Update the local requirement for `thread_aware_core` from `^0.1.4` to `^0.1.5`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.7.0] - 2026-11-24
 
 - Breaking: Move runtime policies into runtime::policy and replace panic configuration with hooks.
