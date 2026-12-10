@@ -1,92 +1,114 @@
 # `fetch_mio` design
 
-`fetch_mio` provides the TCP transport that the Fetch stack uses on Arty. It
-resolves endpoint names, connects nonblocking sockets, and returns streams that
-Hyper can use.
+`fetch_mio` supplies the TCP transport layer that connects the Fetch stack to
+the Arty runtime via `arty_mio`. Given an endpoint URI, it validates the
+scheme, resolves hostnames without stalling Arty's async workers, establishes
+nonblocking TCP connections with Happy Eyeballs address fallback, and adapts
+the resulting socket into a Hyper-compatible async stream (`MioStream`).
 
-## Terms
+## Concepts
 
-A connector opens a transport stream for one endpoint. An address attempt is
-one connection attempt to one resolved address. An address family is IPv4 or
-IPv6. Happy Eyeballs means trying another address while an earlier attempt is
-still pending.
+- **Connector (`MioConnector`)**: A cloneable `Service<BaseUri>` that opens raw
+  TCP streams for HTTP and HTTPS endpoints.
+- **Address attempt**: A single nonblocking connection attempt targeting one
+  resolved `SocketAddr`.
+- **Address family**: IPv4 or IPv6.
+- **Happy Eyeballs**: Staggered parallel dialing across interleaved address
+  families so a slow or black-holed address does not stall connection
+  establishment.
 
-## Worker use
+## Worker placement and cloning
 
-Construct and use a connector on its intended Arty worker. Cloning a connector
-retains its context, but registration prefers a driver on the calling worker.
-Existing streams keep the registration selected when they connected.
+`MioConnector` is `Clone` to satisfy Hyper's service model and retains a clone
+of its `MioContext`. Callers should construct and invoke a connector on its
+intended Arty worker: new socket registrations prefer the calling worker's
+driver and fall back to the context's retained attachment when called from
+elsewhere.
 
-The connector does not implement `ThreadAware`. That absence does not enforce
-thread affinity. The caller must use the connector on its intended worker.
+`MioConnector` deliberately does not implement `ThreadAware`; this omission
+reflects a worker-scoped usage model rather than enforced thread affinity.
+Callers remain responsible for keeping connector usage on the intended worker.
+Once connected, a `MioStream` stays bound to the registration selected during
+its connection for its entire lifetime.
 
-## Supported endpoints
+## Scheme validation and TLS boundary
 
-The connector accepts endpoint addresses with the `http` and `https` schemes.
-It rejects other schemes before it resolves the host or creates a socket.
+`MioConnector` accepts only `http` and `https` endpoint URIs and rejects all
+other schemes immediately—before performing DNS resolution or creating a
+socket—with a non-recoverable error (`scheme_not_allowed`).
 
-A direct caller always receives a raw TCP stream. For an `https` endpoint, the
-stream is not already secured by TLS. The layer above `fetch_mio` must add TLS.
+For both `http` and `https` endpoints, `MioConnector` always returns a raw,
+unencrypted TCP `MioStream`. Negotiating TLS over an `https` stream is strictly
+the responsibility of the layer above `fetch_mio` (such as `fetch_hyper`).
 
-## Address fallback
+## Address resolution, Happy Eyeballs, and error reporting
 
-The connector resolves the host, removes duplicate addresses, and interleaves
-IPv4 and IPv6 addresses. The first resolved address family receives the first
-attempt. Attempts preserve the reordered position assigned before connection
-starts.
+The connector resolves the endpoint host off Arty's async workers, deduplicates
+resolved addresses in first-seen order, and interleaves IPv4 and IPv6
+addresses. Whichever address family appears first in the resolver output takes
+precedence, while relative order within each family is preserved.
 
-The connector uses Happy Eyeballs to avoid waiting only on the first address.
-It starts the next address after a prompt failure or a delay while earlier
-work is still pending.
+Connection attempts follow Happy Eyeballs:
 
-The first successful stream wins. The connector then drops the losing attempts.
-This behavior cancels pending sockets and leaves no background dial that can
-race with the returned stream.
+- The connector launches the first address immediately.
+- While earlier attempts remain in flight, it starts the next address either
+  immediately after an active attempt fails or once a short stagger delay
+  elapses.
+- The first attempt to establish a connected stream wins immediately; all
+  remaining in-flight attempts are cancelled and dropped so no background dials
+  remain registered or race with the winning stream.
 
-When all attempts fail, the connector returns one aggregate `HttpError`. The
-aggregate retains every attempt failure internally. Its representative failure
-is the last indexed failure in the reordered attempt list. That failure can
-differ from the last raw resolver result and from the last failure to complete.
-
-`Error::source()` exposes the representative failure and that failure's source.
-It does not expose a separate chain for every operating-system error.
+If every address fails, the connector returns a single aggregate `HttpError`.
+Internally, the aggregate retains every attempt failure for diagnostics, while
+selecting the *last indexed failure in the reordered attempt list* as the
+representative cause. Because selection is keyed to attempt order rather than
+raw resolver order or wall-clock completion order, the reported failure stays
+deterministic even when concurrent attempts fail in different orders.
+`Error::source()` exposes that representative failure and its underlying cause,
+rather than separate source chains for every operating-system error.
 
 ## Socket options
 
-Direct callers can request a receive buffer size, a send buffer size, and
-`TCP_NODELAY`. `TCP_NODELAY` controls whether the Nagle algorithm delays small
-writes.
+Through `MioConnectorOptions`, callers can configure receive buffer size, send
+buffer size, and `TCP_NODELAY` (controlling whether Nagle's algorithm coalesces
+small writes). Every option defaults to unset, leaving socket behavior to the
+operating system's TCP defaults unless explicitly requested.
 
-Every option is unset by default. An unset option leaves the behavior to the
-operating system and the default TCP configuration.
+## Stream contract
 
-## Stream behavior
+`MioStream` implements Hyper's asynchronous `Read`, `Write` (including vectored
+writes), and `Connection` contracts:
 
-`MioStream` implements Hyper's asynchronous read and write contracts. It
-supports partial reads and writes, vectored writes, and shutdown of the write
-side. Flush completes because the stream has no user-space output buffer.
-
-Read and write readiness remain independent. Readiness is a hint, so a later
-operation can still return `WouldBlock`.
-
-If an operation needs a registration that driver shutdown closed, the stream
-returns `BrokenPipe`. The stream keeps its original registration until it is
-dropped.
+- Partial reads and writes are normal; `poll_flush` completes immediately
+  because `MioStream` performs no user-space output buffering; `poll_shutdown`
+  shuts down the TCP write half.
+- Read and write readiness remain independent and hint-based, so a readiness
+  wakeup can still observe `WouldBlock` and re-register for future readiness.
+- Any operation that must consult a registration closed by driver shutdown
+  returns `io::ErrorKind::BrokenPipe` with `RegistrationClosed` as its source.
+  Operations that require no socket access (such as `poll_flush` or
+  zero-capacity reads) can complete without consulting the registration.
 
 ## Layer boundaries
 
-`fetch_mio` owns DNS, address fallback, TCP creation, socket options, Mio
-registration, and the Hyper TCP adapter. `fetch_hyper` owns TLS, HTTP, pooling,
-and connection policy above this layer.
-
-`fetch_mio` does not provide proxy support, DNS caching, TLS, HTTP parsing, or
-connection pooling.
+`fetch_mio` owns scheme validation, blocking DNS offloading, address ordering
+and Happy Eyeballs dialing, TCP socket creation and options, `arty_mio`
+registration, and the Hyper TCP stream adapter. `fetch_hyper` owns TLS, HTTP
+framing, connection pooling, and retry/connection policy above this layer.
+`fetch_mio` intentionally excludes proxy routing, DNS caching, TLS, HTTP
+parsing, and connection pooling.
 
 ## Design tenets
 
-- Move blocking name resolution away from Arty async workers.
-- Try another address before a slow address decides the whole request.
-- Start another attempt immediately after a relevant failure.
-- Cancel all losing sockets when one address succeeds.
-- Preserve native I/O errors for recovery classification.
-- Keep the TLS boundary in the layer above the raw TCP connector.
+- **Keep blocking DNS off async workers**: offload name resolution so slow
+  lookups never stall Arty's event loop.
+- **Avoid head-of-line stalls across addresses**: interleave address families
+  and stagger parallel attempts with Happy Eyeballs.
+- **React promptly to failures**: launch the next address immediately when an
+  active attempt fails rather than waiting out the stagger timer.
+- **Cancel losing attempts deterministically**: drop every losing dial as soon
+  as one socket connects so no orphaned registrations linger.
+- **Preserve native errors for recovery classification**: propagate underlying
+  I/O and registration causes so higher layers can apply their retry policies.
+- **Keep raw TCP separate from TLS**: return an unencrypted TCP stream and
+  leave TLS negotiation to the layer above.
