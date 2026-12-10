@@ -1,0 +1,93 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "http_load_server"
+description = "HTTP load-testing server."
+publish = false
+version = "0.1.0"
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[package.metadata.anvil.miri]
+exclude = true
+
+[[bin]]
+name = "http_load_server"
+doc = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_ProcessStatus",
+] }
+
+[dependencies]
+argh = { workspace = true }
+axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
+brotli = { workspace = true, features = ["std"] }
+bytes = { workspace = true }
+fastrand = { workspace = true }
+fetch = { workspace = true, features = ["rustls", "tokio"] }
+flate2 = { workspace = true, features = ["zlib-rs"] }
+futures = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+http_load_models = { workspace = true }
+hyper = { workspace = true, features = ["http1", "http2", "server"] }
+hyper-util = { workspace = true, features = [
+    "tokio",
+    "server",
+    "service",
+    "http1",
+    "http2",
+    "server-auto",
+] }
+many_cpus = { workspace = true }
+mimalloc = { workspace = true }
+nm = { workspace = true }
+ohno = { workspace = true, features = ["app-err"] }
+observed = { workspace = true }
+performables = { workspace = true }
+rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thread_aware = { workspace = true }
+tick = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+tokio-rustls = { workspace = true }
+tower = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+all_the_time = { workspace = true }
+bytesbuf = { path = "../bytesbuf" }
+criterion = { workspace = true }
+fetch = { path = "../fetch" }
+http = { workspace = true }
+
+[[bench]]
+name = "request_response"
+harness = false
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

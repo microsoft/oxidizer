@@ -203,7 +203,6 @@ Serde-based
 Serializers
 Spawner
 Structs
-Symcrypt
 TCP
 TLS
 TOCTOU
@@ -1058,3 +1057,15 @@ lossless
 nonnegative
 unpark
 unranked
+cleartext
+fanout
+h2c
+kibibytes
+latencies
+PEM
+pem
+quantile
+quantiles
+reqwest
+VFS
+warmup

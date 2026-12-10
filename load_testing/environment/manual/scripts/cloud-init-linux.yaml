@@ -1,0 +1,193 @@
+#cloud-config
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+# First-boot configuration for Oxidizer load test Linux VMs (Azure Linux 3 / Mariner 3).
+#
+# Installs the development tooling required to build and run the load test binaries:
+#  - PowerShell 7.6 (cross-platform pwsh)
+#  - .NET 10 SDK
+#  - libmsquic, the native QUIC implementation required by .NET HTTP/3
+#  - rustup with both stable and nightly toolchains under the oxuser account
+#  - basic build essentials so cargo can link C/C++ deps (gcc, make, openssl-devel, etc.)
+#  - 7-Zip (p7zip) for archive handling
+#
+# Re-running the deploy script does NOT re-execute cloud-init on existing VMs.
+# To apply a changed payload, run teardown.ps1 without -Purge and then deploy.ps1.
+# The deployment recovers the soft-deleted Key Vault and reuses its credentials.
+
+package_update: true
+package_upgrade: false
+
+# Azure Linux repository files reference this image-provided key, but DNF does
+# not reliably import it before cloud-init's package module verifies RPMs.
+# Importing it in the earlier boot stage makes package verification deterministic.
+bootcmd:
+  - [rpm, --import, /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY]
+
+packages:
+  - tar
+  - gzip
+  - curl
+  - ca-certificates
+  - gcc
+  - gcc-c++
+  - make
+  - pkg-config
+  - openssl-devel
+  - perl
+  - cmake
+  - git
+  - p7zip
+
+write_files:
+  - path: /usr/local/sbin/oxld-firstboot.sh
+    permissions: '0755'
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      # Idempotent first-boot install. Logs go to /var/log/oxld-firstboot.log.
+      set -euo pipefail
+      exec > >(tee -a /var/log/oxld-firstboot.log) 2>&1
+      echo "[oxld-firstboot] starting $(date --iso-8601=seconds)"
+
+      OXUSER_HOME=/home/oxuser
+
+      # --- PowerShell ----------------------------------------------------------
+      PWSH_VERSION=7.6.10
+      PWSH_SHA256=e261cabc91c78a9afe8d1e5f24731ab0d38204735ab2ec94b0af55102652e10d
+      PWSH_CURRENT=$(pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null || true)
+      if [[ ! "$PWSH_CURRENT" ]] || [[ "$(printf '%s\n' "$PWSH_CURRENT" "$PWSH_VERSION" | sort -V | head -n1)" == "$PWSH_CURRENT" && "$PWSH_CURRENT" != "$PWSH_VERSION" ]]; then
+        echo "[oxld-firstboot] installing PowerShell $PWSH_VERSION"
+        PWSH_URL="https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-x64.tar.gz"
+        PWSH_ROOT=/opt/microsoft/powershell
+        PWSH_STAGING="$PWSH_ROOT/latest.staging"
+        PWSH_ARCHIVE="$PWSH_ROOT/powershell-${PWSH_VERSION}-linux-x64.tar.gz"
+        # Prepare and verify the complete replacement before touching the live
+        # installation, so download or checksum failures preserve the old pwsh.
+        rm -rf "$PWSH_STAGING"
+        mkdir -p "$PWSH_STAGING"
+        curl -fsSL "$PWSH_URL" -o "$PWSH_ARCHIVE"
+        echo "$PWSH_SHA256  $PWSH_ARCHIVE" | sha256sum -c -
+        tar -xzf "$PWSH_ARCHIVE" -C "$PWSH_STAGING"
+        rm "$PWSH_ARCHIVE"
+        chmod +x "$PWSH_STAGING/pwsh"
+        rm -rf "$PWSH_ROOT/latest.previous"
+        if [[ -d "$PWSH_ROOT/latest" ]]; then
+          mv "$PWSH_ROOT/latest" "$PWSH_ROOT/latest.previous"
+        fi
+        if ! mv "$PWSH_STAGING" "$PWSH_ROOT/latest"; then
+          if [[ -d "$PWSH_ROOT/latest.previous" ]]; then
+            mv "$PWSH_ROOT/latest.previous" "$PWSH_ROOT/latest"
+          fi
+          exit 1
+        fi
+        rm -rf "$PWSH_ROOT/latest.previous"
+        ln -sf /opt/microsoft/powershell/latest/pwsh /usr/local/bin/pwsh
+      fi
+      PWSH_CURRENT=$(pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')
+      if [[ "$(printf '%s\n' "$PWSH_CURRENT" "$PWSH_VERSION" | sort -V | head -n1)" == "$PWSH_CURRENT" && "$PWSH_CURRENT" != "$PWSH_VERSION" ]]; then
+        echo "[oxld-firstboot] ERROR: PowerShell $PWSH_CURRENT does not satisfy $PWSH_VERSION" >&2
+        exit 1
+      fi
+
+      # --- .NET SDK ------------------------------------------------------------
+      if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks | grep -qE '^10\.'; then
+        echo "[oxld-firstboot] installing .NET 10 SDK"
+        curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+        chmod +x /tmp/dotnet-install.sh
+        # The workspace global.json and load-test target frameworks require .NET 10.
+        /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/share/dotnet
+        rm /tmp/dotnet-install.sh
+        ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
+        # Make it available system-wide for new shells.
+        cat >/etc/profile.d/dotnet.sh <<'EOF'
+      export DOTNET_ROOT=/usr/share/dotnet
+      export PATH="$PATH:$DOTNET_ROOT"
+      EOF
+      fi
+
+      # --- Native QUIC support -------------------------------------------------
+      # .NET ships MsQuic on Windows but requires the official libmsquic package
+      # on Linux. Configure Microsoft's Azure Linux feed explicitly because image
+      # repository sets can differ.
+      if ! rpm --quiet --query libmsquic; then
+        echo "[oxld-firstboot] installing libmsquic"
+        curl -fsSL \
+          https://packages.microsoft.com/azurelinux/3.0/prod/ms-oss/x86_64/config.repo \
+          -o /etc/yum.repos.d/azurelinux-3.0-prod-ms-oss.repo
+        tdnf makecache
+        tdnf install -y libmsquic
+      fi
+
+      # --- rustup + toolchains for oxuser --------------------------------------
+      # rustup is per-user. Install under oxuser's home so cargo behaves as expected.
+      if [ ! -x "$OXUSER_HOME/.cargo/bin/rustup" ]; then
+        echo "[oxld-firstboot] installing rustup for oxuser"
+        sudo -u oxuser -H bash -lc '
+          set -euo pipefail
+          curl --proto "=https" --tlsv1.2 -fsSL https://sh.rustup.rs \
+            | bash -s -- -y --default-toolchain stable --profile default
+        '
+      fi
+
+      echo "[oxld-firstboot] ensuring stable, nightly, and nightly rust-src for oxuser"
+      sudo -u oxuser -H bash -lc '
+        set -euo pipefail
+        source "$HOME/.cargo/env"
+        rustup toolchain install stable --profile default
+        rustup toolchain install nightly --profile default
+        rustup component add rust-src --toolchain nightly
+      '
+
+      if ! grep -Fq '# Added by oxld-firstboot.sh' "$OXUSER_HOME/.bashrc"; then
+        # Persist PATH for all login shells of oxuser.
+        cat >>"$OXUSER_HOME/.bashrc" <<'EOF'
+
+      # Added by oxld-firstboot.sh
+      [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+      EOF
+        chown oxuser:oxuser "$OXUSER_HOME/.bashrc"
+      fi
+
+      # cloud-init continues to runcmd after some earlier module failures. Do not
+      # publish the completion marker unless the tools promised by this payload
+      # are actually usable.
+      required_commands=(pwsh dotnet cc g++ make pkg-config perl cmake git 7za)
+      missing_commands=()
+      for executable in "${required_commands[@]}"; do
+        if ! command -v "$executable" >/dev/null 2>&1; then
+          missing_commands+=("$executable")
+        fi
+      done
+      if [ ! -f /usr/include/openssl/ssl.h ]; then
+        missing_commands+=("OpenSSL development headers")
+      fi
+      if ! sudo -u oxuser -H bash -lc '
+        set -euo pipefail
+        source "$HOME/.cargo/env"
+        rustup run stable rustc --version >/dev/null
+        rustup run nightly rustc --version >/dev/null
+        rustup component list --toolchain nightly --installed \
+          | grep -qE "^rust-src(-[^[:space:]]+)?$"
+      '; then
+        echo "[oxld-firstboot] Rust toolchain verification failed. Installed state:" >&2
+        sudo -u oxuser -H bash -lc '
+          "$HOME/.cargo/bin/rustup" toolchain list 2>&1
+          "$HOME/.cargo/bin/rustup" component list --toolchain nightly --installed 2>&1
+        ' >&2
+        missing_commands+=("Rust stable/nightly toolchains with nightly rust-src")
+      fi
+      if (( ${#missing_commands[@]} > 0 )); then
+        printf '[oxld-firstboot] ERROR: required tools are missing: %s\n' \
+          "${missing_commands[*]}" >&2
+        exit 1
+      fi
+
+      # --- Done ---------------------------------------------------------------
+      touch /var/lib/oxld-firstboot.done
+      echo "[oxld-firstboot] complete $(date --iso-8601=seconds)"
+
+runcmd:
+  - [ /bin/bash, -lc, "/usr/local/sbin/oxld-firstboot.sh" ]
+
+final_message: "oxld first-boot complete after $UPTIME seconds"

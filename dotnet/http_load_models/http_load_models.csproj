@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>http_load_models_dotnet</AssemblyName>
+    <RootNamespace>HttpLoadModels</RootNamespace>
+  </PropertyGroup>
+
+</Project>

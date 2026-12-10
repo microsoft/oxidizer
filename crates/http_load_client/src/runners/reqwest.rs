@@ -1,0 +1,117 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+use std::ops::Add;
+
+use ohno::AppError;
+use tick::Clock;
+use tokio::task::JoinHandle;
+
+use crate::clients::HttpClient;
+use crate::common::{ClientSharing, Statistics};
+use crate::examples::Example;
+use crate::resources::ResourceTracker;
+use crate::runners::RunOptions;
+use crate::scheduler::Scheduler;
+use crate::server_control::ServerControl;
+
+pub(super) fn run_reqwest(
+    example: impl Example,
+    options: RunOptions,
+) -> Result<Statistics, AppError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(options.workers.get())
+        .build()?;
+
+    runtime.block_on(async move {
+        let tasks = options.task_count();
+        let tasks_per_worker = options.tasks_per_worker();
+        let clock = Clock::new_tokio();
+
+        // pre-initialize the global client
+        let client = HttpClient::new_reqwest(&clock, &options);
+
+        let mut resource_tracker = ResourceTracker::new(
+            tasks,
+            options
+                .measure_server
+                .then(|| ServerControl::new(client.clone(), options.uri.clone())),
+        );
+
+        let mut handles = vec![];
+
+        for worker_index in 0..options.workers.get() {
+            let worker_client = match options.client_sharing {
+                ClientSharing::Shared => client.clone(),
+                _ => HttpClient::new_reqwest(&clock, &options),
+            };
+
+            for concurrency_index in 0..tasks_per_worker {
+                let cloned_uri = options.uri.clone();
+                let cloned_scenario = example.clone();
+                let warmup = options.warmup;
+                let execution_mode = options.execution_mode;
+
+                let task_client = match options.client_sharing {
+                    ClientSharing::PerTask => HttpClient::new_reqwest(&clock, &options),
+                    _ => worker_client.clone(),
+                };
+
+                let handle: JoinHandle<Result<Statistics, AppError>> = tokio::spawn({
+                    let warmed_up_barrier = resource_tracker.warmed_up_barrier();
+                    let start_barrier = resource_tracker.start_barrier();
+                    let scheduler = Scheduler::new_tokio(options.task_spawn);
+                    let task_index = worker_index * tasks_per_worker + concurrency_index;
+                    let context = crate::common::ExampleContext::new(
+                        scheduler,
+                        clock.clone(),
+                        options.arrival_offset(task_index),
+                        options.arrival_interval(),
+                    );
+
+                    async move {
+                        cloned_scenario
+                            .run_warmup(&task_client, &cloned_uri, warmup, &context)
+                            .await?;
+
+                        let statistics = Statistics::default();
+                        warmed_up_barrier.wait_async().await;
+                        start_barrier.wait_async().await;
+
+                        let statistics = cloned_scenario
+                            .run_measured(
+                                &task_client,
+                                &cloned_uri,
+                                execution_mode,
+                                &context,
+                                statistics,
+                            )
+                            .await?;
+
+                        Ok(statistics)
+                    }
+                });
+
+                handles.push(handle);
+            }
+        }
+
+        resource_tracker
+            .transition_from_warmup_to_measured_phase()
+            .await?;
+
+        let mut statistics = Statistics::default();
+
+        for handle in handles {
+            statistics = statistics.add(handle.await??);
+        }
+
+        let mut statistics =
+            resource_tracker.complete_measured_phase(statistics, options.workers.get());
+        resource_tracker.close_server_window().await?;
+        statistics.server_report = resource_tracker.take_server_report();
+
+        Ok(statistics)
+    })
+}
