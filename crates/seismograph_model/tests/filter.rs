@@ -301,6 +301,53 @@ fn equal_count_noncontiguous_models_are_independent_and_share_source_storage() {
 }
 
 #[test]
+fn filtering_clones_and_filtered_models_reuses_capture_selection() {
+    let model = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::ArcClone, EventPayload::Object(ObjectId::new(1)), &[10]),
+            event(2, EventKind::ArcClone, EventPayload::Object(ObjectId::new(2)), &[20]),
+        ],
+        vec![symbol(10, "alpha::work"), symbol(20, "beta::work")],
+    ))
+    .unwrap();
+    let cloned = model.clone();
+    let alpha = Filter::parse("crate:alpha", "", false, RuntimeStackMode::Event).unwrap();
+    let beta = Filter::parse("crate:beta", "", false, RuntimeStackMode::Event).unwrap();
+
+    let filtered_alpha = cloned.filter(&alpha).unwrap();
+    let refiltered_beta = filtered_alpha.filter(&beta).unwrap();
+    let direct_beta = model.filter(&beta).unwrap();
+
+    assert_eq!(
+        filtered_alpha
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert_eq!(
+        refiltered_beta
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(
+        direct_beta
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [1]
+    );
+}
+
+#[test]
 fn io_operations_merge_stack_provenance_and_preserve_unknown_evidence() {
     let io = |operation, kind, stack: &[u64]| {
         event(

@@ -47,6 +47,7 @@ clap = { workspace = true, features = ["color", "derive", "error-context", "help
 crossterm = { workspace = true, optional = true }
 jiff = { workspace = true, default-features = true }
 performables = { workspace = true, features = ["seismograph"], optional = true }
+rallocator = { workspace = true }
 ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"], optional = true }
 seismograph = { workspace = true, features = ["serde"] }
 seismograph_model.workspace = true

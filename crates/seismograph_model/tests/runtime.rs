@@ -1817,3 +1817,57 @@ fn async_workers_group_executor_cycles_into_busy_periods() {
     assert!(blocking[0].busy_periods().is_empty());
     assert_eq!(blocking[0].summary().busy_periods, BusyPeriodSummary::default());
 }
+
+#[test]
+fn blocking_execution_requires_matching_inferred_start_and_finish_threads() {
+    let build = |finish_thread| {
+        let mut value = snapshot(vec![
+            runtime_event(1, 1, 10, 1, EventKind::BlockingTaskStarted, Some(1), 1, 0, 0, 0),
+            runtime_event(
+                finish_thread,
+                2,
+                20,
+                1,
+                EventKind::BlockingTaskCompleted,
+                Some(finish_thread),
+                1,
+                0,
+                10,
+                0,
+            ),
+        ]);
+        value.events.clock = seismograph::recorder::event::EventClock::ProcessMonotonic;
+        Model::from_snapshot(value).unwrap()
+    };
+
+    let conflicting = build(2);
+    assert_eq!(
+        conflicting.runtime().diagnostics().entries()[0].kind(),
+        &DiagnosticKind::ConflictingExecution
+    );
+    let valid = build(1);
+    assert!(valid.runtime().diagnostics().entries().is_empty());
+    assert_eq!(
+        valid.runtime().runtimes()[0]
+            .blocking_workers()
+            .next()
+            .unwrap()
+            .summary()
+            .executions,
+        1
+    );
+}
+
+#[test]
+fn unrelated_blocking_terminal_does_not_clear_the_current_task() {
+    let mut value = snapshot(vec![
+        runtime_event(1, 1, 10, 1, EventKind::BlockingTaskStarted, Some(1), 1, 0, 10, 0),
+        runtime_event(1, 2, 20, 1, EventKind::BlockingTaskCompleted, Some(1), 2, 0, 10, 0),
+    ]);
+    value.events.clock = seismograph::recorder::event::EventClock::ProcessMonotonic;
+
+    let model = Model::from_snapshot(value).unwrap();
+    let worker = &model.runtime().runtimes()[0].workers()[0];
+
+    assert_eq!(worker.current_task(), TaskId::from_raw(1));
+}

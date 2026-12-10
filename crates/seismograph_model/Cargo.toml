@@ -50,8 +50,14 @@ seismograph_runtime.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+criterion = { workspace = true }
 insta.workspace = true
+rallocator = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
+
+[[bench]]
+name = "seismograph_model_build"
+harness = false
 
 # >>> anvil-managed: anvil-lints
 [lints]

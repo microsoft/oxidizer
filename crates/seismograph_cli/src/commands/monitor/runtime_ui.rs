@@ -29,6 +29,14 @@ fn duration(value: Option<u64>) -> String {
     value.map_or_else(|| "-".into(), format_runtime_duration)
 }
 
+fn format_duration(value: std::time::Duration) -> String {
+    format_runtime_duration(u64::try_from(value.as_nanos()).unwrap_or(u64::MAX))
+}
+
+fn optional_duration(value: Option<std::time::Duration>) -> String {
+    value.map_or_else(|| "-".into(), format_duration)
+}
+
 fn format_average_tenth(total: u128, count: u64) -> String {
     let divisor = u128::from(count);
     let tenths = (total.saturating_mul(10).saturating_add(divisor / 2)) / divisor;
@@ -39,9 +47,12 @@ fn average_cycle(cycles: &seismograph_model::runtime::CycleSummary) -> String {
     if cycles.cycles == 0 {
         return "-".into();
     }
-    let average = cycles.duration.mean.map(|mean| u64::try_from(mean.as_nanos()).unwrap_or(u64::MAX));
     let label = if cycles.cycles == 1 { "cycle" } else { "cycles" };
-    format!("{} ({} {label})", duration(average), format_count(cycles.cycles))
+    format!(
+        "{} ({} {label})",
+        optional_duration(cycles.duration.mean),
+        format_count(cycles.cycles)
+    )
 }
 
 fn average_cycle_tasks(cycles: &seismograph_model::runtime::CycleSummary) -> String {
@@ -63,15 +74,11 @@ fn average_busy_period(busy_periods: &seismograph_model::runtime::BusyPeriodSumm
     if busy_periods.periods == 0 {
         return "-".into();
     }
-    let average = busy_periods
-        .duration
-        .mean
-        .map(|mean| u64::try_from(mean.as_nanos()).unwrap_or(u64::MAX));
     let label = if busy_periods.periods == 1 { "period" } else { "periods" };
     let avg_cycles = format_average_tenth(u128::from(busy_periods.cycles.total), busy_periods.periods);
     format!(
         "{} ({} {label}, {avg_cycles} cycles)",
-        duration(average),
+        optional_duration(busy_periods.duration.mean),
         format_count(busy_periods.periods)
     )
 }
@@ -208,7 +215,7 @@ pub(in crate::commands::monitor) fn draw_worker_detail(
 
 fn busy_period_duration(period: &BusyPeriod) -> String {
     if let Some(elapsed) = period.duration() {
-        return format_runtime_duration(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
+        return format_duration(elapsed);
     }
     match (period.started_at(), period.finished_at()) {
         (Some(_), None) => "open".into(),
@@ -226,31 +233,32 @@ fn draw_busy_periods(
     view: RuntimeViewState,
     focused: bool,
 ) -> Option<usize> {
+    if periods.is_empty() {
+        super::super::grid::draw_message(
+            frame,
+            area,
+            " Busy Periods ".into(),
+            "No busy periods are retained for this worker.",
+            focused,
+        );
+        return None;
+    }
     let title = format!(
         " Busy Periods ({}) ",
         format_count(u64::try_from(periods.len()).unwrap_or(u64::MAX))
     );
-    if periods.is_empty() {
-        draw_empty_panel_with_message(frame, area, " Busy Periods ", Some("No busy periods are retained for this worker."));
-        return None;
-    }
     let order = super::super::app::sorted_busy_period_indices(periods, view);
     let selected = view.busy_period_selected.min(order.len().saturating_sub(1));
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
-    let visible_periods = order.iter().copied().enumerate().skip(first).take(visible).collect::<Vec<_>>();
-    let rows = visible_periods.iter().map(|&(_, period_index)| {
+    let rows = order.iter().copied().skip(first).take(visible).map(|period_index| {
         let period = &periods[period_index];
         let cycle_summary = period.summary();
-        let avg_cycle = cycle_summary
-            .duration
-            .mean
-            .map(|mean| u64::try_from(mean.as_nanos()).unwrap_or(u64::MAX));
         Row::new([
             (period_index + 1).to_string(),
             busy_period_duration(period),
             format_count(cycle_summary.cycles),
-            duration(avg_cycle),
+            optional_duration(cycle_summary.duration.mean),
             format_count(cycle_summary.new_tasks.total),
             format_count(cycle_summary.woken_tasks.total),
         ])
@@ -288,17 +296,13 @@ fn draw_busy_periods(
         .block(table_ui::focused_block(title, focused));
     let mut state = TableState::default().with_selected(Some(selected.saturating_sub(first)));
     frame.render_stateful_widget(table, area, &mut state);
-    let row_x = area.x.saturating_add(1);
-    let first_row_y = area.y.saturating_add(2);
-    let row_width = area.width.saturating_sub(2);
-    for (offset, (position, _)) in visible_periods.into_iter().enumerate() {
-        let row_offset = u16::try_from(offset).unwrap_or(u16::MAX);
-        mouse.register_item(
-            Rect::new(row_x, first_row_y.saturating_add(row_offset), row_width, 1),
-            ListTarget::RuntimeWorkerBusyPeriods,
-            position,
-        );
-    }
+    mouse.register(
+        area,
+        1,
+        first.saturating_add(state.offset()),
+        order.len(),
+        ListTarget::RuntimeWorkerBusyPeriods,
+    );
     Some(order[selected])
 }
 
@@ -311,33 +315,33 @@ fn draw_executor_cycles(
     focused: bool,
 ) {
     let Some((period_index, period)) = selected_period else {
-        draw_empty_panel_with_message(frame, area, " Executor Cycles ", Some("Select a busy period."));
+        super::super::grid::draw_message(frame, area, " Executor Cycles ".into(), "Select a busy period.", focused);
         return;
     };
     let cycles = period.cycles();
+    if cycles.is_empty() {
+        super::super::grid::draw_message(
+            frame,
+            area,
+            " Executor Cycles ".into(),
+            "No executor cycles were recorded in this busy period.",
+            focused,
+        );
+        return;
+    }
     let title = format!(
         " Executor Cycles · Period #{} ({}) ",
         period_index + 1,
         format_count(u64::try_from(cycles.len()).unwrap_or(u64::MAX))
     );
-    if cycles.is_empty() {
-        draw_empty_panel_with_message(
-            frame,
-            area,
-            " Executor Cycles ",
-            Some("No executor cycles were recorded in this busy period."),
-        );
-        return;
-    }
     let selected = selected_index.min(cycles.len().saturating_sub(1));
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
-    let visible_cycles = cycles.iter().enumerate().skip(first).take(visible).collect::<Vec<_>>();
-    let rows = visible_cycles.iter().map(|(index, cycle)| {
+    let rows = cycles.iter().enumerate().skip(first).take(visible).map(|(index, cycle)| {
         let total = cycle.new_tasks().saturating_add(cycle.woken_tasks());
         Row::new([
             (index + 1).to_string(),
-            format_runtime_duration(u64::try_from(cycle.duration().as_nanos()).unwrap_or(u64::MAX)),
+            format_duration(cycle.duration()),
             format_count(cycle.new_tasks()),
             format_count(cycle.woken_tasks()),
             format_count(total),
@@ -357,15 +361,11 @@ fn draw_executor_cycles(
         .block(table_ui::focused_block(title, focused));
     let mut state = TableState::default().with_selected(Some(selected.saturating_sub(first)));
     frame.render_stateful_widget(table, area, &mut state);
-    let row_x = area.x.saturating_add(1);
-    let first_row_y = area.y.saturating_add(2);
-    let row_width = area.width.saturating_sub(2);
-    for (offset, (index, _)) in visible_cycles.into_iter().enumerate() {
-        let row_offset = u16::try_from(offset).unwrap_or(u16::MAX);
-        mouse.register_item(
-            Rect::new(row_x, first_row_y.saturating_add(row_offset), row_width, 1),
-            ListTarget::RuntimeWorkerCycles,
-            index,
-        );
-    }
+    mouse.register(
+        area,
+        1,
+        first.saturating_add(state.offset()),
+        cycles.len(),
+        ListTarget::RuntimeWorkerCycles,
+    );
 }

@@ -3,14 +3,15 @@
 
 //! Logical threads and their retained event collections.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use foldhash::{HashMap, HashMapExt};
+use seismograph::recorder::event::EventSequence;
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
+use crate::events::EventIndex;
 use crate::operations::Operation;
 use crate::{CallSite, EventCollection, EventSummary, ObjectIdentity, allocations, primitives};
 
@@ -37,6 +38,7 @@ pub struct Model {
 pub struct Thread {
     id: ThreadId,
     name_log_index: Option<usize>,
+    sequence_sorted: bool,
     events: EventCollection,
     operations: Box<[ThreadOperation]>,
 }
@@ -77,7 +79,7 @@ pub struct Participant {
     name: Option<String>,
     is_self: bool,
     summary: RelationshipSummary,
-    objects: Box<[RelatedObject]>,
+    objects: Vec<RelatedObject>,
 }
 
 /// One object shared between an owning thread and a related participant.
@@ -105,7 +107,9 @@ enum StackGroups {
 }
 
 pub(crate) struct Builder {
-    threads: BTreeMap<ThreadId, ThreadBuilder>,
+    threads: Vec<(ThreadId, ThreadBuilder)>,
+    thread_slots: HashMap<ThreadId, usize>,
+    last_thread: Option<(ThreadId, usize)>,
     selected: bool,
 }
 
@@ -114,14 +118,22 @@ struct ThreadBuilder {
     has_metadata: bool,
     reported: Option<u64>,
     lost: Option<u64>,
-    events: Vec<usize>,
+    last_sequence: Option<EventSequence>,
+    sequence_sorted: bool,
+    events: Vec<EventIndex>,
 }
 
 impl Builder {
     pub(crate) fn new(logs: &[ThreadLog]) -> Self {
-        let mut threads = BTreeMap::<ThreadId, ThreadBuilder>::new();
+        let mut threads = Vec::with_capacity(logs.len());
+        let mut thread_slots = HashMap::<ThreadId, usize>::with_capacity(logs.len());
         for (index, log) in logs.iter().enumerate() {
-            let thread = threads.entry(log.thread_id).or_insert_with(ThreadBuilder::new);
+            let slot = *thread_slots.entry(log.thread_id).or_insert_with(|| {
+                let slot = threads.len();
+                threads.push((log.thread_id, ThreadBuilder::new()));
+                slot
+            });
+            let thread = &mut threads[slot].1;
             thread.has_metadata = true;
             thread.reported = Some(thread.reported.map_or(log.total_events, |value| value.max(log.total_events)));
             thread.lost = Some(thread.lost.map_or(log.lost_events, |value| value.max(log.lost_events)));
@@ -129,18 +141,34 @@ impl Builder {
                 thread.name_log_index = Some(index);
             }
         }
-        Self { threads, selected: false }
+        Self {
+            threads,
+            thread_slots,
+            last_thread: None,
+            selected: false,
+        }
     }
 
     pub(crate) fn new_selected(logs: &[ThreadLog]) -> Self {
-        let mut threads = BTreeMap::<ThreadId, ThreadBuilder>::new();
+        let mut threads = Vec::with_capacity(logs.len());
+        let mut thread_slots = HashMap::<ThreadId, usize>::with_capacity(logs.len());
         for (index, log) in logs.iter().enumerate() {
-            let thread = threads.entry(log.thread_id).or_insert_with(ThreadBuilder::new);
+            let slot = *thread_slots.entry(log.thread_id).or_insert_with(|| {
+                let slot = threads.len();
+                threads.push((log.thread_id, ThreadBuilder::new()));
+                slot
+            });
+            let thread = &mut threads[slot].1;
             if thread.name_log_index.is_none() && !log.name.is_empty() {
                 thread.name_log_index = Some(index);
             }
         }
-        Self { threads, selected: true }
+        Self {
+            threads,
+            thread_slots,
+            last_thread: None,
+            selected: true,
+        }
     }
 
     pub(crate) fn finish(
@@ -151,19 +179,23 @@ impl Builder {
         primitives: &primitives::Model,
     ) -> Model {
         let selected = self.selected;
-        let metadata_threads = self.threads.values().filter(|thread| thread.has_metadata).count();
-        let event_threads = self.threads.values().filter(|thread| !thread.events.is_empty()).count();
+        let metadata_threads = self.threads.iter().filter(|(_, thread)| thread.has_metadata).count();
+        let event_threads = self.threads.iter().filter(|(_, thread)| !thread.events.is_empty()).count();
         let names = storage
             .thread_logs
             .iter()
             .filter(|log| !log.name.is_empty())
-            .map(|log| (log.thread_id, log.name.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let mut operations = relationship_operations(allocations, primitives, &names);
-        let threads = self
+            .map(|log| (log.thread_id, log.name.as_str()))
+            .collect::<HashMap<_, _>>();
+        let mut operations = relationship_operations(allocations, primitives, &storage.thread_logs, &names);
+        let mut sorted_threads = self
             .threads
             .into_iter()
             .filter(|(_, thread)| !selected || !thread.events.is_empty())
+            .collect::<Vec<_>>();
+        sorted_threads.sort_unstable_by_key(|(id, _)| *id);
+        let threads = sorted_threads
+            .into_iter()
             .map(|(id, thread)| {
                 let retained = u64::try_from(thread.events.len()).unwrap_or(
                     // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
@@ -179,7 +211,8 @@ impl Builder {
                 Thread {
                     id,
                     name_log_index: thread.name_log_index,
-                    events: EventCollection::new(Arc::clone(storage), thread.events, events_summary),
+                    sequence_sorted: thread.sequence_sorted,
+                    events: EventCollection::from_event_indices(Arc::clone(storage), thread.events, events_summary),
                     operations,
                 }
             })
@@ -208,11 +241,29 @@ impl Builder {
 
 impl EventObserver for Builder {
     fn observe(&mut self, event: EventObservation) {
-        self.threads
-            .entry(event.thread_id)
-            .or_insert_with(ThreadBuilder::new)
+        let slot = if let Some((last_id, last_slot)) = self.last_thread
+            && last_id == event.thread_id
+        {
+            last_slot
+        } else {
+            let slot = *self.thread_slots.entry(event.thread_id).or_insert_with(|| {
+                let slot = self.threads.len();
+                self.threads.push((event.thread_id, ThreadBuilder::new()));
+                slot
+            });
+            self.last_thread = Some((event.thread_id, slot));
+            slot
+        };
+        let thread = &mut self.threads[slot].1;
+        if let Some(previous) = thread.last_sequence
+            && event.sequence < previous
+        {
+            thread.sequence_sorted = false;
+        }
+        thread.last_sequence = Some(event.sequence);
+        thread
             .events
-            .push(event.index);
+            .push(EventIndex::from_usize(event.index).expect("event count was validated before thread collections were built"));
     }
 }
 
@@ -223,6 +274,8 @@ impl ThreadBuilder {
             has_metadata: false,
             reported: None,
             lost: None,
+            last_sequence: None,
+            sequence_sorted: true,
             events: Vec::new(),
         }
     }
@@ -272,6 +325,10 @@ impl Thread {
         &self.events
     }
 
+    pub(crate) const fn is_sequence_sorted(&self) -> bool {
+        self.sequence_sorted
+    }
+
     /// Returns operation relationships with pre-resolved participants and objects.
     #[must_use]
     pub fn operations(&self) -> &[ThreadOperation] {
@@ -279,10 +336,10 @@ impl Thread {
     }
 }
 
-struct RelationshipFact {
+struct RelationshipFact<'a> {
     thread_id: ThreadId,
     operation: Operation,
-    call_site: CallSite,
+    call_site: &'a CallSite,
 }
 
 struct FactGroup {
@@ -302,7 +359,16 @@ struct ParticipantHistory {
 struct ThreadOperationBuilder {
     events: u64,
     objects: u64,
-    participants: BTreeMap<ThreadId, ParticipantBuilder>,
+    participants: Vec<Option<ParticipantBuilder>>,
+}
+
+impl ThreadOperationBuilder {
+    fn participant_mut(&mut self, participant_slot: usize) -> &mut ParticipantBuilder {
+        if participant_slot >= self.participants.len() {
+            self.participants.resize_with(participant_slot + 1, || None);
+        }
+        self.participants[participant_slot].get_or_insert_with(ParticipantBuilder::default)
+    }
 }
 
 #[derive(Default)]
@@ -311,29 +377,91 @@ struct ParticipantBuilder {
     objects: Vec<RelatedObject>,
 }
 
-fn relationship_operations(
-    allocations: &allocations::Model,
-    primitives: &primitives::Model,
-    names: &BTreeMap<ThreadId, String>,
-) -> BTreeMap<ThreadId, Box<[ThreadOperation]>> {
-    let mut builders = BTreeMap::<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>::new();
-    for (object, facts) in relationship_objects(allocations, primitives) {
-        add_relationship_object(&object, facts, &mut builders);
+struct ThreadRelationshipBuilders {
+    slots: HashMap<ThreadId, usize>,
+    last: Option<(ThreadId, usize)>,
+    prev_last: Option<(ThreadId, usize)>,
+    thread_ids: Vec<ThreadId>,
+    threads: Vec<[Option<ThreadOperationBuilder>; Operation::ALL.len()]>,
+}
+
+impl ThreadRelationshipBuilders {
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::with_logs(&[])
     }
-    builders
-        .into_iter()
-        .map(|(thread_id, mut operations)| {
-            let mut finished = Vec::with_capacity(operations.len());
+
+    fn with_logs(logs: &[ThreadLog]) -> Self {
+        let mut slots = HashMap::with_capacity(logs.len());
+        let mut thread_ids = Vec::with_capacity(logs.len());
+        let mut threads = Vec::with_capacity(logs.len());
+        for log in logs {
+            slots.entry(log.thread_id).or_insert_with(|| {
+                let slot = thread_ids.len();
+                thread_ids.push(log.thread_id);
+                threads.push(std::array::from_fn(|_| None));
+                slot
+            });
+        }
+        Self {
+            slots,
+            last: None,
+            prev_last: None,
+            thread_ids,
+            threads,
+        }
+    }
+
+    fn slot(&mut self, thread_id: ThreadId) -> usize {
+        if let Some((last_id, last_slot)) = self.last
+            && last_id == thread_id
+        {
+            return last_slot;
+        }
+        if let Some((prev_id, prev_slot)) = self.prev_last
+            && prev_id == thread_id
+        {
+            self.prev_last = self.last;
+            self.last = Some((prev_id, prev_slot));
+            return prev_slot;
+        }
+        let slot = *self.slots.entry(thread_id).or_insert_with(|| {
+            let slot = self.thread_ids.len();
+            self.thread_ids.push(thread_id);
+            self.threads.push(std::array::from_fn(|_| None));
+            slot
+        });
+        self.prev_last = self.last;
+        self.last = Some((thread_id, slot));
+        slot
+    }
+
+    fn op_mut_by_slot(&mut self, thread_slot: usize, operation: Operation) -> &mut ThreadOperationBuilder {
+        self.threads[thread_slot][operation as usize].get_or_insert_with(ThreadOperationBuilder::default)
+    }
+
+    fn finish(self, names: &HashMap<ThreadId, &str>) -> HashMap<ThreadId, Box<[ThreadOperation]>> {
+        let thread_ids = self.thread_ids;
+        let mut result = HashMap::with_capacity(self.threads.len());
+        for (thread_slot, mut operations) in self.threads.into_iter().enumerate() {
+            let thread_id = thread_ids[thread_slot];
+            let mut finished = Vec::new();
             for operation in Operation::ALL {
-                let Some(builder) = operations.remove(&operation) else {
+                let Some(builder) = operations[operation as usize].take() else {
                     continue;
                 };
-                let participants = builder
-                    .participants
+                let mut sorted_participants = Vec::new();
+                for (participant_slot, participant) in builder.participants.into_iter().enumerate() {
+                    if let Some(participant) = participant {
+                        sorted_participants.push((thread_ids[participant_slot], participant));
+                    }
+                }
+                sorted_participants.sort_unstable_by_key(|(participant_id, _)| *participant_id);
+                let participants = sorted_participants
                     .into_iter()
                     .map(|(participant_id, participant)| Participant {
                         thread_id: participant_id,
-                        name: names.get(&participant_id).cloned(),
+                        name: names.get(&participant_id).map(|name| (*name).to_owned()),
                         is_self: participant_id == thread_id,
                         summary: RelationshipSummary {
                             events: participant.events,
@@ -342,7 +470,7 @@ fn relationship_operations(
                                 u64::MAX,
                             ),
                         },
-                        objects: participant.objects.into_boxed_slice(),
+                        objects: participant.objects,
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
@@ -355,48 +483,156 @@ fn relationship_operations(
                     participants,
                 });
             }
-            debug_assert!(operations.is_empty());
-            (thread_id, finished.into_boxed_slice())
-        })
-        .collect()
+            if !finished.is_empty() {
+                result.insert(thread_id, finished.into_boxed_slice());
+            }
+        }
+        result
+    }
 }
 
-fn relationship_objects(allocations: &allocations::Model, primitives: &primitives::Model) -> Vec<(ObjectIdentity, Vec<RelationshipFact>)> {
-    let expected_facts = allocations.records().len().saturating_add(primitives.facts().len());
-    // #[gamma::skip(arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "This division only provides a HashMap capacity hint; it does not affect relationship contents or ordering.")]
-    let mut objects = HashMap::<ObjectIdentity, Vec<RelationshipFact>>::with_capacity(expected_facts / 2);
-    for record in allocations.records() {
-        objects
-            .entry(ObjectIdentity::Allocation(record.lifetime_id()))
-            .or_default()
-            .push(RelationshipFact {
-                thread_id: record.recorder_thread_id(),
-                operation: record.operation(),
-                call_site: record.call_site().clone(),
-            });
+fn relationship_operations(
+    allocations: &allocations::Model,
+    primitives: &primitives::Model,
+    logs: &[ThreadLog],
+    names: &HashMap<ThreadId, &str>,
+) -> HashMap<ThreadId, Box<[ThreadOperation]>> {
+    let mut builders = ThreadRelationshipBuilders::with_logs(logs);
+    let mut scratch_facts = Vec::new();
+    // Allocations are already grouped by LifetimeId in ascending ObjectIdentity order,
+    // and ObjectIdentity::Allocation always precedes ObjectIdentity::Address.
+    for lifetime in allocations.lifetimes() {
+        add_allocation_lifetime(lifetime, &mut scratch_facts, &mut builders);
     }
-    for fact in primitives.facts() {
-        objects
-            .entry(ObjectIdentity::Address(fact.object_id))
-            .or_default()
-            .push(RelationshipFact {
+
+    if !primitives.facts().is_empty() {
+        let mut primitive_objects = HashMap::<seismograph::recorder::event::ObjectId, Vec<RelationshipFact<'_>>>::new();
+        for fact in primitives.facts() {
+            primitive_objects.entry(fact.object_id).or_default().push(RelationshipFact {
                 thread_id: fact.thread_id,
                 operation: fact.operation,
-                call_site: fact.call_site.clone(),
+                call_site: &fact.call_site,
             });
+        }
+        let mut sorted = primitive_objects.into_iter().collect::<Vec<_>>();
+        sorted.sort_unstable_by_key(|(object_id, _)| *object_id);
+        for (object_id, mut facts) in sorted {
+            add_relationship_object(&ObjectIdentity::Address(object_id), &mut facts, &mut builders);
+        }
     }
-    let mut objects = objects.into_iter().collect::<Vec<_>>();
-    objects.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-    objects
+
+    builders.finish(names)
 }
 
-fn add_relationship_object(
-    object: &ObjectIdentity,
-    facts: Vec<RelationshipFact>,
-    builders: &mut BTreeMap<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>,
+fn add_allocation_lifetime<'a>(
+    lifetime: &'a allocations::Lifetime,
+    scratch_facts: &mut Vec<RelationshipFact<'a>>,
+    builders: &mut ThreadRelationshipBuilders,
 ) {
+    let mut records = lifetime.records();
+    match records.len() {
+        0 => {}
+        1 => {
+            let r0 = records.next().expect("length was checked to be one");
+            let slot0 = builders.slot(r0.recorder_thread_id());
+            let op0 = r0.operation();
+            let op_builder = builders.op_mut_by_slot(slot0, op0);
+            op_builder.events = op_builder.events.saturating_add(1);
+            op_builder.objects = op_builder.objects.saturating_add(1);
+            if op0 == Operation::Reallocation {
+                let stacks = StackGroups::One(StackGroup {
+                    call_site: r0.call_site().clone(),
+                    events: 1,
+                });
+                let participant = op_builder.participant_mut(slot0);
+                participant.events = participant.events.saturating_add(1);
+                participant.objects.push(RelatedObject {
+                    identity: ObjectIdentity::Allocation(lifetime.id()),
+                    own_events: 1,
+                    related_events: 1,
+                    own_stacks: stacks.clone(),
+                    related_stacks: stacks,
+                });
+            }
+        }
+        2 => {
+            let r0 = records.next().expect("length was checked to be two");
+            let r1 = records.next().expect("length was checked to be two");
+            let op0 = r0.operation();
+            let op1 = r1.operation();
+            if matches!(
+                (op0, op1),
+                (Operation::Allocation, Operation::Deallocation) | (Operation::Deallocation, Operation::Allocation)
+            ) {
+                let identity = ObjectIdentity::Allocation(lifetime.id());
+                let slot0 = builders.slot(r0.recorder_thread_id());
+                let slot1 = builders.slot(r1.recorder_thread_id());
+                let s0 = StackGroups::One(StackGroup {
+                    call_site: r0.call_site().clone(),
+                    events: 1,
+                });
+                let s1 = StackGroups::One(StackGroup {
+                    call_site: r1.call_site().clone(),
+                    events: 1,
+                });
+
+                record_paired_allocation_side(builders, slot0, op0, slot1, identity.clone(), s0.clone(), s1.clone());
+                record_paired_allocation_side(builders, slot1, op1, slot0, identity, s1, s0);
+            } else {
+                scratch_facts.clear();
+                scratch_facts.push(RelationshipFact {
+                    thread_id: r0.recorder_thread_id(),
+                    operation: op0,
+                    call_site: r0.call_site(),
+                });
+                scratch_facts.push(RelationshipFact {
+                    thread_id: r1.recorder_thread_id(),
+                    operation: op1,
+                    call_site: r1.call_site(),
+                });
+                add_relationship_object(&ObjectIdentity::Allocation(lifetime.id()), scratch_facts, builders);
+            }
+        }
+        _ => {
+            scratch_facts.clear();
+            for record in records {
+                scratch_facts.push(RelationshipFact {
+                    thread_id: record.recorder_thread_id(),
+                    operation: record.operation(),
+                    call_site: record.call_site(),
+                });
+            }
+            add_relationship_object(&ObjectIdentity::Allocation(lifetime.id()), scratch_facts, builders);
+        }
+    }
+}
+
+fn record_paired_allocation_side(
+    builders: &mut ThreadRelationshipBuilders,
+    owner_slot: usize,
+    operation: Operation,
+    participant_slot: usize,
+    identity: ObjectIdentity,
+    own_stacks: StackGroups,
+    related_stacks: StackGroups,
+) {
+    let op_builder = builders.op_mut_by_slot(owner_slot, operation);
+    op_builder.events = op_builder.events.saturating_add(1);
+    op_builder.objects = op_builder.objects.saturating_add(1);
+    let participant = op_builder.participant_mut(participant_slot);
+    participant.events = participant.events.saturating_add(1);
+    participant.objects.push(RelatedObject {
+        identity,
+        own_events: 1,
+        related_events: 1,
+        own_stacks,
+        related_stacks,
+    });
+}
+
+fn add_relationship_object(object: &ObjectIdentity, facts: &mut [RelationshipFact<'_>], builders: &mut ThreadRelationshipBuilders) {
     let groups = fact_groups(facts);
-    let mut histories = BTreeMap::<Operation, Vec<ParticipantHistory>>::new();
+    let mut histories = Vec::<(Operation, Vec<ParticipantHistory>)>::new();
     let mut start = 0;
     while start < groups.len() {
         let thread_id = groups[start].thread_id;
@@ -412,12 +648,19 @@ fn add_relationship_object(
             .iter()
             .fold(0_u64, |total, group| total.saturating_add(group.events));
         let own_stacks = stack_groups(groups[start..end].iter());
-        let related = histories.entry(operation).or_insert_with(|| related_histories(operation, &groups));
-        let operation_builder = builders.entry(thread_id).or_default().entry(operation).or_default();
+        let related = if let Some(position) = histories.iter().position(|(cached_op, _)| *cached_op == operation) {
+            &histories[position].1
+        } else {
+            histories.push((operation, related_histories(operation, &groups)));
+            &histories.last().expect("the history entry was just pushed").1
+        };
+        let owner_slot = builders.slot(thread_id);
+        let participant_slots = related.iter().map(|history| builders.slot(history.thread_id)).collect::<Vec<_>>();
+        let operation_builder = builders.op_mut_by_slot(owner_slot, operation);
         operation_builder.events = operation_builder.events.saturating_add(own_events);
         operation_builder.objects = operation_builder.objects.saturating_add(1);
-        for history in related {
-            let participant = operation_builder.participants.entry(history.thread_id).or_default();
+        for (history, participant_slot) in related.iter().zip(participant_slots) {
+            let participant = operation_builder.participant_mut(participant_slot);
             participant.events = participant.events.saturating_add(history.events);
             participant.objects.push(RelatedObject {
                 identity: object.clone(),
@@ -432,19 +675,21 @@ fn add_relationship_object(
     }
 }
 
-fn fact_groups(mut facts: Vec<RelationshipFact>) -> Vec<FactGroup> {
-    facts.sort_by(|left, right| {
-        left.thread_id
-            .cmp(&right.thread_id)
-            .then_with(|| left.operation.cmp(&right.operation))
-            .then_with(|| left.call_site.cmp(&right.call_site))
-    });
+fn fact_groups(facts: &mut [RelationshipFact<'_>]) -> Vec<FactGroup> {
+    if facts.len() > 1 {
+        facts.sort_by(|left, right| {
+            left.thread_id
+                .cmp(&right.thread_id)
+                .then_with(|| left.operation.cmp(&right.operation))
+                .then_with(|| left.call_site.cmp(right.call_site))
+        });
+    }
     let mut groups = Vec::<FactGroup>::with_capacity(facts.len());
-    for fact in facts {
+    for fact in facts.iter() {
         if let Some(group) = groups.last_mut()
             && group.thread_id == fact.thread_id
             && group.operation == fact.operation
-            && group.call_site == fact.call_site
+            && &group.call_site == fact.call_site
         {
             group.call_site.merge_location(fact.call_site.location());
             group.events = group.events.saturating_add(1);
@@ -453,7 +698,7 @@ fn fact_groups(mut facts: Vec<RelationshipFact>) -> Vec<FactGroup> {
         groups.push(FactGroup {
             thread_id: fact.thread_id,
             operation: fact.operation,
-            call_site: fact.call_site,
+            call_site: fact.call_site.clone(),
             events: 1,
         });
     }
@@ -487,10 +732,22 @@ fn related_histories(operation: Operation, groups: &[FactGroup]) -> Vec<Particip
 }
 
 fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> StackGroups {
-    let mut counts = groups
-        .into_iter()
-        .map(|group| (group.call_site.clone(), group.events))
-        .collect::<Vec<_>>();
+    let mut iter = groups.into_iter();
+    let Some(first) = iter.next() else {
+        return StackGroups::Empty;
+    };
+    let Some(second) = iter.next() else {
+        return StackGroups::One(StackGroup {
+            call_site: first.call_site.clone(),
+            events: first.events,
+        });
+    };
+    let mut counts = Vec::with_capacity(2 + iter.size_hint().0);
+    counts.push((first.call_site.clone(), first.events));
+    counts.push((second.call_site.clone(), second.events));
+    for group in iter {
+        counts.push((group.call_site.clone(), group.events));
+    }
     counts.sort_by(|(left, _), (right, _)| left.cmp(right));
     let mut stacks = Vec::<StackGroup>::with_capacity(counts.len());
     for (call_site, events) in counts {
@@ -650,35 +907,39 @@ impl std::fmt::Debug for Thread {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use seismograph::recorder::event::ObjectId;
     use seismograph::recorder::thread::ThreadId;
 
     use super::{
-        FactGroup, RelationshipFact, StackGroups, ThreadOperationBuilder, add_relationship_object, fact_groups, related_histories,
+        FactGroup, RelationshipFact, StackGroups, ThreadRelationshipBuilders, add_relationship_object, fact_groups, related_histories,
         stack_groups,
     };
     use crate::operations::Operation;
     use crate::{CallSite, ObjectIdentity, StackId};
 
-    fn fact(thread: u64, operation: Operation, stack: Option<usize>) -> RelationshipFact {
+    fn call_site(stack: Option<usize>) -> CallSite {
+        CallSite::new(stack.map(|index| StackId::from_index(index).unwrap()), None)
+    }
+
+    fn fact(thread: u64, operation: Operation, call_site: &CallSite) -> RelationshipFact<'_> {
         RelationshipFact {
             thread_id: ThreadId::new(thread),
             operation,
-            call_site: CallSite::new(stack.map(|index| StackId::from_index(index).unwrap()), None),
+            call_site,
         }
     }
 
     #[test]
     fn relationship_grouping_sorts_merges_and_partitions_histories() {
-        let groups = fact_groups(vec![
-            fact(2, Operation::MutexContention, Some(2)),
-            fact(1, Operation::MutexContention, None),
-            fact(1, Operation::MutexAccess, Some(1)),
-            fact(1, Operation::MutexContention, None),
-            fact(2, Operation::MutexAccess, Some(0)),
-        ]);
+        let sites = [call_site(None), call_site(Some(0)), call_site(Some(1)), call_site(Some(2))];
+        let mut raw_facts = vec![
+            fact(2, Operation::MutexContention, &sites[3]),
+            fact(1, Operation::MutexContention, &sites[0]),
+            fact(1, Operation::MutexAccess, &sites[2]),
+            fact(1, Operation::MutexContention, &sites[0]),
+            fact(2, Operation::MutexAccess, &sites[1]),
+        ];
+        let groups = fact_groups(&mut raw_facts);
         assert_eq!(groups.len(), 4);
         assert_eq!(
             groups
@@ -764,22 +1025,21 @@ mod tests {
 
     #[test]
     fn relationship_object_building_keeps_operations_separate() {
-        let mut builders = BTreeMap::<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>::new();
-        add_relationship_object(
-            &ObjectIdentity::Address(ObjectId::new(1)),
-            vec![
-                fact(1, Operation::MutexAccess, Some(0)),
-                fact(1, Operation::MutexAccess, Some(1)),
-                fact(1, Operation::MutexContention, Some(1)),
-                fact(2, Operation::MutexRelease, Some(2)),
-            ],
-            &mut builders,
-        );
-        let owner = builders.get(&ThreadId::new(1)).unwrap();
-        assert_eq!(owner.len(), 2);
-        assert_eq!(owner.get(&Operation::MutexAccess).unwrap().events, 2);
-        assert_eq!(owner.get(&Operation::MutexAccess).unwrap().objects, 1);
-        assert_eq!(owner.get(&Operation::MutexContention).unwrap().events, 1);
+        let sites = [call_site(Some(0)), call_site(Some(1)), call_site(Some(2))];
+        let mut builders = ThreadRelationshipBuilders::new();
+        let mut facts = vec![
+            fact(1, Operation::MutexAccess, &sites[0]),
+            fact(1, Operation::MutexAccess, &sites[1]),
+            fact(1, Operation::MutexContention, &sites[1]),
+            fact(2, Operation::MutexRelease, &sites[2]),
+        ];
+        add_relationship_object(&ObjectIdentity::Address(ObjectId::new(1)), &mut facts, &mut builders);
+        let owner_slot = builders.slots[&ThreadId::new(1)];
+        let owner = &builders.threads[owner_slot];
+        assert_eq!(owner.iter().filter(|slot| slot.is_some()).count(), 2);
+        assert_eq!(owner[Operation::MutexAccess as usize].as_ref().unwrap().events, 2);
+        assert_eq!(owner[Operation::MutexAccess as usize].as_ref().unwrap().objects, 1);
+        assert_eq!(owner[Operation::MutexContention as usize].as_ref().unwrap().events, 1);
     }
 
     #[test]
@@ -788,25 +1048,18 @@ mod tests {
         let first_location = seismograph::Location::new("src/first.rs", 10, 2);
         let second_location = seismograph::Location::new("src/second.rs", 20, 4);
 
+        let rev_sites = (1..=24_usize).rev().map(|index| call_site(Some(index))).collect::<Vec<_>>();
+        let first_site = CallSite::new(Some(shared_stack.clone()), Some(first_location.clone()));
+        let second_site = CallSite::new(Some(shared_stack.clone()), Some(second_location.clone()));
         let mut facts = (1..=24_usize)
             .rev()
-            .map(|index| fact(u64::try_from(index).unwrap() + 1, Operation::MutexAccess, Some(index)))
+            .zip(&rev_sites)
+            .map(|(index, site)| fact(u64::try_from(index).unwrap() + 1, Operation::MutexAccess, site))
             .collect::<Vec<_>>();
-        facts.insert(
-            0,
-            RelationshipFact {
-                thread_id: ThreadId::new(10),
-                operation: Operation::MutexAccess,
-                call_site: CallSite::new(Some(shared_stack.clone()), Some(first_location.clone())),
-            },
-        );
-        facts.push(RelationshipFact {
-            thread_id: ThreadId::new(10),
-            operation: Operation::MutexAccess,
-            call_site: CallSite::new(Some(shared_stack.clone()), Some(second_location.clone())),
-        });
+        facts.insert(0, fact(10, Operation::MutexAccess, &first_site));
+        facts.push(fact(10, Operation::MutexAccess, &second_site));
 
-        let groups = fact_groups(facts);
+        let groups = fact_groups(&mut facts);
         let shared = groups
             .iter()
             .find(|group| group.thread_id == ThreadId::new(10) && group.call_site.stack_id() == Some(shared_stack.clone()))

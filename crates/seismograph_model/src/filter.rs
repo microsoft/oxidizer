@@ -3,11 +3,11 @@
 
 //! Typed whole-record selection by captured stack provenance.
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use seismograph::recorder::event::{EventKind, EventPayload};
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+use seismograph::recorder::event::{Address, EventKind, EventPayload};
 use seismograph::recorder::io::IoOperationId;
 
 use crate::capture::Storage;
@@ -141,7 +141,7 @@ impl Filter {
 /// Cached normalized symbol owners for one captured stack.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StackProvenance {
-    paths: Box<[String]>,
+    paths: Box<[Arc<str>]>,
     incomplete: bool,
 }
 
@@ -153,7 +153,24 @@ impl StackProvenance {
         let mut incomplete = false;
         for symbol in symbols {
             if let Some(path) = symbol.and_then(symbol_path) {
-                paths.push(path);
+                paths.push(Arc::<str>::from(path));
+            } else {
+                incomplete = true;
+            }
+        }
+        incomplete |= paths.is_empty();
+        Self {
+            paths: paths.into_boxed_slice(),
+            incomplete,
+        }
+    }
+
+    fn from_preparsed<'a>(symbols: impl IntoIterator<Item = Option<&'a Arc<str>>>) -> Self {
+        let mut paths = Vec::new();
+        let mut incomplete = false;
+        for symbol in symbols {
+            if let Some(path) = symbol {
+                paths.push(Arc::clone(path));
             } else {
                 incomplete = true;
             }
@@ -229,13 +246,32 @@ pub struct SelectionSummary {
     pub tasks: SelectionCounts,
 }
 
+pub(crate) fn full_summary(event_count: usize, allocation_count: usize, task_count: u64) -> SelectionSummary {
+    SelectionSummary {
+        active: false,
+        events: SelectionCounts::unfiltered(event_count),
+        allocations: SelectionCounts::unfiltered(allocation_count),
+        tasks: SelectionCounts {
+            reported: task_count,
+            selected: task_count,
+            unknown: 0,
+        },
+    }
+}
+
+const PROVENANCE_MASK: u32 = (1 << 30) - 1;
+const IS_RUNTIME_BIT: u32 = 1 << 30;
+const IS_ALLOCATION_BIT: u32 = 1 << 31;
+
 pub(crate) struct Index {
     pub(crate) capture_allocations: Arc<crate::allocations::Model>,
     pub(crate) capture_task_history: Arc<crate::task_history::Model>,
+    pub(crate) alloc_record_by_event: Box<[u32]>,
+    pub(crate) history_by_event: Box<[u32]>,
     provenances: Box<[StackProvenance]>,
     event_provenance: Box<[u32]>,
-    spawn_provenance: HashMap<TaskKey, u32>,
-    task_keys: Box<[TaskKey]>,
+    task_by_key: HashMap<TaskKey, (u32, u32)>,
+    spawn_provenance_by_task: Box<[u32]>,
     actor_by_event: Box<[u32]>,
     pub(crate) runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
 }
@@ -253,36 +289,37 @@ impl Index {
         runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
         runtime_model: &runtime::Model,
     ) -> Result<Self, crate::Error> {
-        let symbols = storage
-            .symbols
-            .iter()
-            .map(|symbol| (symbol.address, symbol.name.as_deref()))
-            .collect::<HashMap<_, _>>();
+        let mut parsed_symbols = HashMap::<Address, Option<Arc<str>>>::with_capacity(storage.symbols.len());
+        for symbol in &storage.symbols {
+            let parsed = symbol.name.as_deref().and_then(symbol_path).map(Arc::<str>::from);
+            parsed_symbols.insert(symbol.address, parsed);
+        }
         // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "This value changes only the initial allocation capacity.")]
         let mut provenances = Vec::with_capacity(storage.stacks.len().saturating_add(1));
         provenances.push(StackProvenance::from_symbols(std::iter::empty()));
-        provenances.extend(
-            storage
-                .stacks
-                .iter()
-                .map(|stack| StackProvenance::from_symbols(stack.iter().map(|address| symbols.get(address).copied().flatten()))),
-        );
+        provenances.extend(storage.stacks.iter().map(|stack| {
+            StackProvenance::from_preparsed(stack.iter().map(|address| parsed_symbols.get(address).and_then(Option::as_ref)))
+        }));
         let direct = |stack: Option<&crate::StackId>| -> Result<u32, crate::Error> {
             let index = stack
                 .and_then(|id| usize::try_from(id.get()).ok())
                 .and_then(|index| index.checked_add(1))
                 .unwrap_or(0);
-            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX retained stacks, which cannot fit in a valid snapshot on supported targets.")]
-            compact_index(index, "stack provenance index exceeds 32 bits")
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than 2^30 retained stacks, which cannot fit in a valid snapshot on supported targets.")]
+            provenance_index(index)
         };
         let mut event_provenance = Vec::with_capacity(storage.events.len());
-        for event in &storage.events {
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
-            event_provenance.push(direct(event.call_site.stack_id().as_ref())?);
-        }
-
         let mut io_events = HashMap::<IoOperationId, Vec<usize>>::new();
         for (index, event) in storage.events.iter().enumerate() {
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained stack index cannot exceed 2^30 because the validated stack table uses compact stack identities.")]
+            let mut packed = direct(event.call_site.stack_id().as_ref())?;
+            if event.kind == EventKind::Allocation {
+                packed |= IS_ALLOCATION_BIT;
+            }
+            if matches!(event.payload, EventPayload::Runtime(_)) {
+                packed |= IS_RUNTIME_BIT;
+            }
+            event_provenance.push(packed);
             if let EventPayload::Io(payload) = event.payload {
                 io_events.entry(payload.operation_id).or_default().push(index);
             }
@@ -291,29 +328,31 @@ impl Index {
             let provenance = StackProvenance::merged(
                 indices
                     .iter()
-                    .map(|&index| &provenances[usize::try_from(event_provenance[index]).expect("u32 fits in usize")]),
+                    .map(|&index| &provenances[usize::try_from(event_provenance[index] & PROVENANCE_MASK).expect("u32 fits in usize")]),
             );
-            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX merged provenances, which cannot fit in memory on supported targets.")]
-            let provenance_index = compact_index(provenances.len(), "stack provenance index exceeds 32 bits")?;
+            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than 2^30 merged provenances, which cannot fit in memory on supported targets.")]
+            let provenance_idx = provenance_index(provenances.len())?;
             provenances.push(provenance);
             for index in indices {
-                event_provenance[index] = provenance_index;
+                let flags = event_provenance[index] & !PROVENANCE_MASK;
+                event_provenance[index] = provenance_idx | flags;
             }
         }
 
-        let mut spawn_provenance = HashMap::new();
-        let mut task_keys = Vec::new();
+        let total_tasks = usize::try_from(runtime_model.summary().tasks).unwrap_or(0);
+        let mut task_by_key = HashMap::with_capacity(total_tasks);
+        let mut spawn_provenance_by_task = Vec::with_capacity(total_tasks);
         let mut actor_by_event = vec![u32::MAX; storage.events.len()];
         for runtime in runtime_model.runtimes() {
             for task in runtime.tasks() {
                 let key = task.key().clone();
                 // #[gamma::skip(try.propagate_to_unwrap, reason = "More than u32::MAX runtime tasks cannot fit in a valid in-memory snapshot on supported targets.")]
-                let task_index = task_index(task_keys.len())?;
-                task_keys.push(key.clone());
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained spawn stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
-                spawn_provenance.insert(key, direct(task.call_site().stack_id().as_ref())?);
-                for event in task.events().iter() {
-                    let index = usize::try_from(event.id().get()).expect("validated event identities fit the platform index");
+                let task_index = task_index(spawn_provenance_by_task.len())?;
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained spawn stack index cannot exceed 2^30 because the validated stack table uses compact stack identities.")]
+                let provenance = direct(task.call_site().stack_id().as_ref())?;
+                spawn_provenance_by_task.push(provenance);
+                task_by_key.insert(key, (task_index, provenance));
+                for index in task.events().index_iter() {
                     *actor_by_event
                         .get_mut(index)
                         .expect("runtime task events belong to the same validated capture") = task_index;
@@ -321,13 +360,29 @@ impl Index {
             }
         }
 
+        let mut alloc_record_by_event = vec![u32::MAX; storage.events.len()];
+        for (record_idx, record) in capture_allocations.records().enumerate() {
+            let event_idx = usize::try_from(record.event_id().get()).expect("validated event index fits in usize");
+            alloc_record_by_event[event_idx] = u32::try_from(record_idx).expect("record count fits in 32 bits");
+        }
+        let mut history_by_event = vec![u32::MAX; storage.events.len()];
+        for (history_idx, history) in capture_task_history.histories().iter().enumerate() {
+            let history_idx = u32::try_from(history_idx).expect("history count fits in 32 bits");
+            for event in history.events() {
+                let event_idx = usize::try_from(event.event_id().get()).expect("validated event index fits in usize");
+                history_by_event[event_idx] = history_idx;
+            }
+        }
+
         Ok(Self {
             capture_allocations,
             capture_task_history,
+            alloc_record_by_event: alloc_record_by_event.into_boxed_slice(),
+            history_by_event: history_by_event.into_boxed_slice(),
             provenances: provenances.into_boxed_slice(),
             event_provenance: event_provenance.into_boxed_slice(),
-            spawn_provenance,
-            task_keys: task_keys.into_boxed_slice(),
+            task_by_key,
+            spawn_provenance_by_task: spawn_provenance_by_task.into_boxed_slice(),
             actor_by_event: actor_by_event.into_boxed_slice(),
             runtime_source,
         })
@@ -343,60 +398,120 @@ impl Index {
             active: filter.is_active(),
             ..SelectionSummary::default()
         };
-        let mut visible_tasks = self
-            .spawn_provenance
-            .iter()
-            .filter_map(|(key, &provenance)| {
-                summary
-                    .tasks
-                    .observe(filter, classifications[usize::try_from(provenance).expect("u32 fits in usize")])
-                    .then_some(key.clone())
-            })
-            .collect::<HashSet<_>>();
+        let mut visible_tasks = VisibleTasks::new(self.spawn_provenance_by_task.len());
+        for (task_idx, &provenance) in self.spawn_provenance_by_task.iter().enumerate() {
+            if summary
+                .tasks
+                .observe(filter, classifications[usize::try_from(provenance).expect("u32 fits in usize")])
+            {
+                visible_tasks.mark_index(task_idx);
+            }
+        }
+        let spawn_mode = *filter.runtime_stack() == RuntimeStackMode::Spawn;
         let mut events = Vec::new();
-        for (index, event) in storage.events.iter().enumerate() {
-            let task = runtime::task_key(event.kind, event.payload);
-            let provenance = if *filter.runtime_stack() == RuntimeStackMode::Spawn {
-                task.as_ref()
-                    .and_then(|key| self.spawn_provenance.get(key))
-                    .copied()
-                    .unwrap_or(self.event_provenance[index])
+        for (index, &packed) in self.event_provenance.iter().enumerate() {
+            let is_alloc = (packed & IS_ALLOCATION_BIT) != 0;
+            let is_runtime = (packed & IS_RUNTIME_BIT) != 0;
+            let direct_provenance = packed & PROVENANCE_MASK;
+            if !spawn_mode {
+                let classification = classifications[usize::try_from(direct_provenance).expect("u32 fits in usize")];
+                let selected = summary.events.observe(filter, classification);
+                if is_alloc {
+                    summary.allocations.observe(filter, classification);
+                }
+                if !selected {
+                    continue;
+                }
+                if is_runtime {
+                    let event = &storage.events[index];
+                    if let Some(key) = runtime::task_key(event.kind, event.payload) {
+                        visible_tasks.mark_key(self.task_by_key.get(&key).map(|&(idx, _)| idx), key);
+                        events.push(index);
+                        continue;
+                    }
+                }
+                visible_tasks.mark_actor(self.actor_by_event[index]);
+                events.push(index);
+                continue;
+            }
+            let (task, task_entry) = if is_runtime {
+                let event = &storage.events[index];
+                let task = runtime::task_key(event.kind, event.payload);
+                let task_entry = task.as_ref().and_then(|key| self.task_by_key.get(key).copied());
+                (task, task_entry)
             } else {
-                self.event_provenance[index]
+                (None, None)
             };
-            let provenance = usize::try_from(provenance).expect("u32 fits in usize");
-            let selected = summary.events.observe(filter, classifications[provenance]);
-            if event.kind == EventKind::Allocation {
-                summary.allocations.observe(filter, classifications[provenance]);
+            let provenance = task_entry.map_or(direct_provenance, |(_, provenance)| provenance);
+            let classification = classifications[usize::try_from(provenance).expect("u32 fits in usize")];
+            let selected = summary.events.observe(filter, classification);
+            if is_alloc {
+                summary.allocations.observe(filter, classification);
             }
             if !selected {
                 continue;
             }
-            let actor = usize::try_from(self.actor_by_event[index])
-                .ok()
-                .and_then(|task_index| self.task_keys.get(task_index))
-                .cloned();
-            if let Some(task) = task.or(actor) {
-                visible_tasks.insert(task);
+            if let Some(key) = task {
+                visible_tasks.mark_key(task_entry.map(|(idx, _)| idx), key);
+            } else {
+                visible_tasks.mark_actor(self.actor_by_event[index]);
             }
             events.push(index);
         }
         // #[gamma::skip(expr.decrement, reason = "A usize task count always fits in u64 on supported Rust targets.")]
-        summary.tasks.selected = u64::try_from(visible_tasks.len()).unwrap_or(u64::MAX);
+        summary.tasks.selected = u64::try_from(visible_tasks.count).unwrap_or(u64::MAX);
         Selection { events, summary }
-    }
-
-    pub(crate) fn full_summary(&self, storage: &Storage) -> SelectionSummary {
-        SelectionSummary {
-            active: false,
-            events: SelectionCounts::unfiltered(storage.events.len()),
-            allocations: SelectionCounts::unfiltered(storage.events.iter().filter(|event| event.kind == EventKind::Allocation).count()),
-            tasks: SelectionCounts::unfiltered(self.spawn_provenance.len()),
-        }
     }
 
     pub(crate) fn runtime_source(&self) -> Option<&seismograph_runtime::snapshot::Snapshot> {
         self.runtime_source.as_ref()
+    }
+}
+
+struct VisibleTasks {
+    flags: Vec<bool>,
+    extra: HashSet<TaskKey>,
+    count: usize,
+}
+
+impl VisibleTasks {
+    fn new(task_count: usize) -> Self {
+        Self {
+            flags: vec![false; task_count],
+            extra: HashSet::new(),
+            count: 0,
+        }
+    }
+
+    fn mark_index(&mut self, index: usize) {
+        let slot = &mut self.flags[index];
+        if !*slot {
+            *slot = true;
+            self.count += 1;
+        }
+    }
+
+    fn mark_key(&mut self, known_index: Option<u32>, key: TaskKey) {
+        if let Some(task_idx) = known_index {
+            self.mark_index(usize::try_from(task_idx).expect("u32 fits in usize"));
+        } else if self.extra.insert(key) {
+            self.count += 1;
+        }
+    }
+
+    fn mark_actor(&mut self, actor: u32) {
+        if actor != u32::MAX {
+            self.mark_index(usize::try_from(actor).expect("u32 fits in usize"));
+        }
+    }
+}
+
+fn provenance_index(index: usize) -> Result<u32, crate::Error> {
+    let index = compact_index(index, "stack provenance index exceeds 32 bits")?;
+    if index > PROVENANCE_MASK {
+        Err(crate::Error::message("stack provenance index exceeds 30-bit storage limit"))
+    } else {
+        Ok(index)
     }
 }
 

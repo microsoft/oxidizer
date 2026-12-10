@@ -278,15 +278,15 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     let event = events.get(&selected.event_id)?;
     let complete = event.stack().unwrap_or_default();
     let boundary = boundary_stack(events, history_event.boundaries());
-    let application = relative_stack(snapshot.model().capture(), complete, boundary);
+    let application = relative_stack(snapshot, complete, boundary);
     Some(TaskEvent {
         kind: event.kind(),
         detail: detail(&event),
         location: event.call_site().location().map(ToString::to_string),
         relative_stack_known: application.len() != complete.len(),
         identity_note: identity_note(history.family()),
-        application_frames: format_frames(snapshot.model().capture(), application),
-        complete_frames: format_frames(snapshot.model().capture(), complete),
+        application_frames: super::data::format_captured_frames(snapshot, application),
+        complete_frames: super::data::format_captured_frames(snapshot, complete),
     })
 }
 
@@ -302,15 +302,15 @@ fn boundary_stack<'a>(events: &'a EventCollection, boundaries: (Option<&EventId>
     }
 }
 
-fn relative_stack<'a>(capture: &seismograph_model::Capture, raw: &'a [Address], boundary: &[Address]) -> &'a [Address] {
+fn relative_stack<'a>(snapshot: &CapturedSnapshot, raw: &'a [Address], boundary: &[Address]) -> &'a [Address] {
     let common = common_suffix(raw, boundary).len();
     let root = (common >= 2 && common < raw.len())
         .then_some(raw.len() - common)
-        .or_else(|| instrumentation_root(capture, raw));
+        .or_else(|| instrumentation_root(snapshot, raw));
     root.map_or(raw, |root| &raw[..root])
 }
 
-fn instrumentation_root(capture: &seismograph_model::Capture, raw: &[Address]) -> Option<usize> {
+fn instrumentation_root(snapshot: &CapturedSnapshot, raw: &[Address]) -> Option<usize> {
     static ROOTS: OnceLock<Filter> = OnceLock::new();
     let roots = ROOTS.get_or_init(|| {
         Filter::parse(
@@ -326,8 +326,8 @@ fn instrumentation_root(capture: &seismograph_model::Capture, raw: &[Address]) -
         .expect("hard-coded runtime wrapper roots are valid filter paths")
     });
     raw.iter().enumerate().skip(1).find_map(|(index, address)| {
-        let symbol = capture.symbols().iter().find(|symbol| symbol.address == *address)?;
-        let provenance = StackProvenance::from_symbols([symbol.name.as_deref()]);
+        let name = super::data::lookup_symbol_name(snapshot, *address)?;
+        let provenance = StackProvenance::from_symbols([Some(name)]);
         (roots.classify(&provenance) == Match::Included).then_some(index)
     })
 }
@@ -340,25 +340,6 @@ fn common_suffix<'a>(left: &'a [Address], right: &[Address]) -> &'a [Address] {
         .take_while(|(left, right)| left == right)
         .count();
     &left[left.len() - common..]
-}
-
-fn format_frames(capture: &seismograph_model::Capture, frames: &[Address]) -> Vec<String> {
-    frames
-        .iter()
-        .map(|address| {
-            capture.symbols().iter().find(|symbol| symbol.address == *address).map_or_else(
-                || format!("0x{:x}", address.get()),
-                |symbol| {
-                    let name = symbol.name.as_deref().unwrap_or("<unknown>");
-                    match (&symbol.filename, symbol.line, symbol.column) {
-                        (Some(file), Some(line), Some(column)) => format!("{name} ({file}:{line}:{column})"),
-                        (Some(file), Some(line), None) => format!("{name} ({file}:{line})"),
-                        _ => name.to_owned(),
-                    }
-                },
-            )
-        })
-        .collect()
 }
 
 fn detail(event: &EventRef<'_>) -> String {
@@ -457,7 +438,7 @@ mod tests {
                     (4, "oxidizer_executor::ExecutorCore::poll"),
                 ],
             );
-            assert_eq!(relative_stack(snapshot.model().capture(), &raw, &[]), &raw[..2]);
+            assert_eq!(relative_stack(&snapshot, &raw, &[]), &raw[..2]);
         }
     }
 
@@ -471,7 +452,7 @@ mod tests {
                 (2, "app::consume<oxidizer_rt::seismograph::TaskTelemetryFuture<app::Task>>::poll"),
             ],
         );
-        assert_eq!(relative_stack(snapshot.model().capture(), &raw, &[]), raw);
+        assert_eq!(relative_stack(&snapshot, &raw, &[]), raw);
     }
 
     fn task_decoded(clock: EventClock) -> DecodedSnapshot {
@@ -815,12 +796,15 @@ mod tests {
         assert_eq!(common_suffix(&left, &right), &left[1..]);
         assert!(common_suffix(&left, &[]).is_empty());
         let empty = capture(&[], &[]);
-        assert_eq!(relative_stack(empty.model().capture(), &left, &[Address::new(3)]), left);
-        assert_eq!(relative_stack(empty.model().capture(), &left, &left), left);
+        assert_eq!(relative_stack(&empty, &left, &[Address::new(3)]), left);
+        assert_eq!(relative_stack(&empty, &left, &left), left);
 
         let snapshot = capture(&[1, 2], &[(1, "app::one")]);
-        assert_eq!(format_frames(snapshot.model().capture(), &left[..2]), ["app::one", "0x2"]);
-        assert_eq!(relative_stack(snapshot.model().capture(), &left, &right), &left[..1]);
+        assert_eq!(
+            super::super::data::format_captured_frames(&snapshot, &left[..2]),
+            ["app::one", "0x2"]
+        );
+        assert_eq!(relative_stack(&snapshot, &left, &right), &left[..1]);
     }
 
     #[test]
@@ -862,10 +846,10 @@ mod tests {
         let wrapper = "oxidizer_rt::seismograph::TaskTelemetryFuture::poll";
         let raw = [Address::new(1), Address::new(2), Address::new(3)];
         let outermost = capture(&[1, 2, 3], &[(1, wrapper), (2, "app::work"), (3, "runtime::poll")]);
-        assert_eq!(relative_stack(outermost.model().capture(), &raw, &[]), raw);
+        assert_eq!(relative_stack(&outermost, &raw, &[]), raw);
 
         let inner = capture(&[1, 2, 3], &[(1, "app::work"), (2, wrapper), (3, "runtime::poll")]);
-        assert_eq!(relative_stack(inner.model().capture(), &raw, &[]), &raw[..1]);
+        assert_eq!(relative_stack(&inner, &raw, &[]), &raw[..1]);
 
         let wrong_case = capture(
             &[1, 2, 3],
@@ -875,7 +859,7 @@ mod tests {
                 (3, "runtime::poll"),
             ],
         );
-        assert_eq!(relative_stack(wrong_case.model().capture(), &raw, &[]), raw);
+        assert_eq!(relative_stack(&wrong_case, &raw, &[]), raw);
     }
 
     #[test]
@@ -893,7 +877,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            format_frames(snapshot.model().capture(), &[Address::new(1), Address::new(2)]),
+            super::super::data::format_captured_frames(&snapshot, &[Address::new(1), Address::new(2)]),
             ["<unknown>", "app::line (src/line.rs:19)"]
         );
     }

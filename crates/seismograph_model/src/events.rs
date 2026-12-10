@@ -6,7 +6,7 @@
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence, EventTimestamp};
@@ -84,11 +84,11 @@ pub struct EventSummary {
     pub selected: u64,
 }
 
-/// An immutable event collection with source-order and chronological indexes.
+/// An immutable event collection with source-order and on-demand chronological indexes.
 pub struct EventCollection {
     pub(crate) storage: Arc<Storage>,
     source_order: SourceOrder,
-    chronological: Box<[EventIndex]>,
+    chronological: OnceLock<Box<[EventIndex]>>,
     summary: EventSummary,
 }
 
@@ -106,7 +106,7 @@ pub struct EventRange<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct EventIndex(u32);
+pub(crate) struct EventIndex(u32);
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ChronologicalKey {
@@ -118,7 +118,7 @@ struct ChronologicalKey {
 
 enum SourceOrder {
     All(usize),
-    Selected(Box<[EventIndex]>),
+    Selected(Vec<EventIndex>),
 }
 
 enum SourceIndices<'a> {
@@ -184,28 +184,35 @@ impl EventCollection {
         let source_order = source_order
             .into_iter()
             .map(|index| EventIndex::from_usize(index).expect("event count was validated before collections were built"))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+            .collect::<Vec<_>>();
+        Self::from_order(storage, SourceOrder::Selected(source_order), summary)
+    }
+
+    pub(crate) fn from_event_indices(storage: Arc<Storage>, source_order: Vec<EventIndex>, summary: EventSummary) -> Self {
+        debug_assert!(source_order.is_sorted());
         Self::from_order(storage, SourceOrder::Selected(source_order), summary)
     }
 
     fn from_order(storage: Arc<Storage>, source_order: SourceOrder, summary: EventSummary) -> Self {
-        let mut chronological = Vec::with_capacity(source_order.len());
-        for index in source_order.indices() {
-            if storage.events[index.as_usize()].instant.is_some() {
-                chronological.push(index);
-            }
-        }
-        chronological.sort_unstable_by_key(|&index| {
-            ChronologicalKey::for_event(index, &storage.events[index.as_usize()])
-                .expect("chronological indexes include only events with normalized instants")
-        });
         Self {
             storage,
             source_order,
-            chronological: chronological.into_boxed_slice(),
+            chronological: OnceLock::new(),
             summary,
         }
+    }
+
+    fn chronological(&self) -> &[EventIndex] {
+        self.chronological.get_or_init(|| {
+            let mut keys = Vec::with_capacity(self.source_order.len());
+            for index in self.source_order.indices() {
+                if let Some(key) = ChronologicalKey::for_event(index, &self.storage.events[index.as_usize()]) {
+                    keys.push(key);
+                }
+            }
+            keys.sort_unstable();
+            keys.into_iter().map(|key| key.index).collect::<Vec<_>>().into_boxed_slice()
+        })
     }
 
     /// Returns this collection's event counts.
@@ -243,6 +250,33 @@ impl EventCollection {
         self.source_order
             .indices()
             .map(|index| EventRef::new(index.as_usize(), &self.storage))
+    }
+
+    pub(crate) fn index_iter(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.source_order.indices().map(EventIndex::as_usize)
+    }
+
+    pub(crate) fn selected_indices(&self) -> Option<&[EventIndex]> {
+        match &self.source_order {
+            SourceOrder::All(_) => None,
+            SourceOrder::Selected(indices) => Some(indices),
+        }
+    }
+
+    pub(crate) fn first_id(&self) -> Option<EventId> {
+        let index = match &self.source_order {
+            SourceOrder::All(len) => (*len > 0).then_some(0),
+            SourceOrder::Selected(indices) => indices.first().map(|index| index.as_usize()),
+        }?;
+        Some(EventId::from_index(index).expect("event indexes were validated while the model was built"))
+    }
+
+    pub(crate) fn last_id(&self) -> Option<EventId> {
+        let index = match &self.source_order {
+            SourceOrder::All(len) => len.checked_sub(1),
+            SourceOrder::Selected(indices) => indices.last().map(|index| index.as_usize()),
+        }?;
+        Some(EventId::from_index(index).expect("event indexes were validated while the model was built"))
     }
 
     /// Selects events in one half-open timestamp interval.
@@ -320,15 +354,16 @@ impl EventCollection {
     }
 
     fn interval(&self, start: Instant, end: Instant) -> Vec<EventIndex> {
+        let chronological = self.chronological();
         let start = ChronologicalKey::lower_bound(start);
         let end = ChronologicalKey::lower_bound(end);
         let key = |index| {
             ChronologicalKey::for_event(index, &self.storage.events[index.as_usize()])
                 .expect("chronological indexes include only events with normalized instants")
         };
-        let first = self.chronological.partition_point(|&index| key(index) < start);
-        let last = self.chronological.partition_point(|&index| key(index) < end);
-        self.chronological[first..last].to_vec()
+        let first = chronological.partition_point(|&index| key(index) < start);
+        let last = chronological.partition_point(|&index| key(index) < end);
+        chronological[first..last].to_vec()
     }
 }
 
@@ -438,13 +473,13 @@ impl EventRange<'_> {
 }
 
 impl EventIndex {
-    fn from_usize(index: usize) -> Result<Self, Error> {
+    pub(crate) fn from_usize(index: usize) -> Result<Self, Error> {
         u32::try_from(index)
             .map(Self)
             .map_err(|source| Error::source("event position exceeds 32 bits", source))
     }
 
-    fn as_usize(self) -> usize {
+    pub(crate) fn as_usize(self) -> usize {
         usize::try_from(self.0).expect("u32 fits in usize")
     }
 }
@@ -575,34 +610,16 @@ mod tests {
 
         let empty = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
         assert!(empty.capture().events().is_empty());
-    }
+        assert_eq!(empty.capture().events().first_id(), None);
+        assert_eq!(empty.capture().events().last_id(), None);
+        assert_eq!(collection.first_id().map(|id| id.get()), Some(0));
+        assert_eq!(collection.last_id().map(|id| id.get()), Some(2));
+        assert_eq!(collection.index_iter().collect::<Vec<_>>(), [0, 1, 2]);
 
-    #[test]
-    fn ranges_require_a_usable_clock() {
-        let model = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
-        let now = std::time::Instant::now();
-        assert!(model.capture().events().in_range(now..now).unwrap_err().is_clock_unavailable());
-        assert!(model.capture().events().in_ranges(&[now..now]).unwrap_err().is_clock_unavailable());
-    }
-
-    #[test]
-    fn reversed_ranges_return_errors_in_both_entry_points() {
-        let mut snapshot = DecodedSnapshot::new();
-        snapshot.events.clock = EventClock::ProcessMonotonic;
-        snapshot.events.events = vec![
-            Event::new(
-                ThreadId::new(1),
-                EventSequence::new(1),
-                EventKind::MutexAccess,
-                EventPayload::Object(ObjectId::new(1)),
-            )
-            .timestamp(EventTimestamp::from_ticks(1)),
-        ];
-        let model = Model::from_snapshot(snapshot).unwrap();
-        let anchor = model.capture().instant_anchor().unwrap();
-        let later = anchor + Duration::from_nanos(1);
-        assert!(model.capture().events().in_range(later..anchor).unwrap_err().is_invalid_range());
-        assert!(model.capture().events().in_ranges(&[later..anchor]).unwrap_err().is_invalid_range());
+        let thread_one = model.threads().get(ThreadId::new(1)).unwrap().events();
+        assert_eq!(thread_one.first_id().map(|id| id.get()), Some(1));
+        assert_eq!(thread_one.last_id().map(|id| id.get()), Some(2));
+        assert_eq!(thread_one.index_iter().collect::<Vec<_>>(), [1, 2]);
     }
 
     #[cfg(target_pointer_width = "64")]

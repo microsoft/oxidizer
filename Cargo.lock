@@ -5369,6 +5369,7 @@ dependencies = [
  "insta",
  "jiff",
  "performables",
+ "rallocator",
  "ratatui",
  "seismograph",
  "seismograph_model",
@@ -5389,9 +5390,11 @@ dependencies = [
 name = "seismograph_model"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "foldhash 0.2.0",
  "insta",
  "jiff",
+ "rallocator",
  "seismograph",
  "seismograph_rallocator",
  "seismograph_runtime",

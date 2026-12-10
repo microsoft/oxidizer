@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use foldhash::HashSet;
 use seismograph::recorder::event::EventPayload;
 use seismograph::recorder::thread::ThreadId;
 
