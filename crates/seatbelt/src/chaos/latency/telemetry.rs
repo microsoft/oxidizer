@@ -8,7 +8,7 @@ use observed::{Text, event};
 use crate::utils::TelemetryHelper;
 
 #[event("seatbelt.chaos.latency")]
-#[warning]
+#[warning("chaos latency delays the call")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",

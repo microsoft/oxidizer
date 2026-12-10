@@ -6,7 +6,7 @@ use observed::{Text, event};
 use crate::utils::TelemetryHelper;
 
 #[event("seatbelt.chaos.injection")]
-#[warning]
+#[warning("chaos injection returned an output without calling the service")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",

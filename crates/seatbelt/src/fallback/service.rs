@@ -223,6 +223,7 @@ mod tests {
             [expected_event(
                 "seatbelt.fallback",
                 Severity::Warn,
+                "invalid output, using fallback",
                 "test_pipeline",
                 "test_fallback",
                 "fallback"

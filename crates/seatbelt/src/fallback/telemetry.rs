@@ -6,7 +6,7 @@ use observed::{Text, event};
 use crate::utils::TelemetryHelper;
 
 #[event("seatbelt.fallback")]
-#[warning]
+#[warning("invalid output, using fallback")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",

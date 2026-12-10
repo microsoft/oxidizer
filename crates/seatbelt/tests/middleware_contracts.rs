@@ -427,9 +427,11 @@ fn ready_recoverable_hedges_launch_next_attempt_without_waiting(#[case] tower: b
     }
 }
 
-/// Returns the expected event `name` of the strategy `strategy_name` in the pipeline `pipeline`.
-fn expected_event(name: &str, severity: Severity, strategy_name: &'static str, event_name: &'static str) -> ExpectedEvent {
+/// Returns the expected event `name`, with the message `message`, of the strategy `strategy_name` in
+/// the pipeline `pipeline`.
+fn expected_event(name: &str, severity: Severity, message: &str, strategy_name: &'static str, event_name: &'static str) -> ExpectedEvent {
     ExpectedEvent::new(name, severity)
+        .body(message)
         .dimension("resilience.pipeline.name", "pipeline")
         .dimension("resilience.strategy.name", strategy_name)
         .dimension("resilience.event.name", event_name)
@@ -506,46 +508,89 @@ fn all_middleware_events_reach_the_context_sink_and_hedge_recovery_is_not_abando
     control.advance(Duration::from_secs(1));
     assert_eq!(block_on(execute(&mut breaker, 1, tower)), Ok(1));
 
-    let breaker_event = |name, severity, event_name, state| {
-        expected_event(name, severity, "fixture-breaker-strategy", event_name)
+    let breaker_event = |name, severity, message, event_name, state| {
+        expected_event(name, severity, message, "fixture-breaker-strategy", event_name)
             .dimension("resilience.circuit_breaker.state", state)
             .dimension("resilience.circuit_breaker.id", "default")
     };
     assert_eq!(
         processor.events(),
         [
-            expected_event("seatbelt.fallback", Severity::Warn, "fixture-fallback-strategy", "fallback"),
+            expected_event(
+                "seatbelt.fallback",
+                Severity::Warn,
+                "invalid output, using fallback",
+                "fixture-fallback-strategy",
+                "fallback"
+            ),
             expected_event(
                 "seatbelt.chaos.injection",
                 Severity::Warn,
+                "chaos injection returned an output without calling the service",
                 "fixture-injection-strategy",
                 "chaos_injection"
             ),
-            expected_event("seatbelt.timeout", Severity::Warn, "fixture-timeout-strategy", "timeout")
-                .dimension("resilience.timeout.ms", 1_u64),
-            expected_event("seatbelt.hedging", Severity::Info, "fixture-hedging-strategy", "hedging")
-                .dimension("resilience.attempt.index", 0_u32)
-                .dimension("resilience.attempt.is_last", false)
-                .dimension("resilience.attempt.recovery.kind", "retry")
-                .dimension("resilience.hedging.delay", 0.0_f64),
-            breaker_event("seatbelt.circuit_breaker.opened", Severity::Warn, "circuit_opened", "open")
-                .dimension("resilience.circuit_breaker.execs.total", 1_u32)
-                .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
-                .dimension("resilience.circuit_breaker.execs.failed", 1_u32)
-                .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
-            breaker_event("seatbelt.circuit_breaker.rejected", Severity::Warn, "circuit_rejected", "open"),
-            breaker_event("seatbelt.circuit_breaker.probe", Severity::Info, "circuit_probe", "half_open")
-                .dimension("resilience.circuit_breaker.probe.result", "success"),
-            breaker_event("seatbelt.circuit_breaker.closed", Severity::Info, "circuit_closed", "closed")
-                .dimension("resilience.circuit_breaker.open.duration", 1_u64)
-                .dimension("resilience.circuit_breaker.probes.total", 1_u32)
-                .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
-                .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
-                .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
-                .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
-                .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
-                .dimension("resilience.circuit_breaker.rejections", 1_usize)
-                .dimension("resilience.circuit_breaker.re_opened", 0_usize),
+            expected_event(
+                "seatbelt.timeout",
+                Severity::Warn,
+                "operation timed out",
+                "fixture-timeout-strategy",
+                "timeout"
+            )
+            .dimension("resilience.timeout.ms", 1_u64),
+            expected_event(
+                "seatbelt.hedging",
+                Severity::Info,
+                "attempt failed or was abandoned",
+                "fixture-hedging-strategy",
+                "hedging"
+            )
+            .dimension("resilience.attempt.index", 0_u32)
+            .dimension("resilience.attempt.is_last", false)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.hedging.delay", 0.0_f64),
+            breaker_event(
+                "seatbelt.circuit_breaker.opened",
+                Severity::Warn,
+                "circuit breaker opened because the failure rate reached the threshold",
+                "circuit_opened",
+                "open"
+            )
+            .dimension("resilience.circuit_breaker.execs.total", 1_u32)
+            .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
+            .dimension("resilience.circuit_breaker.execs.failed", 1_u32)
+            .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
+            breaker_event(
+                "seatbelt.circuit_breaker.rejected",
+                Severity::Warn,
+                "circuit breaker rejected the input",
+                "circuit_rejected",
+                "open"
+            ),
+            breaker_event(
+                "seatbelt.circuit_breaker.probe",
+                Severity::Info,
+                "circuit breaker probe ended",
+                "circuit_probe",
+                "half_open"
+            )
+            .dimension("resilience.circuit_breaker.probe.result", "success"),
+            breaker_event(
+                "seatbelt.circuit_breaker.closed",
+                Severity::Info,
+                "circuit breaker closed because probing succeeded",
+                "circuit_closed",
+                "closed"
+            )
+            .dimension("resilience.circuit_breaker.open.duration", 1_u64)
+            .dimension("resilience.circuit_breaker.probes.total", 1_u32)
+            .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
+            .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
+            .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
+            .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
+            .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
+            .dimension("resilience.circuit_breaker.rejections", 1_usize)
+            .dimension("resilience.circuit_breaker.re_opened", 0_usize),
         ]
     );
 }
@@ -575,11 +620,17 @@ fn retry_and_latency_events_reach_the_context_sink(#[case] tower: bool) {
     assert_eq!(block_on(execute(&mut latency.into_service(), 7, tower)), Ok(7));
 
     let retry_event = |index: u32, is_last: bool| {
-        expected_event("seatbelt.retry", Severity::Warn, "fixture-retry-strategy", "retry")
-            .dimension("resilience.attempt.index", index)
-            .dimension("resilience.attempt.is_last", is_last)
-            .dimension("resilience.attempt.recovery.kind", "retry")
-            .dimension("resilience.retry.delay", 0.0_f64)
+        expected_event(
+            "seatbelt.retry",
+            Severity::Warn,
+            "attempt failed",
+            "fixture-retry-strategy",
+            "retry",
+        )
+        .dimension("resilience.attempt.index", index)
+        .dimension("resilience.attempt.is_last", is_last)
+        .dimension("resilience.attempt.recovery.kind", "retry")
+        .dimension("resilience.retry.delay", 0.0_f64)
     };
     assert_eq!(
         processor.events(),
@@ -589,6 +640,7 @@ fn retry_and_latency_events_reach_the_context_sink(#[case] tower: bool) {
             expected_event(
                 "seatbelt.chaos.latency",
                 Severity::Warn,
+                "chaos latency delays the call",
                 "fixture-latency-strategy",
                 "chaos_latency"
             )

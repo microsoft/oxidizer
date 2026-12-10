@@ -134,6 +134,7 @@ fn resilience_events(configure: impl FnOnce(HttpClientBuilder) -> HttpClientBuil
 
 fn retry_event(pipeline_name: &'static str) -> ExpectedEvent {
     ExpectedEvent::new("seatbelt.retry", Severity::Warn)
+        .body("attempt failed")
         .dimension("resilience.pipeline.name", pipeline_name)
         .dimension("resilience.strategy.name", "retry")
         .dimension("resilience.event.name", "retry")

@@ -9,7 +9,7 @@ use crate::breaker::{CircuitState, ExecutionInfo, ExecutionResult, Stats};
 use crate::utils::TelemetryHelper;
 
 #[event("seatbelt.circuit_breaker.rejected")]
-#[warning]
+#[warning("circuit breaker rejected the input")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",
@@ -46,7 +46,7 @@ impl<'a> CircuitRejectedEvent<'a> {
 }
 
 #[event("seatbelt.circuit_breaker.probe")]
-#[info]
+#[info("circuit breaker probe ended")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",
@@ -90,7 +90,7 @@ impl<'a> CircuitProbeEvent<'a> {
 }
 
 #[event("seatbelt.circuit_breaker.opened")]
-#[warning]
+#[warning("circuit breaker opened because the failure rate reached the threshold")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",
@@ -143,7 +143,7 @@ impl<'a> CircuitOpenedEvent<'a> {
 }
 
 #[event("seatbelt.circuit_breaker.closed")]
-#[info]
+#[info("circuit breaker closed because probing succeeded")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",

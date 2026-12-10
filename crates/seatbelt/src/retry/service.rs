@@ -360,11 +360,18 @@ mod tests {
         let _result = service.execute("test".to_string()).await;
 
         let event = |index: u32, is_last: bool, delay: f64| {
-            expected_event("seatbelt.retry", Severity::Warn, "test_pipeline", "test_retry", "retry")
-                .dimension("resilience.attempt.index", index)
-                .dimension("resilience.attempt.is_last", is_last)
-                .dimension("resilience.attempt.recovery.kind", "retry")
-                .dimension("resilience.retry.delay", delay)
+            expected_event(
+                "seatbelt.retry",
+                Severity::Warn,
+                "attempt failed",
+                "test_pipeline",
+                "test_retry",
+                "retry",
+            )
+            .dimension("resilience.attempt.index", index)
+            .dimension("resilience.attempt.is_last", is_last)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.retry.delay", delay)
         };
         assert_eq!(
             processor.events(),

@@ -249,10 +249,15 @@ mod tests {
 
         assert_eq!(
             processor.events(),
-            [
-                expected_event("seatbelt.timeout", Severity::Warn, "test_pipeline", "test_timeout", "timeout")
-                    .dimension("resilience.timeout.ms", 100_u64)
-            ]
+            [expected_event(
+                "seatbelt.timeout",
+                Severity::Warn,
+                "operation timed out",
+                "test_pipeline",
+                "test_timeout",
+                "timeout"
+            )
+            .dimension("resilience.timeout.ms", 100_u64)]
         );
     }
 

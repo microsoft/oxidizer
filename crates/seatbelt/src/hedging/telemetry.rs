@@ -9,7 +9,7 @@ use crate::utils::TelemetryHelper;
 use crate::{Attempt, RecoveryKind};
 
 #[event("seatbelt.hedging")]
-#[info]
+#[info("attempt failed or was abandoned")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",
@@ -161,13 +161,18 @@ mod tests {
 
         assert_eq!(
             processor.events(),
-            [
-                expected_event("seatbelt.hedging", Severity::Info, "test_pipeline", "test_hedging", "hedging")
-                    .dimension("resilience.attempt.index", 1_u32)
-                    .dimension("resilience.attempt.is_last", true)
-                    .dimension("resilience.attempt.recovery.kind", "abandoned")
-                    .dimension("resilience.hedging.delay", 0.2_f64)
-            ]
+            [expected_event(
+                "seatbelt.hedging",
+                Severity::Info,
+                "attempt failed or was abandoned",
+                "test_pipeline",
+                "test_hedging",
+                "hedging"
+            )
+            .dimension("resilience.attempt.index", 1_u32)
+            .dimension("resilience.attempt.is_last", true)
+            .dimension("resilience.attempt.recovery.kind", "abandoned")
+            .dimension("resilience.hedging.delay", 0.2_f64)]
         );
     }
 
@@ -180,13 +185,18 @@ mod tests {
 
         assert_eq!(
             processor.events(),
-            [
-                expected_event("seatbelt.hedging", Severity::Info, "test_pipeline", "test_hedging", "hedging")
-                    .dimension("resilience.attempt.index", 0_u32)
-                    .dimension("resilience.attempt.is_last", false)
-                    .dimension("resilience.attempt.recovery.kind", "retry")
-                    .dimension("resilience.hedging.delay", 0.0_f64)
-            ]
+            [expected_event(
+                "seatbelt.hedging",
+                Severity::Info,
+                "attempt failed or was abandoned",
+                "test_pipeline",
+                "test_hedging",
+                "hedging"
+            )
+            .dimension("resilience.attempt.index", 0_u32)
+            .dimension("resilience.attempt.is_last", false)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.hedging.delay", 0.0_f64)]
         );
     }
 

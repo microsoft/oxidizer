@@ -525,32 +525,56 @@ mod tests {
         // Send a successful probe to close the circuit.
         let _ = service.execute("success".to_string()).await;
 
-        let event = |name, severity, event_name, state| {
-            expected_event(name, severity, "test_pipeline", "test_breaker", event_name)
+        let event = |name, severity, message, event_name, state| {
+            expected_event(name, severity, message, "test_pipeline", "test_breaker", event_name)
                 .dimension("resilience.circuit_breaker.state", state)
                 .dimension("resilience.circuit_breaker.id", "default")
         };
         assert_eq!(
             processor.events(),
             [
-                event("seatbelt.circuit_breaker.opened", Severity::Warn, "circuit_opened", "open")
-                    .dimension("resilience.circuit_breaker.execs.total", 3_u32)
-                    .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
-                    .dimension("resilience.circuit_breaker.execs.failed", 3_u32)
-                    .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
-                event("seatbelt.circuit_breaker.rejected", Severity::Warn, "circuit_rejected", "open"),
-                event("seatbelt.circuit_breaker.probe", Severity::Info, "circuit_probe", "half_open")
-                    .dimension("resilience.circuit_breaker.probe.result", "success"),
-                event("seatbelt.circuit_breaker.closed", Severity::Info, "circuit_closed", "closed")
-                    .dimension("resilience.circuit_breaker.open.duration", 5_u64)
-                    .dimension("resilience.circuit_breaker.probes.total", 1_u32)
-                    .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
-                    .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
-                    .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
-                    .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
-                    .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
-                    .dimension("resilience.circuit_breaker.rejections", 1_usize)
-                    .dimension("resilience.circuit_breaker.re_opened", 0_usize),
+                event(
+                    "seatbelt.circuit_breaker.opened",
+                    Severity::Warn,
+                    "circuit breaker opened because the failure rate reached the threshold",
+                    "circuit_opened",
+                    "open"
+                )
+                .dimension("resilience.circuit_breaker.execs.total", 3_u32)
+                .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
+                .dimension("resilience.circuit_breaker.execs.failed", 3_u32)
+                .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
+                event(
+                    "seatbelt.circuit_breaker.rejected",
+                    Severity::Warn,
+                    "circuit breaker rejected the input",
+                    "circuit_rejected",
+                    "open"
+                ),
+                event(
+                    "seatbelt.circuit_breaker.probe",
+                    Severity::Info,
+                    "circuit breaker probe ended",
+                    "circuit_probe",
+                    "half_open"
+                )
+                .dimension("resilience.circuit_breaker.probe.result", "success"),
+                event(
+                    "seatbelt.circuit_breaker.closed",
+                    Severity::Info,
+                    "circuit breaker closed because probing succeeded",
+                    "circuit_closed",
+                    "closed"
+                )
+                .dimension("resilience.circuit_breaker.open.duration", 5_u64)
+                .dimension("resilience.circuit_breaker.probes.total", 1_u32)
+                .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
+                .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
+                .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
+                .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
+                .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
+                .dimension("resilience.circuit_breaker.rejections", 1_usize)
+                .dimension("resilience.circuit_breaker.re_opened", 0_usize),
             ]
         );
     }

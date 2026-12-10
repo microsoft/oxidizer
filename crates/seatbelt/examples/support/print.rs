@@ -18,8 +18,8 @@ pub(crate) fn print_sink() -> Sink {
         .build()
 }
 
-/// Prints the name, the severity and the log fields of each event. Then it prints the metric of
-/// the event with its dimensions.
+/// Prints the name, the severity, the message and the log fields of each event. Then it prints the
+/// metric of the event with its dimensions.
 struct PrintProcessor(RedactionEngine);
 
 impl EventProcessor for PrintProcessor {
@@ -30,6 +30,9 @@ impl EventProcessor for PrintProcessor {
     fn process(&self, event: &EventView<'_>) {
         let severity = event.severity().map_or("-", |severity| severity.as_str());
         println!("[{severity}] {}", event.name());
+        if let Some(message) = event.body() {
+            println!("  message: {message}");
+        }
         let mut dimensions = Vec::new();
         let _ = event.visit_fields(&mut |descriptor: &FieldDescriptor, value: &FieldValueFn<'_>| {
             let value = value(&self.0);

@@ -99,6 +99,7 @@ mod tests {
             [expected_event(
                 "seatbelt.circuit_breaker.rejected",
                 Severity::Warn,
+                "circuit breaker rejected the input",
                 "test_pipeline",
                 "test_strategy",
                 "circuit_rejected"
@@ -124,6 +125,7 @@ mod tests {
             [expected_event(
                 "seatbelt.circuit_breaker.probe",
                 Severity::Info,
+                "circuit breaker probe ended",
                 "test_pipeline",
                 "test_strategy",
                 "circuit_probe"
@@ -159,6 +161,7 @@ mod tests {
             [expected_event(
                 "seatbelt.circuit_breaker.closed",
                 Severity::Info,
+                "circuit breaker closed because probing succeeded",
                 "test_pipeline",
                 "test_strategy",
                 "circuit_closed"
@@ -196,6 +199,7 @@ mod tests {
             [expected_event(
                 "seatbelt.circuit_breaker.opened",
                 Severity::Warn,
+                "circuit breaker opened because the failure rate reached the threshold",
                 "test_pipeline",
                 "test_strategy",
                 "circuit_opened"

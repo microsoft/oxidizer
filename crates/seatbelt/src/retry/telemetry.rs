@@ -9,7 +9,7 @@ use crate::utils::TelemetryHelper;
 use crate::{Attempt, RecoveryKind};
 
 #[event("seatbelt.retry")]
-#[warning]
+#[warning("attempt failed")]
 #[counter(
     name = "resilience.event",
     desc = "Emitted upon the occurrence of a resilience event.",

@@ -489,6 +489,7 @@ async fn one_retry_reports_one_resilience_event(#[case] use_tower: bool) {
     assert_eq!(
         processor.events(),
         [ExpectedEvent::new("seatbelt.retry", Severity::Warn)
+            .body("attempt failed")
             .dimension("resilience.pipeline.name", "test_pipeline")
             .dimension("resilience.strategy.name", "test_retry")
             .dimension("resilience.event.name", "retry")

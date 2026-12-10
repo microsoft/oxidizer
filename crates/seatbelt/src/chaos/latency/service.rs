@@ -282,6 +282,7 @@ mod tests {
             [expected_event(
                 "seatbelt.chaos.latency",
                 Severity::Warn,
+                "chaos latency delays the call",
                 "test_pipeline",
                 "test_latency",
                 "chaos_latency"

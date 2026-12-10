@@ -566,10 +566,17 @@ mod tests {
         is_last: bool,
         recovery_kind: &'static str,
     ) -> ExpectedEvent {
-        expected_event("seatbelt.hedging", Severity::Info, pipeline_name, strategy_name, "hedging")
-            .dimension("resilience.attempt.index", index)
-            .dimension("resilience.attempt.is_last", is_last)
-            .dimension("resilience.attempt.recovery.kind", recovery_kind)
-            .dimension("resilience.hedging.delay", 0.0_f64)
+        expected_event(
+            "seatbelt.hedging",
+            Severity::Info,
+            "attempt failed or was abandoned",
+            pipeline_name,
+            strategy_name,
+            "hedging",
+        )
+        .dimension("resilience.attempt.index", index)
+        .dimension("resilience.attempt.is_last", is_last)
+        .dimension("resilience.attempt.recovery.kind", recovery_kind)
+        .dimension("resilience.hedging.delay", 0.0_f64)
     }
 }

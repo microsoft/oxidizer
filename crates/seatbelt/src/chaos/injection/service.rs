@@ -228,6 +228,7 @@ mod tests {
             [expected_event(
                 "seatbelt.chaos.injection",
                 Severity::Warn,
+                "chaos injection returned an output without calling the service",
                 "test_pipeline",
                 "test_injection",
                 "chaos_injection"

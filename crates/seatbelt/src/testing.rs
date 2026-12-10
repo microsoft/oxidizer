@@ -72,11 +72,13 @@ pub(crate) fn event_schema<E: Event>(event: &E) -> EventSchema {
 pub(crate) fn expected_event(
     name: &str,
     severity: Severity,
+    message: &str,
     pipeline_name: &'static str,
     strategy_name: &'static str,
     event_name: &'static str,
 ) -> ExpectedEvent {
     ExpectedEvent::new(name, severity)
+        .body(message)
         .dimension("resilience.pipeline.name", pipeline_name)
         .dimension("resilience.strategy.name", strategy_name)
         .dimension("resilience.event.name", event_name)
