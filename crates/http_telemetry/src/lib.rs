@@ -384,6 +384,50 @@
 //! # }
 //! # }
 //! ```
+//!
+//! To change the configuration at runtime, without a restart, take the handle of the layer with
+//! [`TelemetryLayer::config_handle`] when the service starts, and call [`ConfigHandle::update`] each time the
+//! configuration changes. A request uses the configuration that was current when it started.
+//!
+//! Below, a thread checks the configuration file once a second and calls `update` when the file changes. The example
+//! `http_telemetry_config` runs the same steps and prints the events before and after a change of the file.
+//!
+//! ```no_run
+//! # fn main() {
+//! # #[cfg(feature = "serde")] {
+//! use std::time::Duration;
+//! use std::{fs, thread};
+//!
+//! use http_telemetry::{ServerConfig, Telemetry};
+//! use observed::Sink;
+//!
+//! let path = "http_telemetry.json";
+//! let mut applied = fs::read_to_string(path).expect("the configuration file exists");
+//! let config: ServerConfig =
+//!     serde_json::from_str(&applied).expect("the file holds a valid configuration");
+//! let (layer, handle) = Telemetry::server(Sink::noop())
+//!     .config(&config)
+//!     .config_handle();
+//! // Build the services with `layer`.
+//! # let _ = layer;
+//!
+//! thread::spawn(move || {
+//!     loop {
+//!         thread::sleep(Duration::from_secs(1));
+//!         let Ok(text) = fs::read_to_string(path) else {
+//!             continue;
+//!         };
+//!         if text != applied
+//!             && let Ok(config) = serde_json::from_str::<ServerConfig>(&text)
+//!         {
+//!             handle.update(&config);
+//!             applied = text;
+//!         }
+//!     }
+//! });
+//! # }
+//! # }
+//! ```
 
 mod body_buffer;
 mod body_field;
@@ -399,7 +443,7 @@ mod shared;
 mod telemetry;
 
 pub use client::Client;
-pub use config::{BodyLoggingConfig, ClientConfig, ServerConfig};
+pub use config::{BodyLoggingConfig, ClientConfig, ConfigHandle, ServerConfig};
 pub use media_types::{MediaType, MediaTypeError};
 pub use server::Server;
 pub use telemetry::{Telemetry, TelemetryLayer};

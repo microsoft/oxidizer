@@ -8,12 +8,14 @@
 mod common;
 
 use std::error::Error;
+use std::task::Poll;
+use std::thread;
 
-use common::{Captured, Echoing, FAILING, Failing, PUBLIC, REQUEST_ID, client, read_to_end, server};
+use common::{Captured, Echoing, FAILING, Failing, PUBLIC, REQUEST_ID, client, poll_frame, read_to_end, server};
 use http::header::RETRY_AFTER;
 use http::{HeaderValue, StatusCode};
 use http_extensions::HttpRequest;
-use http_telemetry::{BodyLoggingConfig, ClientConfig, MediaType, ServerConfig, Telemetry, TelemetryLayer};
+use http_telemetry::{BodyLoggingConfig, ClientConfig, ConfigHandle, MediaType, ServerConfig, Telemetry, TelemetryLayer};
 use layered::Layer;
 use observed::Sink;
 use ohno::ErrorLabel;
@@ -155,6 +157,172 @@ fn text_that_is_not_a_media_type_fails() {
             "'application' is not a media type",
             "'*/*' is not a media type",
         ]
+    );
+}
+
+/// The bodies of `application/json`, with the data class [`PUBLIC`].
+fn json_bodies() -> BodyLoggingConfig {
+    BodyLoggingConfig::new([MediaType::new("application/json").unwrap()], PUBLIC)
+}
+
+/// The events that the layer of `build` emits for [`json_with_headers`].
+fn request_events<R>(build: impl FnOnce(Sink) -> TelemetryLayer<R>) -> Vec<Captured>
+where
+    TelemetryLayer<R>: Layer<Echoing, Service = Telemetry<Echoing>>,
+{
+    let (sink, capture) = common::capture_sink();
+    read_to_end(&build(sink).layer(Echoing(StatusCode::OK)), json_with_headers());
+    capture.events()
+}
+
+/// The events of two [`json_with_headers`] requests through one service of the layer of `build`. Between the requests,
+/// `update` gets the handle of the layer.
+fn events_around_update<R>(build: impl FnOnce(Sink) -> TelemetryLayer<R>, update: impl FnOnce(&ConfigHandle<R>)) -> Vec<Captured>
+where
+    R: Clone,
+    TelemetryLayer<R>: Layer<Echoing, Service = Telemetry<Echoing>>,
+{
+    let (sink, capture) = common::capture_sink();
+    let (layer, handle) = build(sink).config_handle();
+    let service = layer.layer(Echoing(StatusCode::OK));
+    read_to_end(&service, json_with_headers());
+    update(&handle);
+    read_to_end(&service, json_with_headers());
+    capture.events()
+}
+
+#[test]
+fn update_from_another_thread_changes_the_requests_that_start_after_it() {
+    let mut server_config = ServerConfig::default();
+    server_config.request_header_data_classes.insert(REQUEST_ID, PUBLIC);
+    server_config.log_request_bodies = Some(json_bodies());
+    let mut client_config = ClientConfig::default();
+    client_config.request_header_data_classes.insert(REQUEST_ID, PUBLIC);
+    client_config.log_request_bodies = Some(json_bodies());
+
+    let updated = (
+        events_around_update(server, |handle| {
+            thread::scope(|scope| {
+                scope.spawn(|| handle.update(&server_config));
+            });
+        }),
+        events_around_update(client, |handle| {
+            thread::scope(|scope| {
+                scope.spawn(|| handle.update(&client_config));
+            });
+        }),
+    );
+
+    assert_eq!(
+        updated,
+        (
+            [request_events(server), request_events(|sink| server(sink).config(&server_config))].concat(),
+            [request_events(client), request_events(|sink| client(sink).config(&client_config))].concat(),
+        )
+    );
+}
+
+#[test]
+fn server_request_keeps_the_configuration_that_it_read() {
+    let mut config = ServerConfig::default();
+    config.log_response_bodies = Some(json_bodies());
+    let (sink, capture) = common::capture_sink();
+    let (layer, handle) = server(sink).config(&config).config_handle();
+
+    let mut body = common::send(&layer.layer(Echoing(StatusCode::OK)), json_with_headers())
+        .unwrap()
+        .into_body();
+    handle.update(&ServerConfig::default());
+    while let Poll::Ready(Some(frame)) = poll_frame(&mut body) {
+        drop(frame);
+    }
+
+    assert_eq!(capture.events(), request_events(|sink| server(sink).config(&config)));
+}
+
+#[test]
+fn layer_its_clones_their_services_and_the_handle_share_one_configuration() {
+    let mut config = ServerConfig::default();
+    config.log_request_bodies = Some(json_bodies());
+    let (sink, capture) = common::capture_sink();
+    let (layer, handle) = server(sink).config_handle();
+    let from_clone = layer
+        .clone()
+        .request_header_data_classes([(REQUEST_ID, PUBLIC)])
+        .layer(Echoing(StatusCode::OK));
+    let from_layer = layer.layer(Echoing(StatusCode::OK));
+
+    read_to_end(&from_layer, json_with_headers());
+    handle.update(&config);
+    read_to_end(&from_clone, json_with_headers());
+
+    assert_eq!(
+        capture.events(),
+        [
+            request_events(|sink| server(sink).request_header_data_classes([(REQUEST_ID, PUBLIC)])),
+            request_events(|sink| server(sink).config(&config)),
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn second_config_handle_updates_the_same_configuration() {
+    let mut config = ServerConfig::default();
+    config.request_header_data_classes.insert(REQUEST_ID, PUBLIC);
+    let (sink, capture) = common::capture_sink();
+    let (layer, _first) = server(sink).config_handle();
+    let service = layer.layer(Echoing(StatusCode::OK));
+    let (_layer, second) = layer.config_handle();
+
+    second.update(&config);
+    read_to_end(&service, json_with_headers());
+
+    assert_eq!(capture.events(), request_events(|sink| server(sink).config(&config)));
+}
+
+#[test]
+fn clone_of_a_layer_without_a_handle_does_not_change_the_layer() {
+    let (sink, capture) = common::capture_sink();
+    let layer = server(sink);
+    let service = layer.layer(Echoing(StatusCode::OK));
+    let _clone = layer.clone().request_header_data_classes([(REQUEST_ID, PUBLIC)]);
+
+    read_to_end(&service, json_with_headers());
+    read_to_end(&layer.layer(Echoing(StatusCode::OK)), json_with_headers());
+
+    assert_eq!(capture.events(), [request_events(server), request_events(server)].concat());
+}
+
+#[test]
+fn update_keeps_the_route_resolver_and_the_body_size_limit() {
+    let mut config = ServerConfig::default();
+    config.route_parameter_data_classes.insert("book".to_owned(), PUBLIC);
+    config.log_request_bodies = Some(json_bodies());
+    let resolving = |sink: Sink| server(sink).route_resolver(Route::resolver()).body_size_limit(4);
+
+    assert_eq!(
+        events_around_update(resolving, |handle| handle.update(&config)),
+        [
+            request_events(resolving),
+            request_events(|sink| {
+                resolving(sink)
+                    .route_parameter_data_classes([("book", PUBLIC)])
+                    .log_request_bodies(["application/json"], PUBLIC)
+                    .unwrap()
+            }),
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn config_handle_debug_output_names_its_type() {
+    let (_, handle) = server(Sink::noop()).config_handle();
+
+    assert_eq!(
+        format!("{handle:?}"),
+        "http_telemetry::config::ConfigHandle<http_telemetry::server::layer::Server> { .. }"
     );
 }
 

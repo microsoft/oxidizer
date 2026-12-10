@@ -2674,6 +2674,7 @@ dependencies = [
 name = "http_telemetry"
 version = "0.3.0"
 dependencies = [
+ "arc-swap",
  "bytesbuf",
  "criterion",
  "data_privacy",

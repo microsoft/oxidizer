@@ -73,6 +73,16 @@ impl Client {
             log_exception_messages: config.log_exception_messages,
         }
     }
+
+    pub(crate) fn configured(&self, config: &ClientConfig) -> Self {
+        Self::new(
+            config,
+            self.report_total_duration,
+            self.error_labels,
+            self.dimensions.clone(),
+            self.body_size_limit,
+        )
+    }
 }
 
 impl Telemetry<()> {
@@ -115,9 +125,8 @@ impl TelemetryLayer<Client> {
     /// # }
     /// ```
     #[must_use]
-    pub fn report_total_duration(mut self, enabled: bool) -> Self {
-        self.role.report_total_duration = enabled;
-        self
+    pub fn report_total_duration(self, enabled: bool) -> Self {
+        self.change(|client| client.report_total_duration = enabled)
     }
 
     /// Sets the function that gives `error.type` for an error that the handler returns.
@@ -125,33 +134,34 @@ impl TelemetryLayer<Client> {
     /// The default function gives the labels of the error and its sources, joined with dots: the label of each
     /// [`HttpError`](http_extensions::HttpError) and the kind of each I/O error.
     #[must_use]
-    pub fn error_labels_with(mut self, labels: fn(&(dyn Error + 'static)) -> ErrorLabel) -> Self {
-        self.role.error_labels = labels;
-        self
+    pub fn error_labels_with(self, labels: fn(&(dyn Error + 'static)) -> ErrorLabel) -> Self {
+        self.change(|client| client.error_labels = labels)
     }
 
     /// Adds request headers to log and their data classes for redaction.
     ///
     /// By default, no request header is logged.
     #[must_use]
-    pub fn request_header_data_classes(mut self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
-        for (name, class) in data_classes {
-            self.role.request_header_data_classes.insert(name, class.into_data_class());
-        }
-        self.role.request_header_fields = header_fields(&self.role.request_header_data_classes, REQUEST_HEADER_PREFIX);
-        self
+    pub fn request_header_data_classes(self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
+        self.change(|client| {
+            for (name, class) in data_classes {
+                client.request_header_data_classes.insert(name, class.into_data_class());
+            }
+            client.request_header_fields = header_fields(&client.request_header_data_classes, REQUEST_HEADER_PREFIX);
+        })
     }
 
     /// Adds response headers to log and their data classes for redaction.
     ///
     /// By default, no response header is logged.
     #[must_use]
-    pub fn response_header_data_classes(mut self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
-        for (name, class) in data_classes {
-            self.role.response_header_data_classes.insert(name, class.into_data_class());
-        }
-        self.role.response_header_fields = header_fields(&self.role.response_header_data_classes, RESPONSE_HEADER_PREFIX);
-        self
+    pub fn response_header_data_classes(self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
+        self.change(|client| {
+            for (name, class) in data_classes {
+                client.response_header_data_classes.insert(name, class.into_data_class());
+            }
+            client.response_header_fields = header_fields(&client.response_header_data_classes, RESPONSE_HEADER_PREFIX);
+        })
     }
 
     /// Sets the media types of the request bodies to log, such as `application/json`, and the data class of these
@@ -165,13 +175,15 @@ impl TelemetryLayer<Client> {
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
     pub fn log_request_bodies(
-        mut self,
+        self,
         media_types: impl IntoIterator<Item = impl AsRef<str>>,
         data_class: impl IntoDataClass,
     ) -> std::result::Result<Self, MediaTypeError> {
-        self.role.request_body_media_types = MediaTypes::parse(media_types)?;
-        self.role.request_body_data_class = Some(data_class.into_data_class());
-        Ok(self)
+        let media_types = MediaTypes::parse(media_types)?;
+        Ok(self.change(|client| {
+            client.request_body_media_types = media_types;
+            client.request_body_data_class = Some(data_class.into_data_class());
+        }))
     }
 
     /// Sets the media types of the response bodies to log, such as `application/json`, and the data class of these
@@ -185,22 +197,23 @@ impl TelemetryLayer<Client> {
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
     pub fn log_response_bodies(
-        mut self,
+        self,
         media_types: impl IntoIterator<Item = impl AsRef<str>>,
         data_class: impl IntoDataClass,
     ) -> std::result::Result<Self, MediaTypeError> {
-        self.role.response_body_media_types = MediaTypes::parse(media_types)?;
-        self.role.response_body_data_class = Some(data_class.into_data_class());
-        Ok(self)
+        let media_types = MediaTypes::parse(media_types)?;
+        Ok(self.change(|client| {
+            client.response_body_media_types = media_types;
+            client.response_body_data_class = Some(data_class.into_data_class());
+        }))
     }
 
     /// Sets the number of bytes to log from each body.
     ///
     /// The default is 32 KiB. Values above 1.5 MiB become 1.5 MiB.
     #[must_use]
-    pub fn body_size_limit(mut self, limit: usize) -> Self {
-        self.role.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT);
-        self
+    pub fn body_size_limit(self, limit: usize) -> Self {
+        self.change(|client| client.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT))
     }
 
     /// Sets whether the middleware logs the message of each error that the handler returns, as `exception.message`.
@@ -208,9 +221,8 @@ impl TelemetryLayer<Client> {
     /// The middleware does not redact the message, so the logs can contain personal data from it. The default is
     /// `false`.
     #[must_use]
-    pub fn log_exception_messages(mut self, enabled: bool) -> Self {
-        self.role.log_exception_messages = enabled;
-        self
+    pub fn log_exception_messages(self, enabled: bool) -> Self {
+        self.change(|client| client.log_exception_messages = enabled)
     }
 
     /// Replaces the options of the layer with the options of `config`.
@@ -220,16 +232,7 @@ impl TelemetryLayer<Client> {
     /// of the methods added, and that `config` does not name, are removed.
     #[must_use]
     pub fn config(self, config: &ClientConfig) -> Self {
-        Self {
-            role: Client::new(
-                config,
-                self.role.report_total_duration,
-                self.role.error_labels,
-                self.role.dimensions,
-                self.role.body_size_limit,
-            ),
-            ..self
-        }
+        self.change(|client| *client = client.configured(config))
     }
 
     /// Adds the field `key` with `value` to each event of the layer, as a log field and as a metric dimension.
@@ -244,20 +247,16 @@ impl TelemetryLayer<Client> {
     /// ```
     #[doc(hidden)]
     #[must_use]
-    pub fn dimension(mut self, key: &'static str, value: impl Into<Cow<'static, str>>) -> Self {
+    pub fn dimension(self, key: &'static str, value: impl Into<Cow<'static, str>>) -> Self {
         let value = Text::from(value.into());
-        if let Some((_, old_value)) = self
-            .role
-            .dimensions
-            .iter_mut()
-            .find(|(descriptor, _)| descriptor.field_name() == key)
-        {
-            *old_value = value;
-        } else {
-            let descriptor = FieldDescriptor::new(key, Some(LogFieldEntry::new(key)), Some(MetricFieldEntry::dimension(key)));
-            self.role.dimensions.push((descriptor, value));
-        }
-        self
+        self.change(|client| {
+            if let Some((_, old_value)) = client.dimensions.iter_mut().find(|(descriptor, _)| descriptor.field_name() == key) {
+                *old_value = value;
+            } else {
+                let descriptor = FieldDescriptor::new(key, Some(LogFieldEntry::new(key)), Some(MetricFieldEntry::dimension(key)));
+                client.dimensions.push((descriptor, value));
+            }
+        })
     }
 }
 
@@ -269,7 +268,7 @@ impl<S> Layer<S> for TelemetryLayer<Client> {
             inner,
             sink: self.sink.clone(),
             clock: self.clock.clone(),
-            role: Role::Client(Arc::new(self.role.clone())),
+            role: Role::Client(self.options.clone()),
         }
     }
 }

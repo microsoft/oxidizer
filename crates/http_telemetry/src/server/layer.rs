@@ -79,6 +79,10 @@ impl Server {
         server.route_fields = RouteFields::new(&server).map(Arc::new);
         server
     }
+
+    pub(crate) fn configured(&self, config: &ServerConfig) -> Self {
+        Self::new(config, self.route_resolver.clone(), self.body_size_limit)
+    }
 }
 
 impl Telemetry<()> {
@@ -107,9 +111,8 @@ impl TelemetryLayer<Server> {
     /// # }
     /// ```
     #[must_use]
-    pub fn excluded_paths(mut self, paths: impl IntoIterator<Item = impl Into<BasePath>>) -> Self {
-        self.role.excluded_paths = ExcludedPaths::new(paths);
-        self
+    pub fn excluded_paths(self, paths: impl IntoIterator<Item = impl Into<BasePath>>) -> Self {
+        self.change(|server| server.excluded_paths = ExcludedPaths::new(paths))
     }
 
     /// Sets the resolver that matches each request to its route.
@@ -117,10 +120,11 @@ impl TelemetryLayer<Server> {
     /// The middleware does not see how the application routes a request, so it matches the request again with this
     /// resolver. If a route matches, the events of the request have the field `http.route`.
     #[must_use]
-    pub fn route_resolver(mut self, resolver: impl RouteTable + Send + Sync + 'static) -> Self {
-        self.role.route_resolver = Some(Arc::new(resolver));
-        self.role.route_fields = RouteFields::new(&self.role).map(Arc::new);
-        self
+    pub fn route_resolver(self, resolver: impl RouteTable + Send + Sync + 'static) -> Self {
+        self.change(|server| {
+            server.route_resolver = Some(Arc::new(resolver));
+            server.route_fields = RouteFields::new(server).map(Arc::new);
+        })
     }
 
     /// Adds route parameters to log and their data classes for redaction.
@@ -130,36 +134,39 @@ impl TelemetryLayer<Server> {
     /// [resolver](Self::route_resolver), each parameter added here is logged in a field of its own. Its value in this
     /// field and in `url.path` is redacted according to its data class.
     #[must_use]
-    pub fn route_parameter_data_classes(mut self, data_classes: impl IntoIterator<Item = (impl Into<String>, impl IntoDataClass)>) -> Self {
-        for (name, class) in data_classes {
-            self.role.route_parameter_data_classes.insert(name.into(), class.into_data_class());
-        }
-        self.role.route_fields = RouteFields::new(&self.role).map(Arc::new);
-        self
+    pub fn route_parameter_data_classes(self, data_classes: impl IntoIterator<Item = (impl Into<String>, impl IntoDataClass)>) -> Self {
+        self.change(|server| {
+            for (name, class) in data_classes {
+                server.route_parameter_data_classes.insert(name.into(), class.into_data_class());
+            }
+            server.route_fields = RouteFields::new(server).map(Arc::new);
+        })
     }
 
     /// Adds request headers to log and their data classes for redaction.
     ///
     /// By default, no request header is logged.
     #[must_use]
-    pub fn request_header_data_classes(mut self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
-        for (name, class) in data_classes {
-            self.role.request_header_data_classes.insert(name, class.into_data_class());
-        }
-        self.role.request_header_fields = header_fields(&self.role.request_header_data_classes, REQUEST_HEADER_PREFIX);
-        self
+    pub fn request_header_data_classes(self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
+        self.change(|server| {
+            for (name, class) in data_classes {
+                server.request_header_data_classes.insert(name, class.into_data_class());
+            }
+            server.request_header_fields = header_fields(&server.request_header_data_classes, REQUEST_HEADER_PREFIX);
+        })
     }
 
     /// Adds response headers to log and their data classes for redaction.
     ///
     /// By default, no response header is logged.
     #[must_use]
-    pub fn response_header_data_classes(mut self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
-        for (name, class) in data_classes {
-            self.role.response_header_data_classes.insert(name, class.into_data_class());
-        }
-        self.role.response_header_fields = header_fields(&self.role.response_header_data_classes, RESPONSE_HEADER_PREFIX);
-        self
+    pub fn response_header_data_classes(self, data_classes: impl IntoIterator<Item = (HeaderName, impl IntoDataClass)>) -> Self {
+        self.change(|server| {
+            for (name, class) in data_classes {
+                server.response_header_data_classes.insert(name, class.into_data_class());
+            }
+            server.response_header_fields = header_fields(&server.response_header_data_classes, RESPONSE_HEADER_PREFIX);
+        })
     }
 
     /// Sets the media types of the request bodies to log, such as `application/json`, and the data class of these
@@ -173,13 +180,15 @@ impl TelemetryLayer<Server> {
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
     pub fn log_request_bodies(
-        mut self,
+        self,
         media_types: impl IntoIterator<Item = impl AsRef<str>>,
         data_class: impl IntoDataClass,
     ) -> std::result::Result<Self, MediaTypeError> {
-        self.role.request_body_media_types = MediaTypes::parse(media_types)?;
-        self.role.request_body_data_class = Some(data_class.into_data_class());
-        Ok(self)
+        let media_types = MediaTypes::parse(media_types)?;
+        Ok(self.change(|server| {
+            server.request_body_media_types = media_types;
+            server.request_body_data_class = Some(data_class.into_data_class());
+        }))
     }
 
     /// Sets the media types of the response bodies to log, such as `application/json`, and the data class of these
@@ -193,22 +202,23 @@ impl TelemetryLayer<Server> {
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
     pub fn log_response_bodies(
-        mut self,
+        self,
         media_types: impl IntoIterator<Item = impl AsRef<str>>,
         data_class: impl IntoDataClass,
     ) -> std::result::Result<Self, MediaTypeError> {
-        self.role.response_body_media_types = MediaTypes::parse(media_types)?;
-        self.role.response_body_data_class = Some(data_class.into_data_class());
-        Ok(self)
+        let media_types = MediaTypes::parse(media_types)?;
+        Ok(self.change(|server| {
+            server.response_body_media_types = media_types;
+            server.response_body_data_class = Some(data_class.into_data_class());
+        }))
     }
 
     /// Sets the number of bytes to log from each body.
     ///
     /// The default is 32 KiB. Values above 1.5 MiB become 1.5 MiB.
     #[must_use]
-    pub fn body_size_limit(mut self, limit: usize) -> Self {
-        self.role.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT);
-        self
+    pub fn body_size_limit(self, limit: usize) -> Self {
+        self.change(|server| server.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT))
     }
 
     /// Sets whether the middleware logs the message of each error that the handler or the response body returns, as
@@ -217,9 +227,8 @@ impl TelemetryLayer<Server> {
     /// The middleware does not redact the message, so the logs can contain personal data from it. The default is
     /// `false`.
     #[must_use]
-    pub fn log_exception_messages(mut self, enabled: bool) -> Self {
-        self.role.log_exception_messages = enabled;
-        self
+    pub fn log_exception_messages(self, enabled: bool) -> Self {
+        self.change(|server| server.log_exception_messages = enabled)
     }
 
     /// Replaces the options of the layer with the options of `config`.
@@ -228,10 +237,7 @@ impl TelemetryLayer<Server> {
     /// that `config` does not name, are removed.
     #[must_use]
     pub fn config(self, config: &ServerConfig) -> Self {
-        Self {
-            role: Server::new(config, self.role.route_resolver, self.role.body_size_limit),
-            ..self
-        }
+        self.change(|server| *server = server.configured(config))
     }
 }
 
@@ -243,21 +249,19 @@ impl<S> Layer<S> for TelemetryLayer<Server> {
             inner,
             sink: self.sink.clone(),
             clock: self.clock.clone(),
-            role: Role::Server(Arc::new(self.role.clone())),
+            role: Role::Server(self.options.clone()),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use observed::Sink;
-
-    use crate::Telemetry;
+    use super::{DEFAULT_BODY_SIZE_LIMIT, Server, ServerConfig};
 
     #[test]
     fn server_debug_output_names_its_type() {
         assert_eq!(
-            format!("{:?}", Telemetry::server(Sink::noop()).role),
+            format!("{:?}", Server::new(&ServerConfig::default(), None, DEFAULT_BODY_SIZE_LIMIT)),
             "http_telemetry::server::layer::Server { .. }"
         );
     }

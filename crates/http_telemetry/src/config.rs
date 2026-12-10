@@ -3,13 +3,54 @@
 
 //! The configuration of HTTP telemetry.
 
+use std::any::type_name;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use data_privacy::{DataClass, IntoDataClass};
 use http::HeaderName;
 use templated_uri::BasePath;
 
+use crate::client::Client;
 use crate::media_types::{MediaType, MediaTypes};
+use crate::server::Server;
+
+/// Changes the configuration of the services that a layer and its clones build, at runtime, without a restart.
+///
+/// [`TelemetryLayer::config_handle`](crate::TelemetryLayer::config_handle) returns it. Each request uses the
+/// configuration that was current when it started, until its last event.
+#[derive(Clone)]
+pub struct ConfigHandle<R> {
+    options: Arc<ArcSwap<R>>,
+}
+
+impl<R> ConfigHandle<R> {
+    pub(crate) fn new(options: Arc<ArcSwap<R>>) -> Self {
+        Self { options }
+    }
+}
+
+impl ConfigHandle<Server> {
+    /// Replaces the configuration with `config`, as [`TelemetryLayer::config`](crate::TelemetryLayer::config) does.
+    pub fn update(&self, config: &ServerConfig) {
+        self.options.store(Arc::new(self.options.load().configured(config)));
+    }
+}
+
+impl ConfigHandle<Client> {
+    /// Replaces the configuration with `config`, as [`TelemetryLayer::config`](crate::TelemetryLayer::config) does.
+    pub fn update(&self, config: &ClientConfig) {
+        self.options.store(Arc::new(self.options.load().configured(config)));
+    }
+}
+
+impl<R> fmt::Debug for ConfigHandle<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>()).finish_non_exhaustive()
+    }
+}
 
 /// The configuration of a server layer.
 ///
