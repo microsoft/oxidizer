@@ -113,7 +113,21 @@ fn releases_burst_local_and_remote_frees_without_invalidating_live_data() {
     live.assert_intact();
 
     let small_layout = Layout::from_size_align(1024, 16).unwrap();
-    let blocks: Vec<_> = (0..8192).map(|_| Allocation::new(small_layout)).collect();
+    let cached_blocks = || {
+        let mut blocks = Vec::new();
+        for _ in 0..12288 {
+            let block = Allocation::new(small_layout);
+            // Fill through the last 64-KiB page of a 2-MiB purge group.
+            // An untouched tail would keep this page resident on THP-enabled Linux.
+            let completes_group = block.address % (2 * 1024 * 1024) >= 2 * 1024 * 1024 - 64 * 1024;
+            blocks.push(block);
+            if blocks.len() >= 8192 && completes_group {
+                return blocks;
+            }
+        }
+        panic!("cached-page fixture did not reach a complete purge group");
+    };
+    let blocks = cached_blocks();
     let addresses: Vec<_> = blocks.iter().map(|block| block.address).collect();
     // The partially filled final page stays caller-owned until collection.
     let local_cached = *addresses.last().unwrap();
@@ -132,7 +146,7 @@ fn releases_burst_local_and_remote_frees_without_invalidating_live_data() {
     );
     live.assert_intact();
 
-    let blocks: Vec<_> = (0..8192).map(|_| Allocation::new(small_layout)).collect();
+    let blocks = cached_blocks();
     let addresses: Vec<_> = blocks.iter().map(|block| block.address).collect();
     let remote_cached = *addresses.last().unwrap();
     std::thread::spawn(move || drop(blocks)).join().unwrap();
