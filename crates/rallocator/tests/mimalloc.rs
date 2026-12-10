@@ -13,6 +13,22 @@ const _: &rallocator::Rallocator<rallocator::backend::Mimalloc> = &GLOBAL;
 mod contracts;
 
 #[test]
+fn collection_preserves_live_allocations_and_allows_later_allocation() {
+    let expected: Vec<u8> = (0_u8..=255).cycle().take(4096).collect();
+    let mut live = expected.clone();
+    let burst = vec![0x5a_u8; 16 * 1024];
+    drop(burst);
+
+    rallocator::collect_mimalloc();
+    rallocator::collect_mimalloc();
+    assert_eq!(live, expected);
+
+    live.resize(8192, 0xa5);
+    assert_eq!(&live[..expected.len()], expected);
+    assert_eq!(&live[expected.len()..], &[0xa5; 4096]);
+}
+
+#[test]
 fn unsupported_native_alignment_fails_without_losing_existing_allocations() {
     use std::alloc::{GlobalAlloc, Layout};
 

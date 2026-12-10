@@ -40,6 +40,15 @@ Swapped data still counts as retained backing.
 Burst thresholds, caller-local and remote-free assertions, complete huge-page groups, repeated collection calls, and all live-data assertions remain required.
 Existing deterministic force, deadline, and collection-budget tests remain ordinary tests in `memory.rs`.
 
+The ordinary public-API test in `tests/mimalloc.rs` keeps patterned live data across repeated collection and later allocation.
+It uses no OS inspection, timing, or address assumptions.
+The collector library remains fully measured under the unchanged 100% production coverage gate.
+Only this separately compiled nonproduction executable uses `coverage(off)` during coverage collection.
+This boundary prevents its separately executed assertions from appearing as unexecuted production code when source classification is conservative.
+It does not exclude called library functions or skip native execution.
+Ordinary coverage proves the live-data API contract, not actual backing release.
+The required native run and its success marker remain separate release evidence.
+
 Run the native executable directly:
 
 ```shell

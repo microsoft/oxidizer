@@ -4,6 +4,10 @@
 //! Native system validation for explicit Mimalloc collection.
 //! See `docs/mimalloc-collection-validation.md` for the host contract.
 
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+// This nonproduction executable runs separately through the native validation contract.
+#![cfg_attr(coverage_nightly, coverage(off))]
+
 #[cfg(any(windows, target_os = "linux"))]
 fn main() {
     native::run();
