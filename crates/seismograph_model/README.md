@@ -48,13 +48,13 @@ supports Serde and Jiff duration strings for saved analyzer configuration.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_model">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbriv7NrOowisbNwk2ut4LdcQbSY8Jx6GA_-8beqXJry-mTNdhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
- [__link0]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Model::from_snapshot
- [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/struct.Model.html
- [__link2]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=EventCollection::get
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbriv7NrOowisbNwk2ut4LdcQbSY8Jx6GA_-8beqXJry-mTNdhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMi4w
+ [__link0]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=Model::from_snapshot
+ [__link1]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/struct.Model.html
+ [__link2]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=EventCollection::get
  [__link3]: https://doc.rust-lang.org/stable/std/?search=time::Instant
- [__link4]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Capture::instant_anchor
- [__link5]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/runtime/index.html
- [__link6]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Label::label
- [__link7]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/hotspot/index.html
- [__link8]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=hotspot::Config
+ [__link4]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=Capture::instant_anchor
+ [__link5]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/runtime/index.html
+ [__link6]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=Label::label
+ [__link7]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/hotspot/index.html
+ [__link8]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=hotspot::Config

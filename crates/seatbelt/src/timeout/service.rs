@@ -11,8 +11,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use layered::Service;
+use observed::emit;
 use tick::{Clock, FutureExt};
 
+use super::telemetry::TimeoutEvent;
 use crate::ResilienceContext;
 use crate::timeout::*;
 use crate::typestates::NotSet;
@@ -46,7 +48,6 @@ pub(crate) struct TimeoutShared<In, Out> {
     pub(crate) on_timeout: Option<OnTimeout<Out>>,
     pub(crate) timeout_override: Option<TimeoutOverride<In>>,
     pub(crate) timeout_output: TimeoutOutput<Out>,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
     pub(crate) telemetry: crate::utils::TelemetryHelper,
 }
 
@@ -193,29 +194,9 @@ impl<In, Out> TimeoutShared<In, Out> {
     }
 
     fn handle_timeout_error(&self, timeout: Duration) -> Out {
-        #[cfg(any(feature = "metrics", test))]
-        if self.telemetry.metrics_enabled() {
-            use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-            self.telemetry.report_metrics(&[
-                opentelemetry::KeyValue::new(PIPELINE_NAME, self.telemetry.pipeline_name.clone()),
-                opentelemetry::KeyValue::new(STRATEGY_NAME, self.telemetry.strategy_name.clone()),
-                opentelemetry::KeyValue::new(EVENT_NAME, super::telemetry::TIMEOUT_EVENT_NAME),
-            ]);
-        }
+        emit!(self.telemetry.sink, TimeoutEvent::new(&self.telemetry, timeout));
 
         let output = self.timeout_output.call(TimeoutOutputArgs { timeout });
-
-        #[cfg(any(feature = "logs", test))]
-        if self.telemetry.logs_enabled {
-            tracing::event!(
-                name: "seatbelt.timeout",
-                tracing::Level::WARN,
-                pipeline.name = %self.telemetry.pipeline_name,
-                strategy.name = %self.telemetry.strategy_name,
-                timeout.ms = timeout.as_millis(),
-            );
-        }
 
         if let Some(on_timeout) = &self.on_timeout {
             on_timeout.call(&output, OnTimeoutArgs { timeout });
@@ -231,30 +212,27 @@ mod tests {
     use std::future::poll_fn;
 
     use layered::{Execute, Layer, Stack};
+    use observed::Severity;
+    use observed_testing::{TEST_ID, test_emitter};
     use tick::ClockControl;
 
     use super::*;
-    use crate::testing::FailReadyService;
+    use crate::testing::{FailReadyService, expected_event};
 
     // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
     // feature unification (tokio `net`), which is unsupported under Miri.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn timeout_emits_log() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
+    async fn timeout_emits_event() {
+        let (sink, processor) = test_emitter(TEST_ID);
         let clock = ClockControl::default()
             .auto_advance(Duration::from_millis(200))
             .auto_advance_limit(Duration::from_millis(500))
             .to_clock();
-        let context = ResilienceContext::new(clock.clone()).use_logs().name("log_test_pipeline");
+        let context = ResilienceContext::new(clock.clone()).sink(sink).name("test_pipeline");
 
         let stack = (
-            Timeout::layer("log_test_timeout", &context)
+            Timeout::layer("test_timeout", &context)
                 .timeout_output(|_| "timed out".to_string())
                 .timeout(Duration::from_millis(100)),
             Execute::new(move |input| {
@@ -269,52 +247,17 @@ mod tests {
         let service = stack.into_service();
         let _ = service.execute("test".to_string()).await;
 
-        log_capture.assert_contains("seatbelt::timeout");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_timeout");
-        log_capture.assert_contains("timeout.ms=100");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn timeout_emits_metrics() {
-        use opentelemetry::KeyValue;
-
-        use crate::testing::MetricTester;
-        use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-        let metrics = MetricTester::new();
-        let clock = ClockControl::default()
-            .auto_advance(Duration::from_millis(200))
-            .auto_advance_limit(Duration::from_millis(500))
-            .to_clock();
-        let context = ResilienceContext::new(clock.clone())
-            .use_metrics(metrics.meter_provider())
-            .name("metrics_pipeline");
-
-        let stack = (
-            Timeout::layer("metrics_timeout", &context)
-                .timeout_output(|_| "timed out".to_string())
-                .timeout(Duration::from_millis(100)),
-            Execute::new(move |input| {
-                let clock = clock.clone();
-                async move {
-                    clock.delay(Duration::from_secs(1)).await;
-                    input
-                }
-            }),
-        );
-
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
-
-        metrics.assert_attributes(
-            &[
-                KeyValue::new(PIPELINE_NAME, "metrics_pipeline"),
-                KeyValue::new(STRATEGY_NAME, "metrics_timeout"),
-                KeyValue::new(EVENT_NAME, "timeout"),
-            ],
-            Some(3),
+        assert_eq!(
+            processor.events(),
+            [expected_event(
+                "seatbelt.timeout",
+                Severity::Warn,
+                "operation timed out",
+                "test_pipeline",
+                "test_timeout",
+                "timeout"
+            )
+            .dimension("resilience.timeout.ms", 100_u64)]
         );
     }
 

@@ -75,7 +75,7 @@
 //! # Observed Enrichment
 //!
 //! Enrichment is context attached to events emitted through an `observed::Sink`.
-//! With the `observed` feature and a runtime feature, call `observed(sink)`
+//! With the `observed` feature and a runtime feature, call `sink(sink)`
 //! on the [`SpawnerBuilder`] to transfer context to spawned work.
 //! Each spawn call captures the supplied sink's context. Async tasks restore it
 //! on each poll, and blocking tasks restore it for the closure call.
@@ -103,7 +103,7 @@
 //! struct TaskStarted;
 //!
 //! let sink = Sink::builder("app").build();
-//! let spawner = Spawner::builder_tokio(None).observed(sink.clone()).build();
+//! let spawner = Spawner::builder_tokio(None).sink(sink.clone()).build();
 //! async {
 //!     // Events emitted through this sink in the task include request_id.
 //!     let task_sink = sink.clone();
@@ -126,7 +126,7 @@
 //!
 //! - `arty`: Enables the Arty constructors on `Spawner`.
 //! - `tokio`: Enables the Tokio constructors on `Spawner`.
-//! - `observed`: Enables `SpawnerBuilder::observed`, which accepts an `observed::Sink`.
+//! - `observed`: Enables `SpawnerBuilder::sink`, which accepts an `observed::Sink`.
 //!   Combine it with `arty` or `tokio`. It does not select a runtime.
 
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/anyspawn/logo.png")]

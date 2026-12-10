@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.11] - 2026-12-09
+
+- Update test coverage and inherited workspace dependency requirements.
+
 ## [0.3.10] - 2026-11-24
 
 - Update mutation-test configuration and the Plurality requirement.

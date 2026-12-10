@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `seismograph`, which moves to `0.7.0`.
+- Update allocator telemetry helpers for Seismograph `0.7` and snapshot model support.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Use allocator source schema 5 with backend-specific snmalloc and mimalloc state.

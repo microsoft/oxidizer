@@ -3,45 +3,79 @@
 
 use std::time::Duration;
 
+use observed::{Text, emit, event};
+
+use crate::utils::TelemetryHelper;
 use crate::{Attempt, RecoveryKind};
 
-/// The name of the hedging event for telemetry reporting.
-#[cfg(any(feature = "metrics", test))]
-pub(super) const HEDGING_EVENT: &str = "hedging";
+#[event("seatbelt.hedging")]
+#[info("attempt failed or was abandoned")]
+#[counter(
+    name = "resilience.event",
+    desc = "Emitted upon the occurrence of a resilience event.",
+    unit = "u64"
+)]
+struct HedgingEvent<'a> {
+    #[dimension(log = "resilience.pipeline.name", metric = "resilience.pipeline.name")]
+    #[unredacted]
+    pipeline: &'a Text,
+    #[dimension(log = "resilience.strategy.name", metric = "resilience.strategy.name")]
+    #[unredacted]
+    strategy: &'a Text,
+    #[dimension(log = exclude, metric = "resilience.event.name")]
+    #[unredacted]
+    event: &'static str,
+    #[dimension(log = "resilience.attempt.index", metric = "resilience.attempt.index")]
+    #[unredacted]
+    attempt_index: u32,
+    #[dimension(log = "resilience.attempt.is_last", metric = "resilience.attempt.is_last")]
+    #[unredacted]
+    attempt_is_last: bool,
+    #[dimension(log = "resilience.attempt.recovery.kind", metric = "resilience.attempt.recovery.kind")]
+    #[unredacted]
+    recovery_kind: &'static str,
+    #[dimension(log = "resilience.hedging.delay")]
+    #[unredacted]
+    hedging_delay: f64,
+}
+
+impl<'a> HedgingEvent<'a> {
+    fn new(telemetry: &'a TelemetryHelper, attempt: Attempt, hedging_delay: Duration, recovery_kind: Option<RecoveryKind>) -> Self {
+        Self {
+            pipeline: &telemetry.pipeline_name,
+            strategy: &telemetry.strategy_name,
+            event: "hedging",
+            attempt_index: attempt.index(),
+            attempt_is_last: attempt.is_last(),
+            recovery_kind: recovery_kind.map_or("abandoned", RecoveryKind::as_str),
+            hedging_delay: hedging_delay.as_secs_f64(),
+        }
+    }
+}
 
 /// Emits hedging telemetry when it is dropped.
 ///
 /// - A dropped future reports the recovery kind `"abandoned"`.
 /// - Recoverable output reports its [`RecoveryKind`].
 /// - Accepted output disarms the guard and does not report telemetry.
-#[cfg_attr(
-    not(any(feature = "logs", feature = "metrics", test)),
-    expect(dead_code, reason = "fields are used for telemetry when feature flags are enabled")
-)]
-pub(super) struct TelemetryGuard {
+pub(super) struct TelemetryGuard<'a> {
     pub(super) attempt: Attempt,
     pub(super) hedging_delay: Duration,
     /// `None` means that the future was abandoned.
     recovery_kind: Option<RecoveryKind>,
     pub(super) armed: bool,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
-    pub(super) telemetry: crate::utils::TelemetryHelper,
+    pub(super) telemetry: &'a TelemetryHelper,
 }
 
-impl TelemetryGuard {
+impl<'a> TelemetryGuard<'a> {
     /// Creates an armed guard that defaults to `"abandoned"` if dropped without
     /// calling [`set_recovery_kind`][Self::set_recovery_kind].
-    pub(super) fn new(
-        attempt: Attempt,
-        hedging_delay: Duration,
-        #[cfg(any(feature = "logs", feature = "metrics", test))] telemetry: crate::utils::TelemetryHelper,
-    ) -> Self {
+    pub(super) fn new(attempt: Attempt, hedging_delay: Duration, telemetry: &'a TelemetryHelper) -> Self {
         Self {
             attempt,
             hedging_delay,
             recovery_kind: None,
             armed: true,
-            #[cfg(any(feature = "logs", feature = "metrics", test))]
             telemetry,
         }
     }
@@ -57,145 +91,139 @@ impl TelemetryGuard {
     pub(super) fn disarm(&mut self) {
         self.armed = false;
     }
-
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
-    fn recovery_kind_str(&self) -> &'static str {
-        self.recovery_kind.map_or("abandoned", RecoveryKind::as_str)
-    }
-
-    #[cfg_attr(
-        not(any(feature = "logs", feature = "metrics", test)),
-        expect(clippy::unused_self, reason = "used when telemetry features are enabled")
-    )]
-    fn emit(&self) {
-        #[cfg(any(feature = "logs", test))]
-        if self.telemetry.logs_enabled {
-            tracing::event!(
-                name: "seatbelt.hedging",
-                tracing::Level::INFO,
-                pipeline.name = %self.telemetry.pipeline_name,
-                strategy.name = %self.telemetry.strategy_name,
-                resilience.attempt.index = self.attempt.index(),
-                resilience.attempt.is_last = self.attempt.is_last(),
-                resilience.attempt.recovery.kind = self.recovery_kind_str(),
-                resilience.hedging.delay = self.hedging_delay.as_secs_f32(),
-            );
-        }
-
-        #[cfg(any(feature = "metrics", test))]
-        if self.telemetry.metrics_enabled() {
-            use crate::attempt::{ATTEMPT_INDEX, ATTEMPT_IS_LAST, ATTEMPT_RECOVERY_KIND};
-            use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-            self.telemetry.report_metrics(&[
-                opentelemetry::KeyValue::new(PIPELINE_NAME, self.telemetry.pipeline_name.clone()),
-                opentelemetry::KeyValue::new(STRATEGY_NAME, self.telemetry.strategy_name.clone()),
-                opentelemetry::KeyValue::new(EVENT_NAME, HEDGING_EVENT),
-                opentelemetry::KeyValue::new(ATTEMPT_INDEX, i64::from(self.attempt.index())),
-                opentelemetry::KeyValue::new(ATTEMPT_IS_LAST, self.attempt.is_last()),
-                opentelemetry::KeyValue::new(ATTEMPT_RECOVERY_KIND, self.recovery_kind_str()),
-            ]);
-        }
-    }
 }
 
-impl Drop for TelemetryGuard {
+impl Drop for TelemetryGuard<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            self.emit();
+        // Emit nothing while the thread panics, because a panic in a processor now aborts the process.
+        if !self.armed || std::thread::panicking() {
+            return;
         }
+        emit!(
+            self.telemetry.sink,
+            HedgingEvent::new(self.telemetry, self.attempt, self.hedging_delay, self.recovery_kind)
+        );
     }
 }
 
-#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use opentelemetry::KeyValue;
+    use observed::Severity;
+    use observed_testing::{ExpectedEvent, MockProcessor, TEST_ID, test_emitter};
     use tick::Clock;
 
     use super::*;
-    use crate::testing::MetricTester;
+    use crate::testing::{EventSchema, RESILIENCE_EVENT_COUNTER, event_schema, expected_event, telemetry};
 
-    fn create_guard(attempt: Attempt, hedging_delay: Duration, telemetry: crate::utils::TelemetryHelper) -> TelemetryGuard {
-        TelemetryGuard::new(attempt, hedging_delay, telemetry)
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn guard_emits_on_drop_when_armed() {
-        let tester = MetricTester::new();
+    fn create_telemetry() -> (TelemetryHelper, MockProcessor) {
+        let (sink, processor) = test_emitter(TEST_ID);
         let context = crate::ResilienceContext::<String, String>::new(Clock::new_frozen())
             .name("test_pipeline")
-            .use_metrics(tester.meter_provider());
-        let telemetry = context.create_telemetry("test_hedging".into());
+            .sink(sink);
+        (context.create_telemetry("test_hedging".into()), processor)
+    }
 
-        let guard = create_guard(Attempt::new(1, true), Duration::from_millis(200), telemetry);
-        drop(guard);
-
-        tester.assert_attributes(
-            &[
-                KeyValue::new("resilience.pipeline.name", "test_pipeline"),
-                KeyValue::new("resilience.strategy.name", "test_hedging"),
-                KeyValue::new("resilience.event.name", "hedging"),
-                KeyValue::new("resilience.attempt.index", 1i64),
-                KeyValue::new("resilience.attempt.is_last", true),
-                KeyValue::new("resilience.attempt.recovery.kind", "abandoned"),
-            ],
-            Some(6),
+    #[test]
+    fn hedging_event_schema() {
+        assert_eq!(
+            event_schema(&HedgingEvent::new(
+                &telemetry(),
+                Attempt::new(0, false),
+                Duration::ZERO,
+                Some(RecoveryKind::Retry)
+            )),
+            EventSchema {
+                instrument: Some(RESILIENCE_EVENT_COUNTER),
+                log_keys: vec![
+                    "resilience.pipeline.name",
+                    "resilience.strategy.name",
+                    "resilience.attempt.index",
+                    "resilience.attempt.is_last",
+                    "resilience.attempt.recovery.kind",
+                    "resilience.hedging.delay",
+                ],
+                metric_keys: vec![
+                    "resilience.pipeline.name",
+                    "resilience.strategy.name",
+                    "resilience.event.name",
+                    "resilience.attempt.index",
+                    "resilience.attempt.is_last",
+                    "resilience.attempt.recovery.kind",
+                ],
+            }
         );
     }
 
-    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn guard_emits_on_drop_when_armed() {
+        let (telemetry, processor) = create_telemetry();
+        drop(TelemetryGuard::new(Attempt::new(1, true), Duration::from_millis(200), &telemetry));
+
+        assert_eq!(
+            processor.events(),
+            [expected_event(
+                "seatbelt.hedging",
+                Severity::Info,
+                "attempt failed or was abandoned",
+                "test_pipeline",
+                "test_hedging",
+                "hedging"
+            )
+            .dimension("resilience.attempt.index", 1_u32)
+            .dimension("resilience.attempt.is_last", true)
+            .dimension("resilience.attempt.recovery.kind", "abandoned")
+            .dimension("resilience.hedging.delay", 0.2_f64)]
+        );
+    }
+
     #[test]
     fn guard_emits_recovery_kind_when_set() {
-        let tester = MetricTester::new();
-        let context = crate::ResilienceContext::<String, String>::new(Clock::new_frozen())
-            .name("test_pipeline")
-            .use_metrics(tester.meter_provider());
-        let telemetry = context.create_telemetry("test_hedging".into());
-
-        let mut guard = create_guard(Attempt::new(0, false), Duration::ZERO, telemetry);
+        let (telemetry, processor) = create_telemetry();
+        let mut guard = TelemetryGuard::new(Attempt::new(0, false), Duration::ZERO, &telemetry);
         guard.set_recovery_kind(RecoveryKind::Retry);
         drop(guard);
 
-        tester.assert_attributes(&[KeyValue::new("resilience.attempt.recovery.kind", "retry")], Some(6));
+        assert_eq!(
+            processor.events(),
+            [expected_event(
+                "seatbelt.hedging",
+                Severity::Info,
+                "attempt failed or was abandoned",
+                "test_pipeline",
+                "test_hedging",
+                "hedging"
+            )
+            .dimension("resilience.attempt.index", 0_u32)
+            .dimension("resilience.attempt.is_last", false)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.hedging.delay", 0.0_f64)]
+        );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn guard_does_not_emit_when_disarmed() {
-        let tester = MetricTester::new();
-        let context = crate::ResilienceContext::<String, String>::new(Clock::new_frozen())
-            .name("test_pipeline")
-            .use_metrics(tester.meter_provider());
-        let telemetry = context.create_telemetry("test_hedging".into());
-
-        let mut guard = create_guard(Attempt::new(0, false), Duration::ZERO, telemetry);
+        let (telemetry, processor) = create_telemetry();
+        let mut guard = TelemetryGuard::new(Attempt::new(0, false), Duration::ZERO, &telemetry);
         guard.disarm();
         drop(guard);
 
-        assert!(tester.collect_attributes().is_empty(), "expected no metrics when guard is disarmed");
+        assert_eq!(processor.events(), Vec::<ExpectedEvent>::new());
     }
 
     #[test]
-    fn guard_emits_log_with_hedging_delay() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
+    fn guard_does_not_emit_while_the_thread_panics() {
+        let (telemetry, processor) = create_telemetry();
+        let guard = TelemetryGuard::new(Attempt::new(0, false), Duration::ZERO, &telemetry);
 
-        let log_capture = Capture::new();
-        let _default = log_capture.subscriber().set_default();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("the hedged attempt panicked");
+        }))
+        .unwrap_err();
 
-        let context = crate::ResilienceContext::<String, String>::new(Clock::new_frozen())
-            .name("log_pipeline")
-            .use_logs();
-        let telemetry = context.create_telemetry("log_hedging".into());
-
-        let guard = create_guard(Attempt::new(1, false), Duration::from_millis(250), telemetry);
-        drop(guard);
-
-        log_capture.assert_contains("resilience.hedging.delay");
-        log_capture.assert_contains("resilience.attempt.recovery.kind");
-        log_capture.assert_contains("log_pipeline");
-        log_capture.assert_contains("log_hedging");
+        assert_eq!(
+            (*panic.downcast::<&str>().unwrap(), processor.len()),
+            ("the hedged attempt panicked", 0)
+        );
     }
 }

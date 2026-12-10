@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.6] - 2026-12-09
+
+- Update test naming and inherited procedural-macro dependency requirements.
+
 ## [0.2.5] - 2026-11-24
 
 - Add deterministic macro expansion and lifetime regression coverage.
