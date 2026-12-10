@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use observed::{Text, emit};
-use tick::Clock;
 
 use crate::breaker::telemetry::{CircuitClosedEvent, CircuitOpenedEvent, CircuitProbeEvent, CircuitRejectedEvent};
 use crate::breaker::{CircuitEngine, EnterCircuitResult, ExecutionMode, ExecutionResult, ExitCircuitResult};
@@ -14,16 +13,14 @@ pub(crate) struct EngineTelemetry<T> {
     inner: T,
     pub(super) telemetry: TelemetryHelper,
     pub(super) breaker_id: Text,
-    pub(super) clock: Clock,
 }
 
 impl<T> EngineTelemetry<T> {
-    pub(crate) fn new(inner: T, telemetry: TelemetryHelper, breaker_id: Text, clock: Clock) -> Self {
+    pub(crate) fn new(inner: T, telemetry: TelemetryHelper, breaker_id: Text) -> Self {
         Self {
             inner,
             telemetry,
             breaker_id,
-            clock,
         }
     }
 }
@@ -63,14 +60,9 @@ impl<T: CircuitEngine> EngineTelemetry<T> {
                 self.telemetry.sink,
                 CircuitOpenedEvent::new(&self.telemetry, &self.breaker_id, health.counts)
             ),
-            ExitCircuitResult::Closed(stats) => emit!(
+            ExitCircuitResult::Closed { stats, open_duration } => emit!(
                 self.telemetry.sink,
-                CircuitClosedEvent::new(
-                    &self.telemetry,
-                    &self.breaker_id,
-                    stats,
-                    stats.opened_duration(self.clock.instant())
-                )
+                CircuitClosedEvent::new(&self.telemetry, &self.breaker_id, stats, *open_duration)
             ),
             ExitCircuitResult::Reopened | ExitCircuitResult::Unchanged => {
                 // We do not report a telemetry event for reopening the circuit
@@ -90,7 +82,7 @@ mod tests {
 
     use observed::Severity;
     use observed_testing::{MockProcessor, TEST_ID, test_emitter};
-    use tick::ClockControl;
+    use tick::Clock;
 
     use super::*;
     use crate::breaker::{EngineFake, ExecutionInfo, HealthInfo, HealthStatus, Stats};
@@ -98,10 +90,7 @@ mod tests {
 
     #[test]
     fn enter_rejected_ensure_telemetry() {
-        let (processor, telemetry_engine) = create_engine(
-            EngineFake::new(EnterCircuitResult::Rejected, ExitCircuitResult::Unchanged),
-            Clock::new_frozen(),
-        );
+        let (processor, telemetry_engine) = create_engine(EngineFake::new(EnterCircuitResult::Rejected, ExitCircuitResult::Unchanged));
 
         let _ = telemetry_engine.enter();
 
@@ -121,15 +110,12 @@ mod tests {
 
     #[test]
     fn exit_probe_ensure_telemetry() {
-        let (processor, telemetry_engine) = create_engine(
-            EngineFake::new(
-                EnterCircuitResult::Accepted {
-                    mode: ExecutionMode::Normal,
-                },
-                ExitCircuitResult::Unchanged,
-            ),
-            Clock::new_frozen(),
-        );
+        let (processor, telemetry_engine) = create_engine(EngineFake::new(
+            EnterCircuitResult::Accepted {
+                mode: ExecutionMode::Normal,
+            },
+            ExitCircuitResult::Unchanged,
+        ));
 
         let _ = telemetry_engine.exit(ExecutionResult::Success, ExecutionMode::Probe);
 
@@ -150,24 +136,21 @@ mod tests {
 
     #[test]
     fn circuit_closed_ensure_telemetry() {
-        let control = ClockControl::new();
-        let clock = control.to_clock();
-        let mut stats = Stats::new(clock.instant());
+        let mut stats = Stats::new(Clock::new_frozen().instant());
         stats.probes = ExecutionInfo::new(1, 2, 3);
         stats.probes_lost = 4;
         stats.executions_lost = 5;
         stats.rejected = 7;
         stats.re_opened = 8;
-        control.advance(Duration::from_secs(9));
-        let (processor, telemetry_engine) = create_engine(
-            EngineFake::new(
-                EnterCircuitResult::Accepted {
-                    mode: ExecutionMode::Normal,
-                },
-                ExitCircuitResult::Closed(stats),
-            ),
-            clock,
-        );
+        let (processor, telemetry_engine) = create_engine(EngineFake::new(
+            EnterCircuitResult::Accepted {
+                mode: ExecutionMode::Normal,
+            },
+            ExitCircuitResult::Closed {
+                stats,
+                open_duration: Duration::from_secs(9),
+            },
+        ));
 
         let _ = telemetry_engine.exit(ExecutionResult::Success, ExecutionMode::Normal);
 
@@ -196,18 +179,15 @@ mod tests {
 
     #[test]
     fn circuit_opened_ensure_telemetry() {
-        let (processor, telemetry_engine) = create_engine(
-            EngineFake::new(
-                EnterCircuitResult::Accepted {
-                    mode: ExecutionMode::Normal,
-                },
-                ExitCircuitResult::Opened(HealthInfo {
-                    counts: ExecutionInfo::new(1, 2, 3),
-                    status: HealthStatus::Unhealthy,
-                }),
-            ),
-            Clock::new_frozen(),
-        );
+        let (processor, telemetry_engine) = create_engine(EngineFake::new(
+            EnterCircuitResult::Accepted {
+                mode: ExecutionMode::Normal,
+            },
+            ExitCircuitResult::Opened(HealthInfo {
+                counts: ExecutionInfo::new(1, 2, 3),
+                status: HealthStatus::Unhealthy,
+            }),
+        ));
 
         let _ = telemetry_engine.exit(ExecutionResult::Failure, ExecutionMode::Normal);
 
@@ -238,7 +218,6 @@ mod tests {
                 ..telemetry()
             },
             Text::from("test_id"),
-            Clock::new_frozen(),
         );
 
         let payload = catch_unwind(AssertUnwindSafe(|| {
@@ -269,13 +248,13 @@ mod tests {
         }
     }
 
-    fn create_engine(engine: EngineFake, clock: Clock) -> (MockProcessor, EngineTelemetry<EngineFake>) {
+    fn create_engine(engine: EngineFake) -> (MockProcessor, EngineTelemetry<EngineFake>) {
         let (sink, processor) = test_emitter(TEST_ID);
         let telemetry = TelemetryHelper {
             sink,
             pipeline_name: Text::from("test_pipeline"),
             strategy_name: Text::from("test_strategy"),
         };
-        (processor, EngineTelemetry::new(engine, telemetry, Text::from("test_id"), clock))
+        (processor, EngineTelemetry::new(engine, telemetry, Text::from("test_id")))
     }
 }

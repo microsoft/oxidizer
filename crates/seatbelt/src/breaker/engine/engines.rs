@@ -71,7 +71,6 @@ fn create_engine(engine_options: &EngineOptions, clock: &Clock, telemetry: &Tele
         EngineCore::new(engine_options.clone(), clock.clone()),
         telemetry.clone(),
         Text::from(Cow::from(key.clone())),
-        clock.clone(),
     )
 }
 

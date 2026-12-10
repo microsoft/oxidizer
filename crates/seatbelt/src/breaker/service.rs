@@ -213,8 +213,8 @@ impl<In, Out> BreakerShared<In, Out> {
             ExitCircuitResult::Opened(_health) => {
                 self.invoke_on_opened(Some(output), breaker_id);
             }
-            ExitCircuitResult::Closed(stats) => {
-                self.invoke_on_closed(output, breaker_id, stats.opened_duration(self.clock.instant()));
+            ExitCircuitResult::Closed { open_duration, .. } => {
+                self.invoke_on_closed(output, breaker_id, open_duration);
             }
         }
     }
@@ -285,13 +285,17 @@ impl<In, Out> Drop for AbandonedGuard<In, Out> {
 mod tests {
     use std::future::poll_fn;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
+    use futures::executor::block_on;
     use layered::{Execute, Layer};
-    use observed::Severity;
-    use observed_testing::{TEST_ID, test_emitter};
-    use tick::ClockControl;
+    use observed::metadata::EventDescription;
+    use observed::processing::{EventProcessor, EventView};
+    use observed::{FlushError, Severity, Sink, Value};
+    use observed_testing::{MockProcessor, TEST_ID, test_emitter};
+    use tick::{ClockControl, SimpleClock};
 
     use super::*;
     use crate::breaker::constants::DEFAULT_BREAK_DURATION;
@@ -468,7 +472,10 @@ mod tests {
             EnterCircuitResult::Accepted {
                 mode: ExecutionMode::Normal,
             },
-            ExitCircuitResult::Closed(Stats::new(Instant::now())),
+            ExitCircuitResult::Closed {
+                stats: Stats::new(Instant::now()),
+                open_duration: Duration::ZERO,
+            },
         );
 
         service.shared.after_execute(
@@ -562,6 +569,65 @@ mod tests {
         let payload = catch_unwind(AssertUnwindSafe(|| drop(future))).unwrap_err();
 
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"seatbelt.circuit_breaker.opened"));
+    }
+
+    #[test]
+    fn open_duration_does_not_include_the_time_of_the_probe_event() {
+        let control = ClockControl::new();
+        let closed = MockProcessor::with_filter(|description| description.name() == "seatbelt.circuit_breaker.closed");
+        let sink = Sink::builder(TEST_ID)
+            .clock(SimpleClock::new_frozen())
+            .processors(vec![Arc::new(SlowProbeProcessor(control.clone())), Arc::new(closed.clone())])
+            .build();
+        let context = ResilienceContext::<String, String>::new(control.to_clock()).sink(sink);
+        let on_closed_duration = Arc::new(Mutex::new(None));
+        let on_closed_duration_clone = Arc::clone(&on_closed_duration);
+        let service = Breaker::layer("test_breaker", &context)
+            .recovery_with(|output: &String, _| {
+                if output == "fail" {
+                    RecoveryInfo::retry()
+                } else {
+                    RecoveryInfo::never()
+                }
+            })
+            .rejected_input(|_, _| "rejected".to_string())
+            .min_throughput(1)
+            .half_open_mode(HalfOpenMode::quick())
+            .on_closed(move |_, args| *on_closed_duration_clone.lock().unwrap() = Some(args.open_duration()))
+            .layer(Execute::new(|input: String| async move { input }));
+
+        // The failure opens the circuit, and the successful probe after the break duration closes it.
+        block_on(service.execute("fail".to_string()));
+        control.advance(DEFAULT_BREAK_DURATION);
+        block_on(service.execute("success".to_string()));
+
+        let open_duration = closed
+            .single_event()
+            .dimensions()
+            .into_iter()
+            .find(|(key, _)| key == "resilience.circuit_breaker.open.duration")
+            .map(|(_, value)| value);
+        assert_eq!(
+            (open_duration, *on_closed_duration.lock().unwrap()),
+            (Some(Value::from(DEFAULT_BREAK_DURATION.as_secs())), Some(DEFAULT_BREAK_DURATION))
+        );
+    }
+
+    /// Advances the clock by one minute when it processes a probe event.
+    struct SlowProbeProcessor(ClockControl);
+
+    impl EventProcessor for SlowProbeProcessor {
+        fn is_interested(&self, description: &EventDescription) -> bool {
+            description.name() == "seatbelt.circuit_breaker.probe"
+        }
+
+        fn process(&self, _: &EventView<'_>) {
+            self.0.advance(Duration::from_mins(1));
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
     }
 
     fn create_ready_breaker_layer(clock: &Clock) -> BreakerLayer<String, String, Set, Set> {

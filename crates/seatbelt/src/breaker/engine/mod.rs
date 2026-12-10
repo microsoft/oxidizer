@@ -49,7 +49,11 @@ pub(crate) enum ExitCircuitResult {
     Reopened,
 
     /// The circuit changed back to closed.
-    Closed(Stats),
+    Closed {
+        stats: Stats,
+        /// The time from the opening of the circuit to this change.
+        open_duration: Duration,
+    },
 }
 
 /// Configures the circuit breaker engine.
