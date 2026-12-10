@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Gate the interactive `monitor` and `view` subcommands behind the default `monitor` Cargo feature.
+- Breaking: Read and write the compact Postcard + zlib snapshot format for Seismograph `0.7`.
+- Add `capture`, `list`, and `hotspot` subcommands with event source-location reporting, add the interactive `Detail` tab with async worker busy-period and executor-cycle drill-down, show `Semaphore` and `AtomicWaker` families in the monitor, and update resolved lockfile dependencies.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_model` from `^0.1.0` to `^0.2.0`.
+- Update the local requirement for `seismograph_protocol` from `^0.4.0` to `^0.4.1`.
+- Update the local requirement for `seismograph_rallocator` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_runtime` from `^0.6.0` to `^0.7.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Remove the snapshot html export command.
