@@ -1,0 +1,7 @@
+/bin/
+/results/
+/load_testing.zip
+/environment/cloud/.state/
+/cert.pem
+/key.pem
+/cert.pfx

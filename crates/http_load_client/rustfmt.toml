@@ -1,0 +1,9 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+# Temporary compatibility settings; remove this file when the crate adopts the root Anvil formatting defaults.
+edition = "2024"
+max_width = 100
+newline_style = "Unix"
+use_field_init_shorthand = false
+use_try_shorthand = false

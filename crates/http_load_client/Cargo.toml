@@ -1,0 +1,105 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "http_load_client"
+description = "HTTP load-testing client."
+publish = false
+default-run = "http_load_client"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["data_privacy"]
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[package.metadata.anvil.miri]
+exclude = true
+
+[[bin]]
+name = "http_load_client"
+path = "src/bin/http_load_client.rs"
+test = false
+doc = false
+
+[features]
+mimalloc = ["dep:mimalloc"]
+
+[target.'cfg(windows)'.dependencies]
+fetch_winhttp = { workspace = true }
+windows = { workspace = true, features = ["Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
+[dependencies]
+all_the_time = { workspace = true }
+alloc_tracker = { workspace = true }
+argh = { workspace = true }
+arty = { workspace = true, features = ["rt"] }
+arty_tokio = { workspace = true }
+bytes = { workspace = true }
+bytesbuf = { workspace = true }
+data_privacy = { workspace = true }
+fetch = { workspace = true, features = [
+    "compression-gzip",
+    "compression-deflate",
+    "compression-brotli",
+    "json",
+    "rustls",
+    "tokio",
+] }
+futures = { workspace = true, features = ["std"] }
+http = { workspace = true }
+http_load_models = { workspace = true }
+jiff = { workspace = true }
+layered = { workspace = true }
+mimalloc = { workspace = true, optional = true }
+nm = { workspace = true }
+observed = { workspace = true }
+ohno = { workspace = true, features = ["app-err"] }
+performables = { workspace = true }
+reqwest = { workspace = true, features = [
+    "brotli",
+    "deflate",
+    "gzip",
+    "http2",
+    "json",
+    "rustls",
+    "stream",
+] }
+rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
+seatbelt = { workspace = true, features = ["retry", "timeout"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+strum = { workspace = true, features = ["derive"] }
+templated_uri = { workspace = true }
+thread_aware = { workspace = true, features = ["derive"] }
+tick = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "rt",
+    "net",
+] }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+ctor = { workspace = true, features = ["proc_macro"] }
+future_assert = { path = "../future_assert" }
+testing_aids = { path = "../testing_aids" }
+tick = { path = "../tick", features = ["test-util"] }
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints
