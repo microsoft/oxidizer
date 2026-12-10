@@ -1,0 +1,544 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Measures real Arty Mio driver operations.
+
+#![allow(missing_docs, reason = "benchmark code")]
+#![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
+#![expect(clippy::panic, reason = "benchmark fixture and transport failures cannot continue")]
+
+use std::borrow::{Borrow, BorrowMut};
+use std::hint::black_box;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream as StdTcpStream, UdpSocket as StdUdpSocket};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
+use arty_mio::{MioContext, MioDriver, MioOptions, Registered};
+use criterion::{Criterion, Throughput};
+use mio::event::Source;
+use mio::net::{TcpStream, UdpSocket};
+use mio::{Interest, Registry, Token};
+use thread_aware::ThreadBuilder;
+use thread_aware_core::ThreadAware;
+
+const WAKER_WAKE_GROUP: &str = "arty_mio_driver/waker_wake";
+const WAKEUP_PRIMARY_GROUP: &str = "arty_mio_driver/execute_cycle_wakeup/primary";
+const WAKEUP_SECONDARY_GROUP: &str = "arty_mio_driver/execute_cycle_wakeup/secondary";
+const UDP_READY_PRIMARY_GROUP: &str = "arty_mio_driver/execute_cycle_udp_ready/primary";
+const UDP_READY_SECONDARY_GROUP: &str = "arty_mio_driver/execute_cycle_udp_ready/secondary";
+const TCP_ROUNDTRIP_GROUP: &str = "arty_mio_driver/loopback_tcp_roundtrip";
+const LOW_REGISTRATIONS: usize = 1;
+const HIGH_REGISTRATIONS: usize = 1_024;
+const LOW_PAYLOAD: usize = 64;
+const HIGH_PAYLOAD: usize = 65_536;
+
+/// Provides native registration entries without operating-system handles.
+#[derive(Default)]
+struct BenchSource;
+
+impl Source for BenchSource {
+    fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn deregister(&mut self, _registry: &Registry) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Sends a signal when the driver wakes its Arty owner.
+struct ChannelWake(mpsc::Sender<()>);
+
+impl Wake for ChannelWake {
+    fn wake(self: Arc<Self>) {
+        _ = self.0.send(());
+    }
+}
+
+/// Keeps one driver and its active lightweight registrations alive.
+struct DriverState {
+    /// Keeps the fixed registration table alive.
+    registrations: Vec<Registered<BenchSource>>,
+    /// Executes the measured driver operation.
+    driver: Option<MioDriver>,
+}
+
+impl DriverState {
+    fn new(role: DriverRole, active_count: usize) -> Self {
+        let (io, driver) = context(role, Waker::noop().clone());
+        let registrations = (0..active_count)
+            .map(|_| io.register(BenchSource, Interest::READABLE).unwrap())
+            .collect();
+        Self {
+            registrations,
+            driver: Some(driver),
+        }
+    }
+}
+
+impl Drop for DriverState {
+    fn drop(&mut self) {
+        self.registrations.clear();
+        self.driver.take().unwrap().shutdown().unwrap();
+    }
+}
+
+/// Keeps one real Udp registration among optional lightweight table entries.
+struct UdpReadyState {
+    /// Receives datagrams and exposes readiness through Arty Mio.
+    registration: Registered<UdpSocket>,
+    /// Supplies datagrams outside the measured region.
+    sender: StdUdpSocket,
+    /// Keeps the requested active table size.
+    registrations: Vec<Registered<BenchSource>>,
+    /// Receives secondary-driver owner wakeups outside the measured region.
+    owner_wakeup: Option<Receiver<()>>,
+    /// Executes primary or secondary driver cycles.
+    driver: Option<MioDriver>,
+}
+
+impl UdpReadyState {
+    fn new(role: DriverRole, active_count: usize) -> Self {
+        let (owner_waker, owner_wakeup) = if role == DriverRole::Secondary {
+            let (sender, receiver) = mpsc::channel();
+            (Waker::from(Arc::new(ChannelWake(sender))), Some(receiver))
+        } else {
+            (Waker::noop().clone(), None)
+        };
+        let (io, driver) = context(role, owner_waker);
+        let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = receiver.local_addr().unwrap();
+        let sender = StdUdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(address).unwrap();
+        let registration = io.register(receiver, Interest::READABLE).unwrap();
+        let registrations = (1..active_count)
+            .map(|_| io.register(BenchSource, Interest::READABLE).unwrap())
+            .collect();
+        Self {
+            registration,
+            sender,
+            registrations,
+            owner_wakeup,
+            driver: Some(driver),
+        }
+    }
+
+    /// Delivers one datagram and waits until a secondary helper queued its event.
+    fn prepare(&self) {
+        self.sender.send(&[1]).unwrap();
+        if let Some(receiver) = &self.owner_wakeup {
+            receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        }
+    }
+
+    /// Executes the driver cycle and polls the resulting read readiness.
+    fn execute(&mut self) -> Poll<Result<(), arty_mio::RegistrationClosed>> {
+        self.driver
+            .as_mut()
+            .unwrap()
+            .execute_cycle(&mut Cycle::new(Duration::ZERO))
+            .unwrap();
+        self.registration.poll_read_ready(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// Removes the datagram after one measured cycle.
+    fn consume(&mut self) {
+        let mut buffer = [0; 1];
+        let mut received = false;
+        loop {
+            match self.registration.source_mut().unwrap().recv(&mut buffer) {
+                Ok(length) => {
+                    assert_eq!(length, 1);
+                    received = true;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(received, "the benchmark must receive its readiness datagram");
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("UDP readiness fixture failed to receive: {error}"),
+            }
+        }
+    }
+}
+
+impl Drop for UdpReadyState {
+    fn drop(&mut self) {
+        self.registrations.clear();
+        self.driver.take().unwrap().shutdown().unwrap();
+    }
+}
+
+/// Runs repeated fixed-size echo transfers through one registered Tcp stream.
+struct TcpRoundtripState {
+    /// Performs all client I/O on the Arty Mio worker.
+    registration: Option<Registered<TcpStream>>,
+    /// Supplies bytes written by each round trip.
+    payload: Vec<u8>,
+    /// Stores echoed bytes without allocating on the measured path.
+    received: Vec<u8>,
+    /// Joins the loopback echo thread during teardown.
+    server: Option<JoinHandle<()>>,
+    /// Advances the Mio poller when an operation returns `WouldBlock`.
+    driver: Option<MioDriver>,
+}
+
+impl TcpRoundtripState {
+    fn new(payload_size: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = vec![0; payload_size];
+            loop {
+                match stream.read_exact(&mut buffer) {
+                    Ok(()) => stream.write_all(&buffer).unwrap(),
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
+                    Err(error) => panic!("echo server failed to read: {error}"),
+                }
+            }
+        });
+        let stream = StdTcpStream::connect(address).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let stream = TcpStream::from_std(stream);
+        let (io, driver) = context(DriverRole::Primary, Waker::noop().clone());
+        let registration = io.register(stream, Interest::READABLE | Interest::WRITABLE).unwrap();
+        Self {
+            registration: Some(registration),
+            payload: vec![0xA5; payload_size],
+            received: vec![0; payload_size],
+            server: Some(server),
+            driver: Some(driver),
+        }
+    }
+
+    /// Sends and receives the complete payload through readiness polling.
+    fn roundtrip(&mut self) -> usize {
+        let mut written = 0;
+        while written < self.payload.len() {
+            let result = self
+                .registration
+                .as_mut()
+                .unwrap()
+                .source_mut()
+                .unwrap()
+                .write(&self.payload[written..]);
+            match result {
+                Ok(0) => panic!("the TCP stream accepted no bytes"),
+                Ok(length) => written += length,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.wait_write(),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("TCP write failed: {error}"),
+            }
+        }
+
+        let mut read = 0;
+        while read < self.received.len() {
+            let result = self
+                .registration
+                .as_mut()
+                .unwrap()
+                .source_mut()
+                .unwrap()
+                .read(&mut self.received[read..]);
+            match result {
+                Ok(0) => panic!("the TCP peer closed before returning the echo"),
+                Ok(length) => read += length,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.wait_read(),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("TCP read failed: {error}"),
+            }
+        }
+        self.received.iter().fold(0_usize, |sum, byte| sum ^ *byte as usize)
+    }
+
+    fn wait_write(&mut self) {
+        loop {
+            let poll = self
+                .registration
+                .as_ref()
+                .unwrap()
+                .poll_write_ready(&mut Context::from_waker(Waker::noop()));
+            if poll.is_ready() {
+                return;
+            }
+            self.driver
+                .as_mut()
+                .unwrap()
+                .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
+                .unwrap();
+        }
+    }
+
+    fn wait_read(&mut self) {
+        loop {
+            let poll = self
+                .registration
+                .as_ref()
+                .unwrap()
+                .poll_read_ready(&mut Context::from_waker(Waker::noop()));
+            if poll.is_ready() {
+                return;
+            }
+            self.driver
+                .as_mut()
+                .unwrap()
+                .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
+                .unwrap();
+        }
+    }
+}
+
+impl Drop for TcpRoundtripState {
+    fn drop(&mut self) {
+        self.registration.take();
+        self.driver.take().unwrap().shutdown().unwrap();
+        self.server.take().unwrap().join().unwrap();
+    }
+}
+
+fn context(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
+    let mut io = MioContext::new(MioOptions::default());
+    let thread = ThreadBuilder::default().build(std::thread::current().id());
+    io.relocate(None, &thread);
+    let driver = io.driver(DriverOptions::new(thread, owner_waker, role)).unwrap();
+    (io, driver)
+}
+
+fn time_wakeup(state: &mut DriverState, iterations: u64) -> Duration {
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let driver = state.driver.as_mut().unwrap();
+        driver.waker().wake_by_ref();
+        driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
+    }
+    start.elapsed()
+}
+
+fn time_waker_wake(state: &mut DriverState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        let start = Instant::now();
+        state.driver.as_ref().unwrap().waker().wake_by_ref();
+        elapsed += start.elapsed();
+        state
+            .driver
+            .as_mut()
+            .unwrap()
+            .execute_cycle(&mut Cycle::new(Duration::ZERO))
+            .unwrap();
+    }
+    elapsed
+}
+
+fn time_udp_ready(state: &mut UdpReadyState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        state.prepare();
+        let start = Instant::now();
+        let result = state.execute();
+        elapsed += start.elapsed();
+        assert!(matches!(black_box(result), Poll::Ready(Ok(()))));
+        state.consume();
+    }
+    elapsed
+}
+
+#[metabench::benchmark(WAKER_WAKE_PRIMARY, WAKER_WAKE_GROUP, "primary")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Primary, 0)))]
+fn waker_wake_primary<S: Borrow<DriverState>>(state: S) -> ((), S) {
+    state.borrow().driver.as_ref().unwrap().waker().wake_by_ref();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKER_WAKE_SECONDARY, WAKER_WAKE_GROUP, "secondary")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Secondary, 0)))]
+fn waker_wake_secondary<S: Borrow<DriverState>>(state: S) -> ((), S) {
+    state.borrow().driver.as_ref().unwrap().waker().wake_by_ref();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKEUP_PRIMARY_LOW, WAKEUP_PRIMARY_GROUP, "1")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Primary, LOW_REGISTRATIONS)))]
+fn wakeup_primary_low<S: BorrowMut<DriverState>>(mut state: S) -> ((), S) {
+    let driver = state.borrow_mut().driver.as_mut().unwrap();
+    driver.waker().wake_by_ref();
+    driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKEUP_PRIMARY_HIGH, WAKEUP_PRIMARY_GROUP, "1024")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Primary, HIGH_REGISTRATIONS)))]
+fn wakeup_primary_high<S: BorrowMut<DriverState>>(mut state: S) -> ((), S) {
+    let driver = state.borrow_mut().driver.as_mut().unwrap();
+    driver.waker().wake_by_ref();
+    driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKEUP_SECONDARY_LOW, WAKEUP_SECONDARY_GROUP, "1")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Secondary, LOW_REGISTRATIONS)))]
+fn wakeup_secondary_low<S: BorrowMut<DriverState>>(mut state: S) -> ((), S) {
+    let driver = state.borrow_mut().driver.as_mut().unwrap();
+    driver.waker().wake_by_ref();
+    driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
+    ((), state)
+}
+
+#[metabench::benchmark(WAKEUP_SECONDARY_HIGH, WAKEUP_SECONDARY_GROUP, "1024")]
+#[bench::state(Box::new(DriverState::new(DriverRole::Secondary, HIGH_REGISTRATIONS)))]
+fn wakeup_secondary_high<S: BorrowMut<DriverState>>(mut state: S) -> ((), S) {
+    let driver = state.borrow_mut().driver.as_mut().unwrap();
+    driver.waker().wake_by_ref();
+    driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
+    ((), state)
+}
+
+#[metabench::benchmark(UDP_PRIMARY_LOW, UDP_READY_PRIMARY_GROUP, "1")]
+#[bench::state(udp_ready_state(DriverRole::Primary, LOW_REGISTRATIONS))]
+fn udp_primary_low<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), arty_mio::RegistrationClosed>>, S) {
+    let result = state.borrow_mut().execute();
+    (result, state)
+}
+
+#[metabench::benchmark(UDP_PRIMARY_HIGH, UDP_READY_PRIMARY_GROUP, "1024")]
+#[bench::state(udp_ready_state(DriverRole::Primary, HIGH_REGISTRATIONS))]
+fn udp_primary_high<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), arty_mio::RegistrationClosed>>, S) {
+    let result = state.borrow_mut().execute();
+    (result, state)
+}
+
+#[metabench::benchmark(UDP_SECONDARY_LOW, UDP_READY_SECONDARY_GROUP, "1")]
+#[bench::state(udp_ready_state(DriverRole::Secondary, LOW_REGISTRATIONS))]
+fn udp_secondary_low<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), arty_mio::RegistrationClosed>>, S) {
+    let result = state.borrow_mut().execute();
+    (result, state)
+}
+
+#[metabench::benchmark(UDP_SECONDARY_HIGH, UDP_READY_SECONDARY_GROUP, "1024")]
+#[bench::state(udp_ready_state(DriverRole::Secondary, HIGH_REGISTRATIONS))]
+fn udp_secondary_high<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), arty_mio::RegistrationClosed>>, S) {
+    let result = state.borrow_mut().execute();
+    (result, state)
+}
+
+#[metabench::benchmark(TCP_ROUNDTRIP_LOW, TCP_ROUNDTRIP_GROUP, "64")]
+#[bench::state(Box::new(TcpRoundtripState::new(LOW_PAYLOAD)))]
+fn tcp_roundtrip_low<S: BorrowMut<TcpRoundtripState>>(mut state: S) -> (usize, S) {
+    (state.borrow_mut().roundtrip(), state)
+}
+
+#[metabench::benchmark(TCP_ROUNDTRIP_HIGH, TCP_ROUNDTRIP_GROUP, "65536")]
+#[bench::state(Box::new(TcpRoundtripState::new(HIGH_PAYLOAD)))]
+fn tcp_roundtrip_high<S: BorrowMut<TcpRoundtripState>>(mut state: S) -> (usize, S) {
+    (state.borrow_mut().roundtrip(), state)
+}
+
+fn udp_ready_state(role: DriverRole, active_count: usize) -> Box<UdpReadyState> {
+    let state = Box::new(UdpReadyState::new(role, active_count));
+    state.prepare();
+    state
+}
+
+fn criterion_benchmarks(criterion: &mut Criterion) {
+    let mut waker = criterion.benchmark_group(WAKER_WAKE_GROUP);
+    for (role, identity) in [
+        (DriverRole::Primary, WAKER_WAKE_PRIMARY),
+        (DriverRole::Secondary, WAKER_WAKE_SECONDARY),
+    ] {
+        let mut state = DriverState::new(role, 0);
+        waker.bench_function(identity.benchmark_name(), |bencher| {
+            bencher.iter_custom(|iterations| time_waker_wake(black_box(&mut state), iterations));
+        });
+        drop(state);
+    }
+    waker.finish();
+
+    for (group_name, role, cases) in [
+        (
+            WAKEUP_PRIMARY_GROUP,
+            DriverRole::Primary,
+            [(LOW_REGISTRATIONS, WAKEUP_PRIMARY_LOW), (HIGH_REGISTRATIONS, WAKEUP_PRIMARY_HIGH)],
+        ),
+        (
+            WAKEUP_SECONDARY_GROUP,
+            DriverRole::Secondary,
+            [
+                (LOW_REGISTRATIONS, WAKEUP_SECONDARY_LOW),
+                (HIGH_REGISTRATIONS, WAKEUP_SECONDARY_HIGH),
+            ],
+        ),
+    ] {
+        let mut wakeup = criterion.benchmark_group(group_name);
+        for (count, identity) in cases {
+            let mut state = DriverState::new(role, count);
+            wakeup.bench_function(identity.benchmark_name(), |bencher| {
+                bencher.iter_custom(|iterations| time_wakeup(black_box(&mut state), iterations));
+            });
+            drop(state);
+        }
+        wakeup.finish();
+    }
+
+    for (group_name, role, cases) in [
+        (
+            UDP_READY_PRIMARY_GROUP,
+            DriverRole::Primary,
+            [(LOW_REGISTRATIONS, UDP_PRIMARY_LOW), (HIGH_REGISTRATIONS, UDP_PRIMARY_HIGH)],
+        ),
+        (
+            UDP_READY_SECONDARY_GROUP,
+            DriverRole::Secondary,
+            [(LOW_REGISTRATIONS, UDP_SECONDARY_LOW), (HIGH_REGISTRATIONS, UDP_SECONDARY_HIGH)],
+        ),
+    ] {
+        let mut udp = criterion.benchmark_group(group_name);
+        for (count, identity) in cases {
+            let mut state = UdpReadyState::new(role, count);
+            udp.bench_function(identity.benchmark_name(), |bencher| {
+                bencher.iter_custom(|iterations| time_udp_ready(black_box(&mut state), iterations));
+            });
+            drop(state);
+        }
+        udp.finish();
+    }
+
+    let mut tcp = criterion.benchmark_group(TCP_ROUNDTRIP_GROUP);
+    for (size, identity) in [(LOW_PAYLOAD, TCP_ROUNDTRIP_LOW), (HIGH_PAYLOAD, TCP_ROUNDTRIP_HIGH)] {
+        tcp.throughput(Throughput::Bytes(size as u64));
+        let mut state = TcpRoundtripState::new(size);
+        tcp.bench_function(identity.benchmark_name(), |bencher| {
+            bencher.iter(|| black_box(state.roundtrip()));
+        });
+        drop(state);
+    }
+    tcp.finish();
+}
+
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [
+        WAKER_WAKE_PRIMARY,
+        WAKER_WAKE_SECONDARY,
+        WAKEUP_PRIMARY_LOW,
+        WAKEUP_PRIMARY_HIGH,
+        WAKEUP_SECONDARY_LOW,
+        WAKEUP_SECONDARY_HIGH,
+        UDP_PRIMARY_LOW,
+        UDP_PRIMARY_HIGH,
+        UDP_SECONDARY_LOW,
+        UDP_SECONDARY_HIGH,
+        TCP_ROUNDTRIP_LOW,
+        TCP_ROUNDTRIP_HIGH
+    ],
+    allocator = std::alloc::System,
+);

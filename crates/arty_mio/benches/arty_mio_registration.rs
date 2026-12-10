@@ -1,64 +1,348 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures Arty Mio registration on the thread that runs the primary driver.
+//! Measures Arty Mio registration and deregistration operations.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
 
+use std::borrow::{Borrow, BorrowMut};
 use std::hint::black_box;
+use std::io;
 use std::task::Waker;
+use std::time::{Duration, Instant};
 
-use arty_io_core::{DriverOptions, DriverRole, IoContext};
+use arty_io_core::{Driver, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioDriver, MioOptions, Registered};
-use criterion::{BatchSize, Criterion};
-use mio::Interest;
+use criterion::Criterion;
+use mio::event::Source;
 use mio::net::UdpSocket;
+use mio::{Interest, Registry, Token};
+use observed::Sink;
+use observed_testing::{TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
-const GROUP: &str = "arty_mio/registration";
+const REGISTER_PRIMARY_GROUP: &str = "arty_mio_registration/register/primary";
+const REGISTER_SECONDARY_GROUP: &str = "arty_mio_registration/register/secondary";
+const REGISTER_UDP_GROUP: &str = "arty_mio_registration/register_udp";
+const DEREGISTER_PRIMARY_GROUP: &str = "arty_mio_registration/deregister/primary";
+const DEREGISTER_SECONDARY_GROUP: &str = "arty_mio_registration/deregister/secondary";
+const TELEMETRY_GROUP: &str = "arty_mio_registration/telemetry";
+const LOW_REGISTRATIONS: usize = 1;
+const HIGH_REGISTRATIONS: usize = 1_024;
 
-/// Keeps registration collaborators alive for one benchmark input.
-struct RegistrationState {
-    /// Provides registration through the Arty Mio context.
-    io: MioContext,
-    /// Keeps the driver running while the benchmark accesses the context.
-    _driver: MioDriver,
-    /// Holds the one source consumed by the registration operation.
-    source: Option<UdpSocket>,
-}
+/// Provides native registration operations without owning operating-system handles.
+#[derive(Default)]
+struct BenchSource;
 
-fn registration_state() -> RegistrationState {
-    let mut io = MioContext::new(MioOptions::default());
-    let thread = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &thread);
-    let driver = io
-        .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
-        .unwrap();
-    let source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    RegistrationState {
-        io,
-        _driver: driver,
-        source: Some(source),
+impl Source for BenchSource {
+    fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn deregister(&mut self, _registry: &Registry) -> io::Result<()> {
+        Ok(())
     }
 }
 
-#[metabench::benchmark(REGISTER, GROUP, "register")]
-#[bench::primary_owner(Box::new(registration_state()))]
-fn register<S: std::borrow::BorrowMut<RegistrationState>>(mut owned_input: S) -> (Registered<UdpSocket>, S) {
-    let state = owned_input.borrow_mut();
-    let source = state.source.take().unwrap();
-    let registration = state.io.register(source, Interest::READABLE).unwrap();
-    (registration, owned_input)
+/// Keeps an Arty Mio driver and a fixed registration table alive.
+struct RegistrationState {
+    /// Creates benchmark registrations on the selected driver.
+    io: MioContext,
+    /// Keeps a stable set of registrations behind the measured operation.
+    registrations: Vec<Registered<BenchSource>>,
+    /// Keeps the selected driver alive until teardown.
+    driver: Option<MioDriver>,
+}
+
+impl RegistrationState {
+    /// Creates state whose next registration reaches `active_count`.
+    fn registering(role: DriverRole, active_count: usize, sink: Option<Sink>) -> Self {
+        let mut state = Self::new(role, sink);
+        for _ in 1..active_count {
+            state
+                .registrations
+                .push(state.io.register(BenchSource, Interest::READABLE).unwrap());
+        }
+        state
+    }
+
+    /// Creates state with `active_count` registrations for deregistration.
+    fn deregistering(role: DriverRole, active_count: usize) -> Self {
+        let mut state = Self::new(role, None);
+        for _ in 0..active_count {
+            state
+                .registrations
+                .push(state.io.register(BenchSource, Interest::READABLE).unwrap());
+        }
+        state
+    }
+
+    /// Creates a context and driver for the selected role.
+    fn new(role: DriverRole, sink: Option<Sink>) -> Self {
+        let options = sink.map_or_else(MioOptions::default, |sink| MioOptions::default().sink(sink));
+        let mut io = MioContext::new(options);
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        io.relocate(None, &thread);
+        let driver = io.driver(DriverOptions::new(thread, Waker::noop().clone(), role)).unwrap();
+        Self {
+            io,
+            registrations: Vec::new(),
+            driver: Some(driver),
+        }
+    }
+
+    /// Registers one source while preserving ownership of the returned value.
+    fn register(&self) -> Registered<BenchSource> {
+        self.io.register(BenchSource, Interest::READABLE).unwrap()
+    }
+}
+
+impl Drop for RegistrationState {
+    fn drop(&mut self) {
+        self.registrations.clear();
+        self.driver.take().unwrap().shutdown().unwrap();
+    }
+}
+
+/// Keeps the real Udp registration fixture alive.
+struct UdpRegistrationState {
+    /// Provides the context for the measured Udp registration.
+    io: MioContext,
+    /// Supplies one unregistered Udp socket.
+    source: Option<UdpSocket>,
+    /// Keeps the primary driver alive.
+    driver: Option<MioDriver>,
+}
+
+impl UdpRegistrationState {
+    fn new() -> Self {
+        let mut io = MioContext::new(MioOptions::default());
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        io.relocate(None, &thread);
+        let driver = io
+            .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
+            .unwrap();
+        let source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        Self {
+            io,
+            source: Some(source),
+            driver: Some(driver),
+        }
+    }
+}
+
+impl Drop for UdpRegistrationState {
+    fn drop(&mut self) {
+        self.driver.take().unwrap().shutdown().unwrap();
+    }
+}
+
+fn time_register(state: &RegistrationState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let registration = black_box(state.register());
+        elapsed += start.elapsed();
+        drop(registration);
+    }
+    elapsed
+}
+
+fn time_deregister(state: &mut RegistrationState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        let registration = state.registrations.pop().unwrap();
+        let start = Instant::now();
+        drop(black_box(registration));
+        elapsed += start.elapsed();
+        state.registrations.push(state.register());
+    }
+    elapsed
+}
+
+#[metabench::benchmark(REGISTER_UDP, REGISTER_UDP_GROUP, "primary")]
+#[bench::state(Box::new(UdpRegistrationState::new()))]
+fn register_udp<S: BorrowMut<UdpRegistrationState>>(mut state: S) -> (Registered<UdpSocket>, S) {
+    let state_ref = state.borrow_mut();
+    let registration = state_ref.io.register(state_ref.source.take().unwrap(), Interest::READABLE).unwrap();
+    (registration, state)
+}
+
+#[metabench::benchmark(REGISTER_PRIMARY_LOW, REGISTER_PRIMARY_GROUP, "1")]
+#[bench::state(Box::new(RegistrationState::registering(DriverRole::Primary, LOW_REGISTRATIONS, None)))]
+fn register_primary_low<S: Borrow<RegistrationState>>(state: S) -> (Registered<BenchSource>, S) {
+    (state.borrow().register(), state)
+}
+
+#[metabench::benchmark(REGISTER_PRIMARY_HIGH, REGISTER_PRIMARY_GROUP, "1024")]
+#[bench::state(Box::new(RegistrationState::registering(DriverRole::Primary, HIGH_REGISTRATIONS, None)))]
+fn register_primary_high<S: Borrow<RegistrationState>>(state: S) -> (Registered<BenchSource>, S) {
+    (state.borrow().register(), state)
+}
+
+#[metabench::benchmark(REGISTER_SECONDARY_LOW, REGISTER_SECONDARY_GROUP, "1")]
+#[bench::state(Box::new(RegistrationState::registering(DriverRole::Secondary, LOW_REGISTRATIONS, None)))]
+fn register_secondary_low<S: Borrow<RegistrationState>>(state: S) -> (Registered<BenchSource>, S) {
+    (state.borrow().register(), state)
+}
+
+#[metabench::benchmark(REGISTER_SECONDARY_HIGH, REGISTER_SECONDARY_GROUP, "1024")]
+#[bench::state(Box::new(RegistrationState::registering(DriverRole::Secondary, HIGH_REGISTRATIONS, None)))]
+fn register_secondary_high<S: Borrow<RegistrationState>>(state: S) -> (Registered<BenchSource>, S) {
+    (state.borrow().register(), state)
+}
+
+#[metabench::benchmark(DEREGISTER_PRIMARY_LOW, DEREGISTER_PRIMARY_GROUP, "1")]
+#[bench::state(Box::new(RegistrationState::deregistering(DriverRole::Primary, LOW_REGISTRATIONS)))]
+fn deregister_primary_low<S: BorrowMut<RegistrationState>>(mut state: S) -> ((), S) {
+    let registration = state.borrow_mut().registrations.pop().unwrap();
+    drop(registration);
+    ((), state)
+}
+
+#[metabench::benchmark(DEREGISTER_PRIMARY_HIGH, DEREGISTER_PRIMARY_GROUP, "1024")]
+#[bench::state(Box::new(RegistrationState::deregistering(DriverRole::Primary, HIGH_REGISTRATIONS)))]
+fn deregister_primary_high<S: BorrowMut<RegistrationState>>(mut state: S) -> ((), S) {
+    let registration = state.borrow_mut().registrations.pop().unwrap();
+    drop(registration);
+    ((), state)
+}
+
+#[metabench::benchmark(DEREGISTER_SECONDARY_LOW, DEREGISTER_SECONDARY_GROUP, "1")]
+#[bench::state(Box::new(RegistrationState::deregistering(DriverRole::Secondary, LOW_REGISTRATIONS)))]
+fn deregister_secondary_low<S: BorrowMut<RegistrationState>>(mut state: S) -> ((), S) {
+    let registration = state.borrow_mut().registrations.pop().unwrap();
+    drop(registration);
+    ((), state)
+}
+
+#[metabench::benchmark(DEREGISTER_SECONDARY_HIGH, DEREGISTER_SECONDARY_GROUP, "1024")]
+#[bench::state(Box::new(RegistrationState::deregistering(DriverRole::Secondary, HIGH_REGISTRATIONS)))]
+fn deregister_secondary_high<S: BorrowMut<RegistrationState>>(mut state: S) -> ((), S) {
+    let registration = state.borrow_mut().registrations.pop().unwrap();
+    drop(registration);
+    ((), state)
+}
+
+#[metabench::benchmark(REGISTER_TELEMETRY_DISABLED, TELEMETRY_GROUP, "disabled")]
+#[bench::state(Box::new(RegistrationState::registering(DriverRole::Primary, LOW_REGISTRATIONS, None)))]
+fn register_telemetry_disabled<S: Borrow<RegistrationState>>(state: S) -> (Registered<BenchSource>, S) {
+    (state.borrow().register(), state)
+}
+
+#[metabench::benchmark(REGISTER_TELEMETRY_ENABLED, TELEMETRY_GROUP, "enabled")]
+#[bench::state(enabled_telemetry_state())]
+fn register_telemetry_enabled<S: Borrow<RegistrationState>>(state: S) -> (Registered<BenchSource>, S) {
+    (state.borrow().register(), state)
+}
+
+fn enabled_telemetry_state() -> Box<RegistrationState> {
+    let (sink, processor) = test_emitter(TEST_ID);
+    black_box(&processor);
+    Box::new(RegistrationState::registering(DriverRole::Primary, LOW_REGISTRATIONS, Some(sink)))
 }
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
-    let mut group = criterion.benchmark_group(GROUP);
-    group.bench_function(REGISTER.benchmark_name(), |bencher| {
-        bencher.iter_batched_ref(registration_state, |state| register(black_box(state)).0, BatchSize::PerIteration);
+    let mut udp = criterion.benchmark_group(REGISTER_UDP_GROUP);
+    udp.bench_function(REGISTER_UDP.benchmark_name(), |bencher| {
+        bencher.iter_batched_ref(
+            UdpRegistrationState::new,
+            |state| register_udp(black_box(state)).0,
+            criterion::BatchSize::PerIteration,
+        );
     });
-    group.finish();
+    udp.finish();
+
+    for (group_name, role, cases) in [
+        (
+            REGISTER_PRIMARY_GROUP,
+            DriverRole::Primary,
+            [
+                (LOW_REGISTRATIONS, REGISTER_PRIMARY_LOW),
+                (HIGH_REGISTRATIONS, REGISTER_PRIMARY_HIGH),
+            ],
+        ),
+        (
+            REGISTER_SECONDARY_GROUP,
+            DriverRole::Secondary,
+            [
+                (LOW_REGISTRATIONS, REGISTER_SECONDARY_LOW),
+                (HIGH_REGISTRATIONS, REGISTER_SECONDARY_HIGH),
+            ],
+        ),
+    ] {
+        let mut register = criterion.benchmark_group(group_name);
+        for (count, identity) in cases {
+            let state = RegistrationState::registering(role, count, None);
+            register.bench_function(identity.benchmark_name(), |bencher| {
+                bencher.iter_custom(|iterations| time_register(black_box(&state), iterations));
+            });
+            drop(state);
+        }
+        register.finish();
+    }
+
+    for (group_name, role, cases) in [
+        (
+            DEREGISTER_PRIMARY_GROUP,
+            DriverRole::Primary,
+            [
+                (LOW_REGISTRATIONS, DEREGISTER_PRIMARY_LOW),
+                (HIGH_REGISTRATIONS, DEREGISTER_PRIMARY_HIGH),
+            ],
+        ),
+        (
+            DEREGISTER_SECONDARY_GROUP,
+            DriverRole::Secondary,
+            [
+                (LOW_REGISTRATIONS, DEREGISTER_SECONDARY_LOW),
+                (HIGH_REGISTRATIONS, DEREGISTER_SECONDARY_HIGH),
+            ],
+        ),
+    ] {
+        let mut deregister = criterion.benchmark_group(group_name);
+        for (count, identity) in cases {
+            let mut state = RegistrationState::deregistering(role, count);
+            deregister.bench_function(identity.benchmark_name(), |bencher| {
+                bencher.iter_custom(|iterations| time_deregister(black_box(&mut state), iterations));
+            });
+            drop(state);
+        }
+        deregister.finish();
+    }
+
+    let disabled = RegistrationState::registering(DriverRole::Primary, LOW_REGISTRATIONS, None);
+    let enabled = enabled_telemetry_state();
+    let mut telemetry = criterion.benchmark_group(TELEMETRY_GROUP);
+    telemetry.bench_function(REGISTER_TELEMETRY_DISABLED.benchmark_name(), |bencher| {
+        bencher.iter_custom(|iterations| time_register(black_box(&disabled), iterations));
+    });
+    telemetry.bench_function(REGISTER_TELEMETRY_ENABLED.benchmark_name(), |bencher| {
+        bencher.iter_custom(|iterations| time_register(black_box(&enabled), iterations));
+    });
+    telemetry.finish();
 }
 
-metabench::main!(criterion = criterion_benchmarks, benchmarks = [REGISTER],);
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [
+        REGISTER_UDP,
+        REGISTER_PRIMARY_LOW,
+        REGISTER_PRIMARY_HIGH,
+        REGISTER_SECONDARY_LOW,
+        REGISTER_SECONDARY_HIGH,
+        DEREGISTER_PRIMARY_LOW,
+        DEREGISTER_PRIMARY_HIGH,
+        DEREGISTER_SECONDARY_LOW,
+        DEREGISTER_SECONDARY_HIGH,
+        REGISTER_TELEMETRY_DISABLED,
+        REGISTER_TELEMETRY_ENABLED
+    ],
+    allocator = std::alloc::System,
+);
