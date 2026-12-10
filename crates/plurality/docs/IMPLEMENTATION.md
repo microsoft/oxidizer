@@ -12,6 +12,35 @@ This page is the orientation layer: the module map, the layering, and the
 overall shape of the machinery. Each area document takes one part of that
 picture and goes deeper.
 
+## Local pool core
+
+`PoolCoreOps` selects the bookkeeping operations used by `PoolInner` and
+`LayoutPool`. `AtomicCore` owns the atomic state used by the thread-safe forms.
+`LocalCore` uses only `Cell<u32>` and `Cell<usize>` for the free-list head,
+pool count, chunk count, and statistics. All core operations use inlined
+implementations.
+
+Slot geometry is parameterized by the concrete slot-counter type. This keeps
+the slot layout exact for both `AtomicU32` and `Cell<u32>`. The split matters
+under Loom because Loom's instrumented atomic may not have the layout of a
+plain atomic. `TypedGeometry<T, S>::CHECK` verifies the compiler layout for
+each counter type, including zero-sized and over-aligned values.
+
+`PoolCoreOps::pop_free` returns the resolved slot pointer. The local fast path
+performs one directory lookup. Local free-list and count updates are direct
+cell reads and writes, so they contain no memory fence or loop.
+
+The shared chunk-growth path publishes only after allocation and directory
+reservation complete. It then re-reads the chunk count before deriving the new
+chunk identity. This keeps reentrant allocator growth from being overwritten
+by the outer operation. Multi-pool installation repeats duplicate, capacity,
+and layout-cap checks after allocator cloning.
+
+Handle teardown uses an RAII slot guard. The value destructor runs before the
+guard returns the slot to the free list. The guard still reclaims the slot
+when the destructor unwinds. `LocalAlloc` uses the same guard without changing
+the pool count because its pool borrow already keeps the core alive.
+
 ## Area documents
 
 - [Slot geometry](./implementation/geometry.md) — the formulas that place a

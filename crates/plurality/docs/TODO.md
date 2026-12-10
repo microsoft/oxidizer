@@ -5,6 +5,12 @@ only what is still worth doing: completed items are deleted rather than marked
 done, so the length of this file is a real measure of outstanding work. The
 shipped architecture is documented in [`DESIGN.md`](./DESIGN.md).
 
+## Follow-up work
+
+- Add `A: 'static` to the pre-existing `Box`, `Pool`, and `MultiPool` pinning
+  entry points. This deferred breaking API tightening avoids changing
+  established public signatures in the local-pool pinning change.
+
 ## Contents
 
 ### Competitive feature gaps

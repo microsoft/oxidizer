@@ -20,7 +20,6 @@ use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-use crate::atomic::AtomicU32;
 use crate::chunk::ChunkHeader;
 use crate::slot::SlotCell;
 
@@ -35,8 +34,8 @@ pub(crate) const fn round_up(x: usize, align: usize) -> usize {
 /// `u32` metadata words.
 #[inline]
 #[must_use]
-pub(crate) const fn cell_align(align: usize) -> usize {
-    let refcount = align_of::<AtomicU32>();
+pub(crate) const fn cell_align<S>(align: usize) -> usize {
+    let refcount = align_of::<S>();
     let index = align_of::<u32>();
     let wider = if refcount > index { refcount } else { index };
     if align > wider { align } else { wider }
@@ -54,8 +53,8 @@ pub(crate) const fn cell_align(align: usize) -> usize {
 /// Ref: docs/design/multi-pool.md, "Exact sizes, no size classes".
 #[inline]
 #[must_use]
-pub(crate) const fn routing_key(layout: Layout) -> Layout {
-    let align = cell_align(layout.align());
+pub(crate) const fn routing_key<S>(layout: Layout) -> Layout {
+    let align = cell_align::<S>(layout.align());
 
     // Widening cannot make a representable layout unrepresentable: the floor is
     // a primitive alignment, and a layout describing a value leaves that much
@@ -73,38 +72,38 @@ pub(crate) const fn routing_key(layout: Layout) -> Layout {
 /// Byte offset of the reference count within a slot.
 #[inline]
 #[must_use]
-pub(crate) const fn refcount_offset(size: usize) -> usize {
-    round_up(size, align_of::<AtomicU32>())
+pub(crate) const fn refcount_offset<S>(size: usize) -> usize {
+    round_up(size, align_of::<S>())
 }
 
 /// Byte offset of the in-chunk index within a slot.
 #[inline]
 #[must_use]
-pub(crate) const fn index_offset(size: usize) -> usize {
-    round_up(refcount_offset(size) + size_of::<AtomicU32>(), align_of::<u32>())
+pub(crate) const fn index_offset<S>(size: usize) -> usize {
+    round_up(refcount_offset::<S>(size) + size_of::<S>(), align_of::<u32>())
 }
 
 /// Distance between consecutive slots.
 #[inline]
 #[must_use]
-pub(crate) const fn stride(size: usize, align: usize) -> usize {
-    round_up(index_offset(size) + size_of::<u32>(), cell_align(align))
+pub(crate) const fn stride<S>(size: usize, align: usize) -> usize {
+    round_up(index_offset::<S>(size) + size_of::<u32>(), cell_align::<S>(align))
 }
 
 /// Byte offset of the slot payload within a chunk allocation. Independent of
 /// the chunk's slot count, so recovery is pure arithmetic.
 #[inline]
 #[must_use]
-pub(crate) const fn slots_offset(align: usize) -> usize {
-    round_up(size_of::<ChunkHeader>(), cell_align(align))
+pub(crate) const fn slots_offset<S>(align: usize) -> usize {
+    round_up(size_of::<ChunkHeader>(), cell_align::<S>(align))
 }
 
 /// Alignment of a whole chunk allocation.
 #[inline]
 #[must_use]
-pub(crate) const fn chunk_align(align: usize) -> usize {
+pub(crate) const fn chunk_align<S>(align: usize) -> usize {
     let header = align_of::<ChunkHeader>();
-    let cell = cell_align(align);
+    let cell = cell_align::<S>(align);
     if header > cell { header } else { cell }
 }
 
@@ -112,38 +111,53 @@ pub(crate) const fn chunk_align(align: usize) -> usize {
 /// arithmetic overflows.
 #[inline]
 #[must_use]
-pub(crate) fn chunk_layout(size: usize, align: usize, slots: usize) -> Option<Layout> {
+pub(crate) fn chunk_layout<S>(size: usize, align: usize, slots: usize) -> Option<Layout> {
     // #[gamma::skip(expr.decrement, reason = "Slot metadata ends at a multiple of four; for power-of-two alignments above four, rounding that even offset with align - 1 gives the same result, and smaller alignments are widened to four.")]
-    let payload = stride(size, align).checked_mul(slots)?;
+    let payload = stride::<S>(size, align).checked_mul(slots)?;
     // #[gamma::skip(expr.decrement, reason = "The chunk header size is a multiple of four; rounding an even offset with a power-of-two alignment minus one gives the same result, and smaller alignments are widened to four.")]
-    let total = slots_offset(align).checked_add(payload)?;
-    Layout::from_size_align(total, chunk_align(align)).ok().map(|l| l.pad_to_align())
+    let total = slots_offset::<S>(align).checked_add(payload)?;
+    Layout::from_size_align(total, chunk_align::<S>(align))
+        .ok()
+        .map(|l| l.pad_to_align())
 }
 
 #[cfg(test)]
 #[test]
 fn chunk_layout_keeps_a_valid_large_alignment() {
     for alignment in [16, 64, 256] {
-        let layout = chunk_layout(alignment, alignment, 1).unwrap();
+        let layout = chunk_layout::<crate::atomic::AtomicU32>(alignment, alignment, 1).unwrap();
         assert_eq!(layout.align(), alignment);
-        assert_eq!(layout.size(), slots_offset(alignment) + stride(alignment, alignment));
+        assert_eq!(
+            layout.size(),
+            slots_offset::<crate::atomic::AtomicU32>(alignment) + stride::<crate::atomic::AtomicU32>(alignment, alignment)
+        );
     }
 }
 
 #[cfg(test)]
 #[test]
 fn chunk_geometry_uses_exact_stride_alignment_and_reports_add_overflow() {
-    let expected = round_up(slots_offset(4) + 3 * stride(4, 4), chunk_align(4));
-    assert_eq!(chunk_layout(4, 4, 3).unwrap().size(), expected);
+    let expected = round_up(
+        slots_offset::<crate::atomic::AtomicU32>(4) + 3 * stride::<crate::atomic::AtomicU32>(4, 4),
+        chunk_align::<crate::atomic::AtomicU32>(4),
+    );
+    assert_eq!(chunk_layout::<crate::atomic::AtomicU32>(4, 4, 3).unwrap().size(), expected);
     for align in [8, 16, 64] {
-        let actual = chunk_layout(align, align, 2).unwrap();
+        let actual = chunk_layout::<crate::atomic::AtomicU32>(align, align, 2).unwrap();
         assert_eq!(actual.align(), align);
-        assert_eq!(actual.size(), slots_offset(align) + 2 * stride(align, align));
+        assert_eq!(
+            actual.size(),
+            slots_offset::<crate::atomic::AtomicU32>(align) + 2 * stride::<crate::atomic::AtomicU32>(align, align)
+        );
     }
-    let slots = usize::MAX / stride(0, 4);
-    assert!(stride(0, 4).checked_mul(slots).is_some());
-    assert!(slots_offset(4).checked_add(stride(0, 4) * slots).is_none());
-    assert!(chunk_layout(0, 4, slots).is_none());
+    let slots = usize::MAX / stride::<crate::atomic::AtomicU32>(0, 4);
+    assert!(stride::<crate::atomic::AtomicU32>(0, 4).checked_mul(slots).is_some());
+    assert!(
+        slots_offset::<crate::atomic::AtomicU32>(4)
+            .checked_add(stride::<crate::atomic::AtomicU32>(0, 4) * slots)
+            .is_none()
+    );
+    assert!(chunk_layout::<crate::atomic::AtomicU32>(0, 4, slots).is_none());
 }
 
 /// Supplies the slot geometry for one pool.
@@ -173,7 +187,7 @@ fn chunk_geometry_uses_exact_stride_alignment_and_reports_add_overflow() {
 /// [`slot_at`](Self::slot_at) must return the corresponding slot address for a
 /// chunk and in-chunk offset. [`header_of`](Self::header_of) must be its inverse
 /// for a slot address and that slot's stored in-chunk index.
-pub(crate) unsafe trait SlotGeometry: Copy {
+pub(crate) unsafe trait SlotGeometry<S>: Copy {
     /// Distance between consecutive slots.
     fn stride(self) -> usize;
     /// Byte offset of the reference count within a slot.
@@ -225,9 +239,9 @@ pub(crate) unsafe trait SlotGeometry: Copy {
 ///
 /// Zero-sized, and every accessor folds to a constant, so storing it in the
 /// pool costs nothing and reading it emits no code.
-pub(crate) struct TypedGeometry<T>(PhantomData<fn() -> T>);
+pub(crate) struct TypedGeometry<T, S>(PhantomData<fn() -> T>, PhantomData<fn() -> S>);
 
-impl<T> TypedGeometry<T> {
+impl<T, S> TypedGeometry<T, S> {
     /// Cross-checks the formulas against the compiler's own layout of the slot
     /// type, so every element type the crate is instantiated with re-verifies
     /// them against ground truth.
@@ -238,19 +252,19 @@ impl<T> TypedGeometry<T> {
         let size = size_of::<T>();
         let align = align_of::<T>();
         assert!(
-            stride(size, align) == size_of::<crate::slot::SlotCell<T>>(),
+            stride::<S>(size, align) == size_of::<crate::slot::SlotCell<T, S>>(),
             "slot stride must equal the compiler's slot size"
         );
         assert!(
-            cell_align(align) == align_of::<crate::slot::SlotCell<T>>(),
+            cell_align::<S>(align) == align_of::<crate::slot::SlotCell<T, S>>(),
             "slot alignment must equal the compiler's slot alignment"
         );
         assert!(
-            refcount_offset(size) == core::mem::offset_of!(crate::slot::SlotCell<T>, refcount),
+            refcount_offset::<S>(size) == core::mem::offset_of!(crate::slot::SlotCell<T, S>, refcount),
             "refcount offset must equal the compiler's field offset"
         );
         assert!(
-            index_offset(size) == core::mem::offset_of!(crate::slot::SlotCell<T>, index),
+            index_offset::<S>(size) == core::mem::offset_of!(crate::slot::SlotCell<T, S>, index),
             "index offset must equal the compiler's field offset"
         );
     };
@@ -260,11 +274,11 @@ impl<T> TypedGeometry<T> {
     #[must_use]
     pub(crate) const fn new() -> Self {
         () = Self::CHECK;
-        Self(PhantomData)
+        Self(PhantomData, PhantomData)
     }
 }
 
-impl<T> Clone for TypedGeometry<T> {
+impl<T, S> Clone for TypedGeometry<T, S> {
     // Required by `Copy`, which is how the geometry is actually passed around.
     // Written out rather than derived, because `derive` would demand `T: Clone`.
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -273,7 +287,7 @@ impl<T> Clone for TypedGeometry<T> {
     }
 }
 
-impl<T> Copy for TypedGeometry<T> {}
+impl<T, S> Copy for TypedGeometry<T, S> {}
 
 // SAFETY: `TypedGeometry<T>` derives every number from `T`'s size and
 // alignment, and `CHECK` compares the stride, alignment and metadata offsets
@@ -282,30 +296,30 @@ impl<T> Copy for TypedGeometry<T> {}
 // overrides use `SlotCell<T>` pointer arithmetic over that slot array, so the
 // two addressing directions agree with the layout they describe.
 // Ref: docs/implementation/geometry.md, "Proving the formulas".
-unsafe impl<T> SlotGeometry for TypedGeometry<T> {
+unsafe impl<T, S> SlotGeometry<S> for TypedGeometry<T, S> {
     #[inline]
     fn stride(self) -> usize {
-        stride(size_of::<T>(), align_of::<T>())
+        stride::<S>(size_of::<T>(), align_of::<T>())
     }
 
     #[inline]
     fn refcount_offset(self) -> usize {
-        refcount_offset(size_of::<T>())
+        refcount_offset::<S>(size_of::<T>())
     }
 
     #[inline]
     fn index_offset(self) -> usize {
-        index_offset(size_of::<T>())
+        index_offset::<S>(size_of::<T>())
     }
 
     #[inline]
     fn slots_offset(self) -> usize {
-        slots_offset(align_of::<T>())
+        slots_offset::<S>(align_of::<T>())
     }
 
     #[inline]
     fn chunk_layout(self, slots: usize) -> Option<Layout> {
-        chunk_layout(size_of::<T>(), align_of::<T>(), slots)
+        chunk_layout::<S>(size_of::<T>(), align_of::<T>(), slots)
     }
 
     /// Addresses the slot as the compiler lays out `[SlotCell<T>]`, rather than
@@ -316,7 +330,7 @@ unsafe impl<T> SlotGeometry for TypedGeometry<T> {
         // SAFETY: the payload begins `slots_offset` bytes into the chunk and
         // holds at least `offset + 1` slots by the caller's contract.
         unsafe {
-            let first = chunk.as_ptr().cast::<u8>().add(self.slots_offset()).cast::<SlotCell<T>>();
+            let first = chunk.as_ptr().cast::<u8>().add(self.slots_offset()).cast::<SlotCell<T, S>>();
             NonNull::new_unchecked(first.add(offset).cast::<u8>())
         }
     }
@@ -331,7 +345,7 @@ unsafe impl<T> SlotGeometry for TypedGeometry<T> {
         // SAFETY: stepping back `index` slots lands on the first slot, and
         // stepping back `slots_offset` further lands on the chunk header.
         unsafe {
-            let first = slot.as_ptr().cast::<SlotCell<T>>().sub(index as usize);
+            let first = slot.as_ptr().cast::<SlotCell<T, S>>().sub(index as usize);
             NonNull::new_unchecked(first.cast::<u8>().sub(self.slots_offset()).cast::<ChunkHeader>())
         }
     }
@@ -341,8 +355,7 @@ unsafe impl<T> SlotGeometry for TypedGeometry<T> {
 ///
 /// The offsets are precomputed once and stored, so the allocation path loads
 /// them rather than recomputing them.
-#[derive(Clone, Copy)]
-pub(crate) struct RuntimeGeometry {
+pub(crate) struct RuntimeGeometry<S> {
     /// Size of the value stored in a slot.
     size: usize,
     /// Alignment of the value stored in a slot.
@@ -355,9 +368,10 @@ pub(crate) struct RuntimeGeometry {
     index_offset: usize,
     /// Byte offset of the slot payload within a chunk allocation.
     slots_offset: usize,
+    marker: PhantomData<fn() -> S>,
 }
 
-impl RuntimeGeometry {
+impl<S> RuntimeGeometry<S> {
     /// Builds the geometry serving `layout`.
     #[inline]
     #[must_use]
@@ -367,10 +381,11 @@ impl RuntimeGeometry {
         Self {
             size,
             align,
-            stride: stride(size, align),
-            refcount_offset: refcount_offset(size),
-            index_offset: index_offset(size),
-            slots_offset: slots_offset(align),
+            stride: stride::<S>(size, align),
+            refcount_offset: refcount_offset::<S>(size),
+            index_offset: index_offset::<S>(size),
+            slots_offset: slots_offset::<S>(align),
+            marker: PhantomData,
         }
     }
 
@@ -383,6 +398,14 @@ impl RuntimeGeometry {
     }
 }
 
+impl<S> Clone for RuntimeGeometry<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for RuntimeGeometry<S> {}
+
 // SAFETY: `RuntimeGeometry::new` captures a valid `Layout`'s size and
 // alignment, precomputes every number from the shared formulas, and stores
 // those immutable values in the geometry. The default addressing methods use
@@ -390,7 +413,7 @@ impl RuntimeGeometry {
 // sizing the chunk allocation, so allocation and pointer recovery describe the
 // same slots.
 // Ref: docs/implementation/geometry.md, "One derivation, two shapes".
-unsafe impl SlotGeometry for RuntimeGeometry {
+unsafe impl<S> SlotGeometry<S> for RuntimeGeometry<S> {
     #[inline]
     fn stride(self) -> usize {
         self.stride
@@ -413,14 +436,17 @@ unsafe impl SlotGeometry for RuntimeGeometry {
 
     #[inline]
     fn chunk_layout(self, slots: usize) -> Option<Layout> {
-        chunk_layout(self.size, self.align, slots)
+        chunk_layout::<S>(self.size, self.align, slots)
     }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use core::cell::Cell;
+
     use super::*;
+    use crate::atomic::AtomicU32;
 
     /// Checks both providers against the compiler's own layout of `SlotCell<$t>`,
     /// and the formulas against `core`'s own `repr(C)` field placement.
@@ -429,29 +455,29 @@ mod tests {
     /// element type, but only where an accessor is called; running it as a test
     /// states the property explicitly and covers types the crate is never
     /// instantiated with.
-    macro_rules! check_type {
-        ($t:ty) => {{
+    macro_rules! check_type_for {
+        ($t:ty, $s:ty) => {{
             let size = size_of::<$t>();
             let align = align_of::<$t>();
-            let typed = TypedGeometry::<$t>::new();
-            let runtime = RuntimeGeometry::new(Layout::new::<$t>());
+            let typed = TypedGeometry::<$t, $s>::new();
+            let runtime = RuntimeGeometry::<$s>::new(Layout::new::<$t>());
 
             assert_eq!(
-                cell_align(align),
-                align_of::<SlotCell<$t>>(),
+                cell_align::<$s>(align),
+                align_of::<SlotCell<$t, $s>>(),
                 "cell alignment for {}",
                 stringify!($t)
             );
-            assert_eq!(typed.stride(), size_of::<SlotCell<$t>>(), "stride for {}", stringify!($t));
+            assert_eq!(typed.stride(), size_of::<SlotCell<$t, $s>>(), "stride for {}", stringify!($t));
             assert_eq!(
                 typed.refcount_offset(),
-                core::mem::offset_of!(SlotCell<$t>, refcount),
+                core::mem::offset_of!(SlotCell<$t, $s>, refcount),
                 "refcount offset for {}",
                 stringify!($t),
             );
             assert_eq!(
                 typed.index_offset(),
-                core::mem::offset_of!(SlotCell<$t>, index),
+                core::mem::offset_of!(SlotCell<$t, $s>, index),
                 "index offset for {}",
                 stringify!($t),
             );
@@ -473,13 +499,13 @@ mod tests {
             );
             assert_eq!(runtime.slots_offset(), typed.slots_offset());
             assert_eq!(runtime.chunk_layout(7), typed.chunk_layout(7));
-            assert_eq!(typed.chunk_layout(7), chunk_layout(size, align, 7));
+            assert_eq!(typed.chunk_layout(7), chunk_layout::<$s>(size, align, 7));
 
             // The formulas are hand-rolled for speed; `Layout::extend` is
             // `core`'s own `repr(C)` field-placement algorithm and reaches the
             // same numbers from an independent implementation.
             let value = Layout::new::<$t>();
-            let (with_refcount, extend_refcount) = value.extend(Layout::new::<AtomicU32>()).unwrap();
+            let (with_refcount, extend_refcount) = value.extend(Layout::new::<$s>()).unwrap();
             let (with_index, extend_index) = with_refcount.extend(Layout::new::<u32>()).unwrap();
             let slot = with_index.pad_to_align();
             let (_, extend_slots) = Layout::new::<ChunkHeader>().extend(slot).unwrap();
@@ -493,7 +519,14 @@ mod tests {
             assert_eq!(typed.index_offset(), extend_index, "extend index offset for {}", stringify!($t));
             assert_eq!(typed.stride(), slot.size(), "extend stride for {}", stringify!($t));
             assert_eq!(typed.slots_offset(), extend_slots, "extend slots offset for {}", stringify!($t));
-            assert_eq!(cell_align(align), slot.align(), "extend cell alignment for {}", stringify!($t));
+            assert_eq!(cell_align::<$s>(align), slot.align(), "extend cell alignment for {}", stringify!($t));
+        }};
+    }
+
+    macro_rules! check_type {
+        ($t:ty) => {{
+            check_type_for!($t, AtomicU32);
+            check_type_for!($t, Cell<u32>);
         }};
     }
 
@@ -526,11 +559,11 @@ mod tests {
     #[test]
     fn slots_are_reachable_within_the_chunk() {
         for &(size, align) in &[(0_usize, 1_usize), (1, 1), (3, 1), (8, 8), (12, 4), (1, 64), (8192, 4096)] {
-            let geometry = RuntimeGeometry::new(Layout::from_size_align(size, align).unwrap());
+            let geometry = RuntimeGeometry::<AtomicU32>::new(Layout::from_size_align(size, align).unwrap());
             let slots = 5;
             let layout = geometry.chunk_layout(slots).unwrap();
 
-            assert_eq!(layout.align(), chunk_align(align));
+            assert_eq!(layout.align(), chunk_align::<AtomicU32>(align));
             assert!(layout.align() >= align_of::<ChunkHeader>());
             assert!(layout.align() >= align);
             assert!(layout.size() >= geometry.slots_offset() + slots * geometry.stride());
@@ -541,21 +574,21 @@ mod tests {
             assert!(geometry.refcount_offset() >= size);
             assert!(geometry.index_offset() >= geometry.refcount_offset() + size_of::<AtomicU32>());
             assert!(geometry.stride() >= geometry.index_offset() + size_of::<u32>());
-            assert_eq!(geometry.stride() % cell_align(align), 0);
-            assert_eq!(geometry.slots_offset() % cell_align(align), 0);
+            assert_eq!(geometry.stride() % cell_align::<AtomicU32>(align), 0);
+            assert_eq!(geometry.slots_offset() % cell_align::<AtomicU32>(align), 0);
         }
     }
 
     #[test]
     fn chunk_layout_reports_overflow() {
-        let geometry = RuntimeGeometry::new(Layout::new::<u64>());
+        let geometry = RuntimeGeometry::<AtomicU32>::new(Layout::new::<u64>());
         assert!(geometry.chunk_layout(usize::MAX).is_none());
         assert!(geometry.chunk_layout(usize::MAX / 4).is_none());
     }
 
     #[test]
     fn chunk_layout_accepts_a_zero_slot_chunk() {
-        let geometry = RuntimeGeometry::new(Layout::new::<u64>());
+        let geometry = RuntimeGeometry::<AtomicU32>::new(Layout::new::<u64>());
         let layout = geometry.chunk_layout(0).unwrap();
         assert!(layout.size() >= size_of::<ChunkHeader>());
     }
@@ -571,7 +604,7 @@ mod tests {
 
     #[test]
     fn typed_geometry_is_free_to_store() {
-        assert_eq!(size_of::<TypedGeometry<u64>>(), 0);
-        assert_eq!(size_of::<TypedGeometry<PageAligned>>(), 0);
+        assert_eq!(size_of::<TypedGeometry<u64, AtomicU32>>(), 0);
+        assert_eq!(size_of::<TypedGeometry<PageAligned, AtomicU32>>(), 0);
     }
 }

@@ -18,7 +18,7 @@ use crate::atomic::Ordering::{Acquire, Relaxed, Release};
 use crate::atomic::fence;
 use crate::coerce::{self, Coercion};
 use crate::common::impl_handle_common_unsized;
-use crate::pool::{drop_and_free_val, refcount_ptr};
+use crate::pool::{AtomicCore, drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
 
 /// A shared, atomically reference-counted handle to a value in a
@@ -59,7 +59,7 @@ impl<T: ?Sized + core::panic::RefUnwindSafe, A: Allocator + core::panic::RefUnwi
 
 impl<T, A: Allocator> Arc<T, A> {
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) fn from_slot(slot: NonNull<SlotCell<T, crate::atomic::AtomicU32>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot address.
             slot: slot.cast::<T>(),
@@ -163,7 +163,7 @@ impl<T: ?Sized, A: Allocator> Arc<T, A> {
     )]
     pub fn get_mut(this: &mut Self) -> Option<&mut T> {
         // SAFETY: the slot is occupied while this `Arc` is alive.
-        let unique = unsafe { (*refcount_ptr(this.slot)).load(Acquire) == 1 };
+        let unique = unsafe { (*refcount_ptr::<T, crate::atomic::AtomicU32>(this.slot)).load(Acquire) == 1 };
         // SAFETY: a unique handle, so `&mut` to the slot value is exclusive.
         unique.then(|| unsafe { this.slot.as_mut() })
     }
@@ -203,7 +203,7 @@ impl<T: ?Sized, A: Allocator> Clone for Arc<T, A> {
     #[inline]
     fn clone(&self) -> Self {
         // SAFETY: the slot is occupied while this `Arc` is alive.
-        let old = unsafe { (*refcount_ptr(self.slot)).fetch_add(1, Relaxed) };
+        let old = unsafe { (*refcount_ptr::<T, crate::atomic::AtomicU32>(self.slot)).fetch_add(1, Relaxed) };
         check_refcount_overflow(old);
         Self::from_value(self.slot)
     }
@@ -223,13 +223,13 @@ impl<T: ?Sized, A: Allocator> Drop for Arc<T, A> {
     #[inline]
     fn drop(&mut self) {
         // SAFETY: this handle owns one reference to the occupied slot.
-        let prev = unsafe { (*refcount_ptr(self.slot)).fetch_sub(1, Release) };
+        let prev = unsafe { (*refcount_ptr::<T, crate::atomic::AtomicU32>(self.slot)).fetch_sub(1, Release) };
         if prev != 1 {
             return;
         }
         fence(Acquire);
         // SAFETY: last reference — drop the value once, then return the slot.
-        unsafe { drop_and_free_val::<T>(self.slot) };
+        unsafe { drop_and_free_val::<T, AtomicCore>(self.slot) };
     }
 }
 
@@ -242,7 +242,7 @@ fn arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
     let value = pool.alloc_arc(19);
     // SAFETY: this test is the sole owner and restores the artificial count
     // before the initialized slot's ordinary destructor can run.
-    let count = unsafe { &*refcount_ptr(value.slot) };
+    let count = unsafe { &*refcount_ptr::<_, crate::atomic::AtomicU32>(value.slot) };
     count.store(i32::MAX as u32, Relaxed);
     let requested = crate::test_hooks::abort_was_requested(|| drop(value.clone()));
     count.store(1, Relaxed);

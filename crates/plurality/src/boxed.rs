@@ -14,9 +14,10 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::atomic::AtomicU32;
 use crate::coerce::{self, Coercion};
 use crate::common::{impl_handle_common_unsized, impl_handle_mut_unsized};
-use crate::pool::drop_and_free_val;
+use crate::pool::{AtomicCore, drop_and_free_val};
 use crate::slot::SlotCell;
 
 /// A unique, owning handle to a value in a [`Pool`](crate::Pool).
@@ -52,7 +53,7 @@ impl<T: ?Sized + core::panic::UnwindSafe, A: Allocator + core::panic::RefUnwindS
 
 impl<T, A: Allocator> Box<T, A> {
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) fn from_slot(slot: NonNull<SlotCell<T, AtomicU32>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot
             // address.
@@ -291,7 +292,7 @@ impl<T: ?Sized, A: Allocator> Drop for Box<T, A> {
     #[inline]
     fn drop(&mut self) {
         // SAFETY: unique owner; the last (only) handle to the occupied slot.
-        unsafe { drop_and_free_val::<T>(self.slot) };
+        unsafe { drop_and_free_val::<T, AtomicCore>(self.slot) };
     }
 }
 

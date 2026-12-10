@@ -25,12 +25,13 @@ use core::pin::Pin;
 use allocator_api2::alloc::{Allocator, Global};
 
 use crate::alloced::Alloc;
+use crate::atomic::AtomicU32;
 use crate::boxed::Box;
 use crate::directory::{self, Displaced};
 use crate::error::AllocError;
 use crate::layout_pool::{LayoutPool, LayoutPoolRef};
 use crate::multi_builder::MultiPoolBuilder;
-use crate::pool::{allocation_failed, occupy_local};
+use crate::pool::{AtomicCore, PoolCoreOps, allocation_failed, occupy_local};
 use crate::rc::Rc;
 use crate::slot::{MAX_CHUNK_SIZE_SLOTS, SlotCell};
 use crate::sync::Arc;
@@ -44,7 +45,7 @@ mod reservation_tests {
 
     #[test]
     fn first_reservation_failure_does_not_reserve_or_inspect_the_layout_directory() {
-        let result = MultiPool::<Global>::try_reserve_one_with(
+        let result = route_try_reserve_one_with(
             || Err::<(), _>(AllocError::ALLOCATOR_FAILED),
             || panic!("the layout directory must not be reserved after the pool reservation fails"),
             || panic!("failed reservation must not inspect either directory"),
@@ -55,7 +56,7 @@ mod reservation_tests {
     #[test]
     fn directory_reservation_propagates_the_second_failure_without_taking_a_snapshot() {
         let pool_calls = Cell::new(0);
-        let result = MultiPool::<Global>::try_reserve_one_with(
+        let result = route_try_reserve_one_with(
             || {
                 pool_calls.set(pool_calls.get() + 1);
                 Ok(31)
@@ -72,7 +73,7 @@ mod reservation_tests {
         let pool_calls = Cell::new(0);
         let layout_calls = Cell::new(0);
         let snapshots = Cell::new(0);
-        let result = MultiPool::<Global>::try_reserve_one_with(
+        let result = route_try_reserve_one_with(
             || {
                 pool_calls.set(pool_calls.get() + 1);
                 Ok(pool_calls.get())
@@ -99,7 +100,7 @@ mod reservation_tests {
         // The repeated count violates the progress check. The last row lets the
         // attempt finish if that check is missing.
         let mut snapshots = [(1, true, false), (1, true, false), (2, true, true)].into_iter();
-        let _result = MultiPool::<Global>::try_reserve_one_with(|| Ok(()), || Ok(()), || snapshots.next().unwrap());
+        let _result = route_try_reserve_one_with(|| Ok(()), || Ok(()), || snapshots.next().unwrap());
     }
 
     #[test]
@@ -153,7 +154,7 @@ impl ChunkSizing {
     /// A chunk always holds at least one slot, so a value larger than the byte
     /// target on its own gets a chunk sized by the value.
     /// Ref: docs/design/multi-pool.md, "Bounding growth".
-    fn slots_for(self, stride: usize) -> u32 {
+    pub(crate) fn slots_for(self, stride: usize) -> u32 {
         match self {
             Self::Bytes(target) => {
                 // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "All callers supply a geometry stride containing two u32 metadata words, so stride is at least eight.")]
@@ -168,6 +169,205 @@ impl ChunkSizing {
             Self::Slots(slots) => slots,
         }
     }
+}
+
+/// Finds the layout pool for `T`, installing it when the directory has no
+/// matching entry.
+///
+/// This router is shared by the atomic and local multi pools. Both callers are
+/// `!Sync`, so access to both `UnsafeCell` directories is confined to one thread
+/// at a time.
+#[inline]
+pub(crate) fn route_pool_for<T, A: Allocator + Clone, C: PoolCoreOps>(
+    layouts: &UnsafeCell<Vec<Layout>>,
+    pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
+    sizing: ChunkSizing,
+    max_chunks: Option<u32>,
+    max_layouts: Option<usize>,
+    allocator: &A,
+) -> Result<LayoutPoolRef<A, C>, AllocError> {
+    let layout = crate::geometry::routing_key::<C::SlotLink>(Layout::new::<T>());
+    match route_lookup(layouts, pools, layout) {
+        Some(found) => Ok(found),
+        None => route_install(layouts, pools, sizing, max_chunks, max_layouts, allocator, layout),
+    }
+}
+
+/// Creates and installs a layout pool while tolerating same-thread reentry.
+///
+/// The post-construction reservation and rechecks are deliberately ordered as
+/// one sequence. `Allocator::clone` can enter the pool before `pool` exists in
+/// the directory, and directory growth can reenter when displaced buffers are
+/// freed. The resulting directory is therefore rechecked before publication.
+#[cold]
+#[inline(never)]
+fn route_install<A: Allocator + Clone, C: PoolCoreOps>(
+    layouts: &UnsafeCell<Vec<Layout>>,
+    pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
+    sizing: ChunkSizing,
+    max_chunks: Option<u32>,
+    max_layouts: Option<usize>,
+    allocator: &A,
+    layout: Layout,
+) -> Result<LayoutPoolRef<A, C>, AllocError> {
+    if route_at_layout_cap(layouts, max_layouts) {
+        return Err(AllocError::CAPACITY_EXHAUSTED);
+    }
+
+    let stride = crate::geometry::stride::<C::SlotLink>(layout.size(), layout.align());
+    let pool =
+    // #[gamma::skip(try.propagate_to_unwrap, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
+    LayoutPool::new(layout, sizing.slots_for(stride), max_chunks, allocator.clone())?;
+
+    let _displaced = route_try_reserve_one(layouts, pools)?;
+
+    if let Some(found) = route_lookup(layouts, pools, layout) {
+        return Ok(found);
+    }
+    if route_at_layout_cap(layouts, max_layouts) {
+        return Err(AllocError::CAPACITY_EXHAUSTED);
+    }
+
+    debug_assert!(
+        // SAFETY: route_try_reserve_one left room in both directories, and no
+        // borrow survives into this block.
+        unsafe { directory::has_room(pools) && directory::has_room(layouts) },
+        "reservation must leave room in both directories"
+    );
+
+    // SAFETY: the caller's `!Sync` multi-pool confines this operation to one
+    // thread, neither directory is borrowed, and publishing pools before
+    // layouts preserves the key-to-pool invariant at every observable point.
+    let view = unsafe {
+        let pools = &mut *pools.get();
+        pools.push(pool);
+        let view = pools[pools.len() - 1].as_ref();
+        (*layouts.get()).push(layout);
+        view
+    };
+    Ok(view)
+}
+
+/// Looks up a routing key and copies out a stable view of its pool.
+#[inline]
+pub(crate) fn route_lookup<A: Allocator, C: PoolCoreOps>(
+    layouts: &UnsafeCell<Vec<Layout>>,
+    pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
+    layout: Layout,
+) -> Option<LayoutPoolRef<A, C>> {
+    // SAFETY: the caller's `!Sync` multi-pool confines this operation to one
+    // thread, and both short-lived borrows end before this function returns.
+    unsafe {
+        let index = (*layouts.get()).iter().position(|&candidate| candidate == layout)?;
+        Some((&(*pools.get()))[index].as_ref())
+    }
+}
+
+/// Reports whether a new layout would exceed the configured cap.
+#[inline]
+fn route_at_layout_cap(layouts: &UnsafeCell<Vec<Layout>>, max_layouts: Option<usize>) -> bool {
+    // SAFETY: the caller's `!Sync` multi-pool confines this short access to one thread.
+    let live = unsafe { (*layouts.get()).len() };
+    max_layouts.is_some_and(|max| live >= max)
+}
+
+/// Reserves room for one entry in both parallel directories.
+#[expect(
+    clippy::type_complexity,
+    reason = "the result holds displaced directory buffers with different element types"
+)]
+fn route_try_reserve_one<A: Allocator, C: PoolCoreOps>(
+    layouts: &UnsafeCell<Vec<Layout>>,
+    pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
+) -> Result<(Displaced<LayoutPool<A, C>>, Displaced<Layout>), AllocError> {
+    route_try_reserve_one_with(
+        || {
+            // SAFETY: the caller's `!Sync` multi-pool prevents overlapping
+            // access, and the operation holds no borrow across allocation.
+            unsafe { directory::reserve_one(pools) }
+        },
+        || {
+            // SAFETY: as for the pool reservation.
+            unsafe { directory::reserve_one(layouts) }
+        },
+        || {
+            // SAFETY: as for the reservations.
+            unsafe { ((*layouts.get()).len(), directory::has_room(pools), directory::has_room(layouts)) }
+        },
+    )
+}
+
+/// Reserves directory room and repeats when reentry consumes the first reservation.
+pub(crate) fn route_try_reserve_one_with<P, L>(
+    mut reserve_pool: impl FnMut() -> Result<P, AllocError>,
+    mut reserve_layout: impl FnMut() -> Result<L, AllocError>,
+    mut snapshot: impl FnMut() -> (usize, bool, bool),
+) -> Result<(P, L), AllocError> {
+    let mut previous = None;
+    loop {
+        let displaced = (reserve_pool()?, reserve_layout()?);
+        let (installed, pools_room, layouts_room) = snapshot();
+        if pools_room && layouts_room {
+            return Ok(displaced);
+        }
+
+        // A reentrant install consumes reserved room by publishing a layout,
+        // so the installed count must advance before another reservation.
+        debug_assert!(
+            previous.is_none_or(|seen| installed > seen),
+            "reservation retried without an intervening install"
+        );
+        // #[gamma::skip(stmt.delete_assign, option.some_to_none, reason = "previous only checks the debug invariant; a valid reentrant reservation retry has installed a new layout, increasing the actual count.")]
+        previous = Some(installed);
+
+        // Freeing displaced buffers can reenter the router, so do it before
+        // reserving again.
+        drop(displaced);
+    }
+}
+
+/// Runs an allocation closure with a borrowed-free pool view.
+#[expect(
+    clippy::inline_always,
+    reason = "measured: outlining this wrapper costs more than the routing it performs"
+)]
+#[inline(always)]
+pub(crate) fn route_with_pool<T, R, A: Allocator + Clone, C: PoolCoreOps>(
+    layouts: &UnsafeCell<Vec<Layout>>,
+    pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
+    sizing: ChunkSizing,
+    max_chunks: Option<u32>,
+    max_layouts: Option<usize>,
+    allocator: &A,
+    f: impl FnOnce(LayoutPoolRef<A, C>) -> Result<R, AllocError>,
+) -> Result<R, AllocError> {
+    f(route_pool_for::<T, A, C>(
+        layouts,
+        pools,
+        sizing,
+        max_chunks,
+        max_layouts,
+        allocator,
+    )?)
+}
+
+/// Sums a counter over copied layout-pool views.
+#[inline]
+pub(crate) fn route_sum_pools<A: Allocator, C: PoolCoreOps>(
+    pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
+    f: fn(LayoutPoolRef<A, C>) -> u64,
+) -> u64 {
+    // SAFETY: the caller's `!Sync` multi-pool confines directory access to one
+    // thread. Each pool view is copied out before `f` runs.
+    let installed = unsafe { (*pools.get()).len() };
+    let mut total = 0;
+    for index in 0..installed {
+        // SAFETY: no function supplied by either multi pool reenters the
+        // directory, and installed bounds the stable, never-retired entries.
+        let view = unsafe { (&*pools.get())[index].as_ref() };
+        total += f(view);
+    }
+    total
 }
 
 /// An object pool that accepts values of any type.
@@ -217,7 +417,7 @@ pub struct MultiPool<A: Allocator + Clone = Global> {
     layouts: UnsafeCell<Vec<Layout>>,
     /// `pools[i]` serves `layouts[i]`. Never shorter than `layouts`, so a key
     /// is never visible without the pool that serves it.
-    pools: UnsafeCell<Vec<LayoutPool<A>>>,
+    pools: UnsafeCell<Vec<LayoutPool<A, AtomicCore>>>,
     sizing: ChunkSizing,
     max_chunks: Option<u32>,
     max_layouts: Option<usize>,
@@ -279,188 +479,10 @@ impl<A: Allocator + Clone> MultiPool<A> {
         }
     }
 
-    /// Returns a view of the pool serving `T`, creating it on first sight.
-    ///
-    /// The returned view borrows nothing: the caller allocates through it after
-    /// every directory borrow has been released, so reentrant user code is free
-    /// to grow the directory in the meantime.
+    /// Returns a pool view from the shared router.
     #[inline]
-    fn pool_for<T>(&self) -> Result<LayoutPoolRef<A>, AllocError> {
-        // Step 1: scan for an existing entry.
-        let layout = crate::geometry::routing_key(Layout::new::<T>());
-        match self.lookup(layout) {
-            Some(found) => Ok(found),
-            None => self.install(layout),
-        }
-    }
-
-    /// Creates the pool serving `layout` and installs it in the directory.
-    ///
-    /// `layout` is a routing key, not a value layout.
-    ///
-    /// Outlined and kept off the generic parameter so that an allocation whose
-    /// layout is already known costs a scan and nothing else, and so that the
-    /// directory-growth code is emitted once per allocator rather than once per
-    /// element type.
-    ///
-    /// The step ordering below is load-bearing and is derived in
-    /// `docs/implementation/multi-pool.md`, "Reentrancy". Every step that
-    /// releases control to code outside this module is marked.
-    #[cold]
-    #[inline(never)]
-    fn install(&self, layout: Layout) -> Result<LayoutPoolRef<A>, AllocError> {
-        // Step 2: a miss against a reached layout cap is capacity exhaustion.
-        // No borrow is held here, so the caller is free to drop a rejected
-        // value — reentrant code — on the way out.
-        if self.at_layout_cap() {
-            return Err(AllocError::CAPACITY_EXHAUSTED);
-        }
-
-        // Step 3: build the pool. Fallible, touches no directory state, and
-        // releases control to `A::clone` and to the global allocator, so a
-        // reentrant allocation reaching either sees a consistent — merely
-        // incomplete — directory.
-        let stride = crate::geometry::stride(layout.size(), layout.align());
-        let pool =
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        LayoutPool::new(layout, self.sizing.slots_for(stride), self.max_chunks, self.allocator.clone())?;
-
-        // Step 4: reserve after construction, so the reservation cannot be
-        // consumed by a reentrant miss that happened during step 3. The
-        // reservation is confirmed against both vectors before it is handed
-        // back, and the displaced buffers are freed when this function returns
-        // — after the pushes on the success path, and with nothing published on
-        // an abandon or a cap return, so in neither case does an allocator call
-        // separate a reservation from the push it guarantees.
-        let _displaced = self.try_reserve_one()?;
-
-        // Step 5: re-scan and re-check the cap. Step 3 released control twice.
-        // Without the re-scan one layout could acquire two pools; without the
-        // cap re-check, reentrant misses would overshoot the cap by their
-        // depth.
-        if let Some(found) = self.lookup(layout) {
-            // Step 6: abandon without pushing. The borrow is already released,
-            // so dropping `pool` — which runs the cloned allocator's destructor
-            // and a global deallocation — is safe here.
-            return Ok(found);
-        }
-        if self.at_layout_cap() {
-            return Err(AllocError::CAPACITY_EXHAUSTED);
-        }
-
-        // Step 7: push `pools` first, then `layouts`, so `layouts.len() <=
-        // pools.len()` holds at every instant and a key is never visible before
-        // its pool. Both push into capacity reserved in step 4, so neither
-        // reallocates and neither can fail.
-        debug_assert!(
-            // SAFETY: as for `lookup`.
-            unsafe { directory::has_room(&self.pools) && directory::has_room(&self.layouts) },
-            "step 4 must leave room in both directories"
-        );
-
-        // SAFETY: `!Sync` confines the allocation path to one thread, and no
-        // borrow of either vector outlives this block. The two vectors live in
-        // distinct cells, so the borrows taken here do not alias.
-        let view = unsafe {
-            let pools = &mut *self.pools.get();
-            pools.push(pool);
-            let view = pools[pools.len() - 1].as_ref();
-            (*self.layouts.get()).push(layout);
-            view
-        };
-        Ok(view)
-    }
-
-    /// Scans the key vector for `layout`, returning a view of its pool.
-    ///
-    /// Releases both borrows before returning, so the caller may run reentrant
-    /// code immediately.
-    #[inline]
-    fn lookup(&self, layout: Layout) -> Option<LayoutPoolRef<A>> {
-        // SAFETY: `!Sync` confines directory access to the allocation path on
-        // one thread; the borrows end with this block.
-        unsafe {
-            let layouts = &*self.layouts.get();
-            let index = layouts.iter().position(|&candidate| candidate == layout)?;
-            // `layouts.len() <= pools.len()` is an invariant of the push order.
-            let pools = &*self.pools.get();
-            Some(pools[index].as_ref())
-        }
-    }
-
-    /// `true` if a further layout would exceed the configured cap.
-    #[inline]
-    fn at_layout_cap(&self) -> bool {
-        // SAFETY: as for `lookup`.
-        let live = unsafe { (*self.layouts.get()).len() };
-        self.max_layouts.is_some_and(|max| live >= max)
-    }
-
-    /// Reserves room for one more entry in both vectors.
-    ///
-    /// The displaced buffers are returned rather than freed, so that no
-    /// allocator call separates the reservation from the pushes it guarantees.
-    /// A reentrant miss could otherwise consume the reserved room and force the
-    /// infallible push to reallocate.
-    ///
-    /// Reserving the second vector is itself such a call, so the room reserved
-    /// in the first is confirmed once both are in hand rather than assumed.
-    /// Ref: docs/implementation/reentrancy.md, "Reserving two vectors at once".
-    fn try_reserve_one(&self) -> Result<(Displaced<LayoutPool<A>>, Displaced<Layout>), AllocError> {
-        Self::try_reserve_one_with(
-            || {
-                // SAFETY: as for `lookup`; neither call holds a borrow across the
-                // allocation it makes.
-                unsafe { directory::reserve_one(&self.pools) }
-            },
-            || {
-                // SAFETY: as for `lookup`.
-                unsafe { directory::reserve_one(&self.layouts) }
-            },
-            || {
-                // SAFETY: as for `lookup`.
-                unsafe {
-                    (
-                        (*self.layouts.get()).len(),
-                        directory::has_room(&self.pools),
-                        directory::has_room(&self.layouts),
-                    )
-                }
-            },
-        )
-    }
-
-    fn try_reserve_one_with<P, L>(
-        mut reserve_pool: impl FnMut() -> Result<P, AllocError>,
-        mut reserve_layout: impl FnMut() -> Result<L, AllocError>,
-        mut snapshot: impl FnMut() -> (usize, bool, bool),
-    ) -> Result<(P, L), AllocError> {
-        let mut previous = None;
-        loop {
-            let displaced = (reserve_pool()?, reserve_layout()?);
-            let (installed, pools_room, layouts_room) = snapshot();
-            let reserved = pools_room && layouts_room;
-            if reserved {
-                return Ok(displaced);
-            }
-
-            // Reserved room is only ever consumed by a reentrant install, which
-            // consumes it by publishing a layout of its own. The installed
-            // count is therefore strictly increasing across iterations, and
-            // every install costs a layout pool's worth of memory, so the loop
-            // terminates.
-            debug_assert!(
-                previous.is_none_or(|seen| installed > seen),
-                "reservation retried without an intervening install"
-            );
-            // #[gamma::skip(stmt.delete_assign, option.some_to_none, reason = "previous only checks the debug invariant; a valid reentrant reservation retry has installed a new layout, increasing the actual count.")]
-            previous = Some(installed);
-
-            // Freeing the buffers displaced by this attempt is another point
-            // where control leaves the pool, so it happens here, before the
-            // next attempt re-reserves and re-checks.
-            drop(displaced);
-        }
+    fn lookup(&self, layout: Layout) -> Option<LayoutPoolRef<A, AtomicCore>> {
+        route_lookup(&self.layouts, &self.pools, layout)
     }
 
     /// Runs `f` over the pool serving `T`, creating it on first sight.
@@ -480,9 +502,16 @@ impl<A: Allocator + Clone> MultiPool<A> {
         reason = "measured: out of line, the call costs more than the routing it wraps"
     )]
     #[inline(always)]
-    fn with_pool<T, R>(&self, f: impl FnOnce(LayoutPoolRef<A>) -> Result<R, AllocError>) -> Result<R, AllocError> {
-        // Step 8: allocate through a view that borrows nothing.
-        f(self.pool_for::<T>()?)
+    fn with_pool<T, R>(&self, f: impl FnOnce(LayoutPoolRef<A, AtomicCore>) -> Result<R, AllocError>) -> Result<R, AllocError> {
+        route_with_pool::<T, R, A, AtomicCore>(
+            &self.layouts,
+            &self.pools,
+            self.sizing,
+            self.max_chunks,
+            self.max_layouts,
+            &self.allocator,
+            f,
+        )
     }
 
     // ─── introspection ───────────────────────────────────────────────────
@@ -510,23 +539,8 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// while `f` executes. Aggregate queries cost time proportional to the
     /// number of layout pools.
     #[inline]
-    fn sum_pools(&self, f: fn(LayoutPoolRef<A>) -> u64) -> u64 {
-        // SAFETY: as for `lookup`.
-        let installed = unsafe { (*self.pools.get()).len() };
-        let mut total = 0;
-        for index in 0..installed {
-            // SAFETY: as for `lookup`; `index` stays below the length read
-            // above because none of the functions passed as `f` reach the pool:
-            // each reads a counter out of the layout pool view it is handed,
-            // and `f` being a plain `fn` closes that set to what this module
-            // passes. That matters because a reservation leaves the vector
-            // momentarily empty while it moves the elements into a larger
-            // buffer. Ref: docs/implementation/reentrancy.md.
-            // The view outlives the borrow it was copied out of.
-            let view = unsafe { (&*self.pools.get())[index].as_ref() };
-            total += f(view);
-        }
-        total
+    fn sum_pools(&self, f: fn(LayoutPoolRef<A, AtomicCore>) -> u64) -> u64 {
+        route_sum_pools(&self.pools, f)
     }
 
     /// Live refcounted allocations (`Box`/`Arc`/`Rc`) across every layout.
@@ -564,9 +578,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
     #[must_use]
     pub fn chunk_size_of<T>(&self) -> u32 {
         self.with_layout_of::<T, _>(LayoutPoolRef::chunk_size, || {
-            let layout = crate::geometry::routing_key(Layout::new::<T>());
-            let stride = crate::geometry::stride(layout.size(), layout.align());
-            crate::layout_pool::effective_chunk_size(layout, self.sizing.slots_for(stride))
+            let layout = crate::geometry::routing_key::<AtomicU32>(Layout::new::<T>());
+            let stride = crate::geometry::stride::<AtomicU32>(layout.size(), layout.align());
+            crate::layout_pool::effective_chunk_size::<AtomicU32>(layout, self.sizing.slots_for(stride))
         })
     }
 
@@ -595,6 +609,20 @@ impl<A: Allocator + Clone> MultiPool<A> {
     #[must_use]
     pub fn capacity_of<T>(&self) -> u64 {
         self.with_layout_of::<T, _>(|pool| u64::from(pool.chunks_allocated()) * u64::from(pool.chunk_size()), || 0)
+    }
+
+    /// Maximum slots available to `T`'s layout.
+    #[must_use]
+    pub fn max_capacity_of<T>(&self) -> u64 {
+        u64::from(self.max_chunks_of::<T>()) * u64::from(self.chunk_size_of::<T>())
+    }
+
+    /// Free slots in allocated chunks serving `T`.
+    ///
+    /// Lifetime-bound [`Alloc`](crate::Alloc) handles are excluded.
+    #[must_use]
+    pub fn available_of<T>(&self) -> u64 {
+        self.capacity_of::<T>().saturating_sub(self.len_of::<T>())
     }
 
     /// Lifetime totals summed across every layout pool.
@@ -631,8 +659,8 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// The view is copied out before `found` runs, so neither closure executes
     /// while a directory borrow is live.
     #[inline]
-    fn with_layout_of<T, R>(&self, found: impl FnOnce(LayoutPoolRef<A>) -> R, absent: impl FnOnce() -> R) -> R {
-        let layout = crate::geometry::routing_key(Layout::new::<T>());
+    fn with_layout_of<T, R>(&self, found: impl FnOnce(LayoutPoolRef<A, AtomicCore>) -> R, absent: impl FnOnce() -> R) -> R {
+        let layout = crate::geometry::routing_key::<AtomicU32>(Layout::new::<T>());
         match self.lookup(layout) {
             Some(view) => found(view),
             None => absent(),
@@ -1083,7 +1111,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
             // A `Box` never reads the slot refcount, so (like `Alloc`) only
             // the pool refcount needs bumping here.
             pool.core().bump_pool_ref();
-            Ok(Box::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+            Ok(Box::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
         })
     }
 
@@ -1119,7 +1147,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
             let slot = unsafe { pool.alloc_slot::<T>() }?;
             // SAFETY: freshly popped; mark occupied without writing a value.
             unsafe { pool.core().mark_occupied(slot) };
-            Ok(Arc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+            Ok(Arc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
         })
     }
 
@@ -1149,7 +1177,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
             // An `Alloc` never reads the slot refcount (`push_free`
             // overwrites it on drop), so skip initializing it and
             // `pool_refcount`.
-            Ok(Alloc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+            Ok(Alloc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
         })
     }
 
@@ -1178,7 +1206,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
             let slot = unsafe { pool.alloc_slot::<T>() }?;
             // SAFETY: freshly popped; mark occupied without writing a value.
             unsafe { pool.core().mark_occupied(slot) };
-            Ok(Rc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+            Ok(Rc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
         })
     }
 }

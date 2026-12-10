@@ -10,8 +10,6 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::{NonNull, drop_in_place};
 
-use crate::atomic::AtomicU32;
-
 /// Free-list end-of-chain sentinel; the highest valid slot index is therefore
 /// `u32::MAX - 1`.
 pub(crate) const FREE_END: u32 = u32::MAX;
@@ -89,7 +87,7 @@ mod refcount_overflow_tests {
 /// doubles as the free-list link when the slot is free, and the slot's
 /// immutable in-chunk index.
 #[repr(C)]
-pub(crate) struct SlotCell<T> {
+pub(crate) struct SlotCell<T, S> {
     /// The value. Initialized only while the slot is occupied.
     pub(crate) value: UnsafeCell<MaybeUninit<T>>,
     /// Dual-role:
@@ -102,7 +100,7 @@ pub(crate) struct SlotCell<T> {
     /// `Arc` accesses this atomically; `Rc` accesses it non-atomically via
     /// `AtomicU32::as_ptr()` (sound because `Rc` is `!Send`). The free-list
     /// protocol always accesses it atomically.
-    pub(crate) refcount: AtomicU32,
+    pub(crate) refcount: S,
     /// Immutable in-chunk index (`0..N`), written once at chunk init. Drives the
     /// pointer-to-chunk-header recovery in [`crate::chunk`].
     pub(crate) index: u32,
@@ -111,7 +109,7 @@ pub(crate) struct SlotCell<T> {
 /// Value accessors centralizing the raw-pointer access into the slot's
 /// `UnsafeCell<MaybeUninit<T>>`, so every handle shares one audited `unsafe`
 /// body.
-impl<T> SlotCell<T> {
+impl<T, S> SlotCell<T, S> {
     /// Borrows the contained value.
     ///
     /// # Safety

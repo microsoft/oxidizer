@@ -17,7 +17,7 @@
 
 use std::hint::black_box;
 
-use plurality::Pool;
+use plurality::{LocalPool, Pool};
 
 /// Slots each pool is pre-warmed with, so a measured body only ever reuses a
 /// slot and never grows the pool.
@@ -61,6 +61,39 @@ pub(crate) fn plurality_box(pool: &Pool<Obj>, i: u64) {
 #[inline]
 pub(crate) fn plurality_alloc(pool: &Pool<Obj>, i: u64) {
     let handle = pool.alloc(black_box(Obj::new(i)));
+    drop(black_box(handle));
+}
+
+#[inline]
+pub(crate) fn plurality_rc_alloc_clone_drop(pool: &Pool<Obj>, i: u64) {
+    let handle = pool.alloc_rc(black_box(Obj::new(i)));
+    drop(black_box(handle.clone()));
+    drop(black_box(handle));
+}
+
+pub(crate) fn setup_local_plurality(n: usize) -> LocalPool<Obj> {
+    let pool = LocalPool::<Obj>::builder().chunk_size(CAP as u32).build();
+    let warm: Vec<_> = (0..n).map(|i| pool.alloc_box(Obj::new(i as u64))).collect();
+    drop(warm);
+    pool
+}
+
+#[inline]
+pub(crate) fn plurality_local_box(pool: &LocalPool<Obj>, i: u64) {
+    let handle = pool.alloc_box(black_box(Obj::new(i)));
+    drop(black_box(handle));
+}
+
+#[inline]
+pub(crate) fn plurality_local_alloc(pool: &LocalPool<Obj>, i: u64) {
+    let handle = pool.alloc(black_box(Obj::new(i)));
+    drop(black_box(handle));
+}
+
+#[inline]
+pub(crate) fn plurality_local_rc_alloc_clone_drop(pool: &LocalPool<Obj>, i: u64) {
+    let handle = pool.alloc_rc(black_box(Obj::new(i)));
+    drop(black_box(handle.clone()));
     drop(black_box(handle));
 }
 
