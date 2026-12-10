@@ -63,14 +63,22 @@ If you omit `default`, `dynamic` uses `system`.
 |Unset or empty|The `default` allocator|
 |Any other value|The `default` allocator, after a warning on standard error|
 
+## Release unused Mimalloc memory
+
+After freeing burst allocations and joining worker threads, call
+[`collect_mimalloc()`][__link4] to request release of unused backing memory.
+Running workers can call it to collect their own cached pages.
+The call leaves allocator selection and allocation defaults unchanged.
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rallocator">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbQ6-wcnyIDM8b6SDn8WAIpfIbGfeY9xXcLV8btSsZXnhR-mFhZIGCanJhbGxvY2F0b3JlMC41LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbRbb2VzG1IWMbzHTez6jTcXsb2a6xeJf-k90b9lVqmSBcSuVhZIGCanJhbGxvY2F0b3JlMC41LjA
  [__link0]: https://docs.rs/seismograph/latest/seismograph/fn.recorder.html
  [__link1]: https://docs.rs/rallocator/0.5.0/rallocator/macro.rallocator.html
  [__link2]: https://github.com/microsoft/snmalloc
  [__link3]: https://github.com/microsoft/mimalloc
+ [__link4]: https://docs.rs/rallocator/0.5.0/rallocator/?search=rallocator::collect_mimalloc

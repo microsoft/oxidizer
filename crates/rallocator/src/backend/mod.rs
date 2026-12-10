@@ -15,7 +15,7 @@ pub(crate) mod snmalloc;
 mod system;
 
 pub use dynamic::Dynamic;
-pub use mimalloc::Mimalloc;
+pub use mimalloc::{Mimalloc, collect_mimalloc};
 pub use snmalloc::Snmalloc;
 pub use system::System;
 

@@ -53,6 +53,13 @@
 //! | `system` | System allocator |
 //! | Unset or empty | The `default` allocator |
 //! | Any other value | The `default` allocator, after a warning on standard error |
+//!
+//! # Release unused Mimalloc memory
+//!
+//! After freeing burst allocations and joining worker threads, call
+//! [`collect_mimalloc()`](crate::collect_mimalloc) to request release of unused backing memory.
+//! Running workers can call it to collect their own cached pages.
+//! The call leaves allocator selection and allocation defaults unchanged.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -69,6 +76,8 @@ mod recording;
 mod sync_fence;
 
 pub use allocator::Rallocator;
+#[doc(inline)]
+pub use backend::collect_mimalloc;
 
 /// Defines this crate's allocator as the executable's global allocator.
 ///
