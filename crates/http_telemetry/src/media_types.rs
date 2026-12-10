@@ -66,16 +66,8 @@ impl<'de> serde::Deserialize<'de> for MediaType {
 pub(crate) struct MediaTypes(Arc<[MediaRange<'static>]>);
 
 impl MediaTypes {
-    pub(crate) fn parse(entries: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Self, MediaTypeError> {
-        entries
-            .into_iter()
-            .map(|entry| MediaType::new(entry).map(|media_type| media_type.0))
-            .collect::<Result<_, MediaTypeError>>()
-            .map(Self)
-    }
-
-    pub(crate) fn from_media_types(media_types: &[MediaType]) -> Self {
-        Self(media_types.iter().map(|media_type| media_type.0).collect())
+    pub(crate) fn new(media_types: impl IntoIterator<Item = MediaType>) -> Self {
+        Self(media_types.into_iter().map(|media_type| media_type.0).collect())
     }
 
     /// Whether the types cover the `Content-Type` of `headers`, and `headers` name no content coding other than

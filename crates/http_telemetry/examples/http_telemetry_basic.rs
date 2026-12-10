@@ -37,7 +37,7 @@ use futures::executor::block_on;
 use http::header::{CONTENT_TYPE, ETAG};
 use http::{HeaderName, HeaderValue, Method};
 use http_extensions::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, HttpResponse};
-use http_telemetry::Telemetry;
+use http_telemetry::{MediaType, Telemetry};
 use layered::{Execute, Service, Stack};
 use observed::Sink;
 use print::PrintProcessor;
@@ -93,15 +93,14 @@ fn main() {
             }
         }
     });
+    let json = MediaType::new("application/json").expect("application/json is a media type");
     let service = (
         Telemetry::client(sink.clone()).report_total_duration(true),
         Telemetry::client(sink.clone())
             .request_header_data_classes([(REQUEST_ID, PUBLIC)])
             .response_header_data_classes([(ETAG, PUBLIC)])
-            .log_request_bodies(["application/json"], PUBLIC)
-            .expect("the media type is valid")
-            .log_response_bodies(["application/json"], PUBLIC)
-            .expect("the media type is valid"),
+            .log_request_bodies([json.clone()], PUBLIC)
+            .log_response_bodies([json], PUBLIC),
         Telemetry::server(sink),
         handler,
     )

@@ -17,7 +17,7 @@ use ohno::ErrorLabel;
 use crate::body_buffer::{DEFAULT_BODY_SIZE_LIMIT, MAX_BODY_SIZE_LIMIT};
 use crate::config::{ClientConfig, body_options};
 use crate::header_fields::{HeaderField, REQUEST_HEADER_PREFIX, RESPONSE_HEADER_PREFIX, header_fields};
-use crate::media_types::{MediaTypeError, MediaTypes};
+use crate::media_types::{MediaType, MediaTypes};
 use crate::shared::collect_error_labels;
 use crate::telemetry::Role;
 use crate::{Telemetry, TelemetryLayer};
@@ -170,20 +170,12 @@ impl TelemetryLayer<Client> {
     /// By default, no request body is logged. If the list is not empty, the middleware also logs all `text/*`,
     /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
     /// types cover.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
-    pub fn log_request_bodies(
-        self,
-        media_types: impl IntoIterator<Item = impl AsRef<str>>,
-        data_class: impl IntoDataClass,
-    ) -> std::result::Result<Self, MediaTypeError> {
-        let media_types = MediaTypes::parse(media_types)?;
-        Ok(self.change(|client| {
-            client.request_body_media_types = media_types;
+    #[must_use]
+    pub fn log_request_bodies(self, media_types: impl IntoIterator<Item = MediaType>, data_class: impl IntoDataClass) -> Self {
+        self.change(|client| {
+            client.request_body_media_types = MediaTypes::new(media_types);
             client.request_body_data_class = Some(data_class.into_data_class());
-        }))
+        })
     }
 
     /// Sets the media types of the response bodies to log, such as `application/json`, and the data class of these
@@ -192,20 +184,12 @@ impl TelemetryLayer<Client> {
     /// By default, no response body is logged. If the list is not empty, the middleware also logs all `text/*`,
     /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
     /// types cover.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
-    pub fn log_response_bodies(
-        self,
-        media_types: impl IntoIterator<Item = impl AsRef<str>>,
-        data_class: impl IntoDataClass,
-    ) -> std::result::Result<Self, MediaTypeError> {
-        let media_types = MediaTypes::parse(media_types)?;
-        Ok(self.change(|client| {
-            client.response_body_media_types = media_types;
+    #[must_use]
+    pub fn log_response_bodies(self, media_types: impl IntoIterator<Item = MediaType>, data_class: impl IntoDataClass) -> Self {
+        self.change(|client| {
+            client.response_body_media_types = MediaTypes::new(media_types);
             client.response_body_data_class = Some(data_class.into_data_class());
-        }))
+        })
     }
 
     /// Sets the number of bytes to log from each body.

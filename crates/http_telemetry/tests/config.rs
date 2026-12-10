@@ -73,15 +73,13 @@ fn config_removes_the_options_that_earlier_method_calls_set() {
             server(sink)
                 .excluded_paths([BasePath::from_static("/health/")])
                 .request_header_data_classes([(RETRY_AFTER, PUBLIC)])
-                .log_request_bodies(["application/json"], PUBLIC)
-                .unwrap()
+                .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
                 .config(&server_config)
         }),
         events_of(|sink| {
             client(sink)
                 .request_header_data_classes([(RETRY_AFTER, PUBLIC)])
-                .log_response_bodies(["application/json"], PUBLIC)
-                .unwrap()
+                .log_response_bodies(common::media_types(&["application/json"]), PUBLIC)
                 .config(&client_config)
         }),
     );
@@ -97,7 +95,7 @@ fn config_removes_the_options_that_earlier_method_calls_set() {
 
 #[test]
 fn config_keeps_the_options_that_a_configuration_does_not_hold() {
-    let bodies = BodyLoggingConfig::new([MediaType::new("application/json").unwrap()], PUBLIC);
+    let bodies = BodyLoggingConfig::new(common::media_types(&["application/json"]), PUBLIC);
     let mut server_config = ServerConfig::default();
     server_config.route_parameter_data_classes.insert("book".to_owned(), PUBLIC);
     server_config.log_request_bodies = Some(bodies.clone());
@@ -128,8 +126,7 @@ fn config_keeps_the_options_that_a_configuration_does_not_hold() {
                 server(sink)
                     .route_resolver(Route::resolver())
                     .route_parameter_data_classes([("book", PUBLIC)])
-                    .log_request_bodies(["application/json"], PUBLIC)
-                    .unwrap()
+                    .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
                     .body_size_limit(4)
             }),
             events_of(|sink| {
@@ -137,8 +134,7 @@ fn config_keeps_the_options_that_a_configuration_does_not_hold() {
                     .error_labels_with(custom_labels)
                     .dimension("http.client.name", "books")
                     .report_total_duration(true)
-                    .log_request_bodies(["application/json"], PUBLIC)
-                    .unwrap()
+                    .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
                     .body_size_limit(4)
             }),
         )
@@ -162,7 +158,7 @@ fn text_that_is_not_a_media_type_fails() {
 
 /// The bodies of `application/json`, with the data class [`PUBLIC`].
 fn json_bodies() -> BodyLoggingConfig {
-    BodyLoggingConfig::new([MediaType::new("application/json").unwrap()], PUBLIC)
+    BodyLoggingConfig::new(common::media_types(&["application/json"]), PUBLIC)
 }
 
 /// The events that the layer of `build` emits for [`json_with_headers`].
@@ -308,8 +304,7 @@ fn update_keeps_the_route_resolver_and_the_body_size_limit() {
             request_events(|sink| {
                 resolving(sink)
                     .route_parameter_data_classes([("book", PUBLIC)])
-                    .log_request_bodies(["application/json"], PUBLIC)
-                    .unwrap()
+                    .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
             }),
         ]
         .concat()
@@ -354,10 +349,8 @@ mod json {
                 .excluded_paths([BasePath::from_static("/health/")])
                 .request_header_data_classes([(REQUEST_ID, PUBLIC)])
                 .response_header_data_classes([(REQUEST_ID, PUBLIC)])
-                .log_request_bodies(["application/json"], PUBLIC)
-                .unwrap()
-                .log_response_bodies(["application/json"], SECRET)
-                .unwrap()
+                .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
+                .log_response_bodies(common::media_types(&["application/json"]), SECRET)
                 .log_exception_messages(true)
         });
 
@@ -382,10 +375,8 @@ mod json {
             client(sink)
                 .request_header_data_classes([(REQUEST_ID, PUBLIC)])
                 .response_header_data_classes([(REQUEST_ID, PUBLIC)])
-                .log_request_bodies(["application/json"], PUBLIC)
-                .unwrap()
-                .log_response_bodies(["application/json"], SECRET)
-                .unwrap()
+                .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
+                .log_response_bodies(common::media_types(&["application/json"]), SECRET)
                 .log_exception_messages(true)
         });
 
@@ -438,13 +429,13 @@ mod json {
         server_config.route_parameter_data_classes.insert("book".to_owned(), PUBLIC);
         server_config.request_header_data_classes.insert(REQUEST_ID, PUBLIC);
         server_config.response_header_data_classes.insert(RETRY_AFTER, SECRET);
-        server_config.log_request_bodies = Some(BodyLoggingConfig::new([MediaType::new("application/json").unwrap()], PUBLIC));
+        server_config.log_request_bodies = Some(BodyLoggingConfig::new(common::media_types(&["application/json"]), PUBLIC));
         server_config.log_response_bodies = Some(BodyLoggingConfig::new([MediaType::new("text/plain").unwrap()], SECRET));
         server_config.log_exception_messages = true;
         let mut client_config = ClientConfig::default();
         client_config.request_header_data_classes.insert(REQUEST_ID, PUBLIC);
         client_config.response_header_data_classes.insert(RETRY_AFTER, SECRET);
-        client_config.log_request_bodies = Some(BodyLoggingConfig::new([MediaType::new("application/json").unwrap()], PUBLIC));
+        client_config.log_request_bodies = Some(BodyLoggingConfig::new(common::media_types(&["application/json"]), PUBLIC));
         client_config.log_response_bodies = Some(BodyLoggingConfig::new([MediaType::new("text/plain").unwrap()], SECRET));
         client_config.log_exception_messages = true;
 

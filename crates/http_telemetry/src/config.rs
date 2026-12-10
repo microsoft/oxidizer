@@ -131,7 +131,7 @@ impl BodyLoggingConfig {
 /// The media types and the data class that a layer keeps for `bodies`. Without `bodies`, the layer logs no body.
 pub(crate) fn body_options(bodies: Option<&BodyLoggingConfig>) -> (MediaTypes, Option<DataClass>) {
     match bodies {
-        Some(bodies) => (MediaTypes::from_media_types(&bodies.media_types), Some(bodies.data_class.clone())),
+        Some(bodies) => (MediaTypes::new(bodies.media_types.iter().cloned()), Some(bodies.data_class.clone())),
         None => (MediaTypes::default(), None),
     }
 }
