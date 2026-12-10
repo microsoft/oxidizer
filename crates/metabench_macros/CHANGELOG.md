@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.2] - 2026-12-09
+
+- Update exact dependency pin for `metabench_macros_impl` and align with the `metabench` version group at `0.3.2`.
+- Update the local requirement for `metabench_macros_impl` from `=0.3.1` to `=0.3.2`.
+
 ## [0.3.1] - 2026-11-24
 
 - Update the private benchmark macro shim and portable compile-test Cargo lookup.

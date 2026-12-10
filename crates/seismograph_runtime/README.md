@@ -91,21 +91,21 @@ task.complete(TaskOutcome::Completed);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_runtime">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbXgziXRr32KQbiRQaNHSfQs8byl0ufhux9jUbb8BALuy9YUphZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
- [__link0]: https://crates.io/crates/seismograph/0.6.0
- [__link1]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=RuntimeBuilder
- [__link10]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::poll_started
- [__link11]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::poll_finished
- [__link12]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::complete
- [__link13]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::blocking_task
- [__link14]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::spawned
- [__link15]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::started
- [__link16]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::complete
- [__link2]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime
- [__link3]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::complete
- [__link4]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::complete
- [__link5]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::complete
- [__link6]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=TaskIdentity
- [__link7]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime
- [__link8]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::async_task
- [__link9]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::spawned
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbXgziXRr32KQbiRQaNHSfQs8byl0ufhux9jUbb8BALuy9YUphZIKCa3NlaXNtb2dyYXBoZTAuNy4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNy4w
+ [__link0]: https://crates.io/crates/seismograph/0.7.0
+ [__link1]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=RuntimeBuilder
+ [__link10]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=asynchronous::Task::poll_started
+ [__link11]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=asynchronous::Task::poll_finished
+ [__link12]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=asynchronous::Task::complete
+ [__link13]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=Runtime::blocking_task
+ [__link14]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=blocking::Task::spawned
+ [__link15]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=blocking::Task::started
+ [__link16]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=blocking::Task::complete
+ [__link2]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=Runtime
+ [__link3]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=asynchronous::Task::complete
+ [__link4]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=blocking::Task::complete
+ [__link5]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=asynchronous::Task::complete
+ [__link6]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=TaskIdentity
+ [__link7]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=Runtime
+ [__link8]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=Runtime::async_task
+ [__link9]: https://docs.rs/seismograph_runtime/0.7.0/seismograph_runtime/?search=asynchronous::Task::spawned
