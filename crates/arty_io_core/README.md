@@ -112,8 +112,8 @@ must then reject new operations.
 
 When an async worker shuts down, the runtime stops calling `execute_cycle`. It synchronously
 calls [`Driver::shutdown`][__link15] for every driver that the worker owns. Each driver rejects new
-operations and uses a finite shutdown limit. A returned [`DriverError`][__link16] does not stop the
-runtime from attempting to shut down the remaining drivers.
+operations. A returned [`DriverError`][__link16] does not stop the runtime from attempting to shut down
+the remaining drivers.
 
 
 <hr/>
@@ -121,7 +121,7 @@ runtime from attempting to shut down the remaining drivers.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbKwi10RKfXWwb3V7vIS1nNKQbikfCF7f-dAsbkTEDdfGlU0hhZIKCbGFydHlfaW9fY29yZWUwLjUuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjU
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbYoL2Mp7MTlgbamkWuvzng3QbAUI01_5CIGkbQ9lrzDuMIDxhZIKCbGFydHlfaW9fY29yZWUwLjUuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjU
  [__link0]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
  [__link1]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver
  [__link10]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions::thread

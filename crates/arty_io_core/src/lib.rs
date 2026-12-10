@@ -108,8 +108,8 @@
 //!
 //! When an async worker shuts down, the runtime stops calling `execute_cycle`. It synchronously
 //! calls [`Driver::shutdown`] for every driver that the worker owns. Each driver rejects new
-//! operations and uses a finite shutdown limit. A returned [`DriverError`] does not stop the
-//! runtime from attempting to shut down the remaining drivers.
+//! operations. A returned [`DriverError`] does not stop the runtime from attempting to shut down
+//! the remaining drivers.
 pub use cycle::Cycle;
 pub use driver::Driver;
 pub use driver_error::DriverError;
