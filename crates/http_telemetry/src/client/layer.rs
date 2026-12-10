@@ -10,7 +10,8 @@ use std::sync::Arc;
 use data_privacy::{DataClass, IntoDataClass};
 use http::{HeaderMap, HeaderName};
 use layered::Layer;
-use observed::metadata::{FieldDescriptor, LogFieldEntry, MetricFieldEntry};
+use observed::__private::{field_descriptor, log_field, metric_field};
+use observed::metadata::FieldDescriptor;
 use observed::{Sink, Text};
 use ohno::ErrorLabel;
 
@@ -210,7 +211,7 @@ impl TelemetryLayer<Client> {
         {
             *old_value = value;
         } else {
-            let descriptor = FieldDescriptor::new(key, Some(LogFieldEntry::new(key)), Some(MetricFieldEntry::dimension(key)));
+            let descriptor = field_descriptor(key, Some(log_field(key)), Some(metric_field(key, None)));
             self.role.dimensions.push((descriptor, value));
         }
         self

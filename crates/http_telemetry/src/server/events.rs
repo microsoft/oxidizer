@@ -6,7 +6,8 @@
 use std::ops::ControlFlow;
 
 use data_privacy::{Redactor, Sensitive};
-use observed::metadata::{FieldDescriptor, LogFieldEntry};
+use observed::__private::{field_descriptor, log_field};
+use observed::metadata::FieldDescriptor;
 use observed::processing::FieldVisitorFn;
 use observed::{Text, Value, VisitFields, event};
 
@@ -233,7 +234,7 @@ impl VisitFields for PathFields<'_> {
 
     fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
         // The descriptor that `#[event]` gives a field `url_path` with `#[dimension(log = "url.path")]`.
-        const URL_PATH: FieldDescriptor = FieldDescriptor::new("url_path", Some(LogFieldEntry::new("url.path")), None);
+        const URL_PATH: FieldDescriptor = field_descriptor("url_path", Some(log_field("url.path")), None);
 
         if let Some(url_path) = &self.0 {
             visitor(&URL_PATH, &|redactor| Value::from_redacted(url_path, redactor))?;

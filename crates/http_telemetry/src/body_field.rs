@@ -8,14 +8,15 @@ use std::fmt::{self, Formatter};
 use std::ops::ControlFlow;
 
 use data_privacy::{DataClass, RedactedDisplay, Redactor};
-use observed::metadata::{FieldDescriptor, LogFieldEntry};
+use observed::__private::{field_descriptor, log_field};
+use observed::metadata::FieldDescriptor;
 use observed::processing::FieldVisitorFn;
 use observed::{Text, Value, VisitFields};
 
 // The descriptors that `#[event]` gives the fields `request_body` and `response_body` with
 // `#[dimension(log = "http.request.body.content")]` and `#[dimension(log = "http.response.body.content")]`.
-static REQUEST_BODY: FieldDescriptor = FieldDescriptor::new("request_body", Some(LogFieldEntry::new("http.request.body.content")), None);
-static RESPONSE_BODY: FieldDescriptor = FieldDescriptor::new("response_body", Some(LogFieldEntry::new("http.response.body.content")), None);
+static REQUEST_BODY: FieldDescriptor = field_descriptor("request_body", Some(log_field("http.request.body.content")), None);
+static RESPONSE_BODY: FieldDescriptor = field_descriptor("response_body", Some(log_field("http.response.body.content")), None);
 
 /// The field of a logged body: its text and its data class.
 pub(crate) struct BodyField<'a> {

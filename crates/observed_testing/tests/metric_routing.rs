@@ -463,5 +463,8 @@ fn histogram_boundaries_reach_processor() {
 
     emit!(sink, Timed { duration: 0.5 });
 
-    assert_eq!(processor.single_event().field_metrics()[0].metric().boundaries(), Some(BOUNDARIES));
+    let event = processor.single_event();
+    let metric = event.field_metrics()[0].metric();
+    assert_eq!(metric.boundaries(), Some(BOUNDARIES));
+    assert_eq!(metric.value_kind(), observed::metadata::MetricValueKind::F64);
 }
