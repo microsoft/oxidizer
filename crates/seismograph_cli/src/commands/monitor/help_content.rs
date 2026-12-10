@@ -127,7 +127,8 @@ pub(super) const fn title(context: Context) -> &'static str {
         Context::ThreadParticipants => "Related threads",
         Context::ThreadObjects => "Thread objects and stacks",
         Context::RuntimeWorkers => "Runtime workers",
-        Context::RuntimeTask => "Runtime task detail",
+        Context::RuntimeWorkerDetail => "Async worker detail",
+        Context::RuntimeTask => "Runtime detail",
         Context::IoResources => "I/O resources",
         Context::IoOperations => "I/O operations",
         Context::CacheTiers => "Cache tiers",
@@ -170,6 +171,7 @@ pub(super) fn document(context: Context, offline: bool) -> Vec<&'static Section>
         Context::ThreadParticipants => &[THREAD_PARTICIPANTS],
         Context::ThreadObjects => &[THREAD_OBJECTS, STACK],
         Context::RuntimeWorkers => &[RUNTIME_WORKERS, RUNTIME_TASK_GROUPS],
+        Context::RuntimeWorkerDetail => &[RUNTIME_WORKER_DETAIL],
         Context::RuntimeTask => &[RUNTIME_TASK_GROUPS, TASK_EVENTS],
         Context::IoResources => &[IO_RESOURCES],
         Context::IoOperations => &[IO_OPERATIONS],
@@ -433,7 +435,7 @@ const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
     "Worker Activity" => "The async panel shows the recorder thread, current task, delay sample counts, and poll histogram. The blocking panel shows the thread, current task, sample counts, and total durations without repeating grid values.",
     "Yellow values" => "A duration crossed the same async poll, poll delay, blocking queue time, or blocking execution threshold used by Hotspots.",
     "No runtime data" => "A recorder does not instrument executors automatically. Runtime source presence alone is not event history.",
-    "a / b / Up / Down / Enter" => "Select async or blocking workers, move the worker selection, or open the matching task-type page.",
+    "a / b / Up / Down / Enter / w" => "Select async or blocking workers, move the worker selection, open the matching task-type page with Enter, or open async worker Detail with w.",
 );
 
 const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
@@ -464,9 +466,20 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "Missing ready values" => "Poll delay values are '-' when the capture does not retain the required spawn, ready, or poll event.",
     "Spawn hierarchy" => "The numbered list starts at the oldest recorded parent and ends at the selected task. Each task shows its source location, captured stack frame, or 'not captured'. Missing parents and cycles are marked.",
     "Missing location" => "Events without an attached source location display 'not captured'. Spawn hierarchy falls back to the first captured stack frame when available.",
-    "Ctrl+F" => "Open task ID search in Runtime Task. A match opens that task's detail view.",
+    "Ctrl+F" => "Open task ID search in Detail. A match opens that task's detail view.",
     "PgUp / PgDn / t" => "Scroll detail lines. For blocking task types, t switches the execution and queue histograms.",
     "a / b / Up / Down" => "Select the async or blocking task-type page, then move the task-type selection.",
+);
+
+const RUNTIME_WORKER_DETAIL: &Section = section!("ASYNC WORKER DETAIL";
+    "Busy Periods" => "Continuous active intervals between unpark and park. Duration shows open, truncated, or partial when a boundary is missing from the capture.",
+    "Cycles / Avg cycle" => "Completed non-empty executor cycles inside each busy period and their mean duration.",
+    "New / Woken" => "Newly accepted and awakened task totals across the cycles in each busy period.",
+    "Executor Cycles" => "Individual executor cycles executed inside the selected busy period, with duration and new, woken, and total task counts.",
+    "Column headers / [ / ] / r" => "Click a Busy Periods heading or press [, ], and r to change the sort column and direction.",
+    "Up/Down / PgUp/PgDn / Home/End" => "Move selection through Busy Periods or Executor Cycles.",
+    "Enter / Backspace" => "Press Enter on a busy period to focus its executor cycles. Press Backspace to return to Busy Periods.",
+    "Drag borders" => "Drag the horizontal or vertical border to adjust summary, Busy Periods, and Executor Cycles pane sizes.",
 );
 
 const TASK_EVENTS: &Section = section!("RUNTIME TASK EVENTS";
@@ -642,7 +655,7 @@ const OFFLINE: &Section = section!("OFFLINE NAVIGATION - AFTER CLOSING HELP";
 mod tests {
     use super::*;
 
-    const CONTEXTS: [Context; 33] = [
+    const CONTEXTS: [Context; 34] = [
         Context::Browser,
         Context::Info,
         Context::NativeMemory,
@@ -665,6 +678,7 @@ mod tests {
         Context::ThreadParticipants,
         Context::ThreadObjects,
         Context::RuntimeWorkers,
+        Context::RuntimeWorkerDetail,
         Context::RuntimeTask,
         Context::IoResources,
         Context::IoOperations,
@@ -750,6 +764,7 @@ mod tests {
             (Context::ThreadParticipants, vec![THREAD_PARTICIPANTS]),
             (Context::ThreadObjects, vec![THREAD_OBJECTS, STACK]),
             (Context::RuntimeWorkers, vec![RUNTIME_WORKERS, RUNTIME_TASK_GROUPS]),
+            (Context::RuntimeWorkerDetail, vec![RUNTIME_WORKER_DETAIL]),
             (Context::RuntimeTask, vec![RUNTIME_TASK_GROUPS, TASK_EVENTS]),
             (Context::IoResources, vec![IO_RESOURCES]),
             (Context::IoOperations, vec![IO_OPERATIONS]),
@@ -763,6 +778,7 @@ mod tests {
                 assert_eq!(document(context, offline), expected, "{context:?} offline={offline}");
             }
         }
+        assert_eq!(title(Context::RuntimeWorkerDetail), "Async worker detail");
     }
 
     const TABLE_COLUMNS: &[(Context, &[&str])] = &[

@@ -107,7 +107,7 @@ performables = { path = "../performables", features = ["seismograph"] }
 pin-project = { workspace = true }
 plurality = { workspace = true, features = ["std"] }
 rallocator = { path = "../rallocator" }
-seismograph = { path = "../seismograph", features = ["monitor"] }
+seismograph = { path = "../seismograph", features = ["monitor", "test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_runtime = { path = "../seismograph_runtime", features = ["test-util"] }
 smallvec = { workspace = true }

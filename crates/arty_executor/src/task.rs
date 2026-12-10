@@ -253,7 +253,7 @@ where
             Ok(task::Poll::Pending) => None,
         };
         if RECORD {
-            M::poll_recorded_finished(&mut payload.monitoring, payload.identity, shared, outcome);
+            M::poll_recorded_finished(&mut payload.monitoring, payload.identity, shared, std::mem::size_of::<F>(), outcome);
         } else {
             M::poll_silent_finished(&mut payload.monitoring, outcome);
         }

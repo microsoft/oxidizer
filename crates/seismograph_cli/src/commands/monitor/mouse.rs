@@ -50,6 +50,9 @@ pub(super) enum ListTarget {
     RuntimeTaskPolls(u64, u64),
     RuntimeTaskPollHeader(TaskPollSort),
     TaskOperations,
+    RuntimeWorkerBusyPeriods,
+    RuntimeWorkerBusyPeriodHeader(super::app::BusyPeriodSort),
+    RuntimeWorkerCycles,
     IoResources,
     IoResourceHeader(super::app::IoResourceSort),
     IoOperations,
@@ -92,7 +95,12 @@ impl ListTarget {
             Self::AsynchronousTaskGroups | Self::BlockingTaskGroups | Self::RuntimeTaskTypeHeader(_) | Self::RuntimeGroupTasks => {
                 Some(MonitorTab::Runtime)
             }
-            Self::RuntimeTaskPolls(_, _) | Self::RuntimeTaskPollHeader(_) | Self::TaskOperations => Some(MonitorTab::RuntimeTask),
+            Self::RuntimeTaskPolls(_, _)
+            | Self::RuntimeTaskPollHeader(_)
+            | Self::TaskOperations
+            | Self::RuntimeWorkerBusyPeriods
+            | Self::RuntimeWorkerBusyPeriodHeader(_)
+            | Self::RuntimeWorkerCycles => Some(MonitorTab::RuntimeTask),
             Self::IoResources | Self::IoResourceHeader(_) | Self::IoOperations | Self::IoOperationHeader(_) => Some(MonitorTab::Io),
             Self::CacheTiers | Self::CacheTierHeader(_) | Self::CacheOperations | Self::CacheOperationHeader(_) => Some(MonitorTab::Cache),
             Self::HotspotFindings | Self::HotspotHeader(_) => Some(MonitorTab::Hotspots),
@@ -304,6 +312,18 @@ impl App {
             self.hotspot_view.selected = 0;
             return;
         }
+        if let ListTarget::RuntimeWorkerBusyPeriodHeader(sort) = target {
+            select_sort(
+                &mut self.runtime_view.busy_period_sort,
+                &mut self.runtime_view.busy_period_descending,
+                sort,
+                sort != super::app::BusyPeriodSort::Order,
+            );
+            self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+            self.runtime_view.busy_period_selected = 0;
+            self.runtime_view.cycle_selected = 0;
+            return;
+        }
         if let ListTarget::RuntimeWorkerHeader(focus, sort) = target {
             let (selected_sort, descending, selected) = match focus {
                 RuntimeWorkersFocus::Asynchronous => (
@@ -400,12 +420,32 @@ impl App {
                 self.runtime_view.focus = RuntimeWorkersFocus::Asynchronous;
                 self.runtime_view.section = RuntimeSectionFocus::Workers;
                 self.runtime_view.asynchronous_selected = index;
+                self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                self.runtime_view.busy_period_selected = 0;
+                self.runtime_view.cycle_selected = 0;
+                self.last_runtime_task_click = None;
+                let now = self.io.instant();
+                let double_click = self.last_runtime_worker_click.is_some_and(|(previous, at)| {
+                    previous == index && now.saturating_duration_since(at) <= std::time::Duration::from_millis(500)
+                });
+                if double_click {
+                    self.last_runtime_worker_click = None;
+                    match &mut self.screen {
+                        Screen::Connected { tab, .. } | Screen::Offline { tab, .. } => {
+                            *tab = MonitorTab::RuntimeTask;
+                        }
+                        Screen::Browse => {}
+                    }
+                } else {
+                    self.last_runtime_worker_click = Some((index, now));
+                }
                 return;
             }
             ListTarget::BlockingWorkers => {
                 self.runtime_view.focus = RuntimeWorkersFocus::Blocking;
                 self.runtime_view.section = RuntimeSectionFocus::Workers;
                 self.runtime_view.blocking_selected = index;
+                self.last_runtime_worker_click = None;
                 return;
             }
             ListTarget::AsynchronousTaskGroups => {
@@ -416,6 +456,7 @@ impl App {
                 self.runtime_view.asynchronous_task_selected = index;
                 self.runtime_view.group_selected_explicitly = true;
                 self.runtime_view.task_selected = 0;
+                self.last_runtime_worker_click = None;
                 self.last_runtime_task_click = None;
                 return;
             }
@@ -427,6 +468,7 @@ impl App {
                 self.runtime_view.blocking_task_selected = index;
                 self.runtime_view.group_selected_explicitly = true;
                 self.runtime_view.task_selected = 0;
+                self.last_runtime_worker_click = None;
                 self.last_runtime_task_click = None;
                 return;
             }
@@ -437,6 +479,7 @@ impl App {
                 self.runtime_view.task_selected = index;
                 self.runtime_view.task_selected_explicitly = true;
                 self.runtime_view.selected_poll = None;
+                self.last_runtime_worker_click = None;
                 let now = self.io.instant();
                 let double_click = self.last_runtime_task_click.is_some_and(|(previous, at)| {
                     previous == index && now.saturating_duration_since(at) <= std::time::Duration::from_millis(500)
@@ -452,6 +495,17 @@ impl App {
                 } else {
                     self.last_runtime_task_click = Some((index, now));
                 }
+                return;
+            }
+            ListTarget::RuntimeWorkerBusyPeriods => {
+                self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                self.runtime_view.busy_period_selected = index;
+                self.runtime_view.cycle_selected = 0;
+                return;
+            }
+            ListTarget::RuntimeWorkerCycles => {
+                self.runtime_view.detail_mode = RuntimeDetailMode::WorkerCycles;
+                self.runtime_view.cycle_selected = index;
                 return;
             }
             ListTarget::RuntimeTaskPolls(runtime_id, task_id) => {
@@ -548,7 +602,10 @@ impl App {
             | ListTarget::RuntimeTaskHeader(_)
             | ListTarget::RuntimeTaskPolls(_, _)
             | ListTarget::RuntimeTaskPollHeader(_)
-            | ListTarget::TaskOperations => return,
+            | ListTarget::TaskOperations
+            | ListTarget::RuntimeWorkerBusyPeriods
+            | ListTarget::RuntimeWorkerBusyPeriodHeader(_)
+            | ListTarget::RuntimeWorkerCycles => return,
         };
         // Reuse keyboard selection (including dependent selections and scroll resets),
         // then the exact same Enter action as keyboard navigation.
