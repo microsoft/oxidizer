@@ -7,10 +7,15 @@ InjectionLayer {
     injection_output: None,
     enable_if: Enabled,
     telemetry: TelemetryHelper {
-        pipeline_name: "test_pipeline",
-        strategy_name: "test_injection",
-        event_reporter: None,
-        logs_enabled: false,
+        sink: observed::sink::core::Sink {
+            variant: "Noop",
+        },
+        pipeline_name: Static(
+            "test_pipeline",
+        ),
+        strategy_name: Static(
+            "test_injection",
+        ),
     },
     rnd: Real,
     _state: PhantomData<fn(alloc::string::String, seatbelt::typestates::NotSet, seatbelt::typestates::NotSet) -> alloc::string::String>,

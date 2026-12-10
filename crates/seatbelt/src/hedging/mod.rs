@@ -101,7 +101,8 @@
 //! - A result is recoverable. It reports the [`RecoveryKind`][crate::RecoveryKind].
 //! - A future is abandoned. It reports the recovery kind `"abandoned"`.
 //!
-//! Telemetry is not emitted for accepted results.
+//! Telemetry is not emitted for accepted results, or for a future that is dropped while the
+//! thread panics.
 //!
 //! ## Metrics
 //!
@@ -117,8 +118,15 @@
 //!
 //! ## Logs
 //!
-//! Log events include all metric attributes plus `resilience.hedging.delay` (the delay
-//! in seconds waited before launching the attempt).
+//! - Log: `seatbelt.hedging` (info)
+//! - Emission: For recoverable and abandoned attempts
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Hedging identifier from [`Hedging::layer`]
+//!   - `resilience.attempt.index`: Attempt index (0 for original, 1 and more for hedging attempts)
+//!   - `resilience.attempt.is_last`: Whether this is the last attempt
+//!   - `resilience.attempt.recovery.kind`: The recovery classification (`retry`, `unavailable`, or `abandoned`)
+//!   - `resilience.hedging.delay`: Delay before the attempt started, in seconds
 //!
 //! # Examples
 //!
