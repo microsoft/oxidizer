@@ -65,7 +65,7 @@ name = "arty_mio_registration"
 harness = false
 
 [[bench]]
-name = "arty_mio_event_dispatch"
+name = "arty_mio_event_delivery"
 harness = false
 
 [[bench]]
