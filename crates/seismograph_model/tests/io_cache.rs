@@ -437,3 +437,37 @@ fn cache_global_ratios_require_lookup_outcomes() {
     assert_eq!(model.cache().summary().miss_ratio(), None);
     assert_eq!(model.cache().summary().error_ratio(), None);
 }
+
+#[test]
+fn io_resources_operations_and_cache_tiers_are_sorted_deterministically() {
+    let mut events = (1_u64..=12)
+        .rev()
+        .map(|resource| io_event(EventKind::IoReadFinished, resource, resource, resource, resource))
+        .collect::<Vec<_>>();
+    events.extend(
+        (101_u64..=112)
+            .rev()
+            .map(|operation| io_event(EventKind::IoReadFinished, operation, 1, operation, operation)),
+    );
+    events.extend((1_u64..=12).rev().map(|id| cache_event(id, None, EventKind::CacheHit)));
+
+    let model = model_from_events(events);
+
+    let resource_ids = model.io().resources().iter().map(|r| r.id().get()).collect::<Vec<_>>();
+    assert_eq!(resource_ids, (1..=12).collect::<Vec<_>>());
+
+    let operation_ids = model.io().resources()[0]
+        .operations()
+        .iter()
+        .map(|op| op.id().get())
+        .collect::<Vec<_>>();
+    let mut expected_ops = vec![1];
+    expected_ops.extend(101..=112);
+    assert_eq!(operation_ids, expected_ops);
+
+    let tier_keys = model.cache().tiers().iter().map(|t| t.key().clone()).collect::<Vec<_>>();
+    let expected_tiers = (1_u64..=12)
+        .map(|id| TierKey::new(ObjectId::new(id), TierRole::Primary))
+        .collect::<Vec<_>>();
+    assert_eq!(tier_keys, expected_tiers);
+}

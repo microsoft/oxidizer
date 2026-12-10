@@ -1566,3 +1566,71 @@ fn thread_allocation_relationships_cover_single_paired_and_mixed_lifetimes() {
     assert!(t2_resize.participants().iter().any(|p| p.is_self() && p.summary().objects() == 3));
     assert_eq!(t2_resize.summary().events(), 3);
 }
+
+#[test]
+fn primitive_histories_threads_and_participants_are_sorted_deterministically() {
+    let mut events = Vec::new();
+    for object_id in (1_u64..=12).rev() {
+        events.push(event(
+            1,
+            20 - object_id,
+            object_id,
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(object_id)),
+            &[],
+        ));
+        events.push(event(
+            2,
+            20 - object_id,
+            object_id + 20,
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(object_id)),
+            &[],
+        ));
+    }
+    for thread_id in (1_u64..=12).rev() {
+        events.push(event(
+            thread_id,
+            100,
+            100 + thread_id,
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(100)),
+            &[],
+        ));
+    }
+
+    let model = model_from_events(events);
+
+    let history_identities = model
+        .task_history()
+        .histories()
+        .iter()
+        .map(|h| h.identity().clone())
+        .collect::<Vec<_>>();
+    let mut expected_identities = (1_u64..=12)
+        .map(|id| ObjectIdentity::Address(ObjectId::new(id)))
+        .collect::<Vec<_>>();
+    expected_identities.push(ObjectIdentity::Address(ObjectId::new(100)));
+    assert_eq!(history_identities, expected_identities);
+
+    let thread_ids = model.threads().threads().iter().map(|t| t.id().get()).collect::<Vec<_>>();
+    assert_eq!(thread_ids, (1..=12).collect::<Vec<_>>());
+
+    let t1_mutex = model
+        .threads()
+        .get(ThreadId::new(1))
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|op| op.operation() == Operation::MutexAccess)
+        .unwrap();
+    let participant_ids = t1_mutex.participants().iter().map(|p| p.thread_id().get()).collect::<Vec<_>>();
+    assert_eq!(participant_ids, (1..=12).collect::<Vec<_>>());
+
+    let shared_objects = t1_mutex.participants()[1]
+        .objects()
+        .iter()
+        .map(|obj| obj.identity().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(shared_objects, expected_identities);
+}
