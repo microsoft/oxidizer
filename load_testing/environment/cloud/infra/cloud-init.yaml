@@ -1,0 +1,134 @@
+#cloud-config
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+package_update: true
+packages:
+  - ca-certificates
+  - curl
+  - jq
+  - openssl
+  - tar
+  - gzip
+
+write_files:
+  - path: /usr/local/bin/ox-blob-helper.sh
+    permissions: '0755'
+    owner: root:root
+    encoding: b64
+    content: __BLOB_HELPER_BASE64__
+  - path: /etc/ox-load-test/storage-account
+    permissions: '0644'
+    owner: root:root
+    content: __STORAGE_ACCOUNT__
+  - path: /etc/systemd/system/ox-load-server.service
+    permissions: '0644'
+    owner: root:root
+    content: |
+      [Unit]
+      Description=Oxidizer HTTP load test server
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      ExecStart=/usr/local/sbin/ox-run-server.sh
+      Restart=no
+      WorkingDirectory=/opt/ox-load-test
+      EnvironmentFile=-/etc/ox-load-test/server.env
+      LimitNOFILE=1048576
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/ox-auto-poweroff.service
+    permissions: '0644'
+    owner: root:root
+    content: |
+      [Unit]
+      Description=Power off the automated load test VM
+
+      [Service]
+      Type=oneshot
+      ExecStart=/sbin/poweroff
+  - path: /etc/systemd/system/ox-auto-poweroff.timer
+    permissions: '0644'
+    owner: root:root
+    content: |
+      [Unit]
+      Description=Guardrail timer for the automated load test VM
+
+      [Timer]
+      OnBootSec=__AUTO_POWEROFF_MINUTES__m
+      Unit=ox-auto-poweroff.service
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - |
+    bash -euxo pipefail <<'OX_INSTALL'
+    install -d -m 0755 /opt/ox-load-test
+    install -d -m 0755 /etc/ox-load-test
+    install -d -m 0755 /var/tmp/ox-results
+
+    curl -fsSL https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb \
+      -o /var/tmp/packages-microsoft-prod.deb
+    dpkg -i /var/tmp/packages-microsoft-prod.deb
+    apt-get update
+
+    if ! apt-get install -y powershell aspnetcore-runtime-10.0; then
+      apt-get install -y powershell || true
+      apt-get install -y aspnetcore-runtime-10.0 || true
+    fi
+
+    pwsh_version="$(
+      if command -v pwsh >/dev/null 2>&1; then
+        pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+      else
+        printf '0.0'
+      fi
+    )"
+    if ! dpkg --compare-versions "$pwsh_version" ge '7.6'; then
+      case "$(uname -m)" in
+        x86_64) pwsh_arch=x64 ;;
+        aarch64) pwsh_arch=arm64 ;;
+        *) echo "Unsupported PowerShell architecture: $(uname -m)" >&2; exit 1 ;;
+      esac
+      release_json="$(curl -fsSL 'https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=100')"
+      pwsh_tag="$(
+        jq -r '
+          map(select(.prerelease == false))
+          | map(.tag_name | select(startswith("v")))
+          | map({tag: ., parts: (.[1:] | split(".") | map(tonumber?))})
+          | map(select(
+              .parts[0] > 7 or
+              (.parts[0] == 7 and .parts[1] >= 6)
+            ))
+          | .[0].tag
+        ' <<<"$release_json"
+      )"
+      test -n "$pwsh_tag"
+      pwsh_version="${pwsh_tag#v}"
+      curl -fsSL \
+        "https://github.com/PowerShell/PowerShell/releases/download/${pwsh_tag}/powershell-${pwsh_version}-linux-${pwsh_arch}.tar.gz" \
+        -o /var/tmp/powershell.tar.gz
+      install -d -m 0755 /opt/microsoft/powershell/7
+      tar -xzf /var/tmp/powershell.tar.gz -C /opt/microsoft/powershell/7
+      chmod 0755 /opt/microsoft/powershell/7/pwsh
+      ln -sf /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh
+    fi
+
+    if ! dpkg-query -W -f='${Status}' aspnetcore-runtime-10.0 2>/dev/null |
+      grep -q 'install ok installed'; then
+      install -d -m 0755 /usr/share/dotnet
+      curl -fsSL https://dot.net/v1/dotnet-install.sh -o /var/tmp/dotnet-install.sh
+      bash /var/tmp/dotnet-install.sh \
+        --runtime aspnetcore --channel 10.0 --install-dir /usr/share/dotnet
+      ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
+    fi
+
+    pwsh -NoProfile -Command 'if ($PSVersionTable.PSVersion -lt [Version]"7.6") { throw "PowerShell 7.6 or later is required." }'
+    test -x /usr/share/dotnet/dotnet || command -v dotnet >/dev/null
+    systemctl daemon-reload
+    systemctl enable --now ox-auto-poweroff.timer
+    OX_INSTALL
