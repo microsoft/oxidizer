@@ -347,7 +347,7 @@ mod tests {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen())
             .name("round2-accept")
-            .observed(sink);
+            .sink(sink);
         let service = Hedging::layer("hedging", &context)
             .clone_input()
             .recovery_with(|_, _| RecoveryInfo::never())
@@ -378,7 +378,7 @@ mod tests {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen())
             .name("round2-drain")
-            .observed(sink);
+            .sink(sink);
         let service = Hedging::layer("hedging", &context)
             .clone_input()
             .recovery_with(|_, _| RecoveryInfo::retry())
@@ -426,7 +426,7 @@ mod tests {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
             .name("test_pipeline")
-            .observed(sink);
+            .sink(sink);
 
         let service = Hedging::layer("test_hedging", &context)
             .clone_input()
@@ -510,7 +510,7 @@ mod tests {
         let clock = ClockControl::default().auto_advance_timers(true).to_clock();
         let context = ResilienceContext::<String, Result<String, String>>::new(clock)
             .name("test_pipeline")
-            .observed(sink);
+            .sink(sink);
 
         let counter = Arc::new(AtomicU32::new(0));
         let counter_clone = Arc::clone(&counter);

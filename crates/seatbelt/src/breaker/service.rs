@@ -489,7 +489,7 @@ mod tests {
         let clock_control = ClockControl::new();
         let context = ResilienceContext::<String, String>::new(clock_control.to_clock())
             .name("test_pipeline")
-            .observed(sink);
+            .sink(sink);
 
         let service = Breaker::layer("test_breaker", &context)
             .min_throughput(3)
@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn dropped_call_passes_a_processor_panic_to_the_caller() {
-        let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).observed(panicking_sink());
+        let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).sink(panicking_sink());
         let mut service = Breaker::layer("test_breaker", &context)
             .recovery_with(|_, _| RecoveryInfo::never())
             .rejected_input(|_, _| Ok("rejected".to_string()))

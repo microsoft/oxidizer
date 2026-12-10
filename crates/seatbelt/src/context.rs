@@ -68,7 +68,7 @@ impl<In, Out> ResilienceContext<In, Out> {
 
     /// Sets the `observed` sink that receives the telemetry events of the middleware.
     #[must_use]
-    pub fn observed(mut self, sink: Sink) -> Self {
+    pub fn sink(mut self, sink: Sink) -> Self {
         self.sink = sink;
         self
     }

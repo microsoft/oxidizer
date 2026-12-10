@@ -54,7 +54,7 @@ impl HttpClientBuilder {
             },
             pipeline_builder: PipelineBuilder::default(),
             transport,
-            resilience_context: HttpResilienceContext::new(&clock).name(DEFAULT_HTTP_CLIENT_NAME).observed(sink),
+            resilience_context: HttpResilienceContext::new(&clock).name(DEFAULT_HTTP_CLIENT_NAME).sink(sink),
         }
     }
 

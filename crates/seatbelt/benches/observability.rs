@@ -49,7 +49,7 @@ fn entry(c: &mut Criterion) {
         .clock(SimpleClock::new_frozen())
         .processors(vec![Arc::new(ReadAll(RedactionEngine::builder().build()))])
         .build();
-    let context = ResilienceContext::new(Clock::new_frozen()).observed(sink);
+    let context = ResilienceContext::new(Clock::new_frozen()).sink(sink);
     let service = (
         Retry::layer("bench", &context)
             .clone_input()

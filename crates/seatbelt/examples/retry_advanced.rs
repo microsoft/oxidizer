@@ -22,7 +22,7 @@ mod print;
 #[tokio::main]
 async fn main() -> Result<(), AppError> {
     let clock = Clock::new_tokio();
-    let context = ResilienceContext::new(&clock).name("retry_advanced").observed(print::print_sink());
+    let context = ResilienceContext::new(&clock).name("retry_advanced").sink(print::print_sink());
 
     // Define a stack with a retry layer.
     let stack = (

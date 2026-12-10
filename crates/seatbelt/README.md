@@ -139,7 +139,7 @@ let service = ServiceBuilder::new()
 ## Telemetry
 
 The middleware emits its events through the `observed` [`Sink`][__link16] that
-[`ResilienceContext::observed`][__link17] sets. Each event is a log record and adds 1 to the
+[`ResilienceContext::sink`][__link17] sets. Each event is a log record and adds 1 to the
 `resilience.event` counter. The processors of the sink export the logs and the metrics.
 The default sink drops all events.
 
@@ -182,7 +182,7 @@ Enable the features that the service needs:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb6uY-NaB3G_YbDrA00JiWJuobn8y4nMXxmr8bb4i3UMOTRj9hZIaCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCa3JlY292ZXJhYmxlZTAuMy4xgmhzZWF0YmVsdGYwLjEzLjCCZHRpY2tmMC4xMC4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCa3JlY292ZXJhYmxlZTAuMy4xgmhzZWF0YmVsdGYwLjEzLjCCZHRpY2tmMC4xMC4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
  [__link0]: https://crates.io/crates/layered/0.3.10
  [__link1]: https://docs.rs/layered/0.3.10/layered/?search=Stack
  [__link10]: https://docs.rs/seatbelt/0.13.0/seatbelt/hedging/index.html
@@ -192,7 +192,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link14]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::injection
  [__link15]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::latency
  [__link16]: https://docs.rs/observed/0.31.0/observed/?search=Sink
- [__link17]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext::observed
+ [__link17]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext::sink
  [__link18]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout.rs
  [__link19]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout_advanced.rs
  [__link2]: https://docs.rs/tick/0.10.0/tick/?search=Clock

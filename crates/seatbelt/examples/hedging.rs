@@ -20,7 +20,7 @@ static CALL_COUNT: AtomicU32 = AtomicU32::new(0);
 #[tokio::main]
 async fn main() {
     let clock = Clock::new_tokio();
-    let context = ResilienceContext::new(&clock).observed(print::print_sink());
+    let context = ResilienceContext::new(&clock).sink(print::print_sink());
 
     let op_clock = clock.clone();
 

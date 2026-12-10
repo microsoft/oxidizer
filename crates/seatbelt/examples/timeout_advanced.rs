@@ -25,7 +25,7 @@ async fn main() {
 
     // Create the service configuration.
     let context: ResilienceContext<String, Result<(), AppError>> =
-        ResilienceContext::new(&clock).name("my_pipeline").observed(print::print_sink());
+        ResilienceContext::new(&clock).name("my_pipeline").sink(print::print_sink());
 
     // Define a stack with a timeout layer.
     let stack = (

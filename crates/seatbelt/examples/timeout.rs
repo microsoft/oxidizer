@@ -25,7 +25,7 @@ async fn main() {
     let clock = Clock::new_tokio();
 
     // Create shared configuration.
-    let context = ResilienceContext::new(&clock).observed(print::print_sink());
+    let context = ResilienceContext::new(&clock).sink(print::print_sink());
 
     // Define a stack with a timeout layer.
     let stack = (

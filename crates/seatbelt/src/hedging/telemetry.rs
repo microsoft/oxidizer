@@ -119,7 +119,7 @@ mod tests {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = crate::ResilienceContext::<String, String>::new(Clock::new_frozen())
             .name("test_pipeline")
-            .observed(sink);
+            .sink(sink);
         (context.create_telemetry("test_hedging".into()), processor)
     }
 

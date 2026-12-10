@@ -108,7 +108,7 @@ mod linux {
             .clock(SimpleClock::new_frozen())
             .processors(vec![Arc::new(ReadAll(RedactionEngine::builder().build()))])
             .build();
-        retry_service(ResilienceContext::new(Clock::new_frozen()).observed(sink))
+        retry_service(ResilienceContext::new(Clock::new_frozen()).sink(sink))
     }
 
     #[library_benchmark]

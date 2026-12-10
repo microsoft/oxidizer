@@ -346,7 +346,7 @@ mod tests {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
             .name("test_pipeline")
-            .observed(sink);
+            .sink(sink);
 
         let service = create_ready_retry_layer_core(RecoveryInfo::retry(), &context)
             .clone_input_with(move |input, _args| Some(input.clone()))

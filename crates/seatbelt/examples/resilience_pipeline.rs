@@ -19,7 +19,7 @@ async fn main() {
     let clock = Clock::new_tokio();
 
     // Create shared configuration for the middleware.
-    let context = ResilienceContext::new(&clock).observed(print::print_sink()).name("my_pipeline");
+    let context = ResilienceContext::new(&clock).sink(print::print_sink()).name("my_pipeline");
 
     // Define a stack with retry and timeout middleware.
     let stack = (

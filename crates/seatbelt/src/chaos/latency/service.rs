@@ -265,7 +265,7 @@ mod tests {
     async fn latency_emits_event() {
         let (sink, processor) = test_emitter(TEST_ID);
         let clock = tick::ClockControl::default().auto_advance(Duration::from_millis(200)).to_clock();
-        let context = ResilienceContext::new(&clock).observed(sink).name("test_pipeline");
+        let context = ResilienceContext::new(&clock).sink(sink).name("test_pipeline");
 
         let stack = (
             Latency::layer("test_latency", &context)

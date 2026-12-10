@@ -28,7 +28,7 @@ const ENDPOINT_ALIVE: &str = "https://fallback.example.com";
 #[tokio::main]
 async fn main() -> Result<(), AppError> {
     let clock = Clock::new_tokio();
-    let context = ResilienceContext::new(&clock).observed(print::print_sink());
+    let context = ResilienceContext::new(&clock).sink(print::print_sink());
 
     // Configure retry middleware to restore input after an outage.
     let stack = (

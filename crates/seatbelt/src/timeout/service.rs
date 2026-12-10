@@ -229,7 +229,7 @@ mod tests {
             .auto_advance(Duration::from_millis(200))
             .auto_advance_limit(Duration::from_millis(500))
             .to_clock();
-        let context = ResilienceContext::new(clock.clone()).observed(sink).name("test_pipeline");
+        let context = ResilienceContext::new(clock.clone()).sink(sink).name("test_pipeline");
 
         let stack = (
             Timeout::layer("test_timeout", &context)

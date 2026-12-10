@@ -454,7 +454,7 @@ async fn clone_service_works_independently(#[case] use_tower: bool) {
 async fn one_retry_reports_one_resilience_event(#[case] use_tower: bool) {
     let (sink, processor) = test_emitter(TEST_ID);
     let clock = Clock::new_frozen();
-    let context = ResilienceContext::new(&clock).name("test_pipeline").observed(sink);
+    let context = ResilienceContext::new(&clock).name("test_pipeline").sink(sink);
     let attempts = Arc::new(AtomicU32::new(0));
     let inner_attempts = Arc::clone(&attempts);
     let stack = (

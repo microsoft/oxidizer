@@ -169,7 +169,7 @@
 //! # Telemetry
 //!
 //! The middleware emits its events through the `observed` [`Sink`][observed::Sink] that
-//! [`ResilienceContext::observed`] sets. Each event is a log record and adds 1 to the
+//! [`ResilienceContext::sink`] sets. Each event is a log record and adds 1 to the
 //! `resilience.event` counter. The processors of the sink export the logs and the metrics.
 //! The default sink drops all events.
 //!

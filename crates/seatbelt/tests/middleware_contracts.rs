@@ -448,7 +448,7 @@ fn all_middleware_events_reach_the_context_sink_and_hedge_recovery_is_not_abando
     let (sink, processor) = test_emitter(TEST_ID);
     let control = ClockControl::new().auto_advance_timers(true);
     let clock = control.to_clock();
-    let context = ResilienceContext::new(&clock).name("pipeline").observed(sink);
+    let context = ResilienceContext::new(&clock).name("pipeline").sink(sink);
     let fallback = (
         Fallback::layer("fixture-fallback-strategy", &context)
             .should_fallback(|_: &Result<u32, String>| true)
@@ -556,7 +556,7 @@ fn all_middleware_events_reach_the_context_sink_and_hedge_recovery_is_not_abando
 fn retry_and_latency_events_reach_the_context_sink(#[case] tower: bool) {
     let (sink, processor) = test_emitter(TEST_ID);
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-    let context = ResilienceContext::new(&clock).name("pipeline").observed(sink);
+    let context = ResilienceContext::new(&clock).name("pipeline").sink(sink);
     let retry = (
         Retry::layer("fixture-retry-strategy", &context)
             .clone_input()

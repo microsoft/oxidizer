@@ -211,9 +211,7 @@ mod tests {
     #[tokio::test]
     async fn injection_emits_event() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let context = ResilienceContext::new(tick::Clock::new_frozen())
-            .observed(sink)
-            .name("test_pipeline");
+        let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
 
         let stack = (
             Injection::layer("test_injection", &context)
