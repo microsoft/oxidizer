@@ -253,11 +253,6 @@ fn runtime_switching_requires_multiple_runtimes_and_resets_drilldown_state() {
     assert!(!handle_runtime_key(KeyCode::Char('['), &mut view, Some(&one)));
     assert!(!handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&one)));
     assert_eq!(view.runtime_selected, 0);
-    assert!(handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&two)));
-    assert_eq!(view.runtime_selected, 1);
-    assert!(handle_runtime_key(KeyCode::Char('['), &mut view, Some(&two)));
-    assert_eq!(view.runtime_selected, 0);
-    assert!(handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&two)));
     let cleared_drilldown = RuntimeViewState {
         detail_mode: RuntimeDetailMode::Events,
         events: TaskEventsViewState {
@@ -266,6 +261,7 @@ fn runtime_switching_requires_multiple_runtimes_and_resets_drilldown_state() {
         },
         ..RuntimeViewState::new()
     };
+    assert!(handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&two)));
     assert_eq!(
         view,
         RuntimeViewState {
@@ -273,6 +269,8 @@ fn runtime_switching_requires_multiple_runtimes_and_resets_drilldown_state() {
             ..cleared_drilldown
         }
     );
+    assert!(handle_runtime_key(KeyCode::Char('['), &mut view, Some(&two)));
+    assert_eq!(view, cleared_drilldown);
     let three = runtime_capture(&[1, 2, 3]);
     view = RuntimeViewState {
         runtime_selected: 2,

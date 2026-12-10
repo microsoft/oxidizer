@@ -308,7 +308,10 @@ mod tests {
         let cyclic_ancestors = [
             task(2, 7, Some(1), RuntimeTaskKind::Asynchronous),
             task(1, 7, Some(2), RuntimeTaskKind::Asynchronous),
+            task(9, 7, None, RuntimeTaskKind::Asynchronous),
         ];
+        render(&mut terminal, Some(&asynchronous), &cyclic_ancestors[..2], view);
+        insta::assert_snapshot!("task_detail_cycle_at_ancestor_limit", buffer_text(&terminal));
         render(&mut terminal, Some(&asynchronous), &cyclic_ancestors, view);
         insta::assert_snapshot!("task_detail_cyclic_ancestors", buffer_text(&terminal));
 
