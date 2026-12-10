@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.32.0] - 2026-12-09
+
+- Breaking: Require `performables` `0.6` (with Seismograph `0.7` recorder compatibility when `performables/seismograph` instrumentation is enabled) and `tick` `0.11`.
+- Return a named `TransferGuard` from `Transfer::apply_current_thread`.
+- Add `MetricDescription::with_boundaries` and `MetricDescription::boundaries` for OpenTelemetry histogram buckets.
+- Support `boundaries = <expr>` on `#[histogram(...)]` through `observed_macros`.
+- Update the local requirement for `data_privacy` from `^0.13.3` to `^0.13.4`.
+- Update the local requirement for `observed_macros` from `=0.31.0` to `=0.32.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.31.0] - 2026-11-24
 
 - Breaking: Split field visitation into VisitFields and require it for Event implementations.

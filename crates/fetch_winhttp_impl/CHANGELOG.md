@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Breaking: Forward `observed::Sink`, runtime, transport, and client name from `CustomContext` in place of OpenTelemetry meters.
+- Breaking: Public APIs expose types from `fetch`, `arty`, `bytesbuf`, `http_extensions`, `http_telemetry`, `seismograph`, and `templated_uri`, which release incompatible versions.
+- Upgrade the Windows crate requirement to `0.101` and update test coverage.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `bytesbuf_io` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `fetch` from `^0.22.0` to `^0.23.0`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.7.0] - 2026-11-24
 
 - Breaking: Adapt private WinHTTP body and runtime handoffs to the new public contracts.

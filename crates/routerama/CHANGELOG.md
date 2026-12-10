@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `http_path_template` from `^0.2.4` to `^0.2.5`.
+- Update the local requirement for `routerama_build` from `=0.3.2` to `=0.3.3`.
+- Update the local requirement for `routerama_macros` from `=0.3.2` to `=0.3.3`.
+
 ## [0.3.2] - 2026-11-24
 
 - Expose matched route templates and named parameters through RouteTable and RouteHit.

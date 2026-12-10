@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Breaking: Replace `Origin::from_parts` with `Origin::try_from_parts` and reject userinfo, invalid ports, and malformed origins.
+- Move `url.full` redaction rules into `RedactedDisplay` for `Uri` and add `PathAndQuery::is_templated`.
+- Update the local requirement for `data_privacy` from `^0.13.3` to `^0.13.4`.
+- Update the local requirement for `templated_uri_macros` from `=0.7.2` to `=0.8.0`.
+
 ## [0.7.2] - 2026-11-24
 
 - Update the URI macro parser dependency.
