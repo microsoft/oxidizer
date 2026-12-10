@@ -357,13 +357,9 @@
 //!
 //! # Configuration from files
 //!
-//! [`ServerConfig`] and [`ClientConfig`] hold the configuration of HTTP telemetry. Each field has the name of the layer
-//! method that sets the same option. The method `config` of [`TelemetryLayer`] replaces the options of a layer with
-//! the options of a configuration. The route resolver, the clock, the error labels, the body size limit and the value
-//! of [`report_total_duration`](TelemetryLayer::report_total_duration) stay.
-//!
-//! With the feature `serde`, a service can read the configuration from a file in any serde format. A field that the
-//! file does not name keeps its default. A data class is written as `taxonomy/name`.
+//! [`ServerConfig`] and [`ClientConfig`] hold the configuration of HTTP telemetry, and the method `config` of
+//! [`TelemetryLayer`] applies it to a layer. With the feature `serde`, a service can read the configuration from a file
+//! in any serde format. A data class is written as `taxonomy/name`.
 //!
 //! ```
 //! # fn main() {
@@ -387,47 +383,9 @@
 //!
 //! To change the configuration at runtime, without a restart, take the handle of the layer with
 //! [`TelemetryLayer::config_handle`] when the service starts, and call [`ConfigHandle::update`] each time the
-//! configuration changes. A request uses the configuration that was current when it started.
-//!
-//! Below, a thread checks the configuration file once a second and calls `update` when the file changes. The example
-//! `http_telemetry_config` runs the same steps and prints the events before and after a change of the file.
-//!
-//! ```no_run
-//! # fn main() {
-//! # #[cfg(feature = "serde")] {
-//! use std::time::Duration;
-//! use std::{fs, thread};
-//!
-//! use http_telemetry::{ServerConfig, Telemetry};
-//! use observed::Sink;
-//!
-//! let path = "http_telemetry.json";
-//! let mut applied = fs::read_to_string(path).expect("the configuration file exists");
-//! let config: ServerConfig =
-//!     serde_json::from_str(&applied).expect("the file holds a valid configuration");
-//! let (layer, handle) = Telemetry::server(Sink::noop())
-//!     .config(&config)
-//!     .config_handle();
-//! // Build the services with `layer`.
-//! # let _ = layer;
-//!
-//! thread::spawn(move || {
-//!     loop {
-//!         thread::sleep(Duration::from_secs(1));
-//!         let Ok(text) = fs::read_to_string(path) else {
-//!             continue;
-//!         };
-//!         if text != applied
-//!             && let Ok(config) = serde_json::from_str::<ServerConfig>(&text)
-//!         {
-//!             handle.update(&config);
-//!             applied = text;
-//!         }
-//!     }
-//! });
-//! # }
-//! # }
-//! ```
+//! configuration changes. In the example
+//! [`http_telemetry_config`](https://github.com/microsoft/oxidizer/blob/main/crates/http_telemetry/examples/http_telemetry_config.rs),
+//! a thread watches the configuration file and calls `update` when the file changes.
 
 mod body_buffer;
 mod body_field;

@@ -352,13 +352,9 @@ let response = async { service.execute(request).await }
 
 ## Configuration from files
 
-[`ServerConfig`][__link46] and [`ClientConfig`][__link47] hold the configuration of HTTP telemetry. Each field has the name of the layer
-method that sets the same option. The method `config` of [`TelemetryLayer`][__link48] replaces the options of a layer with
-the options of a configuration. The route resolver, the clock, the error labels, the body size limit and the value
-of [`report_total_duration`][__link49] stay.
-
-With the feature `serde`, a service can read the configuration from a file in any serde format. A field that the
-file does not name keeps its default. A data class is written as `taxonomy/name`.
+[`ServerConfig`][__link46] and [`ClientConfig`][__link47] hold the configuration of HTTP telemetry, and the method `config` of
+[`TelemetryLayer`][__link48] applies it to a layer. With the feature `serde`, a service can read the configuration from a file
+in any serde format. A data class is written as `taxonomy/name`.
 
 ```rust
 use http_telemetry::{ServerConfig, Telemetry};
@@ -376,43 +372,10 @@ let layer = Telemetry::server(Sink::noop()).config(&config);
 ```
 
 To change the configuration at runtime, without a restart, take the handle of the layer with
-[`TelemetryLayer::config_handle`][__link50] when the service starts, and call [`ConfigHandle::update`][__link51] each time the
-configuration changes. A request uses the configuration that was current when it started.
-
-Below, a thread checks the configuration file once a second and calls `update` when the file changes. The example
-`http_telemetry_config` runs the same steps and prints the events before and after a change of the file.
-
-```rust
-use std::time::Duration;
-use std::{fs, thread};
-
-use http_telemetry::{ServerConfig, Telemetry};
-use observed::Sink;
-
-let path = "http_telemetry.json";
-let mut applied = fs::read_to_string(path).expect("the configuration file exists");
-let config: ServerConfig =
-    serde_json::from_str(&applied).expect("the file holds a valid configuration");
-let (layer, handle) = Telemetry::server(Sink::noop())
-    .config(&config)
-    .config_handle();
-// Build the services with `layer`.
-
-thread::spawn(move || {
-    loop {
-        thread::sleep(Duration::from_secs(1));
-        let Ok(text) = fs::read_to_string(path) else {
-            continue;
-        };
-        if text != applied
-            && let Ok(config) = serde_json::from_str::<ServerConfig>(&text)
-        {
-            handle.update(&config);
-            applied = text;
-        }
-    }
-});
-```
+[`TelemetryLayer::config_handle`][__link49] when the service starts, and call [`ConfigHandle::update`][__link50] each time the
+configuration changes. In the example
+[`http_telemetry_config`][__link51],
+a thread watches the configuration file and calls `update` when the file changes.
 
 
 <hr/>
@@ -420,7 +383,7 @@ thread::spawn(move || {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbHaOH8A5hR6sbqylrwxIb3uQbkRF8D0ISotUboX_fcjEird9hZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC44LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbAU_6hfanic8bMf6bhW6I4pMbOYOr6JvuwE4b5746WGThXTBhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC44LjA
  [__link0]: https://crates.io/crates/observed/0.32.0
  [__link1]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
@@ -465,10 +428,10 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link46]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=ServerConfig
  [__link47]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=ClientConfig
  [__link48]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer
- [__link49]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::report_total_duration
+ [__link49]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::config_handle
  [__link5]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::report_total_duration
- [__link50]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::config_handle
- [__link51]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=ConfigHandle::update
+ [__link50]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=ConfigHandle::update
+ [__link51]: https://github.com/microsoft/oxidizer/blob/main/crates/http_telemetry/examples/http_telemetry_config.rs
  [__link6]: https://docs.rs/observed/0.32.0/observed/?search=Sink
  [__link7]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_resolver
  [__link8]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
