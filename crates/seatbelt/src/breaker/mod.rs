@@ -161,10 +161,10 @@
 //!   - `resilience.event.name`: One of:
 //!     - `circuit_opened`: When the circuit opens because the failure rate reached the threshold
 //!     - `circuit_closed`: When the circuit transitions to closed state after successful probing
-//!     - `circuit_rejected`: When an input is rejected due to the circuit being in open state
+//!     - `circuit_rejected`: When an open circuit rejects an input, or when a half-open circuit rejects an input that it does not let through as a probe
 //!     - `circuit_probe`: When a probe is executed in half-open state
 //!   - `resilience.circuit_breaker.id`: The breaker ID identifying the circuit breaker instance
-//!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`)
+//!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`). `circuit_rejected` events always report `open`, also when a half-open circuit rejects the input
 //!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success`, `failure`, or `abandoned`, only present for probe events)
 //!
 //! ## Logs
@@ -172,14 +172,14 @@
 //! - Log: One of:
 //!   - `seatbelt.circuit_breaker.opened` (warning): When the circuit opens because the failure rate reached the threshold
 //!   - `seatbelt.circuit_breaker.closed` (info): When the circuit transitions to closed state after successful probing
-//!   - `seatbelt.circuit_breaker.rejected` (warning): When an input is rejected due to the circuit being in open state
+//!   - `seatbelt.circuit_breaker.rejected` (warning): When an open circuit rejects an input, or when a half-open circuit rejects an input that it does not let through as a probe
 //!   - `seatbelt.circuit_breaker.probe` (info): When a probe is executed in half-open state
 //! - Emission: When state changes, input is rejected, or a probe completes or is abandoned
 //! - Attributes:
 //!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
 //!   - `resilience.strategy.name`: Circuit breaker identifier from [`Breaker::layer`]
 //!   - `resilience.circuit_breaker.id`: The breaker ID identifying the circuit breaker instance
-//!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`)
+//!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`). `seatbelt.circuit_breaker.rejected` events always report `open`, also when a half-open circuit rejects the input
 //!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success`, `failure`, or `abandoned`, only present for probe events)
 //!   - `resilience.circuit_breaker.execs.total`: Executions in the sampling period that opened the circuit (only present for opened events)
 //!   - `resilience.circuit_breaker.execs.succeeded`: Successful executions in that sampling period (only present for opened events)
