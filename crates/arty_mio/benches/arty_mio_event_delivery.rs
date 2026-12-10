@@ -18,10 +18,10 @@ use performables::sync::mutex::Mutex;
 const BATCH_SIZES: [usize; 6] = [1, 4, 16, 64, 256, 1_024];
 const COMPLETION_BUDGET: usize = 256;
 const BUDGETS: [usize; 3] = [64, 256, 1_024];
-const BUDGET_GROUP: &str = "arty_mio/event_dispatch/budget";
-const PRIMARY_GROUP: &str = "arty_mio/event_dispatch/primary";
-const READINESS_GROUP: &str = "arty_mio/event_dispatch/readiness";
-const SECONDARY_GROUP: &str = "arty_mio/event_dispatch/secondary";
+const BUDGET_GROUP: &str = "arty_mio/event_delivery/budget";
+const PRIMARY_GROUP: &str = "arty_mio/event_delivery/primary";
+const READINESS_GROUP: &str = "arty_mio/event_delivery/readiness";
+const SECONDARY_GROUP: &str = "arty_mio/event_delivery/secondary";
 
 /// Counts operations performed by one event-dispatch benchmark scenario.
 #[derive(Clone, Copy, Debug, Default)]
