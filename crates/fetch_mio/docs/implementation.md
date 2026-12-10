@@ -1,141 +1,173 @@
 # `fetch_mio` implementation
 
-This guide explains why `fetch_mio` orders, starts, cancels, and completes
-connection work in its current form.
+This guide explains the internal mechanics, ordering invariants, and design
+rationale behind `fetch_mio`'s connection race, socket lifecycle, and Hyper
+stream adapter.
 
-## Worker-bound construction
+## Worker-bound construction and testability
 
-Direct callers give `MioConnector` an Arty `Scheduler`, a `tick::Clock`, a
-`MioContext`, and connector options. Constructing and using that connector on
-the intended worker makes the context's current-worker preference select the
-expected driver.
+`MioConnector::new` accepts explicit runtime primitives—a `MioContext`, an Arty
+`Scheduler`, a `tick::Clock`, and `MioConnectorOptions`—rather than reading
+globals or depending on the `fetch` facade. Constructing and invoking the
+connector on its intended worker allows `MioContext`'s current-worker lookup to
+select that worker's driver; if invoked from another thread, the context can
+still fall back to its retained attachment, so `fetch_mio` does not claim
+enforced thread affinity. Once connected, `MioStream` retains its
+`Registered<TcpStream>` and stays bound to that worker until dropped.
 
-The connector retains a context clone. Registration can still use that
-context's retained fallback on another calling thread, but `fetch_mio` does not
-promise enforced thread affinity. An established `MioStream` always keeps the
-registration selected during its connection.
+Internally, `connect_with` is parameterized over private `Resolver` and
+`Dialer` traits (`SystemResolver` and `MioDialer` in production). This
+abstraction lets tests and benchmarks drive the full Happy Eyeballs state
+machine deterministically using a fake `tick::Clock` and scripted dialers
+without real sockets or wall-clock delays.
 
-## Address ordering and error identity
+## Name resolution, address ordering, and deterministic failure identity
 
-The system resolver uses `ToSocketAddrs` on an Arty blocking worker. The
-connector then removes duplicate addresses in first-seen order. It uses the
-first unique address's family as the preferred family and interleaves that
-family with the other family. It preserves resolver order inside each family.
+`SystemResolver` offloads `(host, port).to_socket_addrs()` onto Arty's blocking
+pool via `Scheduler::spawn_blocking`. A `JoinError` from the blocking pool
+surfaces as `LABEL_RUNTIME` with `RecoveryInfo::unavailable()`, while an empty
+address iterator produces `io::ErrorKind::AddrNotAvailable`
+(`NoSocketAddresses`) under `LABEL_DNS`.
 
-Three orders therefore exist:
+Address preparation and connection racing distinguish distinct orderings:
 
-- Resolver order is the sequence returned by `ToSocketAddrs`.
-- Attempt order is the deduplicated and family-interleaved sequence.
-- Completion order is the sequence in which active futures finish.
+- **Resolver order**: the raw sequence returned by `ToSocketAddrs`.
+- **Attempt order**: deduplicated in first-seen order, then interleaved across
+  IPv4 and IPv6 starting with the address family of the first unique address
+  while preserving relative order within each family.
+- **Completion order**: the nondeterministic wall-clock sequence in which
+  concurrent dial futures resolve.
 
-Failures are stored in attempt-order slots. The last indexed failure in that
-reordered list becomes the representative failure. This choice keeps the final
-error stable when attempts finish in a different wall-clock order.
+`race_connections` pre-allocates a `failures: Vec<Option<AttemptFailure>>`
+aligned to *attempt order*. Each failed attempt writes into its own attempt
+slot, and when all attempts fail, `ConnectFailures` selects the last populated
+slot in attempt order as its representative cause (attached via Ohno's
+`caused_by` so `Error::source()` reaches that `AttemptFailure` and its
+underlying `io::Error` or `RegisterError`). Keying failure selection to attempt
+order keeps the public error, label, and recovery classification deterministic
+even when concurrent sockets fail in varying wall-clock orders, while still
+preserving every attempt's failure internally on `ConnectFailures`.
 
-The public aggregate stores all failed attempts for internal diagnostics.
-`Error::source()` exposes only the representative `AttemptFailure`, and that
-failure exposes its original registration or operating-system error. It does
-not expose every operating-system error as a separate source chain.
+## Staggered Happy Eyeballs loop and immediate cancellation
 
-## Why attempts start in stages
+`race_connections` immediately launches attempt `0` and arms a
+`clock.delay(HAPPY_EYEBALLS_DELAY)` timer (`300 ms`). This delay is an internal
+conservative tuning choice that gives the preferred address a brief head start
+without letting a black-holed family stall the request; it should only change
+with measured endpoint-latency evidence rather than as a public API contract.
 
-The connector starts one address immediately. It starts another address when an
-active attempt fails or when a short delay expires. The current delay is
-`300` milliseconds. Each new launch resets it.
+While unlaunched addresses remain, each iteration races `attempts.poll_next(cx)`
+against the delay timer inside a single `poll_fn`, polling active attempts
+first so a ready completion takes precedence over an expired timer:
 
-Staggering attempts gives the preferred address an opportunity to finish. It
-also avoids waiting forever for one slow address family. Starting promptly
-after failure is important because the failure already proves that the current
-path will not become useful.
+- If an active attempt fails, the failure is recorded in its attempt-order slot
+  and the next address launches immediately (resetting the stagger timer),
+  since the failure already proves that path cannot succeed.
+- If the stagger timer expires while active attempts are still pending, the
+  next address launches in parallel and the timer resets.
+- Once all addresses have been launched, the loop simply drains
+  `attempts.next().await` until one succeeds or all fail.
 
-The delay is an internal tuning value. A change affects endpoint latency and
-parallel socket work. It needs endpoint-latency evidence rather than a change
-to the public contract.
+Because `Attempts` owns every in-flight `MioConnectFuture`, and each future
+owns its `Registered<TcpStream>` inside `MioConnectState::Connecting`,
+returning `Ok(stream)` from `race_connections` synchronously drops `Attempts`
+and every losing future. Dropping each losing `Registered<TcpStream>`
+deregisters and closes its socket immediately, ensuring no background dials
+survive after the connector returns.
 
-## Why losing attempts are dropped
+On every poll, `MioConnectFuture` moves its state out via
+`std::mem::replace(&mut this.state, MioConnectState::Done)` and restores
+`Connecting` only on `Poll::Pending`. This guarantees single ownership when
+transferring the registration into `MioStream` and makes any accidental
+repolling after completion fail deterministically with `CompletedDialPolled`
+(`RecoveryInfo::unavailable()`).
 
-The first successful connection returns its stream. At that point, all
-remaining futures are dropped. Each future owns its pending registration or
-socket state, so dropping the future closes that path.
+## Socket option staging and nonblocking connect completion
 
-This cancellation happens inside the connection race. It prevents a later
-losing connection from remaining registered after the connector returned.
+Socket options are staged according to when the kernel can apply them:
 
-## Socket option timing
+- `start_connection` opens a nonblocking `mio::net::TcpStream::connect`,
+  applies `receive_buffer_size` and `send_buffer_size` via `socket2::SockRef`
+  *before* Mio registration (allowing buffer sizing to take effect before
+  handshake completion), and registers the socket with
+  `Interest::READABLE | Interest::WRITABLE`.
+- `finish_connection` applies `TCP_NODELAY` only *after* connection completion
+  is confirmed, targeting an established socket.
 
-Receive and send buffer requests are applied before Mio registration. The
-socket is not yet connected in the useful sense, so these buffer requests do
-not depend on completion.
+Any failure configuring buffer sizes or `TCP_NODELAY` is classified under
+`AttemptPhase::SocketOption`.
 
-`TCP_NODELAY` is applied after the peer address confirms connection completion.
-This timing requests the option from a connected stream. An option failure is
-retained as a `socket_option` attempt failure.
+Nonblocking `TcpStream::connect` may return before the TCP handshake finishes,
+and a single writable readiness signal does not prove completion.
+`poll_complete_connect` therefore loops over write readiness and evaluates
+socket state via `check_connect`:
 
-## Completion after writable readiness
+1. Call `source.take_error()` to surface any asynchronous kernel connect error.
+2. Call `source.peer_addr()` to confirm the socket has transitioned to a
+   connected state.
 
-Nonblocking `TcpStream::connect` can return before the connection has completed.
-The connector waits for write readiness, then calls `take_error` and
-`peer_addr`.
+Error handling inside `check_connect` separates transient conditions from
+terminal failures: `io::ErrorKind::Interrupted` retries immediately in an inner
+loop; `WouldBlock`, `NotConnected`, and platform in-progress codes
+(`EINPROGRESS` on Unix, `WSAEINPROGRESS` / `10_036` on Windows) break back to
+the outer loop to await another write-readiness notification; all other errors
+terminate the attempt as a `Connect` failure.
 
-`take_error` can reveal the native connection failure. `peer_addr` confirms
-that the peer exists only after the socket reaches a connected state.
+## Stream readiness loop, closure mapping, and buffer safety
 
-An `Interrupted` error causes an immediate retry. `WouldBlock`, `NotConnected`,
-and the platform in-progress code cause another readiness wait. On Unix, the
-platform check uses `EINPROGRESS`. On Windows, it uses `WSAEINPROGRESS`.
-Other errors fail the attempt.
+`MioStream` wraps `StreamCore<RegisteredIo>`, factoring the readiness-retry
+state machine over a private `StreamIo` trait so production sockets and
+scripted test doubles share the exact same polling logic.
 
-One readiness signal does not prove completion. The connector checks completion
-after each signal and continues to wait when the native state remains pending.
+For reads, writes, and vectored writes, `StreamCore` executes an eager-attempt
+loop:
 
-## Stream retry and closure
+1. Attempt the nonblocking socket operation directly.
+2. Return immediately on success or any error other than `WouldBlock`.
+3. On `WouldBlock`, poll readiness for that direction; if readiness arrives,
+   loop and retry the native operation.
 
-The stream follows the same operation rule for reads and writes:
+This structure treats readiness strictly as a hint and absorbs spurious wakeups
+without leaking them to Hyper. `poll_flush` returns `Poll::Ready(Ok(()))`
+without consulting the registration because raw TCP writes have no user-space
+buffer, and `poll_read` similarly short-circuits when `buf.remaining() == 0`.
+`poll_shutdown` delegates directly to `TcpStream::shutdown(Shutdown::Write)`.
+Every operation that must consult `Registered<TcpStream>` maps
+`RegistrationClosed` into `io::Error::new(io::ErrorKind::BrokenPipe, error)`,
+preserving `RegistrationClosed` in the error source chain.
 
-1. Attempt native I/O.
-2. Return a successful count or a terminal error.
-3. After `WouldBlock`, wait for that direction's readiness.
-4. Retry native I/O.
+### Bridging `ReadBufCursor` to `std::io::Read`
 
-This rule keeps readiness as a hint and handles spurious signals. Flush returns
-success because raw TCP writes have no user-space output buffer. Shutdown
-affects the write side.
+Hyper's `ReadBufCursor` exposes an uninitialized `&mut [MaybeUninit<u8>]`
+region, whereas `std::io::Read::read` requires a valid initialized `&mut [u8]`.
+`read_standard` zero-initializes the entire unfilled slice via
+`buffer.fill(MaybeUninit::new(0))` before forming `&mut [u8]`, upholding Rust's
+initialization invariant without relying on assumptions about the underlying
+reader. `StreamCore::poll_read` then advances Hyper's cursor strictly by the
+byte count returned by `read` (`0` advances nothing and represents EOF).
 
-An operation that needs a registration maps a closed Arty Mio registration to
-`BrokenPipe`. It keeps the original `RegistrationClosed` as the I/O error
-source. Flush and empty reads can succeed without consulting the
-registration.
+## Error labels and recovery propagation
 
-## Read buffer safety
+`fetch_mio` attaches structured `ErrorLabel`s (`scheme_not_allowed`, `dns`,
+`runtime`, `connect`, `connect.registration`, `connect.socket_option`) and
+computes `seatbelt::RecoveryInfo` while the concrete causal error is in scope:
 
-Hyper supplies a `ReadBufCursor` backed by uninitialized memory. `std::io::Read`
-requires an initialized byte slice. The adapter initializes the full unfilled
-region before it passes the slice to the standard read operation.
+- Unsupported schemes use `RecoveryInfo::never()`.
+- Direct operating-system I/O errors map via `RecoveryInfo::from(error.kind())`.
+- `RegisterError` failures walk their `Error::source()` chain to locate an
+  underlying `io::Error` and classify from its `ErrorKind`, falling back to
+  `RecoveryInfo::unavailable()` when no I/O error exists (such as an unattached
+  context, closed driver, or exhausted token space).
+- Blocking-task `JoinError` and internal state-machine errors use
+  `RecoveryInfo::unavailable()`.
 
-The read returns a byte count. The adapter then advances Hyper's cursor only by
-that count. It never treats bytes outside the reported prefix as data read from
-the socket. A zero count advances nothing and represents EOF.
-
-## Error labels and recovery
-
-The connector reports `scheme_not_allowed`, `dns`, `runtime`, and connection
-errors. Connection errors use `connect`, `connect.registration`, or
-`connect.socket_option` according to the attempt phase.
-
-Recovery classification comes from the representative attempt's operating
-system error when available. Registration failures search their error source
-chain for an operating system error and use unavailable recovery when none
-exists.
-Blocking-task unavailability uses the unavailable classification. This mapping
-gives `fetch_hyper` and Fetch enough information to apply their existing retry
-policy without making `fetch_mio` choose that policy.
+This gives `fetch_hyper` and the Fetch stack the recovery fidelity they need to
+drive retry policies without embedding retry policy inside `fetch_mio`.
 
 ## Independence from the Fetch facade
 
-`fetch_mio` exposes the connector, options, and stream without depending on the
-`fetch` facade. Higher layers build their own transport factory, spawner,
-request clock, connection pool, TLS backend, and `observed::Sink`.
-
-This boundary lets layer two operate with only Arty, Hyper's I/O contracts, and
-transport dependencies. It also keeps facade-specific assembly from becoming
-part of this crate's implementation.
+`fetch_mio` intentionally depends only on Arty, `arty_mio`, Hyper's I/O traits,
+and transport primitives—not on the `fetch` facade. Higher layers remain
+responsible for assembling transport factories, task spawners, request clocks,
+connection pools, TLS backends, and `observed::Sink` plumbing, keeping this
+layer focused strictly on Arty/Mio TCP transport.
