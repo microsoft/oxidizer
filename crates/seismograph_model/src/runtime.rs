@@ -13,16 +13,17 @@ use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
+use seismograph::Location;
 use seismograph::recorder::Policies;
 use seismograph::recorder::event::{BacktraceCapture, EventKind, EventPayload, EventSequence, EventTimestamp};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_runtime::TaskOutcome;
 use seismograph_runtime::snapshot::{RuntimeState, Snapshot};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
-use crate::{EventCollection, EventId, EventSummary, StackId};
+use crate::{CallSite, EventCollection, EventId, EventSummary};
 
 pub(crate) fn task_key(kind: EventKind, payload: EventPayload) -> Option<TaskKey> {
     let EventPayload::Runtime(payload) = payload else {
@@ -185,12 +186,53 @@ pub struct DurationSummary {
     pub samples: u64,
     /// Saturating sum of retained samples.
     pub total: Duration,
+    /// Minimum retained sample, when at least one sample exists.
+    pub minimum: Option<Duration>,
     /// Arithmetic mean, when at least one sample exists.
     pub mean: Option<Duration>,
     /// Median retained sample, when at least one sample exists.
     pub median: Option<Duration>,
     /// Maximum retained sample, when at least one sample exists.
     pub maximum: Option<Duration>,
+}
+
+/// Typed count statistics.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CountSummary {
+    /// Number of retained samples.
+    pub samples: u64,
+    /// Saturating sum of retained samples.
+    pub total: u64,
+    /// Minimum retained sample, when at least one sample exists.
+    pub minimum: Option<u64>,
+    /// Arithmetic mean, when at least one sample exists.
+    pub mean: Option<u64>,
+    /// Maximum retained sample, when at least one sample exists.
+    pub maximum: Option<u64>,
+}
+
+/// Summary of complete executor cycles executed on one asynchronous worker.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CycleSummary {
+    /// Complete executor cycles observed on this worker.
+    pub cycles: u64,
+    /// Cycle durations observed on this worker.
+    pub duration: DurationSummary,
+    /// Newly accepted task counts per cycle.
+    pub new_tasks: CountSummary,
+    /// Awakened task counts per cycle.
+    pub woken_tasks: CountSummary,
+}
+
+/// Summary of busy periods observed on one asynchronous worker.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BusyPeriodSummary {
+    /// Retained busy periods on this worker, including open or truncated periods.
+    pub periods: u64,
+    /// Durations of complete busy periods with both start and finish timestamps.
+    pub duration: DurationSummary,
+    /// Completed executor cycle counts per busy period.
+    pub cycles: CountSummary,
 }
 
 /// Summary of the complete runtime model.
@@ -250,6 +292,10 @@ pub struct WorkerSummary {
     pub queue_time: DurationSummary,
     /// Blocking execution durations local to this worker.
     pub execution_time: DurationSummary,
+    /// Complete executor cycles observed on this asynchronous worker.
+    pub cycles: CycleSummary,
+    /// Busy periods between unpark and park observed on this asynchronous worker.
+    pub busy_periods: BusyPeriodSummary,
 }
 
 /// Summary local to one worker and task descriptor group.
@@ -299,8 +345,6 @@ pub struct TaskSummary {
     pub poll_time: DurationSummary,
     /// Queue times and later poll delays across all workers.
     pub poll_delay: DurationSummary,
-    /// Legacy wake-latency samples that are not pure queue intervals.
-    pub wake_time: DurationSummary,
 }
 
 /// Time an asynchronous task spent in the queue before its first poll.
@@ -447,15 +491,35 @@ pub struct Worker {
     state: Option<WorkerState>,
     current_task: Option<TaskId>,
     summary: WorkerSummary,
+    busy_periods: Box<[BusyPeriod]>,
     task_groups: Box<[TaskGroup]>,
 }
 
-/// Tasks that share one worker-local descriptor and task category.
+/// One continuous active period on an asynchronous worker between unpark and park.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BusyPeriod {
+    started_at: Option<EventTimestamp>,
+    finished_at: Option<EventTimestamp>,
+    duration: Option<Duration>,
+    summary: CycleSummary,
+    cycles: Box<[ExecutorCycle]>,
+}
+
+/// One complete executor cycle executed on an asynchronous worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecutorCycle {
+    started_at: EventTimestamp,
+    finished_at: EventTimestamp,
+    duration: Duration,
+    new_tasks: u64,
+    woken_tasks: u64,
+}
+
+/// Tasks that share one worker-local source location and task category.
 pub struct TaskGroup {
     kind: TaskKind,
-    type_descriptor: Option<TypeDescriptorId>,
     summary: TaskGroupSummary,
-    location: Option<TaskLocation>,
+    location: Option<Location>,
     body_size: Option<u64>,
     tasks: Box<[Arc<Task>]>,
     poll_durations: Box<[Duration]>,
@@ -468,48 +532,17 @@ pub struct TaskGroup {
 pub struct Task {
     key: TaskKey,
     parent: Option<TaskId>,
-    type_descriptor: Option<TypeDescriptorId>,
-    location: Option<TaskLocation>,
+    call_site: CallSite,
     body_size: Option<u64>,
     workers: Box<[ThreadId]>,
     state: TaskState,
     kind: TaskKind,
     spawn_event: Option<EventId>,
-    spawn_stack: Option<StackId>,
     summary: TaskSummary,
     queue_time: Option<QueueTime>,
     polls: Box<[Poll]>,
     execution: Option<Execution>,
     events: EventCollection,
-    wake_durations: Box<[Duration]>,
-}
-
-/// Source location registered for one task descriptor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TaskLocation {
-    file: Box<str>,
-    line: u32,
-    column: u32,
-}
-
-impl TaskLocation {
-    /// Returns the source file.
-    #[must_use]
-    pub fn file(&self) -> &str {
-        &self.file
-    }
-
-    /// Returns the one-based line.
-    #[must_use]
-    pub fn line(&self) -> u32 {
-        self.line
-    }
-
-    /// Returns the one-based column.
-    #[must_use]
-    pub fn column(&self) -> u32 {
-        self.column
-    }
 }
 
 /// One complete, unambiguous asynchronous poll.
@@ -754,10 +787,80 @@ impl Worker {
         &self.summary
     }
 
+    /// Returns retained busy periods for this asynchronous worker in chronological order.
+    #[must_use]
+    pub fn busy_periods(&self) -> &[BusyPeriod] {
+        &self.busy_periods
+    }
+
     /// Returns worker-local task groups.
     #[must_use]
     pub fn task_groups(&self) -> &[TaskGroup] {
         &self.task_groups
+    }
+}
+
+impl BusyPeriod {
+    /// Returns the retained start timestamp (`WorkerStarted` or `WorkerUnparked`), when present.
+    #[must_use]
+    pub fn started_at(&self) -> Option<EventTimestamp> {
+        self.started_at
+    }
+
+    /// Returns the retained finish timestamp (`WorkerParked` or `WorkerStopped`), when present.
+    #[must_use]
+    pub fn finished_at(&self) -> Option<EventTimestamp> {
+        self.finished_at
+    }
+
+    /// Returns the duration of this busy period when both boundaries are retained and non-decreasing.
+    #[must_use]
+    pub fn duration(&self) -> Option<Duration> {
+        self.duration
+    }
+
+    /// Returns statistics for complete executor cycles inside this busy period.
+    #[must_use]
+    pub fn summary(&self) -> &CycleSummary {
+        &self.summary
+    }
+
+    /// Returns complete executor cycles executed during this busy period in chronological order.
+    #[must_use]
+    pub fn cycles(&self) -> &[ExecutorCycle] {
+        &self.cycles
+    }
+}
+
+impl ExecutorCycle {
+    /// Returns the retained start timestamp.
+    #[must_use]
+    pub fn started_at(&self) -> EventTimestamp {
+        self.started_at
+    }
+
+    /// Returns the retained finish timestamp.
+    #[must_use]
+    pub fn finished_at(&self) -> EventTimestamp {
+        self.finished_at
+    }
+
+    /// Returns the duration derived from retained cycle timestamps.
+    #[must_use]
+    pub fn duration(&self) -> Duration {
+        self.duration
+    }
+
+    /// Returns the number of newly accepted tasks in this cycle.
+    #[must_use]
+    pub fn new_tasks(&self) -> u64 {
+        self.new_tasks
+    }
+
+    /// Returns the number of awakened tasks in this cycle.
+    #[must_use]
+    pub fn woken_tasks(&self) -> u64 {
+        self.woken_tasks
     }
 }
 
@@ -768,21 +871,15 @@ impl TaskGroup {
         &self.kind
     }
 
-    /// Returns the shared type descriptor, when known.
-    #[must_use]
-    pub fn type_descriptor(&self) -> Option<TypeDescriptorId> {
-        self.type_descriptor
-    }
-
     /// Returns worker-local statistics.
     #[must_use]
     pub fn summary(&self) -> &TaskGroupSummary {
         &self.summary
     }
 
-    /// Returns the shared source location for this descriptor, when retained.
+    /// Returns the shared source location for this task group, when retained.
     #[must_use]
-    pub fn location(&self) -> Option<&TaskLocation> {
+    pub fn location(&self) -> Option<&Location> {
         self.location.as_ref()
     }
 
@@ -836,16 +933,10 @@ impl Task {
         self.parent
     }
 
-    /// Returns the type descriptor, when retained.
+    /// Returns the unified spawn call-site identity for this task.
     #[must_use]
-    pub fn type_descriptor(&self) -> Option<TypeDescriptorId> {
-        self.type_descriptor
-    }
-
-    /// Returns the registered source location, when retained.
-    #[must_use]
-    pub fn location(&self) -> Option<&TaskLocation> {
-        self.location.as_ref()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 
     /// Returns the concrete body size, including known zero.
@@ -876,12 +967,6 @@ impl Task {
     #[must_use]
     pub fn spawn_event(&self) -> Option<EventId> {
         self.spawn_event.clone()
-    }
-
-    /// Returns the interned spawn stack, when retained.
-    #[must_use]
-    pub fn spawn_stack(&self) -> Option<StackId> {
-        self.spawn_stack.clone()
     }
 
     /// Returns task-wide statistics.
@@ -920,12 +1005,6 @@ impl Task {
     #[must_use]
     pub fn execution(&self) -> Option<&Execution> {
         self.execution.as_ref()
-    }
-
-    /// Returns legacy wake-latency samples that are not pure queue intervals.
-    #[must_use]
-    pub fn wake_durations(&self) -> &[Duration] {
-        &self.wake_durations
     }
 }
 
@@ -1073,7 +1152,6 @@ struct Finalizer<'a> {
     event_indices_by_thread: BTreeMap<ThreadId, Vec<usize>>,
     runtime_event_indices: Vec<usize>,
     runtimes: BTreeMap<RuntimeId, RuntimeBuilder>,
-    locations: BTreeMap<(Option<RuntimeId>, TypeDescriptorId), TaskLocation>,
     scheduling_by_start: HashMap<usize, u64>,
     diagnostics: Vec<Diagnostic>,
     skipped_polls: u64,
@@ -1092,6 +1170,97 @@ struct RuntimeBuilder {
     tasks: BTreeMap<TaskId, TaskBuilder>,
 }
 
+#[derive(Default)]
+struct CountAccumulator {
+    samples: u64,
+    total: u64,
+    wide_total: u128,
+    minimum: Option<u64>,
+    maximum: Option<u64>,
+}
+
+impl CountAccumulator {
+    fn observe(&mut self, sample: u64) {
+        self.samples = self.samples.saturating_add(1);
+        self.total = self.total.saturating_add(sample);
+        self.wide_total = self.wide_total.saturating_add(u128::from(sample));
+        self.minimum = Some(self.minimum.map_or(sample, |current| current.min(sample)));
+        self.maximum = Some(self.maximum.map_or(sample, |current| current.max(sample)));
+    }
+
+    fn finish(self) -> CountSummary {
+        let mean = self
+            .wide_total
+            .checked_div(u128::from(self.samples))
+            .map(|mean| u64::try_from(mean).expect("mean of u64 values always fits in u64"));
+        CountSummary {
+            samples: self.samples,
+            total: self.total,
+            minimum: self.minimum,
+            mean,
+            maximum: self.maximum,
+        }
+    }
+}
+
+struct BusyPeriodBuilder {
+    started_at: Option<EventTimestamp>,
+    cycles: Vec<ExecutorCycle>,
+    cycle_durations: Vec<Duration>,
+    new_tasks: CountAccumulator,
+    woken_tasks: CountAccumulator,
+}
+
+impl BusyPeriodBuilder {
+    fn started(started_at: EventTimestamp) -> Self {
+        Self {
+            started_at: Some(started_at),
+            cycles: Vec::new(),
+            cycle_durations: Vec::new(),
+            new_tasks: CountAccumulator::default(),
+            woken_tasks: CountAccumulator::default(),
+        }
+    }
+
+    fn truncated() -> Self {
+        Self {
+            started_at: None,
+            cycles: Vec::new(),
+            cycle_durations: Vec::new(),
+            new_tasks: CountAccumulator::default(),
+            woken_tasks: CountAccumulator::default(),
+        }
+    }
+
+    fn push_cycle(&mut self, cycle: ExecutorCycle) {
+        self.cycle_durations.push(cycle.duration);
+        self.new_tasks.observe(cycle.new_tasks);
+        self.woken_tasks.observe(cycle.woken_tasks);
+        self.cycles.push(cycle);
+    }
+
+    fn finish(self, finished_at: Option<EventTimestamp>) -> BusyPeriod {
+        let duration = self
+            .started_at
+            .zip(finished_at)
+            .and_then(|(start, finish)| finish.ticks().checked_sub(start.ticks()))
+            .map(Duration::from_nanos);
+        let summary = CycleSummary {
+            cycles: count(self.cycles.len()),
+            duration: duration_summary(self.cycle_durations),
+            new_tasks: self.new_tasks.finish(),
+            woken_tasks: self.woken_tasks.finish(),
+        };
+        BusyPeriod {
+            started_at: self.started_at,
+            finished_at,
+            duration,
+            summary,
+            cycles: self.cycles.into_boxed_slice(),
+        }
+    }
+}
+
 struct WorkerBuilder {
     saw_asynchronous: bool,
     saw_blocking: bool,
@@ -1099,6 +1268,14 @@ struct WorkerBuilder {
     current_task: Option<TaskId>,
     parks: u64,
     unparks: u64,
+    open_cycle: Option<EventTimestamp>,
+    open_busy_period: Option<BusyPeriodBuilder>,
+    busy_periods: Vec<BusyPeriod>,
+    busy_period_durations: Vec<Duration>,
+    busy_period_cycles: CountAccumulator,
+    cycle_durations: Vec<Duration>,
+    cycle_new_tasks: CountAccumulator,
+    cycle_woken_tasks: CountAccumulator,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1111,7 +1288,7 @@ enum FirstPoll {
 struct TaskBuilder {
     key: TaskKey,
     parent: Option<TaskId>,
-    type_descriptor: Option<TypeDescriptorId>,
+    location: Option<Location>,
     body_size: Option<u64>,
     workers: BTreeSet<ThreadId>,
     state: TaskState,
@@ -1125,7 +1302,6 @@ struct TaskBuilder {
     first_poll: FirstPoll,
     ready_at: Option<EventTimestamp>,
     last_poll_finish: Option<EventTimestamp>,
-    wake_durations: Vec<Duration>,
 }
 
 struct BlockingStart {
@@ -1166,15 +1342,8 @@ struct OpenPoll {
 impl<'a> Finalizer<'a> {
     fn new(builder: Builder, storage: &'a Arc<Storage>) -> Self {
         let mut runtimes = BTreeMap::new();
-        let mut locations = BTreeMap::new();
         if let Some(source) = builder.source {
-            for location in source.task_locations {
-                locations.insert((None, location.type_descriptor), task_location(location));
-            }
             for runtime in source.runtimes {
-                for location in runtime.task_locations {
-                    locations.insert((Some(runtime.id), location.type_descriptor), task_location(location));
-                }
                 runtimes.insert(
                     runtime.id,
                     RuntimeBuilder {
@@ -1197,7 +1366,6 @@ impl<'a> Finalizer<'a> {
             event_indices_by_thread: builder.event_indices_by_thread,
             runtime_event_indices: builder.runtime_event_indices,
             runtimes,
-            locations,
             scheduling_by_start: HashMap::new(),
             diagnostics: Vec::new(),
             skipped_polls: 0,
@@ -1317,7 +1485,7 @@ impl<'a> Finalizer<'a> {
         let worker_thread = worker_event.then_some(event.thread_id);
         if worker_event {
             let worker = runtime.workers.entry(Some(event.thread_id)).or_insert_with(WorkerBuilder::unknown);
-            worker.observe(event.kind, worker_kind.as_ref());
+            worker.observe(event.kind, event.timestamp, payload, worker_kind.as_ref());
         }
         let Some(task_id) = task_id(event.kind, payload.subject_id, payload.related_id) else {
             return;
@@ -1574,7 +1742,7 @@ impl<'a> Finalizer<'a> {
             tasks.push(Arc::new(self.finish_task(task)));
         }
         let mut worker_builders = builder.workers;
-        let mut grouped = BTreeMap::<Option<ThreadId>, BTreeMap<(TaskKindKey, Option<TypeDescriptorId>), Vec<Arc<Task>>>>::new();
+        let mut grouped = BTreeMap::<Option<ThreadId>, BTreeMap<(TaskKindKey, Option<Location>), Vec<Arc<Task>>>>::new();
         for task in &tasks {
             let unassigned = task.workers.is_empty();
             let worker_threads = task.workers.iter().copied().map(Some).chain(unassigned.then_some(None));
@@ -1583,7 +1751,7 @@ impl<'a> Finalizer<'a> {
                 grouped
                     .entry(worker_thread)
                     .or_default()
-                    .entry((TaskKindKey::from(&task.kind), task.type_descriptor))
+                    .entry((TaskKindKey::from(&task.kind), task.call_site().location().cloned()))
                     .or_default()
                     .push(Arc::clone(task));
             }
@@ -1595,13 +1763,13 @@ impl<'a> Finalizer<'a> {
                 .map(|worker_groups| {
                     worker_groups
                         .into_iter()
-                        .map(|((kind, descriptor), group_tasks)| {
-                            TaskGroup::new(kind.task_kind(), descriptor, group_tasks.into_boxed_slice(), worker_thread)
+                        .map(|((kind, location), group_tasks)| {
+                            TaskGroup::new(kind.task_kind(), location, group_tasks.into_boxed_slice(), worker_thread)
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            workers.push(Worker::new(runtime_id, worker_thread, &worker_builder, groups));
+            workers.push(Worker::new(runtime_id, worker_thread, worker_builder, groups));
         }
         let summary = RuntimeSummary {
             workers: count(workers.len()),
@@ -1626,12 +1794,6 @@ impl<'a> Finalizer<'a> {
     }
 
     fn finish_task(&self, builder: TaskBuilder) -> Task {
-        let location = builder.type_descriptor.and_then(|descriptor| {
-            self.locations
-                .get(&(Some(builder.key.runtime_id), descriptor))
-                .or_else(|| self.locations.get(&(None, descriptor)))
-                .cloned()
-        });
         let mut task_event_indices = builder.direct_event_indices;
         let mut polls = Vec::new();
         for draft in builder.polls.into_iter().filter(|poll| poll.rejection.is_none()) {
@@ -1689,31 +1851,29 @@ impl<'a> Finalizer<'a> {
             .chain(polls.iter().filter_map(|poll| poll.delay))
             .collect();
         let spawn_event = builder.spawn_event_index.and_then(|index| EventId::from_index(index).ok());
-        let spawn_stack = builder.spawn_event_index.and_then(|index| self.storage.events[index].stack.clone());
+        let spawn_stack = builder
+            .spawn_event_index
+            .and_then(|index| self.storage.events[index].call_site.stack_id());
         Task {
             key: builder.key,
             parent: builder.parent,
-            type_descriptor: builder.type_descriptor,
-            location,
+            call_site: CallSite::new(spawn_stack, builder.location),
             body_size: builder.body_size,
             workers: builder.workers.into_iter().collect::<Vec<_>>().into_boxed_slice(),
             state: builder.state,
             kind: builder.kind,
             spawn_event,
-            spawn_stack,
             summary: TaskSummary {
                 events: count(events.len()),
                 polls: count(polls.len()),
                 execution: execution.is_some(),
                 poll_time: duration_summary(poll_durations),
                 poll_delay: duration_summary(poll_delays),
-                wake_time: duration_summary(builder.wake_durations.clone()),
             },
             queue_time,
             polls: polls.into_boxed_slice(),
             execution,
             events,
-            wake_durations: builder.wake_durations.into_boxed_slice(),
         }
     }
 
@@ -1736,6 +1896,14 @@ impl WorkerBuilder {
             current_task: None,
             parks: 0,
             unparks: 0,
+            open_cycle: None,
+            open_busy_period: None,
+            busy_periods: Vec::new(),
+            busy_period_durations: Vec::new(),
+            busy_period_cycles: CountAccumulator::default(),
+            cycle_durations: Vec::new(),
+            cycle_new_tasks: CountAccumulator::default(),
+            cycle_woken_tasks: CountAccumulator::default(),
         }
     }
 
@@ -1747,7 +1915,18 @@ impl WorkerBuilder {
         }
     }
 
-    fn observe(&mut self, event: EventKind, kind: Option<&WorkerKind>) {
+    fn close_busy_period(&mut self, finished_at: Option<EventTimestamp>) {
+        if let Some(period) = self.open_busy_period.take() {
+            let period = period.finish(finished_at);
+            if let Some(duration) = period.duration {
+                self.busy_period_durations.push(duration);
+            }
+            self.busy_period_cycles.observe(period.summary.cycles);
+            self.busy_periods.push(period);
+        }
+    }
+
+    fn observe(&mut self, event: EventKind, timestamp: EventTimestamp, payload: RuntimeEvent, kind: Option<&WorkerKind>) {
         match kind {
             Some(WorkerKind::Asynchronous) => self.saw_asynchronous = true,
             Some(WorkerKind::Blocking) => self.saw_blocking = true,
@@ -1758,13 +1937,45 @@ impl WorkerBuilder {
                 if event == EventKind::WorkerUnparked {
                     self.unparks = self.unparks.saturating_add(1);
                 }
+                self.open_cycle = None;
+                self.close_busy_period(None);
+                self.open_busy_period = Some(BusyPeriodBuilder::started(timestamp));
                 self.state = Some(WorkerState::Running);
             }
             EventKind::WorkerParked => {
                 self.parks = self.parks.saturating_add(1);
+                self.open_cycle = None;
+                self.close_busy_period(Some(timestamp));
                 self.state = Some(WorkerState::Parked);
             }
-            EventKind::WorkerStopped => self.state = Some(WorkerState::Stopped),
+            EventKind::WorkerStopped => {
+                self.open_cycle = None;
+                self.close_busy_period(Some(timestamp));
+                self.state = Some(WorkerState::Stopped);
+            }
+            EventKind::WorkerCycleStarted => {
+                self.open_cycle = Some(timestamp);
+            }
+            EventKind::WorkerCycleFinished => {
+                if let Some(started_at) = self.open_cycle.take()
+                    && let Some(nanos) = timestamp.ticks().checked_sub(started_at.ticks())
+                {
+                    let duration = Duration::from_nanos(nanos);
+                    let cycle = ExecutorCycle {
+                        started_at,
+                        finished_at: timestamp,
+                        duration,
+                        new_tasks: payload.value_0,
+                        woken_tasks: payload.value_1,
+                    };
+                    self.cycle_durations.push(duration);
+                    self.cycle_new_tasks.observe(cycle.new_tasks);
+                    self.cycle_woken_tasks.observe(cycle.woken_tasks);
+                    self.open_busy_period
+                        .get_or_insert_with(BusyPeriodBuilder::truncated)
+                        .push_cycle(cycle);
+                }
+            }
             _ => {}
         }
     }
@@ -1775,7 +1986,7 @@ impl TaskBuilder {
         Self {
             key: TaskKey::new(runtime_id, task_id),
             parent: None,
-            type_descriptor: None,
+            location: None,
             body_size: None,
             workers: BTreeSet::new(),
             state: TaskState::Unknown,
@@ -1789,28 +2000,18 @@ impl TaskBuilder {
             first_poll: FirstPoll::Unseen,
             ready_at: None,
             last_poll_finish: None,
-            wake_durations: Vec::new(),
         }
     }
 
-    fn poll_delay(&mut self, started_at: EventTimestamp, descriptor: Option<TypeDescriptorId>, value_0: u64, value_1: u64) -> Option<u64> {
-        let delay = self
-            .ready_at
+    fn poll_delay(&mut self, started_at: EventTimestamp, value_0: u64, value_1: u64) -> Option<u64> {
+        self.ready_at
             .take()
             .and_then(|wake| {
                 started_at
                     .ticks()
                     .checked_sub(wake.max(self.last_poll_finish.unwrap_or(wake)).ticks())
             })
-            .or_else(|| match (descriptor.is_some(), value_1) {
-                (true, 0) if value_0 > 0 => Some(value_0),
-                (false, 2) => Some(value_0), // Legacy marker for a measured queue interval, including zero.
-                _ => None,
-            });
-        if delay.is_none() && descriptor.is_none() && value_1 == 1 {
-            self.wake_durations.push(Duration::from_nanos(value_0));
-        }
-        delay
+            .or_else(|| (value_1 == 0 && value_0 > 0).then_some(value_0))
     }
 
     fn set_active_state(&mut self, state: TaskState) {
@@ -1819,15 +2020,11 @@ impl TaskBuilder {
         }
     }
 
-    fn observe_spawn(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent, legacy_layout: bool) {
+    fn observe_spawn(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent) {
         self.spawn_event_index.get_or_insert(index);
         self.spawned_at.get_or_insert(event.timestamp);
         self.parent = TaskId::from_raw(payload.related_id);
-        self.body_size = if legacy_layout && event.kind == EventKind::TaskSpawned {
-            payload.value_1.checked_sub(1)
-        } else {
-            (payload.value_0 != 0).then_some(payload.value_0)
-        };
+        self.body_size = (payload.value_0 != 0).then_some(payload.value_0);
         if self.state == TaskState::Unknown {
             self.state = TaskState::Queued;
         }
@@ -1839,9 +2036,9 @@ impl TaskBuilder {
     fn observe_poll_started(&mut self, event: &CompactEvent, payload: RuntimeEvent) -> Option<u64> {
         self.kind = TaskKind::Asynchronous;
         self.set_active_state(TaskState::Running);
-        let delay = self.poll_delay(event.timestamp, payload.type_id, payload.value_0, payload.value_1);
+        let delay = self.poll_delay(event.timestamp, payload.value_0, payload.value_1);
         if self.first_poll == FirstPoll::Unseen {
-            self.first_poll = if delay.is_none() && payload.type_id.is_some() && payload.value_1 == 1 {
+            self.first_poll = if delay.is_none() && payload.value_1 == 1 {
                 FirstPoll::Found {
                     worker: event.thread_id,
                     at: event.timestamp,
@@ -1855,9 +2052,7 @@ impl TaskBuilder {
 
     fn observe(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent) -> Option<u64> {
         let kind = event.kind;
-        let legacy_layout = payload.type_id.is_none();
-        if !legacy_layout
-            && self.kind == TaskKind::Unknown
+        if self.kind == TaskKind::Unknown
             && matches!(
                 kind,
                 EventKind::TaskSpawned
@@ -1869,21 +2064,14 @@ impl TaskBuilder {
         {
             self.kind = TaskKind::Asynchronous;
         }
-        if self.type_descriptor.is_none() {
-            self.type_descriptor = payload.type_id.or_else(|| match kind {
-                EventKind::TaskSpawned => TypeDescriptorId::from_raw(payload.value_0),
-                EventKind::TaskReady
-                | EventKind::TaskPollStarted
-                | EventKind::TaskPollFinished
-                | EventKind::TaskCompleted
-                | EventKind::TaskCanceled
-                | EventKind::TaskPanicked => TypeDescriptorId::from_raw(payload.related_id),
-                _ => None,
-            });
+        if self.location.is_none()
+            && let Some(location) = event.call_site.location()
+        {
+            self.location = Some(location.clone());
         }
         match kind {
             EventKind::TaskSpawned | EventKind::BlockingTaskSpawned => {
-                self.observe_spawn(index, event, payload, legacy_layout);
+                self.observe_spawn(index, event, payload);
             }
             EventKind::BlockingTaskStarted => {
                 if payload.value_1 != 0 {
@@ -1903,6 +2091,9 @@ impl TaskBuilder {
             }
             EventKind::TaskPollStarted => return self.observe_poll_started(event, payload),
             EventKind::TaskPollFinished => {
+                if self.body_size.is_none() && payload.value_0 != 0 {
+                    self.body_size = Some(payload.value_0);
+                }
                 if self.first_poll == FirstPoll::Unseen {
                     self.first_poll = FirstPoll::Unavailable;
                 }
@@ -1938,7 +2129,25 @@ impl TaskBuilder {
 }
 
 impl Worker {
-    fn new(runtime_id: RuntimeId, worker_thread: Option<ThreadId>, builder: &WorkerBuilder, task_groups: Vec<TaskGroup>) -> Self {
+    fn new(runtime_id: RuntimeId, worker_thread: Option<ThreadId>, mut builder: WorkerBuilder, task_groups: Vec<TaskGroup>) -> Self {
+        builder.close_busy_period(None);
+        let kind = builder.worker_kind();
+        let (busy_periods, busy_period_summary, cycles) = if kind == WorkerKind::Blocking {
+            (Vec::new(), BusyPeriodSummary::default(), CycleSummary::default())
+        } else {
+            let cycles = CycleSummary {
+                cycles: count(builder.cycle_durations.len()),
+                duration: duration_summary(builder.cycle_durations),
+                new_tasks: builder.cycle_new_tasks.finish(),
+                woken_tasks: builder.cycle_woken_tasks.finish(),
+            };
+            let busy_period_summary = BusyPeriodSummary {
+                periods: count(builder.busy_periods.len()),
+                duration: duration_summary(builder.busy_period_durations),
+                cycles: builder.busy_period_cycles.finish(),
+            };
+            (builder.busy_periods, busy_period_summary, cycles)
+        };
         let summary = WorkerSummary {
             task_groups: count(task_groups.len()),
             tasks: task_groups.iter().map(|group| group.summary.tasks).sum(),
@@ -1955,20 +2164,23 @@ impl Worker {
                     .flat_map(|group| group.execution_durations.iter().copied())
                     .collect(),
             ),
+            cycles,
+            busy_periods: busy_period_summary,
         };
         Self {
             key: WorkerKey::new(runtime_id, worker_thread),
-            kind: builder.worker_kind(),
+            kind,
             state: builder.state,
             current_task: builder.current_task,
             summary,
+            busy_periods: busy_periods.into_boxed_slice(),
             task_groups: task_groups.into_boxed_slice(),
         }
     }
 }
 
 impl TaskGroup {
-    fn new(kind: TaskKind, type_descriptor: Option<TypeDescriptorId>, tasks: Box<[Arc<Task>]>, worker: Option<ThreadId>) -> Self {
+    fn new(kind: TaskKind, location: Option<Location>, tasks: Box<[Arc<Task>]>, worker: Option<ThreadId>) -> Self {
         let local_polls = tasks
             .iter()
             .flat_map(|task| task.polls.iter())
@@ -2004,9 +2216,8 @@ impl TaskGroup {
         };
         Self {
             kind,
-            type_descriptor,
             summary,
-            location: uniform(tasks.iter().map(|task| task.location.clone())),
+            location,
             body_size: tasks.iter().find_map(|task| task.body_size),
             tasks,
             poll_durations: poll_durations.into_boxed_slice(),
@@ -2031,11 +2242,6 @@ fn task_outcomes(tasks: &[Arc<Task>]) -> TaskOutcomeSummary {
         }
     }
     summary
-}
-
-fn uniform<T: Clone + Eq>(mut values: impl Iterator<Item = Option<T>>) -> Option<T> {
-    let first = values.next()??;
-    values.all(|value| value.as_ref() == Some(&first)).then_some(first)
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -2168,6 +2374,7 @@ fn duration_summary(mut samples: Vec<Duration>) -> DurationSummary {
     DurationSummary {
         samples: count,
         total,
+        minimum: samples.first().copied(),
         mean: divide_duration(total, count),
         median: Some(median),
         maximum: samples.last().copied(),
@@ -2228,14 +2435,6 @@ fn is_execution_diagnostic(kind: &DiagnosticKind) -> bool {
     )
 }
 
-fn task_location(location: seismograph_runtime::snapshot::TaskLocation) -> TaskLocation {
-    TaskLocation {
-        file: location.file.into_boxed_str(),
-        line: location.line,
-        column: location.column,
-    }
-}
-
 fn poll_outcome(value: u64) -> Option<TaskOutcome> {
     match value {
         1 => Some(TaskOutcome::Completed),
@@ -2249,9 +2448,7 @@ fn adjacent_poll_outcome(finish: &CompactEvent, next: &CompactEvent) -> Option<T
     let (EventPayload::Runtime(poll), EventPayload::Runtime(terminal)) = (finish.payload, next.payload) else {
         return None;
     };
-    if poll.type_id.is_none()
-        || terminal.type_id.is_none()
-        || poll.runtime_id != terminal.runtime_id
+    if poll.runtime_id != terminal.runtime_id
         || poll.subject_id != terminal.subject_id
         || finish.sequence.get().checked_add(1) != Some(next.sequence.get())
         || finish.timestamp != next.timestamp
@@ -2289,7 +2486,9 @@ fn state_from_outcome(outcome: TaskOutcome) -> TaskState {
 
 fn worker_kind(kind: EventKind, duration_nanos: u64) -> Option<WorkerKind> {
     match kind {
-        EventKind::TaskPollStarted | EventKind::TaskPollFinished => Some(WorkerKind::Asynchronous),
+        EventKind::TaskPollStarted | EventKind::TaskPollFinished | EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished => {
+            Some(WorkerKind::Asynchronous)
+        }
         EventKind::BlockingTaskStarted | EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked => Some(WorkerKind::Blocking),
         EventKind::BlockingTaskCanceled if duration_nanos != 0 => Some(WorkerKind::Blocking),
         _ => None,
@@ -2359,7 +2558,7 @@ impl std::fmt::Debug for TaskGroup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TaskGroup")
             .field("kind", &self.kind)
-            .field("type_descriptor", &self.type_descriptor)
+            .field("location", &self.location)
             .field("summary", &self.summary)
             .finish_non_exhaustive()
     }
@@ -2431,14 +2630,35 @@ mod tests {
         assert_eq!(worker_kind(EventKind::BlockingTaskCanceled, 0), None);
         assert_eq!(worker_kind(EventKind::BlockingTaskCanceled, 1), Some(WorkerKind::Blocking));
 
+        let empty_payload = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
         let mut worker = WorkerBuilder::unknown();
-        worker.observe(EventKind::TaskPollStarted, Some(&WorkerKind::Asynchronous));
+        worker.observe(
+            EventKind::TaskPollStarted,
+            EventTimestamp::from_ticks(1),
+            empty_payload,
+            Some(&WorkerKind::Asynchronous),
+        );
         assert_eq!(worker.worker_kind(), WorkerKind::Asynchronous);
-        worker.observe(EventKind::TaskPollFinished, Some(&WorkerKind::Asynchronous));
+        worker.observe(
+            EventKind::TaskPollFinished,
+            EventTimestamp::from_ticks(2),
+            empty_payload,
+            Some(&WorkerKind::Asynchronous),
+        );
         assert_eq!(worker.worker_kind(), WorkerKind::Asynchronous);
-        worker.observe(EventKind::BlockingTaskStarted, Some(&WorkerKind::Blocking));
+        worker.observe(
+            EventKind::BlockingTaskStarted,
+            EventTimestamp::from_ticks(3),
+            empty_payload,
+            Some(&WorkerKind::Blocking),
+        );
         assert_eq!(worker.worker_kind(), WorkerKind::Unknown);
-        worker.observe(EventKind::BlockingTaskCompleted, Some(&WorkerKind::Blocking));
+        worker.observe(
+            EventKind::BlockingTaskCompleted,
+            EventTimestamp::from_ticks(4),
+            empty_payload,
+            Some(&WorkerKind::Blocking),
+        );
         assert_eq!(worker.worker_kind(), WorkerKind::Unknown);
     }
 
@@ -2596,11 +2816,6 @@ mod tests {
         assert_eq!(divide_duration(Duration::from_nanos(10), 2), Some(Duration::from_nanos(5)));
         assert_eq!(divide_duration(Duration::new(2, 1), 2), Some(Duration::new(1, 0)));
         assert_eq!(divide_duration(Duration::MAX, 1), Some(Duration::MAX));
-        assert_eq!(super::uniform::<u8>(std::iter::empty()), None);
-        assert_eq!(super::uniform([Some(7_u8)].into_iter()), Some(7));
-        assert_eq!(super::uniform([Some(7_u8), Some(7), Some(7)].into_iter()), Some(7));
-        assert_eq!(super::uniform([Some(7_u8), Some(8)].into_iter()), None);
-        assert_eq!(super::uniform([None, Some(7_u8)].into_iter()), None);
     }
 
     fn storage(events: Vec<Event>) -> Arc<crate::capture::Storage> {

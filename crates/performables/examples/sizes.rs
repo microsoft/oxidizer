@@ -15,6 +15,7 @@ use performables::sync::lock::RwLock;
 use performables::sync::mutex::Mutex;
 use performables::sync::notify::Notify;
 use performables::sync::once::{LazyLock, OnceLock};
+use performables::sync::semaphore::Semaphore;
 
 #[global_allocator]
 static ALLOCATOR: Allocator<std::alloc::System> = Allocator::system();
@@ -27,12 +28,13 @@ fn main() {
     modes::<Condvar, Condvar<sync::Async>>("Condvar");
     modes::<Barrier, Barrier<sync::Async>>("Barrier");
     modes::<Notify, Notify<sync::Async>>("Notify");
+    modes::<Semaphore, Semaphore<sync::Async>>("Semaphore");
+    modes::<OnceLock<u64>, OnceLock<u64, sync::Async>>("OnceLock");
     println!();
     fixed::<Arc<u64>>("Arc");
     fixed::<Weak<u64>>("Weak");
     fixed::<Arc<u64, PerThread>>("Arc<_, PerThread>");
     fixed::<Arc<u64, PerNuma>>("Arc<_, PerNuma>");
-    fixed::<OnceLock<u64>>("OnceLock");
     fixed::<LazyLock<u64>>("LazyLock");
     fixed::<Sender<u64>>("Sender");
     fixed::<Receiver<u64>>("Receiver");

@@ -20,12 +20,6 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 [package.metadata.docs.rs]
 all-features = true
 
-# The Miri-only compression fallback avoids the workspace-unified zlib-rs
-# backend, which has a known Miri soundness failure. cargo-udeps does not
-# recognize cfg(miri) usage.
-[package.metadata.cargo-udeps.ignore]
-normal = ["miniz_oxide"]
-
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "serde_core::de::*",
@@ -44,6 +38,10 @@ test-util = ["monitor", "seismograph_protocol/test-util"]
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = { workspace = true }
 
+# Miri avoids the workspace-unified zlib-rs backend.
+[target.'cfg(miri)'.dependencies]
+miniz_oxide = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
 
@@ -52,13 +50,13 @@ backtrace = { workspace = true, features = ["std"] }
 derive_more = { workspace = true, features = ["debug"] }
 flate2 = { workspace = true, features = ["miniz_oxide"] }
 foldhash = { workspace = true, features = ["std"] }
-miniz_oxide.workspace = true
 postcard.workspace = true
 seismograph_protocol = { workspace = true, optional = true }
 serde = { workspace = true, features = ["alloc", "derive"] }
 
 [dev-dependencies]
 insta = { workspace = true, features = ["json"] }
+miniz_oxide = { workspace = true }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 serde_json = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
@@ -69,6 +67,10 @@ required-features = ["serde"]
 
 [[test]]
 name = "event_payload"
+required-features = ["test-util"]
+
+[[test]]
+name = "locations"
 required-features = ["test-util"]
 
 [[test]]

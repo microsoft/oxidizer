@@ -1,6 +1,6 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
-expression: rendered
+expression: "render(areas, Some(&snapshot), None, state)"
 ---
 100x22
 ┌ Primitive Types · 1-1 of 1 · 3 retained primitive · 3 source accepted · 0 overwritten ───────────┐
@@ -15,12 +15,12 @@ expression: rendered
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-2 of 2 ─────────────────────────────────────────────────────────────────────────────┐
 │     Events▲ Location                                                                             │
-│           1 Backtraces disabled                                                                  │
 │           1 app::lock (worker.rs:12)                                                             │
+│           1 not captured                                                                         │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Stack Trace · application frames · Backtraces disabled ──────────────────────────────────────────┐
-│Backtraces were not captured for this hotspot.                                                    │
-│                                                                                                  │
+┌ Stack Trace · application frames · app::lock (worker.rs:12) ─────────────────────────────────────┐
+│Location: not captured                                                                            │
+│  0  app::lock (worker.rs:12)                                                                     │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

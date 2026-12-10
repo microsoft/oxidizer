@@ -26,10 +26,12 @@
 //! order. Each method records only its named observation. For example,
 //! [`asynchronous::Task::complete`] does not record a poll finish.
 //!
-//! [`TaskIdentity`] lets the runtime assign an identity before it records the
-//! task. Event recording retains only events emitted after recording starts.
-//! Runtime lifecycle reconstruction belongs to the `seismograph_model` crate.
-//! This partial late lifecycle is intentional.
+//! [`TaskIdentity`] lets the runtime assign an identity and source location
+//! before it records the task. Task events always attach that location directly
+//! to each record whenever runtime-task recording is enabled. Event
+//! recording retains only events emitted after recording starts. Runtime
+//! lifecycle reconstruction belongs to the `seismograph_model` crate. This
+//! partial late lifecycle is intentional.
 //!
 //! # Runtime integration
 //!
@@ -82,6 +84,6 @@ mod runtime;
 mod task_identity;
 mod task_outcome;
 
-pub use runtime::{Runtime, RuntimeBuilder, TaskProperties};
+pub use runtime::{CycleProperties, Runtime, RuntimeBuilder, TaskProperties};
 pub use task_identity::TaskIdentity;
 pub use task_outcome::TaskOutcome;

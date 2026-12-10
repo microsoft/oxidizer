@@ -12,7 +12,7 @@ use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 use crate::operations::Operation;
-use crate::{EventCollection, EventSummary, ObjectIdentity, StackId, allocations, primitives};
+use crate::{CallSite, EventCollection, EventSummary, ObjectIdentity, allocations, primitives};
 
 /// Summary of the complete thread model.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,10 +90,10 @@ pub struct RelatedObject {
     related_stacks: StackGroups,
 }
 
-/// Exact raw stack membership for one side of a relationship.
+/// Call-site membership for one side of a relationship.
 #[derive(Clone, Debug)]
 pub struct StackGroup {
-    stack_id: Option<StackId>,
+    call_site: CallSite,
     events: u64,
 }
 
@@ -282,13 +282,13 @@ impl Thread {
 struct RelationshipFact {
     thread_id: ThreadId,
     operation: Operation,
-    stack_id: Option<StackId>,
+    call_site: CallSite,
 }
 
 struct FactGroup {
     thread_id: ThreadId,
     operation: Operation,
-    stack_id: Option<StackId>,
+    call_site: CallSite,
     events: u64,
 }
 
@@ -372,7 +372,7 @@ fn relationship_objects(allocations: &allocations::Model, primitives: &primitive
             .push(RelationshipFact {
                 thread_id: record.recorder_thread_id(),
                 operation: record.operation(),
-                stack_id: record.stack_id(),
+                call_site: record.call_site().clone(),
             });
     }
     for fact in primitives.facts() {
@@ -382,7 +382,7 @@ fn relationship_objects(allocations: &allocations::Model, primitives: &primitive
             .push(RelationshipFact {
                 thread_id: fact.thread_id,
                 operation: fact.operation,
-                stack_id: fact.stack_id.clone(),
+                call_site: fact.call_site.clone(),
             });
     }
     let mut objects = objects.into_iter().collect::<Vec<_>>();
@@ -433,26 +433,27 @@ fn add_relationship_object(
 }
 
 fn fact_groups(mut facts: Vec<RelationshipFact>) -> Vec<FactGroup> {
-    facts.sort_unstable_by(|left, right| {
+    facts.sort_by(|left, right| {
         left.thread_id
             .cmp(&right.thread_id)
             .then_with(|| left.operation.cmp(&right.operation))
-            .then_with(|| left.stack_id.cmp(&right.stack_id))
+            .then_with(|| left.call_site.cmp(&right.call_site))
     });
     let mut groups = Vec::<FactGroup>::with_capacity(facts.len());
     for fact in facts {
         if let Some(group) = groups.last_mut()
             && group.thread_id == fact.thread_id
             && group.operation == fact.operation
-            && group.stack_id == fact.stack_id
+            && group.call_site == fact.call_site
         {
+            group.call_site.merge_location(fact.call_site.location());
             group.events = group.events.saturating_add(1);
             continue;
         }
         groups.push(FactGroup {
             thread_id: fact.thread_id,
             operation: fact.operation,
-            stack_id: fact.stack_id,
+            call_site: fact.call_site,
             events: 1,
         });
     }
@@ -488,18 +489,19 @@ fn related_histories(operation: Operation, groups: &[FactGroup]) -> Vec<Particip
 fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> StackGroups {
     let mut counts = groups
         .into_iter()
-        .map(|group| (group.stack_id.clone(), group.events))
+        .map(|group| (group.call_site.clone(), group.events))
         .collect::<Vec<_>>();
-    counts.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    counts.sort_by(|(left, _), (right, _)| left.cmp(right));
     let mut stacks = Vec::<StackGroup>::with_capacity(counts.len());
-    for (stack_id, events) in counts {
+    for (call_site, events) in counts {
         if let Some(stack) = stacks.last_mut()
-            && stack.stack_id == stack_id
+            && stack.call_site == call_site
         {
+            stack.call_site.merge_location(call_site.location());
             stack.events = stack.events.saturating_add(events);
             continue;
         }
-        stacks.push(StackGroup { stack_id, events });
+        stacks.push(StackGroup { call_site, events });
     }
     StackGroups::from_vec(stacks)
 }
@@ -616,10 +618,10 @@ impl StackGroups {
 }
 
 impl StackGroup {
-    /// Returns the exact raw stack identity, including the no-stack group.
+    /// Returns the unified call-site identity for this group.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 
     /// Returns retained event occurrences.
@@ -658,13 +660,13 @@ mod tests {
         stack_groups,
     };
     use crate::operations::Operation;
-    use crate::{ObjectIdentity, StackId};
+    use crate::{CallSite, ObjectIdentity, StackId};
 
     fn fact(thread: u64, operation: Operation, stack: Option<usize>) -> RelationshipFact {
         RelationshipFact {
             thread_id: ThreadId::new(thread),
             operation,
-            stack_id: stack.map(|index| StackId::from_index(index).unwrap()),
+            call_site: CallSite::new(stack.map(|index| StackId::from_index(index).unwrap()), None),
         }
     }
 
@@ -684,7 +686,7 @@ mod tests {
                 .map(|group| (
                     group.thread_id.get(),
                     group.operation,
-                    group.stack_id.as_ref().map(StackId::get),
+                    group.call_site.stack_id().map(|id| id.get()),
                     group.events,
                 ))
                 .collect::<Vec<_>>(),
@@ -711,7 +713,7 @@ mod tests {
             stacks
                 .as_slice()
                 .iter()
-                .map(|stack| (stack.stack_id().map(|id| id.get()), stack.events()))
+                .map(|stack| (stack.call_site().stack_id().map(|id| id.get()), stack.events()))
                 .collect::<Vec<_>>(),
             [(None, 2), (Some(0), 1), (Some(1), 1), (Some(2), 1)]
         );
@@ -723,39 +725,41 @@ mod tests {
         let one = stack_groups([&FactGroup {
             thread_id: ThreadId::new(1),
             operation: Operation::MutexAccess,
-            stack_id: None,
+            call_site: CallSite::unknown(),
             events: 3,
         }]);
         assert_eq!(one.as_slice().len(), 1);
         assert_eq!(one.as_slice()[0].events(), 3);
 
+        let loc = seismograph::Location::new("src/lock.rs", 7, 1);
         let many = stack_groups([
             &FactGroup {
                 thread_id: ThreadId::new(1),
                 operation: Operation::MutexAccess,
-                stack_id: Some(StackId::from_index(1).unwrap()),
+                call_site: CallSite::from_stack(StackId::from_index(1).unwrap()),
                 events: 2,
             },
             &FactGroup {
                 thread_id: ThreadId::new(2),
                 operation: Operation::MutexAccess,
-                stack_id: Some(StackId::from_index(0).unwrap()),
+                call_site: CallSite::from_stack(StackId::from_index(0).unwrap()),
                 events: 1,
             },
             &FactGroup {
                 thread_id: ThreadId::new(3),
                 operation: Operation::MutexAccess,
-                stack_id: Some(StackId::from_index(0).unwrap()),
+                call_site: CallSite::new(Some(StackId::from_index(0).unwrap()), Some(loc.clone())),
                 events: 4,
             },
         ]);
         assert_eq!(
             many.as_slice()
                 .iter()
-                .map(|stack| (stack.stack_id().unwrap().get(), stack.events()))
+                .map(|stack| (stack.call_site().stack_id().unwrap().get(), stack.events()))
                 .collect::<Vec<_>>(),
             [(0, 5), (1, 2)]
         );
+        assert_eq!(many.as_slice()[0].call_site().location(), Some(&loc));
     }
 
     #[test]
@@ -776,5 +780,71 @@ mod tests {
         assert_eq!(owner.get(&Operation::MutexAccess).unwrap().events, 2);
         assert_eq!(owner.get(&Operation::MutexAccess).unwrap().objects, 1);
         assert_eq!(owner.get(&Operation::MutexContention).unwrap().events, 1);
+    }
+
+    #[test]
+    fn fact_groups_preserve_first_recorded_location_for_same_stack() {
+        let shared_stack = StackId::from_index(0).unwrap();
+        let first_location = seismograph::Location::new("src/first.rs", 10, 2);
+        let second_location = seismograph::Location::new("src/second.rs", 20, 4);
+
+        let mut facts = (1..=24_usize)
+            .rev()
+            .map(|index| fact(u64::try_from(index).unwrap() + 1, Operation::MutexAccess, Some(index)))
+            .collect::<Vec<_>>();
+        facts.insert(
+            0,
+            RelationshipFact {
+                thread_id: ThreadId::new(10),
+                operation: Operation::MutexAccess,
+                call_site: CallSite::new(Some(shared_stack.clone()), Some(first_location.clone())),
+            },
+        );
+        facts.push(RelationshipFact {
+            thread_id: ThreadId::new(10),
+            operation: Operation::MutexAccess,
+            call_site: CallSite::new(Some(shared_stack.clone()), Some(second_location.clone())),
+        });
+
+        let groups = fact_groups(facts);
+        let shared = groups
+            .iter()
+            .find(|group| group.thread_id == ThreadId::new(10) && group.call_site.stack_id() == Some(shared_stack.clone()))
+            .unwrap();
+        assert_eq!(shared.events, 2);
+        assert_eq!(shared.call_site.location(), Some(&first_location));
+
+        let mut stack_input = (1..=24_usize)
+            .rev()
+            .map(|index| FactGroup {
+                thread_id: ThreadId::new(1),
+                operation: Operation::MutexAccess,
+                call_site: CallSite::from_stack(StackId::from_index(index).unwrap()),
+                events: 1,
+            })
+            .collect::<Vec<_>>();
+        stack_input.insert(
+            0,
+            FactGroup {
+                thread_id: ThreadId::new(1),
+                operation: Operation::MutexAccess,
+                call_site: CallSite::new(Some(shared_stack.clone()), Some(first_location.clone())),
+                events: 2,
+            },
+        );
+        stack_input.push(FactGroup {
+            thread_id: ThreadId::new(1),
+            operation: Operation::MutexContention,
+            call_site: CallSite::new(Some(shared_stack.clone()), Some(second_location)),
+            events: 3,
+        });
+        let merged = stack_groups(stack_input.iter());
+        let stack_group = merged
+            .as_slice()
+            .iter()
+            .find(|group| group.call_site().stack_id() == Some(shared_stack.clone()))
+            .unwrap();
+        assert_eq!(stack_group.events(), 5);
+        assert_eq!(stack_group.call_site().location(), Some(&first_location));
     }
 }

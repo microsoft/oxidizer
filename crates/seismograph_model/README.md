@@ -15,6 +15,11 @@
 
 Immutable in-memory models for one Seismograph snapshot.
 
+ > [!IMPORTANT]
+ > This crate is a utility library. Its public API changes frequently.
+ > Do not use it in production services.
+ > Performance is not a focus. Creating a model requires substantial resources.
+
 [`Model::from_snapshot`][__link0] consumes decoded snapshot data and stores each
 source event once. The constructor interns ordered stacks, builds thread
 membership, allocation lifetimes, primitive groups, I/O operations, cache
@@ -42,7 +47,7 @@ supports Serde and Jiff duration strings for saved analyzer configuration.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_model">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbefwuCyuyzm0b7e26oK1SAQAb8x1E0r8oBZsb8MqLlsMGiAphZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNeSlNYUloPcbZG6T2pFg6_QbCUZ0f7QKbJYb1gIIeWRqK3hhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
  [__link0]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Model::from_snapshot
  [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/struct.Model.html
  [__link2]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=EventCollection::get

@@ -26,6 +26,8 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
         EventKind::BlockingTaskCompleted,
         EventKind::BlockingTaskCanceled,
         EventKind::BlockingTaskPanicked,
+        EventKind::WorkerCycleStarted,
+        EventKind::WorkerCycleFinished,
     ];
     assert_eq!(
         kinds.map(|kind| kind.label().unwrap()),
@@ -35,6 +37,8 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
             "blocking task completed",
             "blocking task canceled",
             "blocking task panicked",
+            "worker cycle started",
+            "worker cycle finished",
         ]
     );
     assert!(kinds.into_iter().all(|kind| Operation::from_event_kind(kind).is_none()));
@@ -139,6 +143,8 @@ fn runtime_and_operation_labels_cover_the_complete_supported_catalog() {
             FamilyKind::Barrier,
             FamilyKind::Condvar,
             FamilyKind::Notify,
+            FamilyKind::Semaphore,
+            FamilyKind::AtomicWaker,
             FamilyKind::Once,
             FamilyKind::Channel,
             FamilyKind::UnknownLock,
@@ -152,6 +158,8 @@ fn runtime_and_operation_labels_cover_the_complete_supported_catalog() {
             "Barrier",
             "Condvar",
             "Notify",
+            "Semaphore",
+            "AtomicWaker",
             "OnceLock / LazyLock",
             "Channel",
             "Mutex or RwLock"
@@ -399,7 +407,7 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
     assert_eq!(records[0].heap_id(), HeapId::new(u64::MAX));
     assert_eq!(records[0].heap_kind(), HeapKind::General);
     assert!(!records[0].freed_after_heap_release());
-    assert!(records[0].stack_id().is_some());
+    assert!(records[0].call_site().stack_id().is_some());
     assert_eq!(records[0].final_size(), 8192);
     assert!(records[0].deallocated());
     assert_eq!(records[2].previous_address(), Some(Address::new(u64::MAX)));
@@ -430,13 +438,18 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
             .collect::<Vec<_>>(),
         [0, 1, 2, 3]
     );
-    assert!(allocations.hotspots().iter().any(|hotspot| hotspot.stack_id().is_none()));
+    assert!(
+        allocations
+            .hotspots()
+            .iter()
+            .any(|hotspot| hotspot.call_site().stack_id().is_none())
+    );
     assert!(std::ptr::eq(allocations.record(&records[0].event_id()).unwrap(), records[0]));
     assert_eq!(
         allocations
             .hotspots()
             .iter()
-            .filter_map(seismograph_model::allocations::Hotspot::stack_id)
+            .filter_map(|hotspot| hotspot.call_site().stack_id())
             .count(),
         2
     );
@@ -814,6 +827,8 @@ fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
             FamilyKind::Barrier,
             FamilyKind::Condvar,
             FamilyKind::Notify,
+            FamilyKind::Semaphore,
+            FamilyKind::AtomicWaker,
             FamilyKind::Once,
             FamilyKind::Channel,
             FamilyKind::UnknownLock,
@@ -837,7 +852,7 @@ fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
             .unwrap();
         assert_eq!(poison.summary().events(), 1);
         assert_eq!(poison.summary().objects(), 1);
-        assert_eq!(poison.hotspots()[0].stack_id(), None);
+        assert_eq!(poison.hotspots()[0].call_site().stack_id(), None);
     }
     let standalone = primitives
         .family(FamilyKind::UnknownLock)
@@ -883,6 +898,51 @@ fn allocation_and_unrelated_events_do_not_enter_primitive_summaries() {
     .unwrap();
     assert_eq!(model.primitives().summary(), &seismograph_model::primitives::Summary::default());
     assert!(model.primitives().families().is_empty());
+}
+
+#[test]
+fn semaphore_waits_count_as_contention_but_atomic_waker_events_do_not() {
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
+                event(
+                    1,
+                    1,
+                    1,
+                    EventKind::SemaphoreContention,
+                    EventPayload::Object(ObjectId::new(7)),
+                    &[1],
+                ),
+                event(1, 2, 2, EventKind::SemaphoreAccess, EventPayload::Object(ObjectId::new(7)), &[1]),
+                event(
+                    2,
+                    1,
+                    3,
+                    EventKind::SemaphoreRelease,
+                    EventPayload::Numeric(NumericEvent::new(ObjectId::new(7)).value(2)),
+                    &[2],
+                ),
+                event(2, 2, 4, EventKind::WakerRegister, EventPayload::Object(ObjectId::new(8)), &[2]),
+                event(2, 3, 5, EventKind::WakerWake, EventPayload::Object(ObjectId::new(8)), &[2]),
+                event(2, 4, 6, EventKind::WakerTake, EventPayload::Object(ObjectId::new(8)), &[2]),
+            ];
+            value
+        };
+        value
+    })
+    .unwrap();
+    let families = model
+        .primitives()
+        .families()
+        .iter()
+        .map(|family| {
+            let summary = family.summary();
+            (family.kind(), summary.events(), summary.objects(), summary.contentions())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(families, [(FamilyKind::Semaphore, 3, 1, 1), (FamilyKind::AtomicWaker, 3, 1, 0)]);
 }
 
 #[test]
@@ -932,7 +992,7 @@ fn numeric_primitive_samples_join_by_object_not_by_the_measured_value() {
         .iter()
         .find(|group| group.operation() == Operation::MutexContention)
         .unwrap();
-    assert_eq!(contention.hotspots()[0].stack_id().unwrap().get(), 0);
+    assert_eq!(contention.hotspots()[0].call_site().stack_id().unwrap().get(), 0);
     let malformed = model.threads().get(ThreadId::new(4)).unwrap();
     assert_eq!(malformed.events().len(), 1);
     assert!(malformed.operations().is_empty());
@@ -1250,9 +1310,12 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
     let same_stack = &mutex.participants()[1].objects()[0];
     assert_eq!(same_stack.own_stacks()[0].events(), 2);
     assert_eq!(same_stack.related_stacks()[0].events(), 1);
-    assert_eq!(same_stack.own_stacks()[0].stack_id(), same_stack.related_stacks()[0].stack_id());
+    assert_eq!(
+        same_stack.own_stacks()[0].call_site().stack_id(),
+        same_stack.related_stacks()[0].call_site().stack_id()
+    );
     let no_stack = &mutex.participants()[2].objects()[0];
-    assert_eq!(no_stack.related_stacks()[0].stack_id(), None);
+    assert_eq!(no_stack.related_stacks()[0].call_site().stack_id(), None);
     assert_eq!(mutex.participants()[3].name(), Some("seismograph-monitor-worker"));
 
     let poison = model
@@ -1282,7 +1345,10 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
         .unwrap();
     assert_eq!(standalone.participants().len(), 1);
     assert!(standalone.participants()[0].is_self());
-    assert_eq!(standalone.participants()[0].objects()[0].related_stacks()[0].stack_id(), None);
+    assert_eq!(
+        standalone.participants()[0].objects()[0].related_stacks()[0].call_site().stack_id(),
+        None
+    );
     assert!(model.threads().get(ThreadId::new(99)).unwrap().operations().is_empty());
 }
 

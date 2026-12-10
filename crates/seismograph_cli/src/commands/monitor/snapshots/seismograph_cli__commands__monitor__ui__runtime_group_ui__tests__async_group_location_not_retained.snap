@@ -5,7 +5,7 @@ expression: buffer_text(&terminal)
 100x30
 ┌ Task Type Details ───────────────────────────────────────────────────────────────────────────────┐
 │Location                                                                                          │
-│  not retained                                                                                    │
+│  not captured                                                                                    │
 │Outcomes                                                                                          │
 │Succeeded: 7                                                                                      │
 │Canceled : 2                                                                                      │

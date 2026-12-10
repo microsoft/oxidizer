@@ -1,10 +1,10 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
-expression: first
+expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ lazy.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Primitive Types · 1-2 of 2 · 2 retained primitive · 9 source accepted · 6 overwritten ───────────────────────────────────────────────────────────────────────────────────────────┐
 │Type                        Events        Objects   Contentions▼                                                                                                                  │
@@ -26,8 +26,8 @@ expression: first
 │                                                                                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-1 of 1 ──────────────────────────────────────────────────────────┐┌ Stack Trace · application frames · app::work ───────────────────────────────────────────────────┐
-│     Events▼ Location                                                          ││  0  app::work                                                                                   │
-│           1 app::work                                                         ││                                                                                                 │
+│     Events▼ Location                                                          ││Location: not captured                                                                           │
+│           1 app::work                                                         ││  0  app::work                                                                                   │
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │

@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::Location;
 use crate::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use crate::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, NumericEvent, ObjectId};
 use crate::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
+use crate::recorder::runtime::{RuntimeEvent, RuntimeId};
 use crate::recorder::thread::{ThreadId, ThreadLog};
 use crate::recorder::{MAX_STACK_FRAMES, Policies, Policy};
 
@@ -17,6 +18,7 @@ fn object_event(sequence: u64, object_id: u64, stack: &[u64]) -> Event {
         kind: EventKind::MutexAccess,
         payload: EventPayload::Object(ObjectId::new(object_id)),
         call_stack: stack.iter().copied().map(Address::new).collect(),
+        location: None,
     }
 }
 
@@ -67,13 +69,13 @@ fn postcard_round_trip_preserves_all_sections_and_payload_shapes() {
             kind: EventKind::TaskSpawned,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(15).unwrap(),
-                type_id: TypeDescriptorId::from_raw(16),
                 subject_id: 17,
                 related_id: 18,
                 value_0: 19,
                 value_1: 20,
             }),
             call_stack: Vec::new(),
+            location: Some(Location::new("src\\task.rs", 42, 7)),
             ..object_event(5, 15, &[])
         },
         Event {
@@ -141,6 +143,38 @@ fn snapshot_debug_reports_encoded_size() {
         format!("{encoded:?}"),
         format!("Snapshot {{ bytes: {}, .. }}", encoded.as_bytes().len())
     );
+}
+
+#[test]
+fn locations_remain_deduplicated_in_the_postcard_dto() {
+    let caller = std::panic::Location::caller();
+    let static_loc = Location::from(caller);
+    let owned_same = Location::new(caller.file(), caller.line(), caller.column());
+    let other = Location::new("src/work.rs", 42, 7);
+    let snapshot = DecodedSnapshot {
+        events: Events {
+            clock: EventClock::CURRENT,
+            events: vec![
+                object_event(1, 1, &[]).location(static_loc.clone()),
+                object_event(2, 2, &[]).location(static_loc),
+                object_event(3, 3, &[]).location(owned_same),
+                object_event(4, 4, &[]),
+                object_event(5, 5, &[]).location(other),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    };
+
+    let wire = wire::from_snapshot(&snapshot).unwrap();
+
+    assert_eq!(wire.location_count(), 2);
+    assert_eq!(wire.event_location_ids(), [1, 1, 1, 0, 2]);
+
+    let decoded = decode(encode_snapshot(&snapshot).unwrap().as_bytes()).unwrap();
+    let reencoded = wire::from_snapshot(&decoded).unwrap();
+    assert_eq!(reencoded.location_count(), 2);
+    assert_eq!(reencoded.event_location_ids(), [1, 1, 1, 0, 2]);
 }
 
 #[test]
@@ -221,12 +255,9 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
         invalid[offset] = value;
         decode(&invalid).unwrap_err();
     }
-    #[cfg(not(miri))]
-    {
-        let mut trailing = valid.clone();
-        trailing.push(0);
-        decode(&trailing).unwrap_err();
-    }
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    decode(&trailing).unwrap_err();
 
     let mut invalid_body = valid;
     invalid_body[HEADER_LEN] = 0xff;
@@ -265,8 +296,51 @@ fn decompression_rejects_output_above_the_budget() {
 
 #[test]
 fn encoding_rejects_bodies_above_the_decode_budget() {
-    validate_expansion(17, 1, 16).unwrap_err();
+    assert!(matches!(
+        validate_expansion(17, 1, 16).unwrap_err().kind,
+        crate::ErrorKind::SnapshotEncodingFailed
+    ));
     validate_expansion(16, 1, 16).unwrap();
+}
+
+#[test]
+fn decompression_enforces_stream_and_output_boundaries() {
+    for body in [Vec::new(), vec![0; 17], vec![0; 4096], vec![0; 8193]] {
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
+        assert_eq!(decompress_body(&compressed, body.len()).unwrap(), body);
+        if !body.is_empty() {
+            assert!(matches!(
+                decompress_body(&compressed, body.len() - 1).unwrap_err().kind,
+                crate::ErrorKind::InvalidFormat
+            ));
+        }
+        for length in 0..compressed.len() {
+            assert!(matches!(
+                decompress_body(&compressed[..length], body.len()).unwrap_err().kind,
+                crate::ErrorKind::InvalidFormat
+            ));
+        }
+        let mut trailing = compressed.clone();
+        trailing.push(0);
+        assert!(matches!(
+            decompress_body(&trailing, body.len()).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
+
+        let mut concatenated = compressed.clone();
+        concatenated.extend_from_slice(&compressed);
+        assert!(matches!(
+            decompress_body(&concatenated, body.len()).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
+
+        let mut corrupt = compressed;
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            decompress_body(&corrupt, body.len()).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
+    }
 }
 
 #[test]

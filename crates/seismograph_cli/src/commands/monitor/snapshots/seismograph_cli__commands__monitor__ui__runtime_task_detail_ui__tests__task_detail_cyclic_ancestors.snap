@@ -4,15 +4,15 @@ expression: buffer_text(&terminal)
 ---
 72x18
 ┌ Task Details · #11 ──────────────────────────────────────────────────┐
+│Location                                                              │
+│  async.rs:10:2                                                       │
 │Spawn hierarchy                                                       │
 │  0  #2  cycle detected                                               │
-│  1  #1  location not retained                                        │
-│  2  #2  location not retained                                        │
+│  1  #1  not captured                                                 │
+│  2  #2  not captured                                                 │
 │  3  #11  async.rs:10:2  [selected]                                   │
 └──────────────────────────────────────────────────────────────────────┘
 ┌ Poll duration ───────────────────┐┌ Poll delay ──────────────────────┐
-│█████ █████                       ││█████ █████                       │
-│█████ █████                       ││█████ █████                       │
 │█████ █████                       ││█████ █████                       │
 │█████ █████                       ││█████ █████                       │
 │█████ █████                       ││█████ █████                       │

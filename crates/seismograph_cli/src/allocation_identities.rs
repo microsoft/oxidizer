@@ -91,6 +91,7 @@ fn legacy_event(model: &seismograph_model::Model, allocations: &allocations::Mod
         .lifetime(&record.lifetime_id())
         .expect("every allocation record references a finalized lifetime");
     let stack = record
+        .call_site()
         .stack_id()
         .and_then(|stack| model.capture().stack(&stack))
         .map_or_else(Vec::new, |stack| stack.iter().map(|address| address.get()).collect());

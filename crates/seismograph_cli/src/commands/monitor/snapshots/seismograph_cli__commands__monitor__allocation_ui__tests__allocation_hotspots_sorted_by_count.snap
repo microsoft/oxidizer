@@ -12,8 +12,8 @@ expression: rendered
 │                                                                                                            │
 └ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ────────┘
 ┌ Stack Trace · application frames · app::many_small (allocation.rs:7) ──────────────────────────────────────┐
+│Location: not captured                                                                                      │
 │  0  app::many_small (allocation.rs:7)                                                                      │
-│                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │

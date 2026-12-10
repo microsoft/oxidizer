@@ -9,7 +9,7 @@ use seismograph::recorder::event::{Address, EventClock, EventKind, EventPayload,
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{SourceSnapshot, Symbol};
 
-use crate::{EventCollection, StackId};
+use crate::{CallSite, EventCollection, StackId};
 
 /// Lossless retained source data and compact event storage.
 pub struct Capture {
@@ -38,7 +38,7 @@ pub(crate) struct CompactEvent {
     pub(crate) instant: Option<Instant>,
     pub(crate) kind: EventKind,
     pub(crate) payload: EventPayload,
-    pub(crate) stack: Option<StackId>,
+    pub(crate) call_site: CallSite,
 }
 
 impl Capture {

@@ -438,12 +438,35 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
         }
         MonitorTab::RuntimeTask => {
             if view.snapshot.is_none() {
-                draw_empty_panel_with_message(
-                    frame,
-                    content,
-                    " Runtime Task ",
-                    view.snapshot_error.or(Some("No snapshot captured.")),
-                );
+                draw_empty_panel_with_message(frame, content, " Detail ", view.snapshot_error.or(Some("No snapshot captured.")));
+                return;
+            }
+            if matches!(
+                view.runtime_view.detail_mode,
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles
+            ) {
+                if let Some((runtime, worker, worker_name)) = view
+                    .snapshot
+                    .and_then(|snapshot| super::runtime_model_ui::selected_async_worker(snapshot, view.runtime_view))
+                {
+                    let worker_areas = view.panels.arrange_runtime_worker_detail(content).areas;
+                    runtime_ui::draw_worker_detail(
+                        frame,
+                        &view.panels.rows,
+                        [worker_areas[0], worker_areas[1], worker_areas[2]],
+                        runtime.name(),
+                        &worker_name,
+                        worker,
+                        view.runtime_view,
+                    );
+                } else {
+                    draw_empty_panel_with_message(
+                        frame,
+                        content,
+                        " Detail ",
+                        Some("No async worker selected. Select an async worker or task in Runtime."),
+                    );
+                }
                 return;
             }
             let areas = view.panels.arrange(MonitorTab::RuntimeTask, content).areas;
@@ -474,8 +497,8 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
                 draw_empty_panel_with_message(
                     frame,
                     content,
-                    " Runtime Task ",
-                    Some("No task selected. Press Ctrl+F to find a retained task by ID, or select one in Runtime."),
+                    " Detail ",
+                    Some("No item selected. Press Ctrl+F to find a retained task by ID, or select a worker or task in Runtime."),
                 );
                 return;
             };
@@ -2894,7 +2917,7 @@ mod tests {
                 .allocations()
                 .hotspots()
                 .iter()
-                .position(|hotspot| hotspot.stack_id().is_none())
+                .position(|hotspot| hotspot.call_site().stack_id().is_none())
                 .unwrap()
         };
         assert!(render(&app).contains("Backtraces were not captured"));
@@ -3330,6 +3353,176 @@ mod tests {
         assert_eq!(
             info_heading("Connection").spans[0].style,
             Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        );
+    }
+
+    #[test]
+    fn clicking_async_worker_opens_busy_periods_and_reveals_executor_cycles() {
+        use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+        use seismograph::recorder::event::{EventClock, EventKind, EventPayload, EventTimestamp, Events};
+        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use seismograph::recorder::{Policies, Policy};
+
+        let event = |sequence: u64, ticks: u64, kind: EventKind, v0: u64, v1: u64| {
+            let mut event = runtime_event(
+                1,
+                sequence,
+                kind,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).value_0(v0).value_1(v1)),
+                &[],
+            );
+            event.timestamp = EventTimestamp::from_ticks(ticks);
+            event
+        };
+        let mut events = Events::new();
+        events.clock = EventClock::ProcessMonotonic;
+        events.recording = Policies::new().runtime_tasks(Policy::enabled());
+        events.events = vec![
+            event(1, 1_000, EventKind::WorkerStarted, 0, 0),
+            event(2, 1_100, EventKind::WorkerCycleStarted, 0, 0),
+            event(3, 1_350, EventKind::WorkerCycleFinished, 2, 1),
+            event(4, 1_400, EventKind::WorkerCycleStarted, 0, 0),
+            event(5, 1_800, EventKind::WorkerCycleFinished, 0, 4),
+            event(6, 2_000, EventKind::WorkerParked, 0, 0),
+            event(7, 5_000, EventKind::WorkerUnparked, 0, 0),
+            event(8, 5_200, EventKind::WorkerCycleStarted, 0, 0),
+            event(9, 5_900, EventKind::WorkerCycleFinished, 3, 2),
+            event(10, 6_000, EventKind::WorkerParked, 0, 0),
+        ];
+        let mut app = offline_events(MonitorTab::Runtime, events);
+        let area = Rect::new(0, 0, 120, 24);
+        let render_sized = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            terminal.draw(|frame| app.draw_with_test_version(frame, "98.76.54")).unwrap();
+            buffer_text(&terminal)
+        };
+        let find_target = |app: &App, expected: (ListTarget, usize)| {
+            (0..area.height)
+                .find_map(|y| (0..area.width).find_map(|x| (app.panels.rows.at(area, x, y) == Some(expected)).then_some((x, y))))
+                .unwrap()
+        };
+        render_sized(&app);
+        let (column, row) = find_target(&app, (ListTarget::AsynchronousWorkers, 0));
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
+        render_sized(&app);
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
+        assert!(matches!(
+            app.screen,
+            Screen::Offline {
+                tab: MonitorTab::RuntimeTask,
+                ..
+            }
+        ));
+        insta::assert_snapshot!("ui_worker_detail_first_busy_period", render_sized(&app));
+
+        let (period_col, period_row) = find_target(&app, (ListTarget::RuntimeWorkerBusyPeriods, 1));
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), period_col, period_row), area);
+        insta::assert_snapshot!("ui_worker_detail_second_busy_period", render_sized(&app));
+
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::WorkerCycles
+        );
+        app.handle_key(KeyCode::Backspace);
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::Worker
+        );
+
+        let (header_col, header_row) = find_target(
+            &app,
+            (
+                ListTarget::RuntimeWorkerBusyPeriodHeader(crate::commands::monitor::app::BusyPeriodSort::AverageCycle),
+                0,
+            ),
+        );
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), header_col, header_row), area);
+        assert_eq!(
+            (app.runtime_view.busy_period_sort, app.runtime_view.busy_period_descending),
+            (crate::commands::monitor::app::BusyPeriodSort::AverageCycle, true)
+        );
+        insta::assert_snapshot!("ui_worker_detail_sorted_by_avg_cycle", render_sized(&app));
+
+        let [body, ..] = app.screen_areas(area);
+        let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);
+        let before = app.panels.arrange_runtime_worker_detail(content).areas;
+        let divider_x = before[2].x;
+        let divider_y = before[2].y + 2;
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), divider_x, divider_y), area);
+        app.handle_mouse(
+            mouse_event(MouseEventKind::Drag(MouseButton::Left), divider_x.saturating_add(10), divider_y),
+            area,
+        );
+        app.handle_mouse(
+            mouse_event(MouseEventKind::Up(MouseButton::Left), divider_x.saturating_add(10), divider_y),
+            area,
+        );
+        let after = app.panels.arrange_runtime_worker_detail(content).areas;
+        assert!(after[1].width > before[1].width);
+    }
+
+    #[test]
+    fn keyboard_opens_async_worker_detail_and_navigates_busy_periods_and_cycles() {
+        use crossterm::event::KeyCode;
+        use seismograph::recorder::event::{EventClock, EventKind, EventPayload, EventTimestamp, Events};
+        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use seismograph::recorder::{Policies, Policy};
+
+        let event = |sequence: u64, ticks: u64, kind: EventKind, v0: u64, v1: u64| {
+            let mut event = runtime_event(
+                1,
+                sequence,
+                kind,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).value_0(v0).value_1(v1)),
+                &[],
+            );
+            event.timestamp = EventTimestamp::from_ticks(ticks);
+            event
+        };
+        let mut events = Events::new();
+        events.clock = EventClock::ProcessMonotonic;
+        events.recording = Policies::new().runtime_tasks(Policy::enabled());
+        events.events = vec![
+            event(1, 1_000, EventKind::WorkerStarted, 0, 0),
+            event(2, 1_100, EventKind::WorkerCycleStarted, 0, 0),
+            event(3, 1_350, EventKind::WorkerCycleFinished, 2, 1),
+            event(4, 2_000, EventKind::WorkerParked, 0, 0),
+            event(5, 5_000, EventKind::WorkerUnparked, 0, 0),
+            event(6, 5_200, EventKind::WorkerCycleStarted, 0, 0),
+            event(7, 5_900, EventKind::WorkerCycleFinished, 3, 2),
+            event(8, 6_000, EventKind::WorkerParked, 0, 0),
+        ];
+        let mut app = offline_events(MonitorTab::Runtime, events);
+        app.handle_key(KeyCode::Char('w'));
+        assert!(matches!(
+            app.screen,
+            Screen::Offline {
+                tab: MonitorTab::RuntimeTask,
+                ..
+            }
+        ));
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::Worker
+        );
+        app.handle_key(KeyCode::Down);
+        assert_eq!(app.runtime_view.busy_period_selected, 1);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::WorkerCycles
+        );
+        app.handle_key(KeyCode::Backspace);
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::Worker
+        );
+        app.handle_key(KeyCode::Char(']'));
+        app.handle_key(KeyCode::Char('r'));
+        assert_eq!(
+            (app.runtime_view.busy_period_sort, app.runtime_view.busy_period_descending),
+            (crate::commands::monitor::app::BusyPeriodSort::Duration, false)
         );
     }
 }

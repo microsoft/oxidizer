@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use seismograph::recorder::event::{Event, EventKind, EventTimestamp};
 use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
-use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
+use seismograph_runtime::{CycleProperties, Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
 static RECORDING: Mutex<()> = Mutex::new(());
 
@@ -40,15 +40,10 @@ fn runtime_events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<Eve
 
 fn assert_task_event(event: &Event, identity: TaskIdentity, related_id: u64, value_0: u64, value_1: u64) {
     let payload = event.runtime().unwrap();
+    assert_eq!(event.location, Some(seismograph::Location::from(identity.location())));
     assert_eq!(
-        (
-            payload.type_id,
-            payload.subject_id,
-            payload.related_id,
-            payload.value_0,
-            payload.value_1,
-        ),
-        (Some(identity.descriptor()), identity.id().get(), related_id, value_0, value_1,)
+        (payload.subject_id, payload.related_id, payload.value_0, payload.value_1),
+        (identity.id().get(), related_id, value_0, value_1)
     );
 }
 
@@ -100,13 +95,12 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
     );
     assert!(events.iter().all(|event| event.thread_id == events[0].thread_id));
     assert!(events.iter().all(|event| {
-        event
-            .runtime()
-            .is_some_and(|payload| payload.subject_id == identity.id().get() && payload.type_id == Some(identity.descriptor()))
+        event.location == Some(seismograph::Location::from(identity.location()))
+            && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get())
     }));
     assert_task_event(&events[0], identity, parent.id().get(), 64, 0);
     assert_task_event(&events[1], identity, 0, 0, 1);
-    assert_task_event(&events[2], identity, 0, 0, 0);
+    assert_task_event(&events[2], identity, 0, 64, 0);
     assert_task_event(&events[3], identity, 0, 0, 0);
     assert_task_event(
         &events[4],
@@ -118,7 +112,7 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
             .saturating_sub(events[3].timestamp.max(events[2].timestamp).ticks()),
         0,
     );
-    assert_task_event(&events[5], identity, 0, 0, 0);
+    assert_task_event(&events[5], identity, 0, 64, 0);
     assert_task_event(&events[6], identity, 0, 0, 0);
     assert_eq!(events[5].timestamp, events[6].timestamp);
 }
@@ -305,21 +299,23 @@ fn a_task_can_record_a_poll_without_a_spawn() {
     let runtime = Runtime::builder("late-recording").build();
     let identity = identity();
     let mut task = runtime.async_task(identity).unwrap();
+    task.set_body_size(48);
     task.poll_started(false);
     task.poll_finished();
     task.complete(TaskOutcome::Completed);
 
-    let kinds = runtime_events(runtime.id())
+    let events = runtime_events(runtime.id())
         .into_iter()
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
-        .map(|event| event.kind)
         .collect::<Vec<_>>();
+    let kinds = events.iter().map(|event| event.kind).collect::<Vec<_>>();
     seismograph::recorder(Configuration::default());
 
     assert_eq!(
         kinds,
         [EventKind::TaskPollStarted, EventKind::TaskPollFinished, EventKind::TaskCompleted]
     );
+    assert_task_event(&events[1], identity, 0, 48, 0);
 }
 
 #[test]
@@ -341,7 +337,7 @@ fn task_creation_returns_none_while_recording_is_off() {
 }
 
 #[test]
-fn task_creation_registers_locations_and_disabled_spawn_properties_stay_lazy() {
+fn task_creation_keeps_identity_and_disabled_spawn_properties_stay_lazy() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
     let runtime = Runtime::builder("task-locations").build();
@@ -356,15 +352,6 @@ fn task_creation_registers_locations_and_disabled_spawn_properties_stay_lazy() {
                 .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
     }));
     assert_eq!(task.identity(), async_identity);
-    assert_eq!(
-        runtime
-            .capture()
-            .task_locations
-            .iter()
-            .map(|location| location.type_descriptor)
-            .collect::<Vec<_>>(),
-        [async_identity.descriptor(), blocking_identity.descriptor()]
-    );
 
     seismograph::recorder(Configuration::default());
     let property_calls = std::cell::Cell::new(0);
@@ -575,10 +562,48 @@ fn runtime_thread_events_use_the_current_recorder_thread() {
     );
     assert!(events.iter().all(|event| event.thread_id == events[0].thread_id));
     assert!(events.iter().all(|event| {
-        event.runtime().is_some_and(|payload| {
-            payload.type_id.is_none() && payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0
-        })
+        event
+            .runtime()
+            .is_some_and(|payload| payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0)
     }));
+}
+
+#[test]
+fn runtime_cycle_events_record_start_and_task_counts_on_finish() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("cycle-events").build();
+    let disabled = Runtime::disabled("disabled-cycle-events");
+
+    runtime.cycle_started(CycleProperties::new().new_tasks(7).woken_tasks(11));
+    runtime.cycle_finished(CycleProperties::new().new_tasks(3).woken_tasks(5));
+    disabled.cycle_started(CycleProperties::new().new_tasks(1).woken_tasks(2));
+    disabled.cycle_finished(CycleProperties::new().new_tasks(1).woken_tasks(2));
+
+    let events = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
+        .collect::<Vec<_>>();
+    let disabled_events = runtime_events(disabled.id());
+    seismograph::recorder(Configuration::default());
+
+    assert!(disabled_events.is_empty());
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [EventKind::WorkerCycleStarted, EventKind::WorkerCycleFinished]
+    );
+    assert_eq!(events[0].thread_id, events[1].thread_id);
+    assert!(events[1].timestamp >= events[0].timestamp);
+    let started = events[0].runtime().unwrap();
+    let finished = events[1].runtime().unwrap();
+    assert_eq!(
+        (started.subject_id, started.related_id, started.value_0, started.value_1),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(
+        (finished.subject_id, finished.related_id, finished.value_0, finished.value_1),
+        (0, 0, 3, 5)
+    );
 }
 
 #[test]
@@ -614,9 +639,9 @@ fn runtime_stopping_and_stop_are_idempotent_and_record_exact_events() {
         [EventKind::RuntimeCreated, EventKind::RuntimeStopping, EventKind::RuntimeStopped]
     );
     assert!(events.iter().all(|event| {
-        event.runtime().is_some_and(|payload| {
-            payload.type_id.is_none() && payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0
-        })
+        event
+            .runtime()
+            .is_some_and(|payload| payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0)
     }));
 }
 
@@ -726,17 +751,12 @@ fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
 #[test]
 fn runtime_snapshot_constructors_configure_all_fields() {
     let runtime_id = seismograph::recorder::runtime::RuntimeId::from_raw(5).unwrap();
-    let descriptor = seismograph::recorder::runtime::TypeDescriptorId::from_raw(9).unwrap();
-    let location = seismograph_runtime::snapshot::TaskLocation::new(descriptor, "src/app.rs", 12, 3);
     let runtime = seismograph_runtime::snapshot::Runtime::new(runtime_id, "api")
         .lifecycle_backtraces(seismograph::recorder::event::BacktraceCapture::Never)
         .state(seismograph_runtime::snapshot::RuntimeState::Stopped)
         .created_at(EventTimestamp::from_ticks(10))
-        .retired_at(EventTimestamp::from_ticks(20))
-        .task_locations(vec![location.clone()]);
-    let snapshot = seismograph_runtime::snapshot::Snapshot::new()
-        .runtimes(vec![runtime])
-        .task_locations(vec![location.clone()]);
+        .retired_at(EventTimestamp::from_ticks(20));
+    let snapshot = seismograph_runtime::snapshot::Snapshot::new().runtimes(vec![runtime]);
 
     assert_eq!(snapshot.runtimes.len(), 1);
     assert_eq!(snapshot.runtimes[0].id, runtime_id);
@@ -748,10 +768,47 @@ fn runtime_snapshot_constructors_configure_all_fields() {
     assert_eq!(snapshot.runtimes[0].state, seismograph_runtime::snapshot::RuntimeState::Stopped);
     assert_eq!(snapshot.runtimes[0].created_at, EventTimestamp::from_ticks(10));
     assert_eq!(snapshot.runtimes[0].retired_at, Some(EventTimestamp::from_ticks(20)));
-    assert_eq!(snapshot.runtimes[0].task_locations.len(), 1);
-    assert_eq!(snapshot.runtimes[0].task_locations[0].type_descriptor, descriptor);
-    assert_eq!(snapshot.runtimes[0].task_locations[0].file, "src/app.rs");
-    assert_eq!(snapshot.runtimes[0].task_locations[0].line, 12);
-    assert_eq!(snapshot.runtimes[0].task_locations[0].column, 3);
-    assert_eq!(snapshot.task_locations, vec![location]);
+}
+
+#[test]
+fn runtime_lifecycle_events_attach_caller_locations() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let build_line = line!() + 1;
+    let runtime = Runtime::builder("locations-on").build();
+    let start_line = line!() + 1;
+    runtime.thread_started();
+    let cycle_start_line = line!() + 1;
+    runtime.cycle_started(CycleProperties::new());
+    let cycle_finish_line = line!() + 1;
+    runtime.cycle_finished(CycleProperties::new());
+    let stopping_line = line!() + 1;
+    runtime.stopping();
+    let stop_line = line!() + 1;
+    runtime.stop();
+    let events = runtime_events(runtime.id());
+    seismograph::recorder(Configuration::default());
+
+    let line_for = |kind| {
+        events
+            .iter()
+            .find(|event| event.kind == kind)
+            .and_then(|event| event.location.as_ref())
+            .map(|location| (location.file(), location.line()))
+    };
+    assert_eq!(line_for(EventKind::RuntimeCreated), Some((file!(), build_line)));
+    assert_eq!(line_for(EventKind::WorkerStarted), Some((file!(), start_line)));
+    assert_eq!(line_for(EventKind::WorkerCycleStarted), Some((file!(), cycle_start_line)));
+    assert_eq!(line_for(EventKind::WorkerCycleFinished), Some((file!(), cycle_finish_line)));
+    assert_eq!(line_for(EventKind::RuntimeStopping), Some((file!(), stopping_line)));
+    assert_eq!(line_for(EventKind::RuntimeStopped), Some((file!(), stop_line)));
+
+    enable_recording();
+    let dropped = Runtime::builder("dropped-without-stop").build();
+    let dropped_id = dropped.id();
+    drop(dropped);
+    let dropped_events = runtime_events(dropped_id);
+    seismograph::recorder(Configuration::default());
+    let stopped = dropped_events.iter().find(|event| event.kind == EventKind::RuntimeStopped).unwrap();
+    assert_eq!(stopped.location, None);
 }

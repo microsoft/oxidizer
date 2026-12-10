@@ -4,13 +4,13 @@ expression: render(&app)
 ---
 180x60
 ┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Task Details · #1 ─────────────────────────────────────────────────────────────────────┐┌ Stack Trace ───────────────────────────────────────────────────────────────────────────┐
-│Spawn hierarchy                                                                         ││Backtrace unavailable for this task.                                                    │
-│  0  #1  location not retained  [selected]                                              ││                                                                                        │
-│                                                                                        ││                                                                                        │
-│                                                                                        ││                                                                                        │
+│Location                                                                                ││Backtrace unavailable for this task.                                                    │
+│  not captured                                                                          ││                                                                                        │
+│Spawn hierarchy                                                                         ││                                                                                        │
+│  0  #1  not captured  [selected]                                                       ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
@@ -35,31 +35,31 @@ expression: render(&app)
 └────────────────────────────────────────┘└ n=2 · min 10ns · mean 35ns · max 60ns ────────────────────────────┘└ n=0 · min - · mean - · max - ─────────────────────────────────────┘
 Task #1 | poll 1 | capture: 0 unassigned, 0 ambiguous | Shift+Up/Down: scroll stack | F1: details
 ┌ Poll operations · 1-25 of 26 ──────────────────────────────────────────────────────────┐┌ Event stack ───────────────────────────────────────────────────────────────────────────┐
-│Operation                  Since previous             Object                            ││MutexAccess | address observation (lifetime not recorded)                               │
-│Mutex acquisition                     7ns               0x11                            ││Same-family address observations, not a guaranteed single object lifetime; address reuse│
-│Mutex release                        18ns               0x11                            ││Application stack; task boundary unknown (untrimmed)                                    │
-│Arc clone                             0ns               0x22                            ││  0  0x1000                                                                             │
-│Arc deref                             1ns               0x44                            ││  1  0x1001                                                                             │
-│Arc deref                             1ns               0x44                            ││  2  0x1002                                                                             │
-│Arc deref                             1ns               0x44                            ││  3  0x1003                                                                             │
-│Arc deref                             1ns               0x44                            ││  4  0x1004                                                                             │
-│Arc deref                             1ns               0x44                            ││  5  0x1005                                                                             │
-│Arc deref                             1ns               0x44                            ││  6  0x1006                                                                             │
-│Arc deref                             1ns               0x44                            ││  7  0x1007                                                                             │
-│Arc deref                             1ns               0x44                            ││  8  0x1008                                                                             │
-│Arc deref                             1ns               0x44                            ││  9  0x1009                                                                             │
-│Arc deref                             1ns               0x44                            ││ 10  0x100a                                                                             │
-│Arc deref                             1ns               0x44                            ││ 11  0x100b                                                                             │
-│Arc deref                             1ns               0x44                            ││ 12  0x100c                                                                             │
-│Arc deref                             1ns               0x44                            ││ 13  0x100d                                                                             │
-│Arc deref                             1ns               0x44                            ││ 14  0x100e                                                                             │
-│Arc deref                             1ns               0x44                            ││ 15  0x100f                                                                             │
-│Arc deref                             1ns               0x44                            ││ 16  0x1010                                                                             │
-│Arc deref                             1ns               0x44                            ││ 17  0x1011                                                                             │
-│Arc deref                             1ns               0x44                            ││ 18  0x1012                                                                             │
-│Arc deref                             1ns               0x44                            ││ 19  0x1013                                                                             │
-│Arc deref                             1ns               0x44                            ││ 20  0x1014                                                                             │
-│Arc deref                             1ns               0x44                            ││ 21  0x1015                                                                             │
-│Arc deref                             1ns               0x44                            ││ 22  0x1016                                                                             │
+│Operation                 Since previous             Object Location                    ││MutexAccess | address observation (lifetime not recorded)                               │
+│Mutex acquisition                    7ns               0x11 not captured                ││Location: not captured                                                                  │
+│Mutex release                       18ns               0x11 not captured                ││Same-family address observations, not a guaranteed single object lifetime; address reuse│
+│Arc clone                            0ns               0x22 not captured                ││Application stack; task boundary unknown (untrimmed)                                    │
+│Arc deref                            1ns               0x44 not captured                ││  0  0x1000                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  1  0x1001                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  2  0x1002                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  3  0x1003                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  4  0x1004                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  5  0x1005                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  6  0x1006                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  7  0x1007                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  8  0x1008                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││  9  0x1009                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 10  0x100a                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 11  0x100b                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 12  0x100c                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 13  0x100d                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 14  0x100e                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 15  0x100f                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 16  0x1010                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 17  0x1011                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 18  0x1012                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 19  0x1013                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 20  0x1014                                                                             │
+│Arc deref                            1ns               0x44 not captured                ││ 21  0x1015                                                                             │
 └────────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────┘
  F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

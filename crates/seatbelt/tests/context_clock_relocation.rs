@@ -11,8 +11,6 @@ use seatbelt::ResilienceContext;
 use thread_aware::{ThreadAware, ThreadBuilder};
 use tick::runtime::InactiveClock;
 
-testing_aids::init_tracing!();
-
 #[derive(Default, Debug)]
 struct DriverWake(AtomicUsize);
 

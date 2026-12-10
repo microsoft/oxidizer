@@ -10,6 +10,7 @@ use super::alloc::{Allocation, AllocationId, Reallocation};
 use super::io::IoEvent;
 use super::runtime::RuntimeEvent;
 use super::thread::{ThreadId, ThreadLog};
+use crate::Location;
 
 /// Independently configurable class of recorded event.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -35,7 +36,7 @@ impl EventPayload {
             matches!(self, Self::Reallocation(_))
         } else if matches!(kind, EventKind::Allocation | EventKind::Deallocation) {
             matches!(self, Self::Allocation(_))
-        } else if kind == EventKind::ChannelHighWatermark || kind.class() == EventClass::Cache {
+        } else if matches!(kind, EventKind::ChannelHighWatermark | EventKind::SemaphoreRelease) || kind.class() == EventClass::Cache {
             matches!(self, Self::Numeric(_))
         } else if kind.is_runtime() {
             matches!(self, Self::Runtime(_))
@@ -327,18 +328,16 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
-    ///   The size excludes runtime wrappers and separate allocations.
+    ///   The size covers the stored task value and excludes separate allocations.
     /// - `value_1`: Zero.
     TaskSpawned,
     /// A task poll began.
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Scheduler queue wait in nanoseconds. Zero means unavailable
@@ -349,17 +348,15 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
-    /// - `value_0`: Zero. Consumers derive poll duration from event timestamps.
+    /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
     /// - `value_1`: Zero.
     TaskPollFinished,
     /// An asynchronous task completed successfully.
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -369,7 +366,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -379,7 +375,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -459,7 +454,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero.
@@ -479,7 +473,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
@@ -489,7 +482,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Zero. Consumers derive queue time from spawn and start
@@ -500,7 +492,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Execution duration in nanoseconds.
@@ -510,7 +501,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Execution duration in nanoseconds, or zero if execution did
@@ -521,12 +511,44 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Execution duration in nanoseconds.
     /// - `value_1`: Zero.
     BlockingTaskPanicked,
+    /// A semaphore acquisition took a permit.
+    SemaphoreAccess,
+    /// A semaphore acquisition found no free permit.
+    SemaphoreContention,
+    /// Permits went back to a semaphore.
+    ///
+    /// The numeric measurement is the number of permits that went back: one
+    /// for a dropped permit, or the number of permits that a caller added.
+    SemaphoreRelease,
+    /// A single-waker slot stored a waker, which a later wake can use.
+    WakerRegister,
+    /// A single-waker slot woke its stored waker.
+    WakerWake,
+    /// A single-waker slot gave its stored waker to the caller without waking it.
+    WakerTake,
+    /// An asynchronous worker began one executor cycle.
+    ///
+    /// Values:
+    ///
+    /// - `subject_id`: Zero.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
+    WorkerCycleStarted,
+    /// An asynchronous worker finished one executor cycle.
+    ///
+    /// Values:
+    ///
+    /// - `subject_id`: Zero.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Number of newly accepted tasks in the cycle.
+    /// - `value_1`: Number of awakened tasks in the cycle.
+    WorkerCycleFinished,
 }
 
 impl EventKind {
@@ -619,6 +641,14 @@ impl EventKind {
             Self::BlockingTaskCompleted => 91,
             Self::BlockingTaskCanceled => 92,
             Self::BlockingTaskPanicked => 93,
+            Self::SemaphoreAccess => 94,
+            Self::SemaphoreContention => 95,
+            Self::SemaphoreRelease => 96,
+            Self::WakerRegister => 97,
+            Self::WakerWake => 98,
+            Self::WakerTake => 99,
+            Self::WorkerCycleStarted => 100,
+            Self::WorkerCycleFinished => 101,
         }
     }
 
@@ -711,6 +741,14 @@ impl EventKind {
             91 => Some(Self::BlockingTaskCompleted),
             92 => Some(Self::BlockingTaskCanceled),
             93 => Some(Self::BlockingTaskPanicked),
+            94 => Some(Self::SemaphoreAccess),
+            95 => Some(Self::SemaphoreContention),
+            96 => Some(Self::SemaphoreRelease),
+            97 => Some(Self::WakerRegister),
+            98 => Some(Self::WakerWake),
+            99 => Some(Self::WakerTake),
+            100 => Some(Self::WorkerCycleStarted),
+            101 => Some(Self::WorkerCycleFinished),
             _ => None,
         }
     }
@@ -727,6 +765,8 @@ impl EventKind {
                 | Self::WorkerStopped
                 | Self::WorkerParked
                 | Self::WorkerUnparked
+                | Self::WorkerCycleStarted
+                | Self::WorkerCycleFinished
                 | Self::TaskSpawned
                 | Self::TaskReady
                 | Self::TaskPollStarted
@@ -852,10 +892,12 @@ pub struct Event {
     pub payload: EventPayload,
     /// Captured instruction-pointer frames, when requested.
     pub call_stack: Vec<Address>,
+    /// Source location attached to the event, when provided by the producer.
+    pub location: Option<Location>,
 }
 
 impl Event {
-    /// Creates a retained event without captured stack frames.
+    /// Creates a retained event without captured stack frames or location.
     ///
     /// The caller must supply a payload that matches `kind`. Snapshot encoding
     /// rejects mismatched event kinds and payloads.
@@ -868,6 +910,7 @@ impl Event {
             kind,
             payload: payload.into(),
             call_stack: Vec::new(),
+            location: None,
         }
     }
 
@@ -882,6 +925,13 @@ impl Event {
     #[must_use]
     pub fn call_stack(mut self, call_stack: Vec<Address>) -> Self {
         self.call_stack = call_stack;
+        self
+    }
+
+    /// Sets the source location attached to the event.
+    #[must_use]
+    pub fn location(mut self, location: impl Into<Location>) -> Self {
+        self.location = Some(location.into());
         self
     }
 
@@ -960,6 +1010,8 @@ impl EventKind {
             | Self::WorkerStopped
             | Self::WorkerParked
             | Self::WorkerUnparked
+            | Self::WorkerCycleStarted
+            | Self::WorkerCycleFinished
             | Self::TaskSpawned
             | Self::TaskReady
             | Self::TaskPollStarted
@@ -1090,13 +1142,14 @@ impl Default for Events {
 }
 
 /// Event data constructed only when runtime telemetry is enabled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct Record {
     pub(super) timestamp: EventTimestamp,
     pub(super) kind: EventKind,
     pub(super) payload: EventPayload,
     pub(super) backtrace: BacktraceCapture,
+    pub(super) location: Option<Location>,
 }
 
 impl Record {
@@ -1109,6 +1162,7 @@ impl Record {
             kind,
             payload: EventPayload::Object(object_id),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
@@ -1124,6 +1178,7 @@ impl Record {
                 value: measurement,
             }),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
@@ -1150,6 +1205,7 @@ impl Record {
             kind: EventKind::Reallocation,
             payload: EventPayload::Reallocation(resize),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
@@ -1165,6 +1221,7 @@ impl Record {
             kind,
             payload: EventPayload::Runtime(runtime),
             backtrace,
+            location: None,
         }
     }
 
@@ -1178,7 +1235,16 @@ impl Record {
             kind,
             payload: EventPayload::Io(io),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
+    }
+
+    /// Attaches a source location to this event.
+    #[inline]
+    #[must_use]
+    pub fn location(mut self, location: impl Into<Location>) -> Self {
+        self.location = Some(location.into());
+        self
     }
 
     fn allocation_lifecycle(kind: EventKind, allocation: Allocation) -> Self {
@@ -1187,14 +1253,15 @@ impl Record {
             kind,
             payload: EventPayload::Allocation(allocation),
             backtrace: BacktraceCapture::Configured,
+            location: None,
         }
     }
 
-    pub(super) const fn class(self) -> EventClass {
+    pub(super) const fn class(&self) -> EventClass {
         self.kind.class()
     }
 
-    pub(super) const fn sampling_object_id(self) -> ObjectId {
+    pub(super) const fn sampling_object_id(&self) -> ObjectId {
         match self.payload {
             EventPayload::Object(object_id) => object_id,
             EventPayload::Numeric(payload) => payload.object_id,
@@ -1293,26 +1360,39 @@ mod tests {
 
     #[test]
     fn every_event_kind_round_trips_its_stable_wire_value() {
-        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=93) {
+        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=101) {
             let kind = EventKind::from_wire_value(value).unwrap();
             assert_eq!(kind.wire_value(), value);
         }
-        for value in [0, 40, 41, 50, 51, 52, 53, 89] {
+        for value in [0, 40, 41, 50, 51, 52, 53, 89, 102] {
             assert_eq!(EventKind::from_wire_value(value), None);
         }
+        for kind in [EventKind::WorkerCycleStarted, EventKind::WorkerCycleFinished] {
+            assert!(kind.is_runtime());
+            assert_eq!(kind.class(), EventClass::RuntimeTask);
+        }
+    }
+
+    #[test]
+    fn numeric_payloads_are_valid_only_for_measurement_kinds() {
+        let numeric = EventPayload::Numeric(NumericEvent::new(ObjectId::new(1)).value(2));
+        let object = EventPayload::Object(ObjectId::new(1));
+        for kind in [EventKind::ChannelHighWatermark, EventKind::SemaphoreRelease, EventKind::CacheHit] {
+            assert!(numeric.is_valid_for(kind), "{kind:?} carries a measurement");
+            assert!(!object.is_valid_for(kind), "{kind:?} requires a measurement");
+        }
+        assert!(object.is_valid_for(EventKind::MutexAccess));
+        assert!(!numeric.is_valid_for(EventKind::MutexAccess));
     }
 
     #[test]
     fn payload_accessors_distinguish_all_payload_shapes() {
         let allocation = allocation();
-        let runtime = RuntimeEvent {
-            runtime_id: RuntimeId::from_raw(1).unwrap(),
-            type_id: None,
-            subject_id: 2,
-            related_id: 3,
-            value_0: 4,
-            value_1: 5,
-        };
+        let runtime = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+            .subject_id(2)
+            .related_id(3)
+            .value_0(4)
+            .value_1(5);
         let io = IoEvent {
             operation_id: super::super::io::IoOperationId::from_raw(1).unwrap(),
             resource_id: super::super::io::IoResourceId::from_raw(2).unwrap(),
@@ -1325,49 +1405,19 @@ mod tests {
             outcome: super::super::io::IoOutcome::Success,
         };
         let events = [
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind: EventKind::MutexAccess,
-                payload: EventPayload::Object(ObjectId::new(7)),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(2),
-                timestamp: EventTimestamp::from_ticks(2),
-                kind: EventKind::ChannelHighWatermark,
-                payload: EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(8),
-                    value: 9,
-                }),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(3),
-                timestamp: EventTimestamp::from_ticks(3),
-                kind: EventKind::Allocation,
-                payload: EventPayload::Allocation(allocation),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(4),
-                timestamp: EventTimestamp::from_ticks(4),
-                kind: EventKind::RuntimeCreated,
-                payload: EventPayload::Runtime(runtime),
-                call_stack: Vec::new(),
-            },
-            Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(5),
-                timestamp: EventTimestamp::from_ticks(5),
-                kind: EventKind::IoReadFinished,
-                payload: EventPayload::Io(io),
-                call_stack: Vec::new(),
-            },
+            Event::new(ThreadId::new(1), EventSequence::new(1), EventKind::MutexAccess, ObjectId::new(7))
+                .timestamp(EventTimestamp::from_ticks(1)),
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(2),
+                EventKind::ChannelHighWatermark,
+                NumericEvent::new(ObjectId::new(8)).value(9),
+            )
+            .timestamp(EventTimestamp::from_ticks(2)),
+            Event::new(ThreadId::new(1), EventSequence::new(3), EventKind::Allocation, allocation).timestamp(EventTimestamp::from_ticks(3)),
+            Event::new(ThreadId::new(1), EventSequence::new(4), EventKind::RuntimeCreated, runtime)
+                .timestamp(EventTimestamp::from_ticks(4)),
+            Event::new(ThreadId::new(1), EventSequence::new(5), EventKind::IoReadFinished, io).timestamp(EventTimestamp::from_ticks(5)),
         ];
 
         assert_eq!(
@@ -1402,14 +1452,7 @@ mod tests {
         let runtime = Record::runtime(
             EventTimestamp::from_ticks(3),
             EventKind::RuntimeCreated,
-            RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                type_id: None,
-                subject_id: 7,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            },
+            RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(7),
             BacktraceCapture::Never,
         );
         let io = Record::io(

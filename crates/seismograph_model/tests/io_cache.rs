@@ -212,7 +212,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(start_only.duration(), None);
     assert_eq!(finish_only.timestamp(), EventTimestamp::from_ticks(u64::MAX));
     assert_eq!(start_only.timestamp(), EventTimestamp::from_ticks(0));
-    assert!(start_only.stack_id().is_some());
+    assert!(start_only.call_site().stack_id().is_some());
     assert!(start_only.last_failure_event_id().is_none());
     assert_eq!(repeated.duration(), Some(Duration::from_nanos(6)));
     assert_eq!(repeated.events().summary().retained, 4);
@@ -228,7 +228,7 @@ fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
     let owner = model.io().get(operation.resource_id()).unwrap();
     let last = owner.events().get(&operation.last_event_id()).unwrap();
     assert_eq!(
-        (last.kind(), operation.thread_id(), operation.stack_id()),
+        (last.kind(), operation.thread_id(), operation.call_site().stack_id()),
         (EventKind::IoWriteFinished, ThreadId::new(8), None)
     );
     let failed = operation.last_failure_event_id().unwrap();
@@ -242,9 +242,10 @@ fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
 
 #[test]
 fn io_last_failure_uses_chronology_instead_of_source_order() {
+    let location = seismograph::Location::new("src/io.rs", 25, 4);
     let mut newer = io_event(EventKind::IoReadFinished, 1, 1, 100, 1);
     io_payload(&mut newer).unwrap().outcome = IoOutcome::Error;
-    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1);
+    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1).location(location.clone());
     older.sequence = EventSequence::new(2);
     io_payload(&mut older).unwrap().outcome = IoOutcome::Error;
     let model = Model::from_snapshot({
@@ -257,6 +258,15 @@ fn io_last_failure_uses_chronology_instead_of_source_order() {
         value
     })
     .unwrap();
+    assert_eq!(
+        model
+            .io()
+            .operation(IoOperationId::from_raw(1).unwrap())
+            .unwrap()
+            .call_site()
+            .location(),
+        Some(&location)
+    );
     let resource = model.io().get(IoResourceId::from_raw(1).unwrap()).unwrap();
 
     let failure = resource.last_failure_event_id().unwrap();
@@ -430,7 +440,7 @@ fn cache_outcomes_point_back_to_the_recorded_kind_thread_and_stack() {
             let event = model.capture().events().get(&operation.event_id()).unwrap();
             assert_eq!(operation.outcome().event_kind(), event.kind());
             assert_eq!(operation.thread_id(), event.thread_id());
-            assert_eq!(operation.stack_id(), event.stack_id());
+            assert_eq!(operation.call_site().stack_id(), event.call_site().stack_id());
         }
     }
 }

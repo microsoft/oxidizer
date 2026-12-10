@@ -6,6 +6,11 @@
 
 //! Immutable in-memory models for one Seismograph snapshot.
 //!
+//! > [!IMPORTANT]
+//! > This crate is a utility library. Its public API changes frequently.
+//! > Do not use it in production services.
+//! > Performance is not a focus. Creating a model requires substantial resources.
+//!
 //! [`Model::from_snapshot`] consumes decoded snapshot data and stores each
 //! source event once. The constructor interns ordered stacks, builds thread
 //! membership, allocation lifetimes, primitive groups, I/O operations, cache
@@ -30,6 +35,7 @@
 pub mod allocations;
 mod build;
 pub mod cache;
+mod call_site;
 mod capture;
 mod enums;
 mod error;
@@ -48,6 +54,7 @@ pub mod threads;
 use std::fmt;
 use std::sync::Arc;
 
+pub use call_site::{CallSite, CallSiteKind};
 pub use capture::Capture;
 pub use enums::Label;
 pub use error::Error;

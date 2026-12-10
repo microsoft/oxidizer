@@ -4,7 +4,7 @@ expression: buffer_text(&terminal)
 ---
 120x40
 ┌ example.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Primitive Types · 1-1 of 1 · 1 retained primitive · 2 source accepted · 0 overwritten ───────────────────────────────┐
 │Type                        Events        Objects   Contentions▼                                                      │
@@ -26,8 +26,8 @@ expression: buffer_text(&terminal)
 │                                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-1 of 1 ───────────────────────────────┐┌ Stack Trace · application frames · app::work ──────────────────┐
-│     Events▼ Location                               ││  0  app::work                                                  │
-│           1 app::work                              ││                                                                │
+│     Events▼ Location                               ││Location: not captured                                          │
+│           1 app::work                              ││  0  app::work                                                  │
 │                                                    ││                                                                │
 │                                                    ││                                                                │
 │                                                    ││                                                                │

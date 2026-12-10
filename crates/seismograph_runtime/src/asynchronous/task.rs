@@ -17,6 +17,7 @@ use crate::{TaskIdentity, TaskOutcome, TaskProperties};
 pub struct Task {
     identity: TaskIdentity,
     runtime: RuntimeId,
+    body_size: u64,
     ready_at: Option<EventTimestamp>,
     last_poll_finished_at: Option<EventTimestamp>,
     cancel_on_drop: bool,
@@ -27,6 +28,7 @@ impl Task {
         Self {
             identity,
             runtime,
+            body_size: 0,
             ready_at: None,
             last_poll_finished_at: None,
             cancel_on_drop: false,
@@ -43,14 +45,20 @@ impl Task {
             return;
         }
         let properties = properties();
-        let body_size = encode_body_size(properties.body_size);
+        self.body_size = encode_body_size(properties.body_size);
         self.record_observation(
             EventTimestamp::now(),
             EventKind::TaskSpawned,
             properties.parent.map_or(0, TaskId::get),
-            body_size,
+            self.body_size,
             BacktraceCapture::Configured,
         );
+    }
+
+    /// Sets the inline task body size in bytes reported on later poll-finish events.
+    #[inline]
+    pub fn set_body_size(&mut self, body_size: usize) {
+        self.body_size = encode_body_size(body_size);
     }
 
     /// Returns the caller-assigned task identity.
@@ -107,7 +115,7 @@ impl Task {
             return;
         }
         let finished_at = EventTimestamp::now();
-        self.record_observation(finished_at, EventKind::TaskPollFinished, 0, 0, BacktraceCapture::Never);
+        self.record_observation(finished_at, EventKind::TaskPollFinished, 0, self.body_size, BacktraceCapture::Never);
         self.last_poll_finished_at = Some(finished_at);
     }
 
@@ -178,11 +186,11 @@ fn runtime_record(
         timestamp,
         kind,
         RuntimeEvent::new(task.runtime)
-            .type_id(task.identity.descriptor())
             .subject_id(task.identity.id().get())
             .related_id(related_id)
             .value_0(value_0)
             .value_1(value_1),
         backtrace,
     )
+    .location(task.identity.location())
 }

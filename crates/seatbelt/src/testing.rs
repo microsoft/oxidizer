@@ -1,13 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::ops::ControlFlow;
+use std::panic::panic_any;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use opentelemetry::KeyValue;
-use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData};
-use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+use observed::metadata::{EventDescription, FieldDescriptor, InstrumentKind, LogFieldEntry, MetricFieldEntry};
+use observed::processing::{EventProcessor, EventView, FieldValueFn};
+use observed::{Event, FlushError, Severity, Sink, Text};
+use observed_testing::{ExpectedEvent, TEST_ID};
+use tick::SimpleClock;
 
+use crate::utils::TelemetryHelper;
 use crate::{Recovery, RecoveryInfo};
 
 /// A Tower service whose `poll_ready` always returns an error.
@@ -30,96 +36,85 @@ impl tower_service::Service<String> for FailReadyService {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct MetricTester {
-    exporter: InMemoryMetricExporter,
-    provider: SdkMeterProvider,
+pub(crate) type Instrument = (&'static str, InstrumentKind, &'static str, &'static str);
+
+pub(crate) const RESILIENCE_EVENT_COUNTER: Instrument = (
+    "resilience.event",
+    InstrumentKind::Counter,
+    "Emitted upon the occurrence of a resilience event.",
+    "u64",
+);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EventSchema {
+    pub(crate) instrument: Option<Instrument>,
+    pub(crate) log_keys: Vec<&'static str>,
+    pub(crate) metric_keys: Vec<&'static str>,
 }
 
-impl Default for MetricTester {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MetricTester {
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        let in_memory = InMemoryMetricExporter::default();
-
-        Self {
-            exporter: in_memory.clone(),
-            provider: SdkMeterProvider::builder().with_periodic_exporter(in_memory).build(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn meter_provider(&self) -> &SdkMeterProvider {
-        &self.provider
-    }
-
-    #[must_use]
-    pub(crate) fn collect_attributes(&self) -> Vec<KeyValue> {
-        self.provider.force_flush().unwrap();
-        collect_attributes(&self.exporter)
-    }
-
-    pub(crate) fn assert_attributes(&self, key_values: &[KeyValue], expected_length: Option<usize>) {
-        let attributes = self.collect_attributes();
-
-        if let Some(expected_length) = expected_length {
-            assert_eq!(
-                attributes.len(),
-                expected_length,
-                "expected {} attributes, got {}",
-                expected_length,
-                attributes.len()
-            );
-        }
-
-        for attr in key_values {
-            assert!(
-                attributes.contains(attr),
-                "attribute {attr:?} not found in collected attributes: {attributes:?}"
-            );
-        }
+pub(crate) fn event_schema<E: Event>(event: &E) -> EventSchema {
+    let mut log_keys = Vec::new();
+    let mut metric_keys = Vec::new();
+    let _ = event.visit_fields(&mut |field: &FieldDescriptor, _: &FieldValueFn<'_>| {
+        log_keys.extend(field.log().map(LogFieldEntry::key));
+        metric_keys.extend(field.metric().map(MetricFieldEntry::key));
+        ControlFlow::Continue(())
+    });
+    EventSchema {
+        instrument: E::DESCRIPTION
+            .metric()
+            .map(|metric| (metric.instrument_name(), metric.kind(), metric.description(), metric.unit())),
+        log_keys,
+        metric_keys,
     }
 }
 
-fn collect_attributes(exporter: &InMemoryMetricExporter) -> Vec<KeyValue> {
-    exporter
-        .get_finished_metrics()
-        .unwrap()
-        .iter()
-        .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
-        .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
-        .flat_map(collect_attributes_for_metric)
-        .collect()
+pub(crate) fn expected_event(
+    name: &str,
+    severity: Severity,
+    message: &str,
+    pipeline_name: &'static str,
+    strategy_name: &'static str,
+    event_name: &'static str,
+) -> ExpectedEvent {
+    ExpectedEvent::new(name, severity)
+        .body(message)
+        .dimension("resilience.pipeline.name", pipeline_name)
+        .dimension("resilience.strategy.name", strategy_name)
+        .dimension("resilience.event.name", event_name)
+        .metric()
 }
 
-// bleh
-fn collect_attributes_for_metric(metric: &Metric) -> impl Iterator<Item = KeyValue> {
-    match metric.data() {
-        AggregatedMetrics::F64(data) => match data {
-            MetricData::Gauge(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::Sum(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::Histogram(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::ExponentialHistogram(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-        },
-        AggregatedMetrics::U64(data) => match data {
-            MetricData::Gauge(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::Sum(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::Histogram(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::ExponentialHistogram(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-        },
-        AggregatedMetrics::I64(data) => match data {
-            MetricData::Gauge(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::Sum(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::Histogram(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-            MetricData::ExponentialHistogram(data) => data.data_points().flat_map(|v| v.attributes().cloned()).collect::<Vec<_>>(),
-        },
+pub(crate) fn telemetry() -> TelemetryHelper {
+    TelemetryHelper {
+        sink: Sink::noop(),
+        pipeline_name: Text::from("pipeline"),
+        strategy_name: Text::from("strategy"),
     }
-    .into_iter()
+}
+
+/// Returns a sink whose processor panics with the name of each event that it gets.
+pub(crate) fn panicking_sink() -> Sink {
+    Sink::builder(TEST_ID)
+        .clock(SimpleClock::new_frozen())
+        .processors(vec![Arc::new(PanickingProcessor)])
+        .build()
+}
+
+struct PanickingProcessor;
+
+impl EventProcessor for PanickingProcessor {
+    fn is_interested(&self, _: &EventDescription) -> bool {
+        true
+    }
+
+    fn process(&self, event: &EventView<'_>) {
+        panic_any(event.name());
+    }
+
+    fn flush(&self) -> Result<(), FlushError> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

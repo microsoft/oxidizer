@@ -24,7 +24,6 @@ pub(super) struct DurationSummary {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct AsynchronousTaskGroupSummary {
-    pub(super) type_descriptor_id: Option<u64>,
     pub(super) location: Option<String>,
     pub(super) body_size_bytes: Option<u64>,
     pub(super) outcomes: TaskOutcomeSummary,
@@ -37,7 +36,6 @@ pub(super) struct AsynchronousTaskGroupSummary {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BlockingTaskGroupSummary {
-    pub(super) type_descriptor_id: Option<u64>,
     pub(super) location: Option<String>,
     pub(super) body_size_bytes: Option<u64>,
     pub(super) outcomes: TaskOutcomeSummary,
@@ -70,12 +68,13 @@ pub(super) struct RuntimeWorkerSummary {
     pub(super) park_events: u64,
     pub(super) unpark_events: u64,
     pub(super) observed_tasks: usize,
-    pub(super) task_types: usize,
     pub(super) metrics: ExecutionMetrics,
     pub(super) blocking: BlockingWorkerSummary,
     pub(super) poll_delay: DurationSummary,
     pub(super) poll_delay_samples: Vec<u64>,
     pub(super) ready_time: DurationSummary,
+    pub(super) cycles: seismograph_model::runtime::CycleSummary,
+    pub(super) busy_periods: seismograph_model::runtime::BusyPeriodSummary,
     pub(super) window: Option<TimeWindow>,
 }
 
@@ -84,7 +83,6 @@ pub(super) struct RuntimeTaskSummary {
     pub(super) task_id: u64,
     pub(super) runtime_id: u64,
     pub(super) parent_id: Option<u64>,
-    pub(super) type_descriptor_id: Option<u64>,
     pub(super) future_size_bytes: Option<u64>,
     pub(super) operations: u64,
     pub(super) state: String,

@@ -8,16 +8,16 @@ testing_aids::init_tracing!();
 
 use std::error::Error as _;
 use std::future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use anyspawn::{JoinHandle, Spawner};
-use arty::runtime::hook::TaskPanic;
+use arty::runtime::hook::{HookFn, TaskPanic, TaskSpawn};
 use arty::runtime::thread::{BlockingTask, Error, Pool, Registry, RemoteRequest, RemoteTask};
 use arty::runtime::{Runtime, ThreadPool};
 use futures::future::join_all;
-use thread_aware::{Thread, ThreadAware};
+use thread_aware::{Thread, ThreadAware, Unaware};
 
 static_assertions::assert_impl_all!(Spawner: Send, Sync, ThreadAware);
 
@@ -50,6 +50,47 @@ fn arty_spawn_and_clone_dispatch_tasks() {
     assert_eq!((original_result.as_str(), clone_result.as_str()), ("original", "clone"));
     let task_error = futures::executor::block_on(spawner.spawn(async { Err::<(), _>("task failed") })).unwrap();
     assert_eq!(task_error, Err("task failed"));
+    runtime.stop().unwrap();
+}
+
+#[test]
+fn arty_spawn_methods_preserve_the_callers_source_location() {
+    let locations = Arc::new(Mutex::new(Vec::new()));
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<TaskSpawn, _>::new(Unaware(Arc::clone(&locations)), |event, locations| {
+            locations.lock().unwrap().push(format!("{event:?}"));
+            Ok(())
+        }))
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+    let plain = Spawner::new_arty(scheduler.clone());
+    #[cfg(not(feature = "observed"))]
+    let spawners = [plain];
+    #[cfg(feature = "observed")]
+    let spawners = [
+        plain,
+        Spawner::builder_arty(scheduler)
+            .sink(observed::Sink::builder("caller_tracking").build())
+            .build(),
+    ];
+
+    for spawner in spawners {
+        locations.lock().unwrap().clear();
+        let spawn_line = line!() + 1;
+        let task = spawner.spawn(async {});
+        futures::executor::block_on(task).unwrap();
+        let anywhere_line = line!() + 1;
+        let task = spawner.spawn_anywhere((), |()| async {});
+        futures::executor::block_on(task).unwrap();
+
+        let observed = locations.lock().unwrap();
+        assert_eq!(observed.len(), 2);
+        for (event, line) in observed.iter().zip([spawn_line, anywhere_line]) {
+            assert!(event.contains(&format!("file: {:?}, line: {line},", file!())), "{event}");
+        }
+    }
     runtime.stop().unwrap();
 }
 
