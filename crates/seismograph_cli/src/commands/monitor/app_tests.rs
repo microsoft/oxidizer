@@ -255,6 +255,9 @@ fn runtime_switching_requires_multiple_runtimes_and_resets_drilldown_state() {
     assert_eq!(view.runtime_selected, 0);
     assert!(handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&two)));
     assert_eq!(view.runtime_selected, 1);
+    assert!(handle_runtime_key(KeyCode::Char('['), &mut view, Some(&two)));
+    assert_eq!(view.runtime_selected, 0);
+    assert!(handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&two)));
     let cleared_drilldown = RuntimeViewState {
         detail_mode: RuntimeDetailMode::Events,
         events: TaskEventsViewState {

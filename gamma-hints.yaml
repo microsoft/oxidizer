@@ -109101,6 +109101,16 @@ files:
     killer: 0
   - id: 42cb518c022c
     killer: 0
+- path: crates/performables/src/sync/semaphore.rs
+  killers:
+  - package: performables
+    target: lib:performables
+    test: sync::semaphore::tests::native_release_dispatches_a_wake_only_for_registered_waiters
+  mutants:
+  - id: 5cdbeefc0d1d
+    killer: 0
+  - id: af381fdf207d
+    killer: 0
 - path: crates/performables/src/sync/slot_list.rs
   killers:
   - package: performables
