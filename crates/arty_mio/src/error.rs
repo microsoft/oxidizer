@@ -48,11 +48,6 @@ pub(crate) struct SecondaryThreadStoppedDuringCreation;
 #[display("the secondary Arty Mio driver is closed")]
 pub(crate) struct SecondaryDriverClosed;
 
-/// Reports that the secondary helper exceeded its shutdown deadline.
-#[ohno::error]
-#[display("the secondary Arty Mio poll thread did not stop within one second")]
-pub(crate) struct SecondaryShutdownTimeout;
-
 /// Reports that Mio rejected a native source registration.
 #[ohno::error]
 #[from(io::Error)]
@@ -76,13 +71,6 @@ pub(crate) struct SecondaryCreationError;
 #[from(SecondaryDriverClosed)]
 #[derive(Clone)]
 pub(crate) struct WorkerFailure;
-
-/// Contains a failure from stopping one secondary helper.
-#[ohno::error]
-#[from(io::Error)]
-#[from(SecondaryShutdownTimeout)]
-#[from(WorkerFailure)]
-pub(crate) struct DriverShutdownError;
 
 /// The Mio driver closed before it reported more readiness.
 ///

@@ -16,6 +16,12 @@ use crate::error::{
 use crate::telemetry::SourceOperation;
 use crate::worker::WorkerState;
 
+/// Maps Mio event readiness to independent read and write signal bits.
+///
+/// The source signals come from `mio::event::Event` methods: `is_readable`,
+/// `is_writable`, `is_error`, `is_read_closed`, `is_write_closed`, `is_priority`,
+/// `is_aio`, and `is_lio`. The signal masks select which event methods wake
+/// each readiness direction.
 const READABLE: u8 = 1 << 0;
 const WRITABLE: u8 = 1 << 1;
 const ERROR: u8 = 1 << 2;

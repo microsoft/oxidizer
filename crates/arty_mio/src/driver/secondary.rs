@@ -5,9 +5,8 @@ use std::collections::VecDeque;
 use std::io;
 use std::panic::resume_unwind;
 use std::sync::Arc as StdArc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use mio::event::Event;
 use mio::{Events, Poll, Registry};
@@ -17,10 +16,9 @@ use performables::sync::mutex::{Mutex, MutexGuard};
 
 use super::poll_wake::PollWake;
 use super::primary::poll_with;
-use super::{COMPLETION_BUDGET, EVENT_CAPACITY, SHUTDOWN_LIMIT};
+use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
 use crate::error::{
-    DriverShutdownError, SecondaryCreationError, SecondaryCreationStopped, SecondaryDriverClosed, SecondaryShutdownTimeout,
-    SecondaryThreadStoppedDuringCreation, WorkerFailure,
+    SecondaryCreationError, SecondaryCreationStopped, SecondaryDriverClosed, SecondaryThreadStoppedDuringCreation, WorkerFailure,
 };
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
@@ -29,8 +27,6 @@ use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 pub(super) struct SecondaryDriver {
     /// State shared with the helper thread.
     pub(super) shared: Arc<SecondaryShared>,
-    /// Completion channel used to join the helper thread during shutdown.
-    pub(super) finished: Receiver<()>,
     /// Helper thread that owns the blocking Mio poll loop.
     thread: Option<JoinHandle<()>>,
     /// Native waker retained until the helper exits, independently of the public waker slot.
@@ -47,7 +43,6 @@ impl SecondaryDriver {
         let thread_shared = Arc::clone(&shared);
         // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The channel needs a single startup result; a different bound changes backpressure without changing the API contract.")]
         let (started_tx, started_rx) = mpsc::sync_channel(1);
-        let (finished_tx, finished) = mpsc::channel();
         // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The diagnostic thread name is not part of the API contract.")]
         let thread_name = "arty-mio-secondary".to_owned();
         let spawn_result = thread::Builder::new().name(thread_name).spawn(move || {
@@ -62,7 +57,7 @@ impl SecondaryDriver {
                 Ok((poll, poll_waker, shutdown_waker, registry))
             })();
             // #[gamma::skip(call_result.default, tag = "timeout", reason = "Replacing the helper invocation with its unit default prevents the helper from publishing startup completion.")]
-            run_secondary_thread(created, &thread_shared, &started_tx, &finished_tx);
+            run_secondary_thread(created, &thread_shared, &started_tx);
         });
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Thread spawn failure is controlled by the operating system and cannot be injected deterministically.")]
         let thread = spawn_result?;
@@ -72,7 +67,6 @@ impl SecondaryDriver {
         Ok((
             Self {
                 shared,
-                finished,
                 thread: Some(thread),
                 shutdown_waker,
                 events: Vec::with_capacity(COMPLETION_BUDGET),
@@ -108,40 +102,18 @@ impl SecondaryDriver {
         let _ = self.shutdown_waker.wake();
     }
 
-    pub(super) fn shutdown(mut self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverShutdownError> {
-        self.shutdown_with_limit(poll_waker, worker, SHUTDOWN_LIMIT)
-    }
-
-    pub(super) fn shutdown_with_limit(
-        &mut self,
-        _poll_waker: &PollWake,
-        worker: &WorkerState,
-        limit: Duration,
-    ) -> Result<(), DriverShutdownError> {
+    pub(super) fn shutdown(mut self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), WorkerFailure> {
         self.request_shutdown();
-        let result: Result<(), DriverShutdownError> = match wait_for_finished(self.finished.recv_timeout(limit)) {
-            Ok(()) => {
-                if let Some(thread) = self.thread.take()
-                    && let Err(payload) = thread.join()
-                {
-                    resume_unwind(payload);
-                }
-                Ok(())
-            }
-            Err(error) => Err(error),
-        };
-        if let Some(error) = worker.take_failure() {
-            return Err(error.into());
+        poll_waker.deactivate();
+        if let Err(payload) = self
+            .thread
+            .take()
+            .expect("the secondary helper is present until its consuming shutdown")
+            .join()
+        {
+            resume_unwind(payload);
         }
-        result
-    }
-}
-
-/// Converts native channel completion states to secondary shutdown outcomes.
-pub(super) fn wait_for_finished(result: Result<(), RecvTimeoutError>) -> Result<(), DriverShutdownError> {
-    match result {
-        Ok(()) | Err(RecvTimeoutError::Disconnected) => Ok(()),
-        Err(RecvTimeoutError::Timeout) => Err(SecondaryShutdownTimeout::new().into()),
+        worker.take_failure().map_or(Ok(()), Err)
     }
 }
 
@@ -153,9 +125,8 @@ pub(super) fn run_secondary_thread(
     created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
     thread_shared: &Arc<SecondaryShared>,
     started_tx: &mpsc::SyncSender<StartedResult>,
-    finished_tx: &mpsc::Sender<()>,
 ) {
-    let Some((mut poll, shutdown_waker)) = start_secondary(created, thread_shared, started_tx, finished_tx) else {
+    let Some((mut poll, shutdown_waker)) = start_secondary(created, thread_shared, started_tx) else {
         return;
     };
     let mut events = Events::with_capacity(EVENT_CAPACITY);
@@ -196,7 +167,6 @@ pub(super) fn run_secondary_thread(
     // Keep the native waker alive until the polling loop and its failure
     // observation have both completed.
     drop(shutdown_waker);
-    let _ = finished_tx.send(());
 }
 
 /// Starts the helper runtime after native endpoint creation succeeds.
@@ -204,10 +174,9 @@ pub(super) fn start_secondary(
     created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
-    finished: &mpsc::Sender<()>,
 ) -> Option<(Poll, StdArc<mio::Waker>)> {
-    let (poll, poll_waker, shutdown_waker, registry) = accept_creation(created, shared, started, finished)?;
-    send_started(shared, started, finished, poll_waker, StdArc::clone(&shutdown_waker), registry).then_some((poll, shutdown_waker))
+    let (poll, poll_waker, shutdown_waker, registry) = accept_creation(created, shared, started)?;
+    send_started(shared, started, poll_waker, StdArc::clone(&shutdown_waker), registry).then_some((poll, shutdown_waker))
 }
 
 /// Accepts helper resource creation or reports the first failure to the receiver.
@@ -215,7 +184,6 @@ pub(super) fn accept_creation(
     created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
-    finished: &mpsc::Sender<()>,
 ) -> Option<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)> {
     match created {
         Ok(created) => Some(created),
@@ -224,7 +192,6 @@ pub(super) fn accept_creation(
             // #[gamma::skip(stmt.delete_call, reason = "A buffered startup error is returned directly, and the shared copy is only needed when that channel cannot carry a result.")]
             shared.record_creation_failure(error.clone());
             let _ = started.send(Err(error));
-            let _ = finished.send(());
             None
         }
     }
@@ -235,7 +202,6 @@ pub(super) fn accept_creation(
 pub(super) fn send_started(
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
-    finished: &mpsc::Sender<()>,
     poll_waker: StdArc<PollWake>,
     shutdown_waker: StdArc<mio::Waker>,
     registry: Registry,
@@ -245,7 +211,6 @@ pub(super) fn send_started(
     if send_result.is_err() {
         // #[gamma::skip(stmt.delete_call, reason = "The closed receiver cannot observe this shared fallback, and it is indistinguishable from the helper-stopped fallback.")]
         shared.record_creation_failure(SecondaryCreationError::from(SecondaryCreationStopped::new()));
-        let _ = finished.send(());
         false
     } else {
         true
