@@ -54,7 +54,7 @@ no-run = ["fetch_mtls", "fetch_native_tls_mtls"]
 
 [features]
 default = []
-tls = ["rustls"]
+tls = ["rustls", "rustls/aws-lc-rs"]
 rustls = [
     "dep:rustls",
     "dep:rustls-platform-verifier",
@@ -86,10 +86,6 @@ tokio = [
     "hyper-util/http1",
     "hyper-util/http2",
     "tick/tokio",
-    # The aws-lc-rs crypto provider is only pulled in when both `tokio` and
-    # `rustls` are enabled, because it is exclusively used by the Tokio
-    # transport's rustls backend (`tokio::build_tls_backend`).
-    "rustls?/aws-lc-rs",
 ]
 
 [dependencies]
@@ -208,7 +204,7 @@ required-features = ["test-util"]
 
 [[example]]
 name = "fetch_tokio"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[example]]
 name = "fetch_native_tls"
@@ -235,7 +231,7 @@ required-features = ["native-tls", "tokio"]
 
 [[example]]
 name = "fetch_advanced"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[example]]
 name = "fetch_api_with_templated_uri"
@@ -243,11 +239,11 @@ required-features = ["test-util", "json"]
 
 [[example]]
 name = "fetch_app"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[example]]
 name = "fetch_connection_scaling"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[example]]
 name = "fetch_decompression"
@@ -259,11 +255,11 @@ required-features = ["test-util", "json"]
 
 [[example]]
 name = "fetch_minimal_pipeline"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[example]]
 name = "fetch_mtls"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[example]]
 name = "fetch_pooling"
@@ -271,7 +267,7 @@ required-features = ["test-util"]
 
 [[example]]
 name = "fetch_streaming"
-required-features = ["tokio", "rustls"]
+required-features = ["tokio", "tls"]
 
 [[bench]]
 harness = false
@@ -290,11 +286,11 @@ required-features = ["test-util", "json"]
 
 [[test]]
 name = "requests"
-required-features = ["tokio", "rustls", "test-util", "json"]
+required-features = ["tokio", "tls", "test-util", "json"]
 
 [[test]]
 name = "connection_telemetry"
-required-features = ["tokio", "rustls", "test-util"]
+required-features = ["tokio", "tls", "test-util"]
 
 [[test]]
 name = "uri_handling"
@@ -302,7 +298,15 @@ required-features = ["test-util"]
 
 [[test]]
 name = "thread_aware"
-required-features = ["tokio", "rustls", "test-util"]
+required-features = ["tokio", "tls", "test-util"]
+
+[[test]]
+name = "tls_provider_options"
+required-features = ["tokio", "rustls"]
+
+[[test]]
+name = "tls_process_provider"
+required-features = ["tokio", "rustls"]
 
 [[test]]
 name = "resilience"

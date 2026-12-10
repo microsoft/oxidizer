@@ -341,7 +341,8 @@ fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOpt
 
 /// Builds a [`TlsBackend`] from the client [`TlsOptions`].
 ///
-/// With `rustls`, the backend uses aws-lc-rs and the platform trust store. rustls is the default.
+/// With `rustls`, defaults use the installed provider and the platform trust store.
+/// The `tls` feature supplies an `aws-lc-rs` fallback. Complete caller configuration needs neither.
 /// If only `native-tls` is enabled, native TLS is the default.
 fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend {
     let mut builder = TlsBackendBuilder::new();
@@ -351,14 +352,19 @@ fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend 
 
     #[cfg(any(feature = "rustls", test))]
     let builder = {
-        // rustls uses aws-lc-rs by default.
-        let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = std::sync::Arc::new(
-            rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
-                .expect("the platform certificate verifier must initialize with the aws-lc-rs crypto provider"),
-        );
-        // configure_rustls makes rustls the default backend.
-        builder.configure_rustls(provider, verifier)
+        let provider = ::rustls::crypto::CryptoProvider::get_default().cloned();
+        #[cfg(any(feature = "tls", test))]
+        let provider = provider.or_else(|| Some(std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider())));
+        let builder = builder.defaults_to_rustls();
+        if let Some(provider) = provider {
+            let verifier = std::sync::Arc::new(
+                rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
+                    .expect("the platform certificate verifier must initialize with the selected crypto provider"),
+            );
+            builder.configure_rustls(provider, verifier)
+        } else {
+            builder
+        }
     };
 
     #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
@@ -368,7 +374,10 @@ fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend 
     // during client construction.
     builder
         .build_backend(tls)
-        .expect("TLS backend construction must succeed for the configured TlsOptions")
+        .expect(
+            "TLS backend construction must succeed for the configured TlsOptions. For rustls, enable the `tls` feature, \
+             install a crypto provider, or supply complete TlsOptions with a provider and certificate verifier or a preconfigured ClientConfig",
+        )
 }
 
 #[cfg(any(test, all(feature = "native-tls", not(feature = "rustls"))))]
