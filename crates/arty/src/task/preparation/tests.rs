@@ -71,10 +71,12 @@ fn run_to_completion(executor: &mut Executor) {
     while matches!(executor.execute_cycle(), CycleOutcome::Continue) {}
 }
 
-struct PanicWake;
+#[derive(Default)]
+struct PanicWake(AtomicBool);
 
 impl Wake for PanicWake {
     fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Release);
         panic!("join receiver notification");
     }
 }
@@ -166,7 +168,8 @@ fn discarded_blocking_task_contains_join_waker_panic() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (task, handle) = prepare_blocking(&result_pool, || 42, None);
     let mut handle = pin!(handle);
-    let waker = Waker::from(Arc::new(PanicWake));
+    let wake = Arc::new(PanicWake::default());
+    let waker = Waker::from(Arc::clone(&wake));
     assert!(handle.as_mut().poll(&mut PollContext::from_waker(&waker)).is_pending());
 
     catch_unwind(AssertUnwindSafe(|| drop(task))).unwrap();
@@ -175,4 +178,23 @@ fn discarded_blocking_task_contains_join_waker_panic() {
         panic!("discarded blocking work must report cancellation");
     };
     assert!(error.is_cancelled());
+    assert!(wake.0.load(Ordering::Acquire));
+}
+
+#[test]
+fn discarded_remote_factory_contains_join_waker_panic() {
+    let result_pool = JoinHandlePool::new(Shutdown::default());
+    let (factory, handle) = prepare_remote_for_test(&result_pool, |_| async { 42 });
+    let mut handle = pin!(handle);
+    let wake = Arc::new(PanicWake::default());
+    let waker = Waker::from(Arc::clone(&wake));
+    assert!(handle.as_mut().poll(&mut PollContext::from_waker(&waker)).is_pending());
+
+    catch_unwind(AssertUnwindSafe(|| drop(factory))).unwrap();
+
+    let Poll::Ready(Err(error)) = handle.as_mut().poll(&mut PollContext::from_waker(Waker::noop())) else {
+        panic!("a discarded remote factory must report cancellation");
+    };
+    assert!(error.is_cancelled());
+    assert!(wake.0.load(Ordering::Acquire));
 }

@@ -78,49 +78,13 @@ pub(crate) fn command_channel() -> (CommandSender, CommandReceiver) {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
-// Public submission cannot separately close or drain the worker command queues.
+// Public APIs cannot format the private worker commands.
 mod tests {
-    use std::pin::pin;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::task::{Context, Poll, Wake, Waker};
-
     use super::*;
 
     #[test]
     fn private_commands_keep_distinct_debug_labels() {
         assert_eq!(format!("{:?}", SystemCommand::Shutdown), "Shutdown");
         assert_eq!(format!("{:?}", SystemCommand::AccessIo { access: Box::new(|| {}) }), "AccessIo");
-    }
-
-    struct PanicWake(AtomicBool);
-
-    impl Wake for PanicWake {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::Release);
-            panic!("queued join cancellation notification");
-        }
-    }
-
-    #[test]
-    fn remote_factory_disposal_contains_join_notification_panic() {
-        let result_pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
-        let (join, result_tx) = result_pool.handle::<i32>();
-        let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
-        let factory = RemoteFutureFactory::new(move |cx, tasks| {
-            crate::task::preparation::register_factory(tasks, cx, identity, None, None, (|_| std::future::ready(42), result_tx));
-        });
-        let mut join = pin!(join);
-        let wake = Arc::new(PanicWake(AtomicBool::new(false)));
-        let waker = Waker::from(Arc::clone(&wake));
-        assert!(join.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
-
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(factory))).unwrap();
-
-        let Poll::Ready(Err(error)) = join.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
-            panic!("discarded queued task must report cancellation");
-        };
-        assert!(error.is_cancelled());
-        assert!(wake.0.load(Ordering::Acquire));
     }
 }
