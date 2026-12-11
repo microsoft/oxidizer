@@ -171,6 +171,30 @@ impl ChunkSizing {
     }
 }
 
+/// Immutable sizing limits carried by a multi pool's router.
+///
+/// Keeping these values together lets routing pass one shared reference on
+/// warm hits and postpone reading them until the outlined installation path.
+pub(crate) struct RouterConfig {
+    /// Controls how many slots a newly installed layout pool starts with.
+    pub(crate) sizing: ChunkSizing,
+    /// Caps the number of chunks a newly installed layout pool can allocate.
+    pub(crate) max_chunks: Option<u32>,
+    /// Caps the number of layout pools the router can install.
+    pub(crate) max_layouts: Option<usize>,
+}
+
+impl RouterConfig {
+    /// Builds the immutable configuration used by a multi pool's router.
+    pub(crate) const fn new(sizing: ChunkSizing, max_chunks: Option<u32>, max_layouts: Option<usize>) -> Self {
+        Self {
+            sizing,
+            max_chunks,
+            max_layouts,
+        }
+    }
+}
+
 /// Finds the layout pool for `T`, installing it when the directory has no
 /// matching entry.
 ///
@@ -181,15 +205,13 @@ impl ChunkSizing {
 pub(crate) fn route_pool_for<T, A: Allocator + Clone, C: PoolCoreOps>(
     layouts: &UnsafeCell<Vec<Layout>>,
     pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
-    sizing: ChunkSizing,
-    max_chunks: Option<u32>,
-    max_layouts: Option<usize>,
+    config: &RouterConfig,
     allocator: &A,
 ) -> Result<LayoutPoolRef<A, C>, AllocError> {
     let layout = crate::geometry::routing_key::<C::SlotLink>(Layout::new::<T>());
     match route_lookup(layouts, pools, layout) {
         Some(found) => Ok(found),
-        None => route_install(layouts, pools, sizing, max_chunks, max_layouts, allocator, layout),
+        None => route_install(layouts, pools, config, allocator, layout),
     }
 }
 
@@ -204,27 +226,25 @@ pub(crate) fn route_pool_for<T, A: Allocator + Clone, C: PoolCoreOps>(
 fn route_install<A: Allocator + Clone, C: PoolCoreOps>(
     layouts: &UnsafeCell<Vec<Layout>>,
     pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
-    sizing: ChunkSizing,
-    max_chunks: Option<u32>,
-    max_layouts: Option<usize>,
+    config: &RouterConfig,
     allocator: &A,
     layout: Layout,
 ) -> Result<LayoutPoolRef<A, C>, AllocError> {
-    if route_at_layout_cap(layouts, max_layouts) {
+    if route_at_layout_cap(layouts, config.max_layouts) {
         return Err(AllocError::CAPACITY_EXHAUSTED);
     }
 
     let stride = crate::geometry::stride::<C::SlotLink>(layout.size(), layout.align());
     let pool =
     // #[gamma::skip(try.propagate_to_unwrap, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    LayoutPool::new(layout, sizing.slots_for(stride), max_chunks, allocator.clone())?;
+    LayoutPool::new(layout, config.sizing.slots_for(stride), config.max_chunks, allocator.clone())?;
 
     let _displaced = route_try_reserve_one(layouts, pools)?;
 
     if let Some(found) = route_lookup(layouts, pools, layout) {
         return Ok(found);
     }
-    if route_at_layout_cap(layouts, max_layouts) {
+    if route_at_layout_cap(layouts, config.max_layouts) {
         return Err(AllocError::CAPACITY_EXHAUSTED);
     }
 
@@ -335,20 +355,11 @@ pub(crate) fn route_try_reserve_one_with<P, L>(
 pub(crate) fn route_with_pool<T, R, A: Allocator + Clone, C: PoolCoreOps>(
     layouts: &UnsafeCell<Vec<Layout>>,
     pools: &UnsafeCell<Vec<LayoutPool<A, C>>>,
-    sizing: ChunkSizing,
-    max_chunks: Option<u32>,
-    max_layouts: Option<usize>,
+    config: &RouterConfig,
     allocator: &A,
     f: impl FnOnce(LayoutPoolRef<A, C>) -> Result<R, AllocError>,
 ) -> Result<R, AllocError> {
-    f(route_pool_for::<T, A, C>(
-        layouts,
-        pools,
-        sizing,
-        max_chunks,
-        max_layouts,
-        allocator,
-    )?)
+    f(route_pool_for::<T, A, C>(layouts, pools, config, allocator)?)
 }
 
 /// Sums a counter over copied layout-pool views.
@@ -418,9 +429,7 @@ pub struct MultiPool<A: Allocator + Clone = Global> {
     /// `pools[i]` serves `layouts[i]`. Never shorter than `layouts`, so a key
     /// is never visible without the pool that serves it.
     pools: UnsafeCell<Vec<LayoutPool<A, AtomicCore>>>,
-    sizing: ChunkSizing,
-    max_chunks: Option<u32>,
-    max_layouts: Option<usize>,
+    config: RouterConfig,
     allocator: A,
 }
 
@@ -460,7 +469,7 @@ impl<A: Allocator + Clone> fmt::Debug for MultiPool<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("layouts", &self.layouts())
-            .field("max_layouts", &self.max_layouts)
+            .field("max_layouts", &self.config.max_layouts)
             .field("chunks_allocated", &self.chunks_allocated())
             .field("len", &self.len())
             .finish_non_exhaustive()
@@ -472,9 +481,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
         Self {
             layouts: UnsafeCell::new(Vec::new()),
             pools: UnsafeCell::new(Vec::new()),
-            sizing,
-            max_chunks,
-            max_layouts,
+            config: RouterConfig::new(sizing, max_chunks, max_layouts),
             allocator,
         }
     }
@@ -503,15 +510,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     )]
     #[inline(always)]
     fn with_pool<T, R>(&self, f: impl FnOnce(LayoutPoolRef<A, AtomicCore>) -> Result<R, AllocError>) -> Result<R, AllocError> {
-        route_with_pool::<T, R, A, AtomicCore>(
-            &self.layouts,
-            &self.pools,
-            self.sizing,
-            self.max_chunks,
-            self.max_layouts,
-            &self.allocator,
-            f,
-        )
+        route_with_pool::<T, R, A, AtomicCore>(&self.layouts, &self.pools, &self.config, &self.allocator, f)
     }
 
     // ─── introspection ───────────────────────────────────────────────────
@@ -530,7 +529,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// The cap on internal layout pools, if any.
     #[must_use]
     pub fn max_layouts(&self) -> Option<usize> {
-        self.max_layouts
+        self.config.max_layouts
     }
 
     /// Runs `f` over every layout pool, summing the results.
@@ -580,7 +579,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
         self.with_layout_of::<T, _>(LayoutPoolRef::chunk_size, || {
             let layout = crate::geometry::routing_key::<AtomicU32>(Layout::new::<T>());
             let stride = crate::geometry::stride::<AtomicU32>(layout.size(), layout.align());
-            crate::layout_pool::effective_chunk_size::<AtomicU32>(layout, self.sizing.slots_for(stride))
+            crate::layout_pool::effective_chunk_size::<AtomicU32>(layout, self.config.sizing.slots_for(stride))
         })
     }
 
@@ -589,7 +588,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     #[must_use]
     pub fn max_chunks_of<T>(&self) -> u32 {
         self.with_layout_of::<T, _>(LayoutPoolRef::max_chunks, || {
-            crate::layout_pool::effective_max_chunks(self.chunk_size_of::<T>(), self.max_chunks)
+            crate::layout_pool::effective_max_chunks(self.chunk_size_of::<T>(), self.config.max_chunks)
         })
     }
 

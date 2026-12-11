@@ -806,25 +806,23 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let pool = ops::setup_pool(ops::CAP);
         let local_pool = ops::setup_local_pool(ops::CAP);
         let mut churn = criterion.benchmark_group("pool_comparison/churn");
-        for (name, local) in [
-            ("plurality_box", false),
-            ("plurality_alloc", false),
-            ("plurality_local_box", true),
-            ("plurality_local_alloc", true),
-        ] {
-            churn.bench_function(name, |bencher| {
-                bencher.iter(|| {
-                    for i in 0..N {
-                        match (local, name) {
-                            (true, "plurality_local_alloc") => ops::local_alloc_val(black_box(&local_pool), i),
-                            (true, _) => ops::local_box_val(black_box(&local_pool), i),
-                            (false, "plurality_alloc") => ops::alloc_val(black_box(&pool), i),
-                            (false, _) => ops::box_val(black_box(&pool), i),
+
+        macro_rules! churn_loop {
+            ($name:literal, $op:ident, $pool:expr) => {
+                churn.bench_function($name, |bencher| {
+                    bencher.iter(|| {
+                        for i in 0..N {
+                            ops::$op(black_box($pool), i);
                         }
-                    }
+                    });
                 });
-            });
+            };
         }
+
+        churn_loop!("plurality_box", box_val, &pool);
+        churn_loop!("plurality_alloc", alloc_val, &pool);
+        churn_loop!("plurality_local_box", local_box_val, &local_pool);
+        churn_loop!("plurality_local_alloc", local_alloc_val, &local_pool);
         churn.finish();
     }
 

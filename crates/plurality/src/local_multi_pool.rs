@@ -18,7 +18,7 @@ use crate::local_alloc::LocalAlloc;
 use crate::local_box::LocalBox;
 use crate::local_multi_builder::LocalMultiPoolBuilder;
 use crate::local_rc::LocalRc;
-use crate::multi_pool::{ChunkSizing, route_lookup, route_sum_pools, route_with_pool};
+use crate::multi_pool::{ChunkSizing, RouterConfig, route_lookup, route_sum_pools, route_with_pool};
 use crate::pool::{LocalCore, allocation_failed, occupy_local};
 use crate::slot::SlotCell;
 /// A single-threaded pool that accepts values of any type.
@@ -73,9 +73,7 @@ pub struct LocalMultiPool<A: Allocator + Clone = Global> {
     /// `pools[i]` serves `layouts[i]`. Never shorter than `layouts`, so a key
     /// is never visible without the pool that serves it.
     pools: UnsafeCell<Vec<LayoutPool<A, LocalCore>>>,
-    sizing: ChunkSizing,
-    max_chunks: Option<u32>,
-    max_layouts: Option<usize>,
+    config: RouterConfig,
     allocator: A,
 }
 
@@ -113,7 +111,7 @@ impl<A: Allocator + Clone> fmt::Debug for LocalMultiPool<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("layouts", &self.layouts())
-            .field("max_layouts", &self.max_layouts)
+            .field("max_layouts", &self.config.max_layouts)
             .field("chunks_allocated", &self.chunks_allocated())
             .field("len", &self.len())
             .finish_non_exhaustive()
@@ -126,9 +124,7 @@ impl<A: Allocator + Clone> LocalMultiPool<A> {
             _not_send_sync: core::marker::PhantomData,
             layouts: UnsafeCell::new(Vec::new()),
             pools: UnsafeCell::new(Vec::new()),
-            sizing,
-            max_chunks,
-            max_layouts,
+            config: RouterConfig::new(sizing, max_chunks, max_layouts),
             allocator,
         }
     }
@@ -156,15 +152,7 @@ impl<A: Allocator + Clone> LocalMultiPool<A> {
     )]
     #[inline(always)]
     fn with_pool<T, R>(&self, f: impl FnOnce(LayoutPoolRef<A, LocalCore>) -> Result<R, AllocError>) -> Result<R, AllocError> {
-        route_with_pool::<T, R, A, LocalCore>(
-            &self.layouts,
-            &self.pools,
-            self.sizing,
-            self.max_chunks,
-            self.max_layouts,
-            &self.allocator,
-            f,
-        )
+        route_with_pool::<T, R, A, LocalCore>(&self.layouts, &self.pools, &self.config, &self.allocator, f)
     }
 
     // ─── introspection ───────────────────────────────────────────────────
@@ -182,7 +170,7 @@ impl<A: Allocator + Clone> LocalMultiPool<A> {
     /// The cap on internal layout pools, if any.
     #[must_use]
     pub fn max_layouts(&self) -> Option<usize> {
-        self.max_layouts
+        self.config.max_layouts
     }
 
     /// Runs `f` over every layout pool, summing the results.
@@ -233,7 +221,7 @@ impl<A: Allocator + Clone> LocalMultiPool<A> {
         self.with_layout_of::<T, _>(LayoutPoolRef::chunk_size, || {
             let layout = crate::geometry::routing_key::<Cell<u32>>(Layout::new::<T>());
             let stride = crate::geometry::stride::<Cell<u32>>(layout.size(), layout.align());
-            crate::layout_pool::effective_chunk_size::<Cell<u32>>(layout, self.sizing.slots_for(stride))
+            crate::layout_pool::effective_chunk_size::<Cell<u32>>(layout, self.config.sizing.slots_for(stride))
         })
     }
 
@@ -242,7 +230,7 @@ impl<A: Allocator + Clone> LocalMultiPool<A> {
     #[must_use]
     pub fn max_chunks_of<T>(&self) -> u32 {
         self.with_layout_of::<T, _>(LayoutPoolRef::max_chunks, || {
-            crate::layout_pool::effective_max_chunks(self.chunk_size_of::<T>(), self.max_chunks)
+            crate::layout_pool::effective_max_chunks(self.chunk_size_of::<T>(), self.config.max_chunks)
         })
     }
 

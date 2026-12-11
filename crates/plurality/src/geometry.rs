@@ -292,9 +292,10 @@ impl<T, S> Copy for TypedGeometry<T, S> {}
 // SAFETY: `TypedGeometry<T>` derives every number from `T`'s size and
 // alignment, and `CHECK` compares the stride, alignment and metadata offsets
 // with the compiler's `#[repr(C)] SlotCell<T>` layout. Chunk layout uses the
-// same formulas for the header and slot array, and the typed addressing
-// overrides use `SlotCell<T>` pointer arithmetic over that slot array, so the
-// two addressing directions agree with the layout they describe.
+// same formulas for the header and slot array. Forward addressing uses
+// `SlotCell<T>` pointer arithmetic over that array, while reverse addressing
+// uses the checked-equivalent stride and offsets, so both directions agree
+// with the layout they describe.
 // Ref: docs/implementation/geometry.md, "Proving the formulas".
 unsafe impl<T, S> SlotGeometry<S> for TypedGeometry<T, S> {
     #[inline]
@@ -332,21 +333,6 @@ unsafe impl<T, S> SlotGeometry<S> for TypedGeometry<T, S> {
         unsafe {
             let first = chunk.as_ptr().cast::<u8>().add(self.slots_offset()).cast::<SlotCell<T, S>>();
             NonNull::new_unchecked(first.add(offset).cast::<u8>())
-        }
-    }
-
-    /// The inverse of [`slot_at`](Self::slot_at), in the same terms.
-    #[inline]
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "the slot payload and the recovered header both sit at their natural offsets by construction of the chunk layout"
-    )]
-    unsafe fn header_of(self, slot: NonNull<u8>, index: u32) -> NonNull<ChunkHeader> {
-        // SAFETY: stepping back `index` slots lands on the first slot, and
-        // stepping back `slots_offset` further lands on the chunk header.
-        unsafe {
-            let first = slot.as_ptr().cast::<SlotCell<T, S>>().sub(index as usize);
-            NonNull::new_unchecked(first.cast::<u8>().sub(self.slots_offset()).cast::<ChunkHeader>())
         }
     }
 }
