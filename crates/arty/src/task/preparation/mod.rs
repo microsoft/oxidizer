@@ -57,7 +57,9 @@ pub(crate) fn register_factory<FF, F, T>(
 {
     let observers = observers.map(|observers| observers.relocate_to(context.thread()));
 
-    let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context))) {
+    let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        LocalWorker::with_factory_task(identity, || future_factory(context))
+    })) {
         Ok(future) => future,
         Err(panic) => {
             drop(observers);

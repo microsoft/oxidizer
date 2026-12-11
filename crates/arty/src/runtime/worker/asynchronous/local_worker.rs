@@ -22,9 +22,18 @@ use crate::task::preparation::{register_factory, start_async_monitoring};
 
 thread_local! {
     static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
+    static FACTORY_TASK: Cell<Option<TaskIdentity>> = const { Cell::new(None) };
     static SPAWN_HOOKS: LocalHookStorage<TaskSpawn> = const { RefCell::new(None) };
     static PANIC_HOOKS: LocalHookStorage<TaskPanic> = const { RefCell::new(None) };
     static RUN_HOOKS: LocalHookStorage<WorkerRun<'static>> = const { RefCell::new(None) };
+}
+
+struct FactoryTaskGuard(Option<TaskIdentity>);
+
+impl Drop for FactoryTaskGuard {
+    fn drop(&mut self) {
+        _ = FACTORY_TASK.try_with(|slot| slot.set(self.0));
+    }
 }
 
 static LOCAL_SPAWN_HOOK: LocalHook<TaskSpawn> = LocalHook { hooks: &SPAWN_HOOKS };
@@ -181,7 +190,17 @@ impl LocalWorker {
     }
 
     pub(crate) fn current_task() -> Option<TaskIdentity> {
-        Self::with_scheduler(|current| current.and_then(|current| current.tasks.current()))
+        FACTORY_TASK
+            .try_with(Cell::get)
+            .ok()
+            .flatten()
+            .or_else(|| Self::with_scheduler(|current| current.and_then(|current| current.tasks.current())))
+    }
+
+    pub(crate) fn with_factory_task<R>(identity: TaskIdentity, body: impl FnOnce() -> R) -> R {
+        let previous = FACTORY_TASK.try_with(|slot| slot.replace(Some(identity))).ok().flatten();
+        let _guard = FactoryTaskGuard(previous);
+        body()
     }
 
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
@@ -209,7 +228,9 @@ impl LocalWorker {
                 return Ok(handle);
             }
             let tasks = &current.tasks;
-            let monitoring = start_async_monitoring::<F>(dispatcher.monitoring(), identity, || tasks.current());
+            let monitoring = start_async_monitoring::<F>(dispatcher.monitoring(), identity, || {
+                FACTORY_TASK.get().or_else(|| tasks.current())
+            });
             let observers = if current.has_spawn_hooks.get() {
                 match Self::execute_spawn_hooks(context.thread().clone(), identity) {
                     Ok(observers) => observers,
