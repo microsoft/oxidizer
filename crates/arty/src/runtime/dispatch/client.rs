@@ -10,12 +10,11 @@ use std::thread::ThreadId;
 use arty_executor::ShutdownCause;
 use performables::arc::Arc;
 
+use crate::runtime::Workers;
 use crate::runtime::dispatch::{DispatcherCore, WorkerRef};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
 use crate::runtime::worker::blocking::Worker;
-use crate::runtime::{Error, Workers};
-use crate::task::Context;
 
 /// Cheap shared access to one runtime's routing and shutdown state.
 #[derive(Clone)]
@@ -64,10 +63,6 @@ impl DispatcherClient {
         self.core.shutdown()
     }
 
-    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
-        self.core.access_io(worker, access)
-    }
-
     pub(crate) fn register_hook(&self, hook: HookRegistration) {
         self.core.register_hook(hook);
     }
@@ -100,8 +95,10 @@ mod tests {
     use thread_aware::{Thread, ThreadAware};
 
     use super::*;
+    use crate::runtime::Error;
     use crate::runtime::dispatch::test_threads;
     use crate::runtime::testing::{blocking_worker, worker_endpoint};
+    use crate::task::Context;
     use crate::task::scheduler::Scheduler;
 
     #[test]
@@ -190,7 +187,7 @@ mod tests {
     #[test]
     fn private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
         use crate::io::Io;
-        use crate::runtime::worker::asynchronous::{SpawnCommand, command_channel};
+        use crate::runtime::worker::asynchronous::command_channel;
 
         let threads = test_threads(2);
         let (first_tx, first_rx) = command_channel();
@@ -227,17 +224,17 @@ mod tests {
         context.relocate(Some(&threads[1]), &foreign);
         assert_eq!(context.thread(), &threads[1]);
         drop(context.scheduler().spawn(async |_| 17));
-        assert!(matches!(second_rx.spawn_receiver().try_recv().unwrap(), SpawnCommand { .. }));
+        second_rx.spawn_receiver().try_recv().unwrap();
         first_rx.spawn_receiver().try_recv().unwrap_err();
         drop(source.scheduler().spawn(async |_| 19));
-        assert!(matches!(first_rx.spawn_receiver().try_recv().unwrap(), SpawnCommand { .. }));
+        first_rx.spawn_receiver().try_recv().unwrap();
         second_rx.spawn_receiver().try_recv().unwrap_err();
 
         let mut scheduler = source.scheduler().clone();
         scheduler.relocate(None, &threads[1]);
         scheduler.relocate(Some(&threads[1]), &foreign);
         drop(scheduler.spawn(async |_| 23));
-        assert!(matches!(second_rx.spawn_receiver().try_recv().unwrap(), SpawnCommand { .. }));
+        second_rx.spawn_receiver().try_recv().unwrap();
         first_rx.spawn_receiver().try_recv().unwrap_err();
     }
 

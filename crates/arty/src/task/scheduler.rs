@@ -85,9 +85,6 @@ impl Scheduler {
         F: Future<Output = R> + 'static,
         R: Send + 'static,
     {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
-            return join_handle;
-        }
         let identity = TaskIdentity::from_location(Location::caller());
         match asynchronous::LocalWorker::try_spawn(&self.binding.worker, future_factory, identity) {
             Ok(join_handle) => join_handle,
@@ -125,16 +122,7 @@ impl Scheduler {
         F: Future<Output = R> + 'static,
         R: ThreadAware + 'static,
     {
-        let source = self.binding.thread.clone();
-        self.dispatcher.core().spawn_remote_relocating(
-            None,
-            move |cx| {
-                let mut data = data;
-                data.relocate(Some(&source), cx.thread());
-                f(data)
-            },
-            TaskIdentity::from_location(Location::caller()),
-        )
+        self.spawn_relocating(None, data, f, TaskIdentity::from_location(Location::caller()))
     }
 
     /// Spawns a task on `destination`, and relocates `data` and the result.
@@ -169,20 +157,26 @@ impl Scheduler {
         if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
             return join_handle;
         }
-        let source = self.binding.thread.clone();
         let identity = TaskIdentity::from_location(Location::caller());
+        self.dispatcher.with_worker(destination, |worker| match worker {
+            Some(worker) => self.spawn_relocating(Some(worker), data, f, identity),
+            None => JoinHandle::invalid_destination(),
+        })
+    }
+
+    fn spawn_relocating<D, F, R>(&self, worker: Option<&WorkerRef>, data: D, f: fn(D) -> F, identity: TaskIdentity) -> JoinHandle<R>
+    where
+        D: ThreadAware + 'static,
+        F: Future<Output = R> + 'static,
+        R: ThreadAware + 'static,
+    {
+        let source = self.binding.thread.clone();
         let future_factory = move |cx: Context| {
             let mut data = data;
             data.relocate(Some(&source), cx.thread());
             f(data)
         };
-        self.dispatcher.with_worker(destination, |worker| match worker {
-            Some(worker) => self
-                .dispatcher
-                .core()
-                .spawn_remote_relocating(Some(worker), future_factory, identity),
-            None => JoinHandle::invalid_destination(),
-        })
+        self.dispatcher.core().spawn_remote_relocating(worker, future_factory, identity)
     }
 
     /// Runs a blocking function on the runtime's blocking pool.

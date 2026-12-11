@@ -152,7 +152,12 @@ impl ExecutorShared {
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(future))) {
                 crate::discard_task_panic_payload(panic);
             }
-            Self::reject_task::<F::Output, _, _>(observer, monitoring, completion, self.shutdown().cause());
+            let cause = self.shutdown().cause();
+            drop(observer);
+            if let Some(mut task) = monitoring {
+                task.complete(seismograph_runtime::TaskOutcome::Cancelled);
+            }
+            completion.cancelled(cause);
             return;
         }
         if let Some(monitoring) = monitoring {
@@ -160,25 +165,6 @@ impl ExecutorShared {
         } else {
             self.register_task(identity, future, observer, Unmonitored, completion);
         }
-    }
-
-    fn reject_task<R, T, I>(
-        observer: I,
-        monitoring: Option<seismograph_runtime::asynchronous::Task>,
-        completion: T,
-        cause: crate::ShutdownCause,
-    ) where
-        R: 'static,
-        T: TaskCompletion<R>,
-        I: TaskObserver,
-    {
-        // TaskObserver requires non-panicking cleanup. Do not add containment
-        // for an observer that violates that contract.
-        drop(observer);
-        if let Some(mut task) = monitoring {
-            task.complete(seismograph_runtime::TaskOutcome::Cancelled);
-        }
-        completion.cancelled(cause);
     }
 
     #[inline]

@@ -14,7 +14,6 @@ use super::driver_host::RuntimeDriverHost;
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::worker::asynchronous::LocalWorker;
-use crate::task::Context;
 
 /// Access to the I/O contexts of an Arty runtime.
 ///
@@ -117,12 +116,12 @@ impl Io {
     {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
-        let access = Box::new(move |_: &Context| {
+        let access = Box::new(move || {
             let result = RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, &options)
                 .expect("the dispatcher invokes I/O access on its assigned worker before uninstalling that worker's driver host");
             _ = result_tx.send(result);
         });
-        self.dispatcher.access_io(worker, access)?;
+        self.dispatcher.core().access_io(worker, access)?;
         receive_context(&result_rx, &self.dispatcher)
     }
 }

@@ -3,9 +3,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::Arc as StdArc;
 
 use arty_executor::{Shutdown as ExecutorShutdown, ShutdownCause, TaskSet};
+use performables::arc::Arc;
 use seismograph_runtime::TaskIdentity;
 use thread_aware::Thread;
 
@@ -143,7 +144,6 @@ impl LocalWorker {
     ) {
         let results = JoinHandlePool::new(context.dispatcher().shutdown().clone());
         let scheduler = SchedulerContext {
-            thread: context.thread().clone(),
             context,
             tasks,
             executor_shutdown,
@@ -177,11 +177,11 @@ impl LocalWorker {
     }
 
     pub(crate) fn current_thread() -> Option<Thread> {
-        Self::with_scheduler(|current| current.map(|current| current.thread().clone()))
+        Self::with_scheduler(|current| current.map(|current| current.context.thread().clone()))
     }
 
     pub(crate) fn current_task() -> Option<TaskIdentity> {
-        Self::with_scheduler(|current| current.and_then(|current| current.tasks().current()))
+        Self::with_scheduler(|current| current.and_then(|current| current.tasks.current()))
     }
 
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
@@ -199,11 +199,31 @@ impl LocalWorker {
         F::Output: Send + 'static,
     {
         Self::with_scheduler(|current| {
-            let Some(current) = current.filter(|current| performables::arc::Arc::ptr_eq(current.worker(), worker)) else {
-                // Another worker, or a later attachment of the same thread.
+            // The endpoint identifies the attachment, even if the same thread attached again.
+            let Some(current) = current.filter(|current| Arc::ptr_eq(current.context.scheduler().worker(), worker)) else {
                 return Err(future_factory);
             };
-            Ok(current.spawn(future_factory, identity))
+            let context = &current.context;
+            let dispatcher = context.dispatcher();
+            if let Some(handle) = JoinHandle::try_from_shutdown(dispatcher.shutdown()) {
+                return Ok(handle);
+            }
+            let tasks = &current.tasks;
+            let monitoring = start_async_monitoring::<F>(dispatcher.monitoring(), identity, || tasks.current());
+            let observers = if current.has_spawn_hooks.get() {
+                match Self::execute_spawn_hooks(context.thread().clone(), identity) {
+                    Ok(observers) => observers.map(|observers| observers.relocate_to(context.thread())),
+                    Err(error) => return Ok(JoinHandle::shutdown(dispatcher.core().fail(error.into_runtime_error()))),
+                }
+            } else {
+                None
+            };
+            let (handle, result_tx) = current.results.handle();
+            register_factory(tasks, context, identity, monitoring, observers, future_factory, result_tx);
+            if !tasks.is_executing() {
+                worker.waker.wake_by_ref();
+            }
+            Ok(handle)
         })
     }
 
@@ -213,7 +233,7 @@ impl LocalWorker {
             let Some(current) = current.as_ref().and_then(|current| current.scheduler.as_ref()) else {
                 return;
             };
-            if dispatcher.owns(current.thread()) {
+            if dispatcher.owns(current.context.thread()) {
                 current.executor_shutdown.trigger(cause);
             }
         });
@@ -222,22 +242,18 @@ impl LocalWorker {
     pub(crate) fn on_spawn(identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
         let Some(origin) = Self::with_scheduler(|current| {
             let current = current?;
-            current.has_spawn_hooks.get().then(|| current.thread.clone())
+            current.has_spawn_hooks.get().then(|| current.context.thread().clone())
         }) else {
             return Ok(None);
         };
-        Self::execute_spawn_hooks(&origin, identity)
+        Self::execute_spawn_hooks(origin, identity)
     }
 
     /// Runs the `TaskSpawn` hooks of this worker until one of them returns an error.
     #[cold]
-    fn execute_spawn_hooks(origin: &Thread, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
-        let hooks = SPAWN_HOOKS.with_borrow(|hooks| Arc::clone(hooks.as_ref().expect("a running worker retains its installed hooks")));
-        debug_assert!(!hooks.is_empty(), "the scheduler flag tracks installed spawn hooks");
-        let mut event = TaskSpawn::new(Some(origin.clone()), identity);
-        for hook in hooks.iter() {
-            hook.execute(&mut event)?;
-        }
+    fn execute_spawn_hooks(origin: Thread, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
+        let mut event = TaskSpawn::new(Some(origin), identity);
+        LOCAL_SPAWN_HOOK.execute(&mut event)?;
         Ok(event.into_observers())
     }
 
@@ -258,7 +274,7 @@ impl LocalWorker {
             HookRegistration::TaskSpawn(hook) => {
                 let destination = Self::with_scheduler(|current| {
                     let current = current.expect("a running worker retains its scheduler while processing hook registration");
-                    current.thread.clone()
+                    current.context.thread().clone()
                 });
                 LOCAL_SPAWN_HOOK.install(hook, source, &destination);
                 Self::with_scheduler(|current| {
@@ -271,7 +287,7 @@ impl LocalWorker {
             HookRegistration::TaskPanic(hook) => {
                 let destination = Self::with_scheduler(|current| {
                     let current = current.expect("a running worker retains its scheduler while processing hook registration");
-                    current.thread.clone()
+                    current.context.thread().clone()
                 });
                 LOCAL_PANIC_HOOK.install(hook, source, &destination);
             }
@@ -279,7 +295,7 @@ impl LocalWorker {
                 let destination = Self::with_scheduler(|current| {
                     let current = current.expect("a running worker retains its scheduler while processing hook registration");
                     current.run_hooks_changed.set(true);
-                    current.thread.clone()
+                    current.context.thread().clone()
                 });
                 LOCAL_RUN_HOOK.install(hook, source, &destination);
             }
@@ -299,7 +315,7 @@ impl LocalWorker {
             // Hooks that arrive from now on make the worker leave this run.
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the reset, the worker leaves every run at its first cycle after a WorkerRun hook arrived, so it never runs a task.")]
             current.run_hooks_changed.set(false);
-            RUN_HOOKS.with_borrow(|hooks| Arc::clone(hooks.as_ref().expect("a running worker retains its installed hooks")))
+            RUN_HOOKS.with_borrow(|hooks| StdArc::clone(hooks.as_ref().expect("a running worker retains its installed hooks")))
         });
         wrap_run(&hooks, thread, drive)
     }
@@ -398,7 +414,7 @@ mod driver_access_tests {
 ///
 /// Returns the first error of a callback. An inner callback fails first, because it runs inside the
 /// outer one.
-fn wrap_run(hooks: &[Arc<ErasedHookFn<WorkerRun<'static>>>], thread: &Thread, drive: &mut dyn FnMut()) -> Result<(), hook::Error> {
+fn wrap_run(hooks: &[StdArc<ErasedHookFn<WorkerRun<'static>>>], thread: &Thread, drive: &mut dyn FnMut()) -> Result<(), hook::Error> {
     let Some((outer, inner)) = hooks.split_first() else {
         drive();
         return Ok(());
@@ -420,7 +436,6 @@ fn wrap_run(hooks: &[Arc<ErasedHookFn<WorkerRun<'static>>>], thread: &Thread, dr
 /// Task worker state available while direct task registration is safe.
 #[derive(Debug)]
 pub(crate) struct SchedulerContext {
-    thread: Thread,
     context: Context,
     tasks: TaskSet,
     executor_shutdown: ExecutorShutdown,
@@ -428,53 +443,6 @@ pub(crate) struct SchedulerContext {
     has_spawn_hooks: Cell<bool>,
     // Shared with the worker loop, which checks it in each cycle.
     run_hooks_changed: Rc<Cell<bool>>,
-}
-
-impl SchedulerContext {
-    pub(crate) fn thread(&self) -> &Thread {
-        &self.thread
-    }
-
-    /// Returns the endpoint of this worker. It identifies one attachment of the thread.
-    pub(crate) fn worker(&self) -> &crate::runtime::dispatch::WorkerRef {
-        self.context.scheduler().worker()
-    }
-
-    pub(crate) fn tasks(&self) -> &TaskSet {
-        &self.tasks
-    }
-
-    fn spawn<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        let monitoring = start_async_monitoring::<F>(self.context.dispatcher().monitoring(), identity, || self.tasks.current());
-        let observers = if self.has_spawn_hooks.get() {
-            match LocalWorker::execute_spawn_hooks(&self.thread, identity) {
-                Ok(observers) => observers.map(|observers| observers.relocate_to(&self.thread)),
-                // The runtime stops with the error of the hook, and the task does not start.
-                Err(error) => return JoinHandle::shutdown(self.context.dispatcher().core().fail(error.into_runtime_error())),
-            }
-        } else {
-            None
-        };
-        let (handle, result_tx) = self.results.handle();
-        register_factory(
-            &self.tasks,
-            &self.context,
-            identity,
-            monitoring,
-            observers,
-            future_factory,
-            result_tx,
-        );
-        if !self.tasks.is_executing() {
-            self.worker().waker.wake_by_ref();
-        }
-        handle
-    }
 }
 
 #[cfg(test)]
@@ -487,7 +455,6 @@ mod tests {
 
     use arty_executor::Executor;
     use nonempty::NonEmpty;
-    use performables::arc::Arc;
     use thread_aware::{ThreadAware, ThreadBuilder};
     use tick::runtime::InactiveClock;
 

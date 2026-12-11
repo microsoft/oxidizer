@@ -10,7 +10,7 @@ mod blocking;
 mod cleanup;
 mod remote;
 
-use arty_executor::{PanicAction, ShutdownCause, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet};
+use arty_executor::{PanicAction, ShutdownCause, TaskBuilder, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet};
 pub(crate) use blocking::{BlockingJob, prepare_blocking};
 pub(crate) use cleanup::discard_panicking_drop;
 pub(crate) use remote::RemoteFutureFactory;
@@ -78,16 +78,15 @@ fn resolve_factory_panic(
         task.complete(TaskOutcome::Panicked);
     }
     let (action, panic) = LocalWorker::on_panic(panic);
+    let dispatcher = context.dispatcher();
     let cause = if action == PanicAction::Shutdown {
-        let cause = context.dispatcher().stop(ShutdownCause::panic(panic.as_ref()));
-        LocalWorker::begin_executor_shutdown(context.dispatcher(), cause.clone());
-        Some(cause)
-    } else if let Some(cause) = context.dispatcher().shutdown().cause() {
-        LocalWorker::begin_executor_shutdown(context.dispatcher(), cause.clone());
-        Some(cause)
+        Some(dispatcher.stop(ShutdownCause::panic(panic.as_ref())))
     } else {
-        None
+        dispatcher.shutdown().cause()
     };
+    if let Some(cause) = &cause {
+        LocalWorker::begin_executor_shutdown(dispatcher, cause.clone());
+    }
     (panic, cause)
 }
 
@@ -103,30 +102,23 @@ fn register_future<F, T>(
     F::Output: 'static,
     T: TaskCompletion<F::Output>,
 {
+    let task = tasks.task(identity, future);
     let Some(observers) = observers else {
-        register_with_observer(tasks, identity, future, (), monitoring, completion);
+        register_task(task, monitoring, completion);
         return;
     };
     match observers.into_single() {
-        Ok(observer) => register_with_observer(tasks, identity, future, observer, monitoring, completion),
-        Err(observers) => register_with_observer(tasks, identity, future, observers, monitoring, completion),
+        Ok(observer) => register_task(task.observe(observer), monitoring, completion),
+        Err(observers) => register_task(task.observe(observers), monitoring, completion),
     }
 }
 
-fn register_with_observer<F, T, I>(
-    tasks: &TaskSet,
-    identity: TaskIdentity,
-    future: F,
-    observer: I,
-    monitoring: Option<MonitoringTask>,
-    completion: T,
-) where
+fn register_task<F, I>(task: TaskBuilder<'_, F, I>, monitoring: Option<MonitoringTask>, completion: impl TaskCompletion<F::Output>)
+where
     F: Future + 'static,
     F::Output: 'static,
-    T: TaskCompletion<F::Output>,
     I: TaskObserver,
 {
-    let task = tasks.task(identity, future).observe(observer);
     if let Some(monitoring) = monitoring {
         task.monitor(monitoring).register(completion);
     } else {

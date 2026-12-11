@@ -21,7 +21,7 @@ use crate::runtime::hook::{self, HookRegistration, RetainedHooks, TaskObservers,
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::{RemoteTask, SharedPool, WorkerServices};
-use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, QueuedIoAccess, SpawnCommand, SystemCommand};
+use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, SystemCommand};
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
@@ -445,8 +445,8 @@ impl DispatcherCore {
         Tx: Send + 'static,
         T: TaskCompletion<F::Output>,
     {
-        if let Some(cause) = self.shutdown().cause() {
-            return JoinHandle::shutdown(cause);
+        if let Some(handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
+            return handle;
         }
         let monitoring = start_async_monitoring::<F>(self.monitoring(), identity, LocalWorker::current_task);
         let observers = match self.submission_observers(identity) {
@@ -466,7 +466,7 @@ impl DispatcherCore {
                 // A worker can close its channel before this send if shutdown already
                 // reached that worker, or if its thread detached. The join handle detects
                 // the disconnection.
-                _ = worker.commands.spawn_sender().send(SpawnCommand { future_factory });
+                _ = worker.commands.spawn_sender().send(future_factory);
                 worker.waker.wake_by_ref();
             }
             // A pool that the runtime released drops the job, which cancels the task.
@@ -501,13 +501,11 @@ impl DispatcherCore {
         &self.owner == thread.owner()
     }
 
-    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
+    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce() + Send>) -> Result<(), Error> {
         if matches!(self.shutdown().state(), ShutdownState::Started) {
             return Err(self.runtime_shutting_down_error());
         }
-        let send_result = worker.commands.system_sender().send(SystemCommand::AccessIo {
-            access: QueuedIoAccess::new(access),
-        });
+        let send_result = worker.commands.system_sender().send(SystemCommand::AccessIo { access });
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         worker.waker.wake_by_ref();
         send_result.map_err(|_error| self.runtime_shutting_down_error())
@@ -676,7 +674,7 @@ mod tests {
             Vec::new(),
             None,
         );
-        core.access_io(&core.worker(threads[0].id()).unwrap(), Box::new(|_| {})).unwrap();
+        core.access_io(&core.worker(threads[0].id()).unwrap(), Box::new(|| {})).unwrap();
         assert!(matches!(rx.system_receiver().try_recv().unwrap(), SystemCommand::AccessIo { .. }));
         assert_eq!(counter.0.load(Ordering::Relaxed), 1);
         let client = DispatcherClient::new(core);
@@ -970,7 +968,7 @@ mod tests {
                     &dispatcher.worker(threads[0].id()).unwrap(),
                     Box::new({
                         let invoked = Arc::clone(&invoked);
-                        move |_| invoked.store(true, Ordering::Relaxed)
+                        move || invoked.store(true, Ordering::Relaxed)
                     }),
                 )
                 .is_err()
@@ -1123,7 +1121,7 @@ mod tests {
         commands
     }
 
-    fn drain_spawn(worker_rx: &CommandReceiver) -> Vec<SpawnCommand> {
+    fn drain_spawn(worker_rx: &CommandReceiver) -> Vec<RemoteFutureFactory> {
         let mut commands = Vec::new();
         commands.extend(std::iter::from_fn(|| worker_rx.spawn_receiver().try_recv().ok()));
         commands

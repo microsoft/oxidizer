@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::Cell;
-
 use arty_executor::TaskSet;
 use plurality::{Box as PoolBox, MultiPool, coerce};
 
@@ -13,34 +11,26 @@ thread_local! {
     static FUTURE_FACTORIES: MultiPool = MultiPool::new();
 }
 
-trait ErasedFactory: Send {
-    fn register(&self, cx: &Context, tasks: &TaskSet);
+trait ErasedFactory: Send + Unpin {
+    fn register(&mut self, cx: &Context, tasks: &TaskSet);
 }
 
 struct PendingFactory<F> {
-    // A pooled box cannot move an erased FnOnce out of its slot without requiring Unpin.
-    // Taking through Cell empties the slot before Drop runs, so normal registration skips
-    // panic containment on drop while uninvoked disposal contains capture drop panics.
-    factory: Cell<Option<F>>,
+    factory: Option<F>,
 }
 
-impl<F> PendingFactory<F> {
-    const fn new(factory: F) -> Self {
-        Self {
-            factory: Cell::new(Some(factory)),
-        }
-    }
-}
+// Only the future requires pinning. This wrapper never pins the factory or its captures.
+impl<F> Unpin for PendingFactory<F> {}
 
 impl<F: FnOnce(&Context, &TaskSet) + Send + 'static> ErasedFactory for PendingFactory<F> {
-    fn register(&self, cx: &Context, tasks: &TaskSet) {
+    fn register(&mut self, cx: &Context, tasks: &TaskSet) {
         self.factory.take().expect("a remote factory is registered exactly once")(cx, tasks);
     }
 }
 
 impl<F> Drop for PendingFactory<F> {
     fn drop(&mut self) {
-        if let Some(factory) = self.factory.get_mut().take() {
+        if let Some(factory) = self.factory.take() {
             discard_panicking_drop(factory);
         }
     }
@@ -61,28 +51,27 @@ impl<F> Drop for PendingFactory<F> {
 ///
 /// Dropping a `RemoteFutureFactory` without calling [`register`](Self::register)
 /// disposes its captures inside panic containment.
-pub(crate) struct RemoteFutureFactory {
-    inner: PoolBox<dyn ErasedFactory>,
-}
+#[derive(derive_more::Debug)]
+pub(crate) struct RemoteFutureFactory(#[debug(skip)] PoolBox<dyn ErasedFactory>);
 
 impl RemoteFutureFactory {
     pub(crate) fn new(factory: impl FnOnce(&Context, &TaskSet) + Send + 'static) -> Self {
-        let mut factory = Some(PendingFactory::new(factory));
-        let inner = FUTURE_FACTORIES
-            .try_with(|pool| {
-                let factory = factory.take().expect("the pooled allocation consumes the factory once");
-                PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn ErasedFactory))
-            })
-            .unwrap_or_else(|_| {
-                let pool = MultiPool::new();
-                let factory = factory.take().expect("the fallback allocation consumes the factory once");
-                PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn ErasedFactory))
-            });
-        Self { inner }
+        let mut factory = Some(PendingFactory { factory: Some(factory) });
+        let mut allocate = |pool: &MultiPool| {
+            let factory = factory
+                .take()
+                .expect("either the thread pool or the fallback pool consumes the factory once");
+            PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn ErasedFactory))
+        };
+        Self(
+            FUTURE_FACTORIES
+                .try_with(&mut allocate)
+                .unwrap_or_else(|_| allocate(&MultiPool::new())),
+        )
     }
 
-    pub(crate) fn register(self, cx: &Context, tasks: &TaskSet) {
-        self.inner.register(cx, tasks);
+    pub(crate) fn register(mut self, cx: &Context, tasks: &TaskSet) {
+        self.0.register(cx, tasks);
     }
 }
 
@@ -115,12 +104,12 @@ mod tests {
         fn factory(_: &Context, _: &TaskSet) {}
 
         let first = RemoteFutureFactory::new(factory);
-        let address = std::ptr::from_ref(&*first.inner).cast::<()>();
+        let address = std::ptr::from_ref(&*first.0).cast::<()>();
         let chunks = FUTURE_FACTORIES.with(MultiPool::chunks_allocated);
         drop(first);
         let second = RemoteFutureFactory::new(factory);
 
-        assert_eq!(std::ptr::from_ref(&*second.inner).cast::<()>(), address);
+        assert_eq!(std::ptr::from_ref(&*second.0).cast::<()>(), address);
         assert_eq!(FUTURE_FACTORIES.with(MultiPool::chunks_allocated), chunks);
     }
 
