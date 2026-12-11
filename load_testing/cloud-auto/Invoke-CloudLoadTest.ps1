@@ -291,7 +291,7 @@ function Invoke-CloudUp {
             '--subscription', $context.SubscriptionId,
             '--resource-group', $resourceGroup,
             '--name', $deploymentName,
-            '--template-file', (Join-Path $cloudRoot 'infra\main.bicep'),
+            '--template-file', (Join-Path $cloudRoot 'lib\main.bicep'),
             '--parameters', "@$parametersPath",
             '--output', 'json'
         ) | Out-Null
@@ -332,7 +332,7 @@ function Invoke-CloudUp {
             -Subscription $context.SubscriptionId `
             -ResourceGroup $resourceGroup `
             -VmNames @($state.serverVmName, $state.clientVmName) `
-            -ScriptPath (Join-Path $cloudRoot 'infra\guest\cloud-init-wait.sh')
+            -ScriptPath (Join-Path $cloudRoot 'lib\guest\cloud-init-wait.sh')
     }
     finally {
         Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force -ErrorAction SilentlyContinue
@@ -377,7 +377,7 @@ function Invoke-CloudVerifiedBundleDeploy {
         -Subscription $State.subscriptionId `
         -ResourceGroup $State.resourceGroup `
         -VmNames @($State.serverVmName, $State.clientVmName) `
-        -ScriptPath (Join-Path $cloudRoot 'infra\guest\deploy-bundle.sh') `
+        -ScriptPath (Join-Path $cloudRoot 'lib\guest\deploy-bundle.sh') `
         -ParametersByVm @{
             $State.serverVmName = ConvertTo-RunCommandPayload -Parameters @{
                 STORAGE_ACCOUNT   = [string]$State.storageAccountName
@@ -407,7 +407,7 @@ function New-CloudRemoteBundle {
     [CmdletBinding()]
     param([Parameter(Mandatory)][object]$State)
 
-    $loadTestingRoot = Split-Path -Parent (Split-Path -Parent $cloudRoot)
+    $loadTestingRoot = Split-Path -Parent $cloudRoot
     $buildScript = Join-Path $loadTestingRoot 'build.ps1'
     $dotnetComponents = @(Get-CloudRemoteDotnetComponents)
     if ($dotnetComponents.Count -gt 0) {
@@ -435,7 +435,7 @@ function New-CloudRemoteBundle {
             -SubscriptionId $State.subscriptionId `
             -ResourceGroup $State.resourceGroup `
             -VmName $State.clientVmName `
-            -ScriptPath (Join-Path $cloudRoot 'infra\guest\remote-build.sh') `
+            -ScriptPath (Join-Path $cloudRoot 'lib\guest\remote-build.sh') `
             -Parameters @(
                 ConvertTo-RunCommandPayload -Parameters @{
                     STORAGE_ACCOUNT       = [string]$State.storageAccountName
@@ -525,7 +525,7 @@ function Get-CloudJobResults {
     Assert-CloudPathSegment -Name 'run ID' -Value ([string]$State.runId)
     Assert-CloudPathSegment -Name 'job ID' -Value $CurrentJobId
 
-    $runResultsDirectory = Join-Path $cloudRoot "..\..\results\cloud\$($State.runId)"
+    $runResultsDirectory = Join-Path $cloudRoot "..\results\cloud\$($State.runId)"
     $jobDirectory = Join-Path $runResultsDirectory $CurrentJobId
     $stagingDirectory = Join-Path ([IO.Path]::GetTempPath()) (
         'ox-cloud-results-' + [Guid]::NewGuid().ToString('N')
@@ -713,7 +713,7 @@ function Invoke-CloudRun {
             -SubscriptionId $state.subscriptionId `
             -ResourceGroup $state.resourceGroup `
             -VmName $state.serverVmName `
-            -ScriptPath (Join-Path $cloudRoot 'infra\guest\server-start.sh') `
+            -ScriptPath (Join-Path $cloudRoot 'lib\guest\server-start.sh') `
             -Parameters @(
                 ConvertTo-RunCommandPayload -Parameters @{
                     PORT            = $Port
@@ -729,7 +729,7 @@ function Invoke-CloudRun {
                 -SubscriptionId $state.subscriptionId `
                 -ResourceGroup $state.resourceGroup `
                 -VmName $state.clientVmName `
-                -ScriptPath (Join-Path $cloudRoot 'infra\guest\client-run.sh') `
+                -ScriptPath (Join-Path $cloudRoot 'lib\guest\client-run.sh') `
                 -Parameters @(
                     ConvertTo-RunCommandPayload -Parameters @{
                         STORAGE_ACCOUNT = [string]$state.storageAccountName
@@ -755,7 +755,7 @@ function Invoke-CloudRun {
                 -SubscriptionId $state.subscriptionId `
                 -ResourceGroup $state.resourceGroup `
                 -VmName $state.serverVmName `
-                -ScriptPath (Join-Path $cloudRoot 'infra\guest\server-stop.sh') `
+                -ScriptPath (Join-Path $cloudRoot 'lib\guest\server-stop.sh') `
                 -Parameters @(
                     ConvertTo-RunCommandPayload -Parameters @{
                         STORAGE_ACCOUNT = [string]$state.storageAccountName
