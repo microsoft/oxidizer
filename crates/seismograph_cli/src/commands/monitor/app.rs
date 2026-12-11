@@ -13,14 +13,13 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyModifiers};
 #[cfg(test)]
 use key_handlers::{
-    compare_optional_duration, compare_poll_delays, handle_runtime_key, handle_task_polls_key, reset_runtime_selections, runtime_selection,
-    selected_period_index,
+    compare_optional_duration, compare_poll_delays, handle_runtime_key, handle_task_polls_key, runtime_selection, selected_period_index,
 };
 use key_handlers::{
     handle_allocation_key, handle_cache_key, handle_heap_key, handle_hotspot_key, handle_info_key, handle_io_key, handle_primitive_key,
     handle_runtime_key_with_rows, handle_runtime_task_key, handle_thread_key,
 };
-pub(super) use key_handlers::{reset_runtime_group_selection, sorted_busy_period_indices, sorted_task_poll_orders};
+pub(super) use key_handlers::{sorted_busy_period_indices, sorted_task_poll_orders};
 use performables::sync::channel::{Receiver, Sender, unbounded};
 #[cfg(test)]
 use recording_popup::{

@@ -333,12 +333,12 @@ pub(super) fn handle_runtime_key_with_rows(
         KeyCode::Char('[') if runtime_count > 1 => {
             view.runtime_selected = view.runtime_selected.saturating_sub(1);
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Resetting selections still runs and returns unit.")]
-            reset_runtime_selections(view);
+            RuntimeViewState::reset_runtime_selections(view);
         }
         KeyCode::Char(']') if runtime_count > 1 => {
             view.runtime_selected = advance_selection(view.runtime_selected, runtime_count);
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Resetting selections still runs and returns unit.")]
-            reset_runtime_selections(view);
+            RuntimeViewState::reset_runtime_selections(view);
         }
         KeyCode::Char('{' | '}') => {
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cycle_runtime_sort returns unit; replacing only its result with Default preserves every sort and selection mutation.")]
@@ -351,12 +351,12 @@ pub(super) fn handle_runtime_key_with_rows(
         KeyCode::Char('a') => {
             view.focus = RuntimeWorkersFocus::Asynchronous;
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Resetting the group selection still runs and returns unit.")]
-            reset_runtime_group_selection(view);
+            RuntimeViewState::reset_runtime_group_selection(view);
         }
         KeyCode::Char('b') => {
             view.focus = RuntimeWorkersFocus::Blocking;
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Resetting the group selection still runs and returns unit.")]
-            reset_runtime_group_selection(view);
+            RuntimeViewState::reset_runtime_group_selection(view);
         }
         KeyCode::Enter => {
             view.activity_scroll = 0;
@@ -375,7 +375,7 @@ pub(super) fn handle_runtime_key_with_rows(
                         return true;
                     }
                     // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Selecting the task still runs and returns unit.")]
-                    select_runtime_task(view);
+                    RuntimeViewState::select_runtime_task(view);
                     RuntimeSectionFocus::GroupTasks
                 }
             };
@@ -401,7 +401,7 @@ pub(super) fn handle_runtime_key_with_rows(
             match view.section {
                 RuntimeSectionFocus::GroupTasks if count != 0 => {
                     // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Selecting the task still runs and returns unit.")]
-                    select_runtime_task(view);
+                    RuntimeViewState::select_runtime_task(view);
                     view.events.reset();
                 }
                 RuntimeSectionFocus::TaskTypes => {
@@ -410,7 +410,7 @@ pub(super) fn handle_runtime_key_with_rows(
                     view.detail_mode = RuntimeDetailMode::Group;
                 }
                 // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Resetting the group selection still runs and returns unit.")]
-                RuntimeSectionFocus::Workers => reset_runtime_group_selection(view),
+                RuntimeSectionFocus::Workers => RuntimeViewState::reset_runtime_group_selection(view),
                 RuntimeSectionFocus::GroupTasks => {}
             }
         }
@@ -422,39 +422,6 @@ pub(super) fn handle_runtime_key_with_rows(
         _ => return false,
     }
     true
-}
-
-fn select_runtime_task(view: &mut RuntimeViewState) {
-    view.task_selected_explicitly = true;
-    view.selected_poll = None;
-    view.detail_mode = RuntimeDetailMode::Task;
-}
-
-pub(super) fn reset_runtime_selections(view: &mut RuntimeViewState) {
-    view.section = RuntimeSectionFocus::Workers;
-    view.asynchronous_selected = 0;
-    view.blocking_selected = 0;
-    view.activity_scroll = 0;
-    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Clearing the task selection still runs and returns unit.")]
-    clear_runtime_task_selection(view);
-}
-
-pub(in super::super) fn reset_runtime_group_selection(view: &mut RuntimeViewState) {
-    view.detail_mode = RuntimeDetailMode::Group;
-    // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Clearing the task selection still runs and returns unit.")]
-    clear_runtime_task_selection(view);
-}
-
-fn clear_runtime_task_selection(view: &mut RuntimeViewState) {
-    view.asynchronous_task_selected = 0;
-    view.blocking_task_selected = 0;
-    view.group_selected_explicitly = false;
-    view.task_selected = 0;
-    view.task_selected_explicitly = false;
-    view.busy_period_selected = 0;
-    view.cycle_selected = 0;
-    view.selected_poll = None;
-    view.events.reset();
 }
 
 pub(super) fn runtime_selection(view: &mut RuntimeViewState) -> &mut usize {
@@ -525,7 +492,7 @@ fn reset_after_runtime_sort(view: &mut RuntimeViewState) {
     *runtime_selection(view) = 0;
     view.activity_scroll = 0;
     match view.section {
-        RuntimeSectionFocus::Workers => reset_runtime_group_selection(view),
+        RuntimeSectionFocus::Workers => RuntimeViewState::reset_runtime_group_selection(view),
         RuntimeSectionFocus::TaskTypes => {
             view.task_selected = 0;
             view.task_selected_explicitly = false;

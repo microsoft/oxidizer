@@ -235,12 +235,18 @@ mod tests {
             assert!(messages.insert(message), "{kind:?} must have a distinct diagnostic");
         }
 
-        for (kind, explanation) in [
-            (ErrorKind::ForeignOwner, "different runtime owner"),
-            (ErrorKind::Duplicate, "multiple values"),
-            (ErrorKind::MissingCurrent, "no value was supplied"),
+        for (kind, message) in [
+            (ErrorKind::ForeignOwner, "a supplied thread belongs to a different runtime owner"),
+            (
+                ErrorKind::Duplicate,
+                "multiple values were supplied for the same affinity partition",
+            ),
+            (
+                ErrorKind::MissingCurrent,
+                "no value was supplied for the current affinity partition",
+            ),
         ] {
-            assert!(Error::without_value(kind).to_string().contains(explanation));
+            assert_eq!(Error::without_value(kind).to_string(), message);
         }
 
         assert_eq!(

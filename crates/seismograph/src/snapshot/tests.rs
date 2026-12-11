@@ -462,10 +462,13 @@ fn local_source_chains_detect_duplicates_and_capture_failures() {
     .unwrap_err();
 
     for (source, message) in [
-        (Source::new(SourceId::new(102), "failed", 1, fail), "injected source failure"),
+        (
+            Source::new(SourceId::new(102), "failed", 1, fail),
+            "seismograph source 102 failed: injected source failure",
+        ),
         (
             Source::new(SourceId::new(103), "panicked", 1, panic_during_capture),
-            "seismograph source panicked during snapshot capture",
+            "seismograph source 103 failed: seismograph source panicked during snapshot capture",
         ),
     ] {
         let error = capture_sources_from(
@@ -475,6 +478,6 @@ fn local_source_chains_detect_duplicates_and_capture_failures() {
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains(message));
+        assert_eq!(error.to_string(), message);
     }
 }

@@ -5263,12 +5263,12 @@ fn runtime_worker_detail_shortcut_and_task_search_status_enforce_preconditions()
 
     view.busy_period_selected = 2;
     view.cycle_selected = 3;
-    reset_runtime_selections(&mut view);
+    view.reset_runtime_selections();
     assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
 
     view.busy_period_selected = 2;
     view.cycle_selected = 3;
-    reset_runtime_group_selection(&mut view);
+    view.reset_runtime_group_selection();
     assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
 }
 
