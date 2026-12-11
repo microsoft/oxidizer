@@ -74,12 +74,9 @@ jobs:
     #   uses: actions/setup-example@v1
 
     # Initializes the CodeQL tools for scanning.
-    # github/codeql-action publishes immutable GitHub releases (verified via the GitHub API:
-    # "immutable": true on GET /repos/github/codeql-action/releases/tags/v4.39.1).
-    # CodeQL uses full commit SHAs even for immutable releases so Dependabot preserves SHA pins.
-    # See https://github.com/github/codeql-action/releases/tag/v4.39.1
+    # Pin all CodeQL actions, including Anvil's SARIF upload, to the same full commit SHA.
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+      uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
         languages: ${{ matrix.language }}
         build-mode: ${{ matrix.build-mode }}
@@ -109,6 +106,6 @@ jobs:
 
     # See the CodeQL pinning note above. Both steps use the same commit.
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+      uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
         category: "/language:${{matrix.language}}"
