@@ -3,6 +3,7 @@
 
 //! Public runtime hierarchy and strict lifecycle contracts.
 
+#![cfg(not(miri))] // pure safe offline runtime-hierarchy analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
 #![expect(clippy::too_many_arguments, reason = "test events expose the fixed runtime payload")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
@@ -527,6 +528,10 @@ fn lifecycle_order_uses_recorder_sequence_ready_clamping_and_global_time() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe poll-outcome adjacency table is covered natively; other Miri tests in this target exercise runtime model decoding"
+)]
 fn poll_outcome_requires_an_adjacent_completion_or_panic_on_the_same_recorder() {
     for (kind, thread, sequence, at, runtime, id, expected) in [
         (EventKind::TaskCompleted, 1, 3, 20, 1, 7, Some(TaskOutcome::Completed)),
@@ -556,6 +561,10 @@ fn poll_outcome_requires_an_adjacent_completion_or_panic_on_the_same_recorder() 
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe runtime producer terminal-outcome ordering test is covered natively; other Miri tests in this target exercise runtime model decoding"
+)]
 fn runtime_producer_keeps_a_terminal_outcome_adjacent_to_its_final_poll() {
     struct ResetRecording;
 

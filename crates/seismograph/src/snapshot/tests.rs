@@ -246,8 +246,16 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
     .unwrap()
     .into_bytes();
 
-    for length in 0..valid.len() {
-        decode(&valid[..length]).unwrap_err();
+    if cfg!(miri) {
+        for length in [0, 1, 4, 8, HEADER_LEN.saturating_sub(1), valid.len() / 2, valid.len() - 1] {
+            if length < valid.len() {
+                decode(&valid[..length]).unwrap_err();
+            }
+        }
+    } else {
+        for length in 0..valid.len() {
+            decode(&valid[..length]).unwrap_err();
+        }
     }
 
     for (offset, value) in [(0, 0), (8, 0), (9, 1), (10, 1), (11, 1)] {
@@ -305,7 +313,11 @@ fn encoding_rejects_bodies_above_the_decode_budget() {
 
 #[test]
 fn decompression_enforces_stream_and_output_boundaries() {
-    for body in [Vec::new(), vec![0; 17], vec![0; 4096], vec![0; 8193]] {
+    #[cfg(not(miri))]
+    let bodies = [Vec::new(), vec![0; 17], vec![0; 4096], vec![0; 8193]];
+    #[cfg(miri)]
+    let bodies = [Vec::new(), vec![0; 17]];
+    for body in bodies {
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
         assert_eq!(decompress_body(&compressed, body.len()).unwrap(), body);
         if !body.is_empty() {
@@ -314,7 +326,14 @@ fn decompression_enforces_stream_and_output_boundaries() {
                 crate::ErrorKind::InvalidFormat
             ));
         }
-        for length in 0..compressed.len() {
+        #[cfg(not(miri))]
+        let truncation_lengths: Vec<usize> = (0..compressed.len()).collect();
+        #[cfg(miri)]
+        let truncation_lengths: Vec<usize> = [0, 1, compressed.len() / 2, compressed.len().saturating_sub(1)]
+            .into_iter()
+            .filter(|&len| len < compressed.len())
+            .collect();
+        for length in truncation_lengths {
             assert!(matches!(
                 decompress_body(&compressed[..length], body.len()).unwrap_err().kind,
                 crate::ErrorKind::InvalidFormat

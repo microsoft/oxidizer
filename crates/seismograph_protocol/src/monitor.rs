@@ -623,6 +623,7 @@ mod tests {
         ));
     }
     #[test]
+    #[cfg_attr(miri, ignore = "pure safe oversized-descriptor read-limit mock is covered natively")]
     fn oversized_descriptor_is_rejected_before_a_later_read_error() {
         struct OversizedReader {
             remaining: usize,

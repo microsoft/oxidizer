@@ -473,6 +473,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe exhaustive version-set sweep is covered natively and under cargo careful"
+    )]
     fn a_version_set_round_trips_every_representable_version() {
         for version in 0..=u8::MAX {
             let set = VersionSet::one(version);

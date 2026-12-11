@@ -1645,26 +1645,33 @@ fn split_off_sibling_survives_oversized_growth_of_other_half() {
     }
 
     let counter = StdArc::new(AtomicUsize::new(0));
-    let arena = Arena::new();
+    let (arena, initial, split_at, regrowth) = if cfg!(miri) {
+        // Lower the normal-class cutover to 4 KiB under Miri so 1024 * 8 B
+        // (= 8 KiB) exercises the same oversized split and relocation path
+        // with 4x fewer Arc allocations and drops.
+        (Arena::builder().max_normal_alloc(4096).build(), 1024_usize, 512_usize, 1536_usize)
+    } else {
+        // Build an oversized-backed Vec (> 16 KiB normal-class cutover):
+        // 4096 * size_of::<Dropper>() (8 bytes) = 32 KiB.
+        (Arena::new(), 4096_usize, 2048_usize, 6144_usize)
+    };
 
-    // Build an oversized-backed Vec (> 16 KiB normal-class cutover):
-    // 4096 * size_of::<Dropper>() (8 bytes) = 32 KiB.
     let mut head = arena.alloc_vec::<Dropper>();
-    for _ in 0..4096 {
+    for _ in 0..initial {
         head.push(Dropper(counter.clone()));
     }
     // Zero-copy split: `tail` shares the same oversized chunk as `head`.
-    let tail = head.split_off(2048);
-    assert_eq!(head.len(), 2048);
-    assert_eq!(tail.len(), 2048);
+    let tail = head.split_off(split_at);
+    assert_eq!(head.len(), split_at);
+    assert_eq!(tail.len(), initial - split_at);
 
     // Grow `head` past the oversized threshold again, forcing it to
     // relocate to a fresh oversized chunk. The chunk shared with `tail`
     // must remain alive.
-    for _ in 0..6144 {
+    for _ in 0..regrowth {
         head.push(Dropper(counter.clone()));
     }
-    assert_eq!(head.len(), 8192);
+    assert_eq!(head.len(), split_at + regrowth);
 
     // Touch every element of the sibling: a UAF would read freed memory.
     let mut sum = 0_usize;
@@ -1673,14 +1680,13 @@ fn split_off_sibling_survives_oversized_growth_of_other_half() {
     }
     assert!(sum > 0);
 
-    // Drop the sibling explicitly: runs 2048 real destructors over the
+    // Drop the sibling explicitly: runs real destructors over the
     // chunk's storage — must not be a use-after-free.
     drop(tail);
     drop(head);
     drop(arena);
-    // 4096 (initial) + 6144 (regrowth) Droppers were created and all
-    // must have been dropped exactly once.
-    assert_eq!(counter.load(Ordering::Relaxed), 4096 + 6144);
+    // All Droppers created (initial + regrowth) must have been dropped once.
+    assert_eq!(counter.load(Ordering::Relaxed), initial + regrowth);
 }
 
 /// Zero-copy freeze: `into_boxed_slice` / `into_arc` reuse the `Vec`'s
@@ -1881,10 +1887,18 @@ mod zero_copy_freeze_retired {
     #[test]
     fn retired_chunk_frozen_arc_outlives_arena() {
         let arc: Arc<[u32]> = {
-            let arena = Arena::new();
+            let arena = if cfg!(miri) {
+                Arena::builder().max_normal_alloc(4096).build()
+            } else {
+                Arena::new()
+            };
             let mut v = arena.alloc_vec::<u32>();
             v.extend(0..16);
-            let _filler = arena.alloc_slice_fill_with(60_000, |_| 0u8);
+            if cfg!(miri) {
+                let _filler = arena.alloc_slice_copy([0u8; 4096]);
+            } else {
+                let _filler = arena.alloc_slice_fill_with(60_000, |_| 0u8);
+            }
             Arc::from(v)
         };
         assert_eq!(arc.len(), 16);

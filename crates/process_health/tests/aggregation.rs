@@ -3,6 +3,8 @@
 
 //! Contract tests for publisher, component, and aggregator behavior.
 
+#![cfg(not(miri))] // pure safe health aggregation contracts are covered natively and under cargo careful; process_health::lib covers Miri.
+
 use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, mpsc};

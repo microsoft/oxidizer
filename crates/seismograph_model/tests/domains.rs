@@ -3,6 +3,8 @@
 
 //! Public allocation, primitive, and thread relationship contracts.
 
+#![cfg(not(miri))] // pure safe offline domain analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
+
 mod common;
 
 use common::{model_from_events, model_with_symbols, model_with_threads, snapshot_from_events, symbol, symbol_with_location};
@@ -1224,6 +1226,10 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe 1,000-event allocation churn formatting test is covered natively; other Miri tests exercise allocation hotspot analysis"
+)]
 fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
     let events = (0..1_000)
         .map(|index| {

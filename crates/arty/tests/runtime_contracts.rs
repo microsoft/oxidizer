@@ -4,6 +4,7 @@
 //! Scheduling, wake, lifetime, clock, and shutdown compatibility contracts.
 
 #![cfg(feature = "rt")]
+#![cfg(not(miri))] // high-level runtime compatibility contracts are covered natively and under cargo careful; arty::lib, spawning, panic, io, and arty_executor cover Miri.
 
 mod support;
 

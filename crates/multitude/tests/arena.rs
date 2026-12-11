@@ -2427,7 +2427,7 @@ mod fallible_allocation {
     }
 }
 
-#[cfg(feature = "stats")]
+#[cfg(all(feature = "stats", not(miri)))] // pure safe allocation-counter accounting is covered natively and under cargo careful; arena core/drop/layout tests cover Miri.
 mod allocation_accounting {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
@@ -5595,6 +5595,7 @@ mod alloc_invariants_audit {
     }
 }
 
+#[cfg(not(miri))] // behavioral string/UTF-16 slice API parity is covered natively and under cargo careful; multitude::lib and arena core tests cover Miri.
 mod string_slice_utf16_behavior {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
@@ -5876,6 +5877,7 @@ mod freeze_and_box_behavior {
     }
 }
 
+#[cfg(not(miri))] // redundant public-surface API tests are covered natively and under cargo careful; core arena/drop/layout/allocator tests cover Miri.
 mod public_surface_behavior {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
@@ -6831,6 +6833,7 @@ mod public_surface_behavior {
     }
 }
 
+#[cfg(not(miri))] // redundant public-surface API tests are covered natively and under cargo careful; core arena/drop/layout/allocator tests cover Miri.
 mod public_surface_behavior_2 {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
@@ -7259,6 +7262,7 @@ mod public_surface_behavior_2 {
     }
 }
 
+#[cfg(not(miri))] // redundant public-surface API tests are covered natively and under cargo careful; core arena/drop/layout/allocator tests cover Miri.
 mod public_surface_behavior_3 {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
@@ -7417,6 +7421,7 @@ mod public_surface_behavior_3 {
     }
 }
 
+#[cfg(not(miri))] // redundant public-surface API tests are covered natively and under cargo careful; core arena/drop/layout/allocator tests cover Miri.
 mod public_surface_behavior_4 {
     #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
     #![allow(clippy::missing_panics_doc, reason = "test code")]

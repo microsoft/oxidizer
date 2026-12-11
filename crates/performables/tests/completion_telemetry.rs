@@ -128,6 +128,10 @@ fn poll_recv_records_one_contention_for_each_wait() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "multi-primitive seismograph snapshot delta sweep is covered natively; other Miri tests in this target exercise completion telemetry"
+)]
 fn telemetry_records_one_contention_and_only_actual_state_transitions() {
     let _recording = RECORDING_LOCK.lock().unwrap();
     seismograph::recorder(

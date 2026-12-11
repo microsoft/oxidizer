@@ -462,10 +462,22 @@ mod tests {
 
     #[test]
     fn either_byte_search_matches_scalar_across_boundaries() {
-        for length in 0..=80 {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[0, 1, 15, 16, 17, 31, 32, 33, 64]
+        } else {
+            &[
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+                64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+            ]
+        };
+        for &length in lengths {
             let mut bytes = vec![b'a'; length];
             assert_eq!(find_either(&bytes, b',', b'"'), None);
             for position in 0..length {
+                if cfg!(miri) && !matches!(position, 0 | 1 | 15 | 16 | 31 | 32) && position + 2 < length {
+                    continue;
+                }
                 bytes[position] = if position % 2 == 0 { b',' } else { b'"' };
                 assert_eq!(
                     find_either(&bytes, b',', b'"'),
@@ -633,6 +645,9 @@ mod tests {
             assert_eq!(ascii_str(&bytes), Some(str::from_utf8(&bytes).expect("the probe is ASCII")),);
 
             for lane in 0..length {
+                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                    continue;
+                }
                 for byte in [0x00_u8, 0x7f, 0x80, 0xc3, 0xff] {
                     let mut probe = bytes.clone();
                     probe[lane] = byte;
@@ -755,8 +770,16 @@ mod tests {
 
     #[test]
     fn every_lane_is_checked_at_vector_boundaries() {
-        for length in [16, 17, 31, 32, 33, 47, 48, 63, 64, 65] {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[16, 17, 32, 33, 64]
+        } else {
+            &[16, 17, 31, 32, 33, 47, 48, 63, 64, 65]
+        };
+        for &length in lengths {
             for lane in 0..length {
+                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                    continue;
+                }
                 let mut bytes = vec![b'a'; length];
                 bytes[lane] = b'(';
                 assert!(!is_token(&bytes), "invalid lane {lane}, length {length}");
@@ -887,7 +910,7 @@ mod tests {
         let alphabet = b"0-, 1\t9";
         let mut line = Vec::new();
         for prefix in [&b"bytes="[..], b"b=", b"aaaaaaaaaaaaaaaabytes="] {
-            let maximum_length = if cfg!(miri) { 3 } else { 4 };
+            let maximum_length = if cfg!(miri) { 2 } else { 4 };
             for length in 0..=maximum_length {
                 for index in 0..alphabet.len().pow(u32::try_from(length).unwrap_or(0)) {
                     line.clear();
@@ -920,12 +943,7 @@ mod tests {
                 b"a".as_slice(),
                 b",".as_slice(),
                 b" ".as_slice(),
-                b"\t".as_slice(),
-                b"%".as_slice(),
-                b"a,".as_slice(),
-                b",a".as_slice(),
                 b"a\t,".as_slice(),
-                b" ,a".as_slice(),
                 b"%,a".as_slice(),
             ] {
                 check_pattern_at_boundaries(pattern);
@@ -979,15 +997,22 @@ mod tests {
     #[test]
     fn token_list_tails_match_scalar_for_every_short_ending() {
         let alphabet = b"a,\t x";
-        for prefix in [&b"abc, def, ghij"[..], &b"a,b,c,d,e,f,g,h,i,j,k,l"[..], &b"  a  ,  b  ,  c  "[..]] {
+        let prefixes: &[&[u8]] = if cfg!(miri) {
+            &[b"abc, def, ghij"]
+        } else {
+            &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l", b"  a  ,  b  ,  c  "]
+        };
+        for &prefix in prefixes {
             let mut ending = Vec::new();
             walk_endings(alphabet, if cfg!(miri) { 2 } else { 4 }, prefix, &mut ending);
         }
     }
 
     fn check_pattern_at_boundaries(pattern: &[u8]) {
-        for &fill in b"a, \t" {
-            for lead in [0, 15, 16, 17] {
+        let fills: &[u8] = if cfg!(miri) { b"a," } else { b"a, \t" };
+        let leads: &[usize] = if cfg!(miri) { &[0, 15, 16] } else { &[0, 15, 16, 17] };
+        for &fill in fills {
+            for &lead in leads {
                 let mut input = vec![fill; lead];
                 input.extend_from_slice(pattern);
                 input.resize(input.len() + 19, fill);

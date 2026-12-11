@@ -4,6 +4,8 @@
 //! Public monitor behavior using instance-scoped in-memory I/O.
 
 #![cfg(feature = "monitor")]
+#![cfg(not(miri))]
+// pure safe mocked monitor I/O integration is covered natively and under cargo careful; seismograph::lib and seismograph_protocol::lib cover Miri.
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 

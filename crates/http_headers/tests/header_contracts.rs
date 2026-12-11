@@ -4,6 +4,7 @@
 //! Header parser, writer, and value contracts.
 
 #![cfg(feature = "headers-all")]
+#![cfg(not(miri))] // pure safe header contract matrix is covered natively and under cargo careful; http_headers::lib and http_headers_simd::lib cover Miri.
 
 use std::cmp::Ordering;
 use std::fmt::{self, Write as _};
@@ -386,6 +387,10 @@ fn content_type_common_metadata_and_parameter_iteration() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe HTTP-date calendar comparison sweep is covered natively; other Miri tests exercise HTTP-date parsing"
+)]
 fn dates_match_independent_calendar_at_month_century_and_clock_boundaries() {
     for seconds in [
         0,
@@ -1267,6 +1272,7 @@ fn http_adapter_sensitive_storage_and_announced_lengths() {
 
 #[cfg(feature = "serde")]
 #[test]
+#[cfg_attr(miri, ignore = "pure safe serde_json error-message and 1,025-token limit test is covered natively")]
 fn serde_error_messages_duplicates_missing_fields_and_payloads() {
     for (json, message) in [
         ("{}", "missing field `bytes`"),

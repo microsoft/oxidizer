@@ -111,6 +111,10 @@ struct RawIdentifierFieldError {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe proc-macro diagnostic formatting test is covered natively; other Miri tests in this target exercise ohno_macros_impl"
+)]
 fn display_reports_unknown_fields_at_their_source_terms() {
     assert_attribute_diagnostic(
         r#"
@@ -155,6 +159,10 @@ struct InjectedIndexError(String);"#,
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe proc-macro diagnostic formatting test is covered natively; other Miri tests in this target exercise ohno_macros_impl"
+)]
 fn display_rejects_self_prefixes_and_unsupported_roots() {
     let unsupported = "`#[display(...)]` positional arguments are implicitly scoped to `self`, \
          so each argument must be rooted in a field or method of `self`";
@@ -213,6 +221,10 @@ struct MultiTokenRootError {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe proc-macro diagnostic formatting test is covered natively; other Miri tests in this target exercise ohno_macros_impl"
+)]
 fn display_reports_unbalanced_templates_at_the_literal() {
     assert_attribute_diagnostic(
         r#"
@@ -304,6 +316,10 @@ fn derive_reports_duplicate_core_markers_at_the_extra_attribute() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe proc-macro diagnostic formatting test is covered natively; other Miri tests in this target exercise ohno_macros_impl"
+)]
 fn error_attribute_reports_every_rewrite_incompatibility() {
     assert_attribute_diagnostic(
         r"struct AlreadyMarked {
