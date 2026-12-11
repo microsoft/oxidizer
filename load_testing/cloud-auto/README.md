@@ -25,7 +25,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
     -Action RunAll `
     -WslDistribution <distribution>
 ```
@@ -39,7 +39,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
     -Action RunAll `
     -BuildMode Remote
 ```
@@ -57,12 +57,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Up
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Deploy
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Run -Label baseline
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Deploy
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Run -Label candidate
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Down
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Up
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Deploy
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Run -Label baseline
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Deploy
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Run -Label candidate
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Down
 ```
 
 Pass `-BuildMode Remote` to each `Deploy` action when the VMs should build the changed working tree.
@@ -82,7 +82,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
     -Action Run `
     -Label dotnet `
     -ServerRuntime dotnet
@@ -99,10 +99,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Results
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Status
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action List
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Down
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Results
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Status
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action List
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Down
 ```
 
 The script writes downloaded results under `load_testing/results/cloud/<run-id>/<job-id>/`.
@@ -113,4 +113,4 @@ Default x64 VMs cost about $0.83 per hour before traffic and data charges. Run `
 
 Azure limits each `RunShellScript` invocation to 90 minutes. Split a multi-hour sweep into shorter `-Action Run` invocations.
 
-See [`docs/cloud-load-testing.md`](../../../docs/cloud-load-testing.md) for the full operator guide.
+See [`docs/cloud-load-testing.md`](../../docs/cloud-load-testing.md) for the full operator guide.

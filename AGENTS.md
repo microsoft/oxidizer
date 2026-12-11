@@ -262,4 +262,4 @@ Run automated HTTP load tests on two private Azure VMs. This guide covers cloud
 prerequisites, one-shot and warm-VM workflows, result files, cost, and cleanup.
 
 **Open this when**: running or changing the automated cloud HTTP load-testing
-environment under `load_testing/environment/cloud/`.
+environment under `load_testing/cloud-auto/`.

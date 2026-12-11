@@ -18,7 +18,7 @@ function New-CloudLoadTestBundle {
     )
 
     $cloudRoot = Split-Path -Parent $PSScriptRoot
-    $loadTestingRoot = Split-Path -Parent (Split-Path -Parent $cloudRoot)
+    $loadTestingRoot = Split-Path -Parent $cloudRoot
     $buildScript = Join-Path $loadTestingRoot 'build.ps1'
     $stagingDirectory = Join-Path ([IO.Path]::GetTempPath()) ("ox-cloud-bundle-" + [Guid]::NewGuid().ToString('N'))
     $archivePath = Join-Path ([IO.Path]::GetTempPath()) ("bundle-" + [Guid]::NewGuid().ToString('N') + '.tar.gz')
@@ -134,7 +134,7 @@ function New-CloudSourceArchive {
             'target/',
             'load_testing/bin/',
             'load_testing/results/',
-            'load_testing/environment/cloud/.state/'
+            'load_testing/cloud-auto/.state/'
         )
         $paths = @(
             (
