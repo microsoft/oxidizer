@@ -74,7 +74,7 @@ impl Client {
         }
     }
 
-    pub(crate) fn configured(&self, config: &ClientConfig) -> Self {
+    pub(crate) fn with_config(&self, config: &ClientConfig) -> Self {
         Self::new(
             config,
             self.report_total_duration,
@@ -216,7 +216,7 @@ impl TelemetryLayer<Client> {
     /// of the methods added, and that `config` does not name, are removed.
     #[must_use]
     pub fn config(self, config: &ClientConfig) -> Self {
-        self.change(|client| *client = client.configured(config))
+        self.change(|client| *client = client.with_config(config))
     }
 
     /// Adds the field `key` with `value` to each event of the layer, as a log field and as a metric dimension.

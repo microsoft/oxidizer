@@ -35,14 +35,14 @@ impl<R> ConfigHandle<R> {
 impl ConfigHandle<Server> {
     /// Replaces the configuration with `config`, as the method `config` of a server layer does.
     pub fn update(&self, config: &ServerConfig) {
-        self.options.store(Arc::new(self.options.load().configured(config)));
+        self.options.store(Arc::new(self.options.load().with_config(config)));
     }
 }
 
 impl ConfigHandle<Client> {
     /// Replaces the configuration with `config`, as the method `config` of a client layer does.
     pub fn update(&self, config: &ClientConfig) {
-        self.options.store(Arc::new(self.options.load().configured(config)));
+        self.options.store(Arc::new(self.options.load().with_config(config)));
     }
 }
 

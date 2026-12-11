@@ -80,7 +80,7 @@ impl Server {
         server
     }
 
-    pub(crate) fn configured(&self, config: &ServerConfig) -> Self {
+    pub(crate) fn with_config(&self, config: &ServerConfig) -> Self {
         Self::new(config, self.route_resolver.clone(), self.body_size_limit)
     }
 }
@@ -221,7 +221,7 @@ impl TelemetryLayer<Server> {
     /// that `config` does not name, are removed.
     #[must_use]
     pub fn config(self, config: &ServerConfig) -> Self {
-        self.change(|server| *server = server.configured(config))
+        self.change(|server| *server = server.with_config(config))
     }
 }
 
