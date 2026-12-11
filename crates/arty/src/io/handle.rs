@@ -16,15 +16,15 @@ use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::task::Context;
 
-/// Access to the I/O contexts of an Arty runtime.
+/// Provides access to an Arty runtime's I/O contexts.
 ///
-/// Get it from [`Context`](crate::task::Context), and pass it to the endpoint builder of an I/O
-/// library, which keeps its concrete context and option types private. A clone keeps the worker
-/// assignment. [Relocation](crate::core::ThreadAware) to another worker of the same runtime moves
-/// the assignment there. If the thread of the assigned worker attaches again, a clone reaches the
-/// new worker, unless the thread now records another NUMA node. Context access then fails, as it
-/// does after the worker is gone. A thread outside Arty can call [`context`](Self::context) on a
-/// clone. The call blocks that thread until the assigned worker responds.
+/// Obtain this value from [`Context`](crate::task::Context) and pass it to an
+/// I/O library's endpoint builder. The library keeps the concrete context and
+/// options types private. A clone retains its worker assignment, and
+/// [relocation](crate::core::ThreadAware) updates that assignment within the
+/// same runtime. Access fails when the assigned worker is no longer available.
+/// A non-worker thread can call [`context`](Self::context), which blocks while
+/// the assigned worker resolves the request.
 #[derive(Clone)]
 pub struct Io {
     runtime: IoRuntime,
@@ -41,19 +41,23 @@ impl Io {
         }
     }
 
-    /// Returns the runtime's context of type `C`, creating it on the first request.
+    /// Resolves the runtime's context of type `C`.
     ///
     /// An I/O library calls this method internally, and keeps `C` and its options out of its
     /// public API.
     ///
-    /// `options_provider` creates the configuration for a new context. It
-    /// returns the options or a boxed, thread-safe error. Arty preserves that
-    /// error as the source of the returned [`Error`]. Arty calls the provider
-    /// only when it attempts the runtime's first initialization of `C`.
+    /// The first request for a context type runs its `options_provider`.
+    /// Success establishes the options for every worker in the runtime. If the
+    /// provider returns an error, Arty preserves it as the source of the
+    /// returned [`Error`].
     ///
-    /// Arty creates each context type once per runtime. The first successful
-    /// initialization determines that context's options. Calls that reuse an
-    /// initialized context do not call their options providers.
+    /// A returned provider error exhausts that attempt. Concurrent waiters and
+    /// later callers then receive a non-fatal error without invoking their
+    /// providers, and the context type does not claim the primary driver role.
+    /// A provider or context-constructor panic also exhausts initialization
+    /// without claiming that role, but the panic follows the normal panic
+    /// handling policy. Calls that reuse a ready context do not invoke their
+    /// providers.
     ///
     /// While Arty runs the options provider, a nested context lookup can reuse a
     /// driver that is ready on the worker identified by this `Io` value's thread
@@ -75,18 +79,21 @@ impl Io {
     /// - This `Io` value does not belong to an active worker.
     /// - Another Arty async worker, of this or a different runtime, calls this method.
     /// - Code that creates a context requests another context before it finishes.
-    /// - `options_provider` returns an error. This does not stop the runtime, does
-    ///   not claim the primary driver role, and a later call can retry.
+    /// - `options_provider` returns an error, or initialization for this context
+    ///   type was already exhausted after a returned error. Neither case stops
+    ///   the runtime.
     ///
     /// A driver error stops the runtime. When a call from outside an Arty worker
-    /// reaches a panicking options provider, the worker stops and the call
-    /// returns an error instead of the provider's panic. That path does not use
-    /// the task panic hook.
+    /// reaches a panicking provider or constructor, the worker and runtime
+    /// stop, and the call returns an error instead of the panic payload. That
+    /// path does not use the task panic hook.
     ///
     /// # Panics
     ///
-    /// Panics from `options_provider` and broken internal assumptions propagate
-    /// when this call runs directly on the assigned Arty worker.
+    /// Panics from `options_provider`, context construction, and broken internal
+    /// assumptions propagate when this call runs directly on the assigned Arty
+    /// worker. An uncaught task panic then follows the runtime's task-panic
+    /// policy.
     pub fn context<C>(
         &self,
         options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>> + Send + 'static,

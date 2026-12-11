@@ -8,6 +8,7 @@ use crate::*;
 #[test]
 fn provider_panic_passes_through_on_the_assigned_worker() {
     let runtime = runtime(1);
+    let provider_calls = Arc::new(AtomicUsize::new(0));
 
     let panic = runtime
         .scheduler()
@@ -22,6 +23,22 @@ fn provider_panic_passes_through_on_the_assigned_worker() {
         .unwrap();
 
     assert_eq!(*panic.downcast::<&str>().unwrap(), "local options provider failed");
+    let error = runtime
+        .scheduler()
+        .block_on({
+            let provider_calls = Arc::clone(&provider_calls);
+            async move |cx| {
+                cx.io()
+                    .context::<TestContext<CacheContext>>(move || {
+                        provider_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(Scenario::options(RolePlan::PreferPrimary))
+                    })
+                    .unwrap_err()
+            }
+        })
+        .unwrap();
+    assert_eq!(error.to_string(), "I/O context initialization already failed");
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     runtime.stop().unwrap();
 }
 
@@ -40,7 +57,7 @@ fn scheduler_spawn_methods_accept_io_errors_as_outputs() {
     assert_eq!(anywhere.join().unwrap().unwrap_err().to_string(), "options failed");
 
     let at = cx.scheduler().spawn_at(&worker, io, |io| async move {
-        io.context::<TestContext<OptionsFailure>>(|| {
+        io.context::<TestContext<SpawnAtOptionsFailure>>(|| {
             Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
         })
     });

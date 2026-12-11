@@ -3,9 +3,9 @@
 
 //! Connecting I/O libraries to Arty.
 //!
-//! An I/O context gives an I/O library access to its driver, and the driver processes the I/O
-//! requests of that library. I/O libraries implement [`IoContext`](arty_io_core::IoContext) and
-//! [`Driver`](arty_io_core::Driver) from `arty_io_core`, and must add that crate as a direct
+//! An I/O context connects a library to its runtime-integrated driver. I/O
+//! libraries implement [`IoContext`](arty_io_core::IoContext) and
+//! [`Driver`](arty_io_core::Driver) from `arty_io_core`, which must be a direct
 //! dependency.
 //!
 //! # Use an I/O library
@@ -78,15 +78,21 @@
 //!
 //! # Library configuration
 //!
-//! A context can need inputs such as a memory provider, a clock, or credentials. The library
-//! accepts them through its own builder as application-level values, such as `OpaqueMemory`,
-//! instead of exposing [`IoContext::ContextOptions`](arty_io_core::IoContext::ContextOptions).
-//! The builder keeps the [`Io`] and the other dependencies. When it builds the endpoint, it
-//! passes a provider that assembles the context options to [`context`](Io::context). Arty calls
-//! the provider only if it needs to initialize the context. The provider returns
-//! options or a boxed error. An options error does not stop the runtime, claim a
-//! driver role, or cache failure. A later call can try again. A driver creation
-//! error stops the runtime.
+//! A context may need application-level inputs such as a memory provider, a
+//! clock, or credentials. The library accepts those values through its own
+//! builder rather than exposing
+//! [`IoContext::ContextOptions`](arty_io_core::IoContext::ContextOptions).
+//! The builder retains the [`Io`] and its other dependencies, then supplies an
+//! options provider when it creates the endpoint.
+//!
+//! Each context type has one initialization attempt per runtime. The first
+//! provider either establishes the context options or exhausts initialization
+//! for that type. If the provider returns an error, Arty preserves the error as
+//! the source of the resulting [`Error`](crate::runtime::Error). Concurrent
+//! waiters and later callers then fail without invoking their providers, while
+//! the runtime remains healthy and the failed type does not claim a driver
+//! role. Provider and constructor panics also exhaust initialization. A driver
+//! creation error stops the runtime.
 //!
 //! # Driver roles
 //!
@@ -94,10 +100,10 @@
 //! [`Primary`](arty_io_core::DriverRole::Primary). It can wait for I/O.
 //! Drivers for later context types are
 //! [`Secondary`](arty_io_core::DriverRole::Secondary). They must not wait for I/O.
-//! [`Io::context`] creates each context type once per runtime.
-//! The first successful initialization determines the context's options.
-//! Arty skips the options provider when it reuses the initialized context.
-//! Each worker creates its driver when it first requests that context.
+//! [`Io::context`] creates each context type once per runtime. A successful
+//! first attempt determines its options, and Arty reuses the context without
+//! invoking later providers. Each worker creates its driver when it first
+//! requests that context.
 //!
 //! The [I/O guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/IO.md)
 //! describes cross-thread access, failures, and shutdown.

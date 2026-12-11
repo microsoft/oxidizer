@@ -893,16 +893,31 @@ fn options_failure_does_not_poison_runtime_or_claim_primary() {
     let host = host(&runtime);
     let failed = Arc::new(State::default());
     let next = Arc::new(State::default());
+    let provider_calls = Arc::new(AtomicUsize::new(0));
 
     let Err(error) = host.context_with::<Context<false>, std::io::Error>(|| Err(std::io::Error::other("options failed"))) else {
         panic!("the options provider must fail");
     };
     assert!(matches!(error, arty_io_host::ContextError::Options(_)));
     host.context::<Context<true>>(Arc::clone(&next)).unwrap();
-    host.context::<Context<false>>(Arc::clone(&failed)).unwrap();
+    let retry = host
+        .context_with::<Context<false>, std::convert::Infallible>({
+            let provider_calls = Arc::clone(&provider_calls);
+            let failed = Arc::clone(&failed);
+            move || {
+                provider_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(failed)
+            }
+        })
+        .err()
+        .unwrap();
+    assert!(matches!(retry, arty_io_host::ContextError::AlreadyFailed));
+    let context_error = host.context::<Context<false>>(Arc::clone(&failed)).err().unwrap();
+    assert_eq!(context_error.to_string(), "I/O context initialization already failed");
 
     assert_eq!(next.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
-    assert_eq!(failed.roles.lock().unwrap().as_slice(), [(Kind::First, DriverRole::Secondary)]);
+    assert!(failed.roles.lock().unwrap().is_empty());
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]

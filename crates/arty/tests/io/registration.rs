@@ -6,11 +6,12 @@
 use crate::*;
 
 #[test]
-fn options_failure_preserves_error_and_allows_primary_retry_order() {
+fn options_failure_exhausts_context_without_claiming_primary() {
     let runtime = runtime(1);
     let worker = worker_schedulers(&runtime, 1).pop().unwrap();
     let failed = Scenario::options(RolePlan::PreferPrimary);
     let next = Scenario::options(RolePlan::PreferPrimary);
+    let provider_calls = Arc::new(AtomicUsize::new(0));
 
     let error = worker
         .spawn(async |cx| {
@@ -39,23 +40,70 @@ fn options_failure_preserves_error_and_allows_primary_retry_order() {
     worker
         .spawn({
             let failed = failed.clone();
+            let provider_calls = Arc::clone(&provider_calls);
             async move |cx| {
-                cx.io().context::<TestContext<OptionsFailure>>(move || Ok(failed)).unwrap();
+                let error = cx
+                    .io()
+                    .context::<TestContext<OptionsFailure>>(move || {
+                        provider_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(failed)
+                    })
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "I/O context initialization already failed");
             }
         })
         .join()
         .unwrap();
 
     assert_eq!(next.roles(), vec![DriverRole::Primary]);
-    assert_eq!(failed.roles(), vec![DriverRole::Secondary]);
+    assert!(failed.roles().is_empty());
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     runtime.stop().unwrap();
 }
 
 #[test]
-fn concurrent_request_retries_after_options_failure_as_primary() {
+fn nested_lookup_handles_exhausted_context_and_claims_primary_for_next_type() {
+    let runtime = runtime(1);
+    let next = Scenario::options(RolePlan::PreferPrimary);
+
+    runtime
+        .scheduler()
+        .block_on({
+            let next = next.clone();
+            async move |cx| {
+                let error = cx
+                    .io()
+                    .context::<TestContext<OptionsFailure>>(|| {
+                        Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+                    })
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "options failed");
+
+                let io = cx.io().clone();
+                cx.io()
+                    .context::<TestContext<NestedOptionsFailureRecovery>>(move || {
+                        let error = io
+                            .context::<TestContext<OptionsFailure>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
+                            .unwrap_err();
+                        assert_eq!(error.to_string(), "I/O context initialization already failed");
+                        Ok(next)
+                    })
+                    .unwrap();
+            }
+        })
+        .unwrap();
+
+    assert_eq!(next.roles(), vec![DriverRole::Primary]);
+    runtime.stop().unwrap();
+}
+
+#[test]
+fn concurrent_request_observes_already_failed_after_options_failure() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
+    let next = Scenario::options(RolePlan::PreferPrimary);
+    let provider_calls = Arc::new(AtomicUsize::new(0));
     let (provider_started_tx, provider_started_rx) = mpsc::channel();
     let (release_provider_tx, release_provider_rx) = mpsc::channel();
 
@@ -72,18 +120,33 @@ fn concurrent_request_retries_after_options_failure_as_primary() {
 
     let (request_started_tx, request_started_rx) = mpsc::channel();
     let second = workers[1].spawn({
-        let scenario = scenario.clone();
+        let provider_calls = Arc::clone(&provider_calls);
         async move |cx| {
             request_started_tx.send(()).unwrap();
-            cx.io().context::<TestContext<OptionsFailure>>(move || Ok(scenario)).unwrap()
+            cx.io()
+                .context::<TestContext<OptionsFailure>>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(scenario)
+                })
+                .unwrap_err()
+                .to_string()
         }
     });
     request_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
     release_provider_tx.send(()).unwrap();
 
     assert_eq!(first.join().unwrap().to_string(), "options failed");
-    second.join().unwrap();
-    assert_eq!(scenario.roles(), vec![DriverRole::Primary]);
+    assert_eq!(second.join().unwrap(), "I/O context initialization already failed");
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+
+    workers[0]
+        .spawn({
+            let next = next.clone();
+            async move |cx| cx.io().context::<TestContext<CacheContext>>(move || Ok(next)).unwrap()
+        })
+        .join()
+        .unwrap();
+    assert_eq!(next.roles(), vec![DriverRole::Primary]);
     runtime.stop().unwrap();
 }
 

@@ -83,6 +83,7 @@ impl RuntimeDriverHost {
         let result = Self::with_current(runtime, thread, |host| {
             let context = host.host.context_with::<C, _>(options_provider).map_err(|error| match error {
                 ContextError::Options(error) => Error::new(error),
+                ContextError::AlreadyFailed => Error::io_context_already_failed(),
                 ContextError::Driver(error) => fail_runtime(&host.dispatcher, error),
             })?;
             runtime_error(&host.dispatcher).map_or(Ok(context), Err)

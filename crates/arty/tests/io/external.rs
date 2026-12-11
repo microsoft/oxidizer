@@ -92,31 +92,45 @@ fn provider_panic_from_non_worker_thread_returns_error_and_stops_runtime() {
 }
 
 #[test]
-fn options_error_from_non_worker_thread_keeps_runtime_retryable() {
+fn options_error_from_non_worker_thread_exhausts_context_but_keeps_runtime_healthy() {
     let runtime = runtime(1);
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
-    let retry = scenario.clone();
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let primary = scenario.clone();
 
-    let (error, context) = thread::spawn(move || {
-        let error = cx
-            .io()
-            .context::<TestContext<OptionsFailure>>(|| {
-                Err(Box::new(std::io::Error::other("external options failed")) as Box<dyn std::error::Error + Send + Sync>)
-            })
-            .unwrap_err();
-        let context = cx.io().context::<TestContext<OptionsFailure>>(move || Ok(retry)).unwrap();
-        (error, context)
+    let (error, exhausted, context) = thread::spawn({
+        let provider_calls = Arc::clone(&provider_calls);
+        move || {
+            let error = cx
+                .io()
+                .context::<TestContext<OptionsFailure>>(|| {
+                    Err(Box::new(std::io::Error::other("external options failed")) as Box<dyn std::error::Error + Send + Sync>)
+                })
+                .unwrap_err();
+            let exhausted = cx
+                .io()
+                .context::<TestContext<OptionsFailure>>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Scenario::options(RolePlan::Secondary))
+                })
+                .unwrap_err();
+            let context = cx.io().context::<TestContext<CacheContext>>(move || Ok(primary)).unwrap();
+            (error, exhausted, context)
+        }
     })
     .join()
     .unwrap();
 
     let source = error.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
     assert_eq!(source.to_string(), "external options failed");
+    assert_eq!(exhausted.to_string(), "I/O context initialization already failed");
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     assert!(context.thread.is_some());
     runtime.stop().unwrap();
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(scenario.roles(), vec![DriverRole::Primary]);
 }
 
 #[test]

@@ -28,12 +28,23 @@ workers. So workers can install the same hooks in different orders.
 A blocking function panic does not create a `TaskPanic` event or stop the
 runtime. Its join handle still returns the original panic payload.
 
-An I/O options provider can panic while an Arty worker initializes a context.
-The provider runs through `Io::context`, which normally returns failures as
-`Err`. A call made on a thread that does not run an Arty worker receives an
-error, not the original provider payload. Arty stops the worker. This path is
-not an async task panic and does not use the `TaskPanic` hook. A direct call on
-the assigned Arty worker propagates the provider panic.
+An I/O options provider or context constructor can panic while an Arty worker
+initializes a context. The panic exhausts initialization for that context type
+without claiming the primary driver role, so a later request fails without
+running another provider. Exhaustion does not suppress the panic or promise
+that the runtime remains available.
+
+When `Io::context` runs directly on the assigned Arty worker, the panic
+propagates. If it escapes an async task, normal `TaskPanic` handling applies.
+A lookup from a thread that is not an Arty worker receives an error instead of
+the original panic payload, and Arty stops the assigned worker and the runtime.
+That dispatched path is not an async task panic and does not use the
+`TaskPanic` hook.
+
+In contrast, a returned options-provider error is an ordinary non-fatal result.
+It exhausts initialization, leaves the primary role unclaimed, and lets the
+runtime continue serving later context types. Subsequent lookups of the
+exhausted type fail without invoking another provider.
 
 `JoinError::is_panic()` identifies the task that panicked, and
 `JoinError::into_panic()` returns its original panic payload.
@@ -52,12 +63,10 @@ task panic started the shutdown, the `Display` output of that source includes
 the original string panic payload. Other panic payloads show the diagnostic
 `non-string panic payload`.
 
-Do not rely on Arty to recover from panics in cleanup or notification code.
-This code includes `Drop` implementations, custom wakers, and task-completion
-notifications. A waker tells a worker that a task is ready to run again. Arty
-also does not repair state marked unusable after a panic, and it does not
-recover from broken internal assumptions or violations of requirements for
-unsafe code.
+Do not rely on Arty to recover from panics in cleanup or notification code,
+including destructors, custom wakers, and task-completion notifications. Arty
+does not repair state marked unusable after a panic or recover from broken
+internal assumptions or unsafe-code contract violations.
 
 Arty can catch some of these panics to stay memory-safe. But callers cannot
 rely on continued operation or complete cleanup. The process can terminate

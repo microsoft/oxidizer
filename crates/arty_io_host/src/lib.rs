@@ -15,9 +15,10 @@
 //! Arty uses these public items across a crate boundary. The items do not form
 //! a standalone stable API.
 //!
-//! [`DriverHost::context_with`] keeps options construction lazy.
-//! [`ContextError`] distinguishes a retryable options error from a driver
-//! error that can require runtime shutdown.
+//! [`DriverHost::context_with`] keeps options construction lazy. Each context
+//! type permits one initialization attempt. [`ContextError`] distinguishes the
+//! first provider error, exhausted initialization, and driver errors that can
+//! require runtime shutdown.
 //!
 //! # Quick start
 //!

@@ -117,10 +117,11 @@ impl Drop for RegisteredContextAccess<'_> {
     }
 }
 
-/// Describes one registered context's initialization phase.
+/// Describes the single initialization attempt for a registered context type.
 enum SlotPhase {
     Uninitialized,
     Initializing,
+    Exhausted,
     Ready { context: Arc<RegisteredContext>, role: DriverRole },
 }
 
@@ -175,7 +176,7 @@ impl ContextSlot {
     }
 }
 
-/// Resets a slot when an initialization attempt fails or unwinds.
+/// Marks a slot unavailable when its initialization attempt returns or unwinds.
 struct InitAttemptGuard<'a>(&'a ContextSlot);
 
 impl Drop for InitAttemptGuard<'_> {
@@ -184,8 +185,8 @@ impl Drop for InitAttemptGuard<'_> {
             .0
             .state
             .lock()
-            .expect("slot state remains valid because this guard restores its only transient state");
-        state.phase = SlotPhase::Uninitialized;
+            .expect("slot state remains valid because this guard records the terminal state");
+        state.phase = SlotPhase::Exhausted;
         drop(state);
         self.0.state_changed.notify_all();
     }
@@ -246,10 +247,10 @@ impl Registry {
 /// libraries, use `arty` instead of depending on this crate directly.
 ///
 /// The first context type that completes construction gets the primary role.
-/// Each later type gets the secondary role. A failed options provider does not
-/// reserve a role and allows retry. A worker-local
-/// [`DriverHost`](crate::DriverHost) creates a driver when it first requests a
-/// context type.
+/// Each later type gets the secondary role. A context type permits one
+/// initialization attempt, and a failed attempt does not reserve a role.
+/// A worker-local [`DriverHost`](crate::DriverHost) creates a driver when it
+/// first requests a context type.
 #[derive(Clone)]
 pub struct IoRuntime {
     registry: Arc<Mutex<Registry>>,
@@ -308,7 +309,7 @@ impl IoRuntime {
         Ok(DriverHost::new(self, thread, owner_waker))
     }
 
-    /// Returns a registered context and keeps the options provider lazy.
+    /// Resolves a context while retaining the options provider's lazy behavior.
     pub(crate) fn resolve_context<C, E>(
         &self,
         options_provider: impl FnOnce() -> Result<C::ContextOptions, E>,
@@ -369,12 +370,12 @@ impl IoRuntime {
                     state.phase = SlotPhase::Initializing;
                     break;
                 }
+                SlotPhase::Exhausted => return Err(ContextError::AlreadyFailed),
             }
         }
 
-        // This guard restores the waitable state when provider or constructor
-        // code returns an error or panics. It is always disarmed before Ready
-        // becomes visible.
+        // This guard permanently closes the slot if initialization returns or
+        // unwinds. It is disarmed before Ready becomes visible.
         let attempt = InitAttemptGuard(&slot);
         self.check_failed().map_err(ContextError::Driver)?;
         let options = options_provider().map_err(ContextError::Options)?;
@@ -389,7 +390,12 @@ impl IoRuntime {
         // registry-then-slot order matches fail(); neither lock is held across
         // user code.
         let mut registry = self.registry();
-        registry.check().map_err(ContextError::Driver)?;
+        if let Err(error) = registry.check() {
+            // Release the registry before the attempt guard acquires slot.state
+            // while recording exhaustion.
+            drop(registry);
+            return Err(ContextError::Driver(error));
+        }
         let mut state = slot
             .state
             .lock()
@@ -418,6 +424,26 @@ impl IoRuntime {
 
     pub(crate) fn check_failed(&self) -> Result<(), DriverError> {
         self.registry().check()
+    }
+
+    /// Reports whether initialization for `C` is permanently exhausted.
+    pub(crate) fn is_exhausted<C>(&self) -> Result<bool, DriverError>
+    where
+        C: IoContext,
+    {
+        let registry = self.registry();
+        registry.check()?;
+        let Some(slot) = registry.contexts.get(&TypeId::of::<C>()) else {
+            return Ok(false);
+        };
+        let state = slot
+            .state
+            .lock()
+            .expect("slot state remains valid because user code never runs under its lock");
+        if let Some(message) = &state.failed {
+            return Err(DriverError::from_message(message.as_ref()));
+        }
+        Ok(matches!(state.phase, SlotPhase::Exhausted))
     }
 
     pub(crate) fn fail(&self, error: &DriverError) {
@@ -480,7 +506,7 @@ mod tests {
 
     use std::any::TypeId;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, mpsc};
+    use std::sync::{Arc, Barrier, Mutex, mpsc};
 
     use arty_io_core::{Driver, DriverError, DriverOptions, DriverRole, IoContext};
     use observed::Sink;
@@ -493,6 +519,9 @@ mod tests {
 
     #[derive(Clone)]
     struct SecondContext;
+
+    #[derive(Clone)]
+    struct ConstructorPanicContext;
 
     struct CloneTrackingContext {
         is_original: bool,
@@ -539,6 +568,23 @@ mod tests {
 
         fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
             Ok(TestDriver)
+        }
+    }
+
+    impl ThreadAware for ConstructorPanicContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    impl IoContext for ConstructorPanicContext {
+        type ContextOptions = ();
+        type Driver = TestDriver;
+
+        fn new((): Self::ContextOptions) -> Self {
+            panic!("constructor panicked")
+        }
+
+        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+            unreachable!("a panicking constructor never creates a driver")
         }
     }
 
@@ -622,8 +668,10 @@ mod tests {
     }
 
     #[test]
-    fn options_failure_is_retryable_without_claiming_primary() {
+    fn options_failure_exhausts_context_without_claiming_primary() {
         let runtime = IoRuntime::new(Sink::noop());
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let retry_provider_calls = Arc::clone(&provider_calls);
 
         let Err(failure) = runtime.resolve_context::<TestContext, std::io::Error>(|| Err(std::io::Error::other("options failed"))) else {
             panic!("the options provider must fail");
@@ -636,12 +684,58 @@ mod tests {
             .unwrap();
         assert_eq!(second.role, DriverRole::Primary);
 
-        let retry = runtime.resolve_context::<TestContext, std::convert::Infallible>(|| Ok(())).unwrap();
-        assert_eq!(retry.role, DriverRole::Secondary);
+        let retry = runtime
+            .resolve_context::<TestContext, std::convert::Infallible>(move || {
+                retry_provider_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .err()
+            .unwrap();
+        assert!(matches!(retry, ContextError::AlreadyFailed));
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn waiter_takes_over_after_options_failure() {
+    fn fatal_failure_precedes_exhaustion_after_initial_registry_check() {
+        let mut runtime = IoRuntime::new(Sink::noop());
+        let failure = runtime
+            .resolve_context::<TestContext, std::io::Error>(|| Err(std::io::Error::other("options failed")))
+            .err()
+            .unwrap();
+        assert!(matches!(failure, ContextError::Options(_)));
+
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        runtime.set_resolution_hook(Arc::new(move |context_type| {
+            assert_eq!(context_type, TypeId::of::<TestContext>());
+            paused_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+        }));
+
+        let lookup = std::thread::spawn({
+            let runtime = runtime.clone();
+            let provider_calls = Arc::clone(&provider_calls);
+            move || {
+                runtime.resolve_context::<TestContext, std::convert::Infallible>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        });
+        paused_rx.recv().unwrap();
+        runtime.fail(&DriverError::from_message("fatal failure after registry check"));
+        release_tx.send(()).unwrap();
+
+        let error = lookup.join().unwrap().err().unwrap();
+        assert!(matches!(error, ContextError::Driver(_)));
+        assert_eq!(error.to_string(), "fatal failure after registry check");
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn waiter_receives_already_failed_after_options_failure() {
         let mut runtime = IoRuntime::new(Sink::noop());
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -664,12 +758,26 @@ mod tests {
         });
         started_rx.recv().unwrap();
 
-        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext, std::convert::Infallible>(|| Ok(())).unwrap());
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let waiter_provider_calls = Arc::clone(&provider_calls);
+        let second_runtime = runtime.clone();
+        let second = std::thread::spawn(move || {
+            second_runtime.resolve_context::<TestContext, std::convert::Infallible>(move || {
+                waiter_provider_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        });
         waiting_rx.recv().unwrap();
         release_tx.send(()).unwrap();
 
         assert!(matches!(first.join().unwrap(), ContextError::Options(_)));
-        assert_eq!(second.join().unwrap().role, DriverRole::Primary);
+        assert!(matches!(second.join().unwrap(), Err(ContextError::AlreadyFailed)));
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+
+        let second_context = runtime
+            .resolve_context::<SecondContext, std::convert::Infallible>(|| Ok(()))
+            .unwrap();
+        assert_eq!(second_context.role, DriverRole::Primary);
     }
 
     #[test]
@@ -697,12 +805,83 @@ mod tests {
         });
         started_rx.recv().unwrap();
 
-        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext, std::convert::Infallible>(|| Ok(())).unwrap());
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let waiter_provider_calls = Arc::clone(&provider_calls);
+        let second_runtime = runtime.clone();
+        let second = std::thread::spawn(move || {
+            second_runtime.resolve_context::<TestContext, std::convert::Infallible>(move || {
+                waiter_provider_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        });
         waiting_rx.recv().unwrap();
         release_tx.send(()).unwrap();
 
         assert!(first.join().unwrap().is_err());
-        assert_eq!(second.join().unwrap().role, DriverRole::Primary);
+        assert!(matches!(second.join().unwrap(), Err(ContextError::AlreadyFailed)));
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            runtime.resolve_context::<TestContext, std::convert::Infallible>(|| Ok(())),
+            Err(ContextError::AlreadyFailed)
+        ));
+
+        let second_context = runtime
+            .resolve_context::<SecondContext, std::convert::Infallible>(|| Ok(()))
+            .unwrap();
+        assert_eq!(second_context.role, DriverRole::Primary);
+    }
+
+    #[test]
+    fn constructor_panic_exhausts_context_without_claiming_primary() {
+        let mut runtime = IoRuntime::new(Sink::noop());
+        let (waiting_tx, waiting_rx) = mpsc::channel();
+        runtime.set_waiter_hook(Arc::new(move |context_type| {
+            assert_eq!(context_type, TypeId::of::<ConstructorPanicContext>());
+            waiting_tx.send(()).unwrap();
+        }));
+        let (release_tx, release_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
+
+        let first = std::thread::spawn({
+            let runtime = runtime.clone();
+            move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    let _ = runtime.resolve_context::<ConstructorPanicContext, std::convert::Infallible>(move || {
+                        started_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        Ok(())
+                    });
+                }))
+            }
+        });
+        started_rx.recv().unwrap();
+
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let second = std::thread::spawn({
+            let runtime = runtime.clone();
+            let provider_calls = Arc::clone(&provider_calls);
+            move || {
+                runtime.resolve_context::<ConstructorPanicContext, std::convert::Infallible>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        });
+        waiting_rx.recv().unwrap();
+        release_tx.send(()).unwrap();
+
+        assert!(first.join().unwrap().is_err());
+        assert!(matches!(second.join().unwrap(), Err(ContextError::AlreadyFailed)));
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            runtime.resolve_context::<ConstructorPanicContext, std::convert::Infallible>(|| Ok(())),
+            Err(ContextError::AlreadyFailed)
+        ));
+
+        let second_context = runtime
+            .resolve_context::<SecondContext, std::convert::Infallible>(|| Ok(()))
+            .unwrap();
+        assert_eq!(second_context.role, DriverRole::Primary);
     }
 
     #[test]

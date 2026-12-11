@@ -108,13 +108,18 @@ The runtime has four groups of supporting services:
 
 - Blocking pools run blocking functions outside async workers, as described in
   [Threads](#threads).
-- I/O contexts provide access to I/O libraries, and their drivers process I/O
-  requests. Arty creates contexts once per runtime and drivers once per worker.
-  Callers provide an options provider. Arty calls the provider when it attempts
-  to initialize the context. The first successful initialization determines
-  its options. A provider error returns through `Io::context` without stopping
-  the runtime or claiming a driver role, so a later request can retry. A driver
-  creation error stops the runtime.
+- I/O contexts connect I/O libraries to the runtime, while each worker's driver
+  processes that library's requests. Arty permits one initialization attempt
+  for each context type in each runtime. The first caller supplies the options
+  provider. A returned provider error exhausts initialization for that context
+  type. Concurrent waiters and later callers receive a non-fatal error without
+  invoking their providers, and the type does not claim the primary driver
+  role. A panic in the provider or context constructor also exhausts the
+  attempt without claiming that role, but the panic follows the normal panic
+  policy instead of becoming a recoverable provider error. Successful
+  initialization establishes the context options for the runtime, and every
+  worker creates its driver on its first request. A driver creation or
+  execution error stops the runtime.
   Applications pass `Io` to an I/O library. The library's builder collects its
   other dependencies and keeps the concrete context and context options inside
   its implementation.

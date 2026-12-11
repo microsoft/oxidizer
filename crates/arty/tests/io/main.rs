@@ -109,6 +109,8 @@ markers!(
     ShutdownTaskCleanup,
     SystemBeforeSpawn,
     OptionsFailure,
+    NestedOptionsFailureRecovery,
+    SpawnAtOptionsFailure,
 );
 
 #[derive(Clone, Copy)]
