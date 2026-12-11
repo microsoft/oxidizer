@@ -446,9 +446,9 @@ where
     /// with [`ActorExit::Stopped`](crate::ActorExit::Stopped).
     ///
     /// Each receive of the actor reads at most 64 stop and drain requests, so
-    /// handles on other threads cannot keep its worker busy. If more than 64
+    /// handles on other threads cannot keep its worker busy. If 64 or more
     /// drain requests wait before the stop, the actor handles one message
-    /// from the drain for each 64 of them before the stop takes effect.
+    /// from the drain for each full 64 of them before the stop takes effect.
     ///
     /// The method returns when the request is queued, not when the actor ends.
     /// To wait for the end, use
@@ -760,10 +760,10 @@ mod tests {
 
         let error = TryTellError::from(TrySendError::Full(Opaque));
 
-        let debug = format!("{error:?}");
-        let display = error.to_string();
-        assert!(debug.contains("Full"), "{debug}");
-        assert!(display.contains("full"), "{display}");
+        assert_eq!(
+            (format!("{error:?}"), error.to_string()),
+            ("TryTellError { kind: Full, .. }".to_owned(), "the actor inbox is full".to_owned())
+        );
     }
 
     #[test]
