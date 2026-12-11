@@ -356,7 +356,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbtK-eEvEBMQ4bH3cTPZohKdUb0Tre2okgmwcbCUXo1I4JnyJhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC44LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbtK-eEvEBMQ4bH3cTPZohKdUb0Tre2okgmwcbCUXo1I4JnyJhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC44LjA
  [__link0]: https://crates.io/crates/observed/0.32.0
  [__link1]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes

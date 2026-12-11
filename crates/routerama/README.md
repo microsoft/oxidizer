@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Routerama Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/routerama/logo.png" alt="Routerama Logo" width="96">
 
 # Routerama
 
@@ -177,7 +177,7 @@ atomics). The generated resolvers run on bare-metal targets; the
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/routerama">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbHOi8QcR7GzUbWNQ2_S3ygncb4N9E3BpA5FAbBPdYPdGfr2NhZIGCaXJvdXRlcmFtYWUwLjMuMw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbHOi8QcR7GzUbWNQ2_S3ygncb4N9E3BpA5FAbBPdYPdGfr2NhZIGCaXJvdXRlcmFtYWUwLjMuMw
  [__link0]: macro@resolver
  [__link1]: https://docs.rs/routerama/0.3.3/routerama/?search=Resolver
  [__link2]: https://docs.rs/routerama/0.3.3/routerama/?search=RouteTable

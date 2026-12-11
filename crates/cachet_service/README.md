@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Cachet Service Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/cachet_service/logo.png" alt="Cachet Service Logo" width="96">
 
 # Cachet Service
 
@@ -45,7 +45,7 @@ let tier = ServiceAdapter::new(my_service);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet_service">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbcrlL8sHnAG4b1ofYj6gT3UEbqnvnufpKEjIbZAmyA7kxTiRhZIKCbmNhY2hldF9zZXJ2aWNlZTAuNi4zgmtjYWNoZXRfdGllcmUwLjYuMw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbcrlL8sHnAG4b1ofYj6gT3UEbqnvnufpKEjIbZAmyA7kxTiRhZIKCbmNhY2hldF9zZXJ2aWNlZTAuNi4zgmtjYWNoZXRfdGllcmUwLjYuMw
  [__link0]: https://docs.rs/cachet_service/0.6.3/cachet_service/?search=ServiceAdapter
  [__link1]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheTier
  [__link2]: https://docs.rs/cachet_service/0.6.3/cachet_service/?search=ServiceAdapter

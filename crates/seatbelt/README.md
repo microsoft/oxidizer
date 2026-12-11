@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Seatbelt Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt/logo.png" alt="Seatbelt Logo" width="96">
 
 # Seatbelt
 
@@ -182,7 +182,7 @@ Enable the features that the service needs:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCa3JlY292ZXJhYmxlZTAuMy4ygmhzZWF0YmVsdGYwLjE0LjCCZHRpY2tmMC4xMS4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCa3JlY292ZXJhYmxlZTAuMy4ygmhzZWF0YmVsdGYwLjE0LjCCZHRpY2tmMC4xMS4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
  [__link0]: https://crates.io/crates/layered/0.3.11
  [__link1]: https://docs.rs/layered/0.3.11/layered/?search=Stack
  [__link10]: https://docs.rs/seatbelt/0.14.0/seatbelt/hedging/index.html

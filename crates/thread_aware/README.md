@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Thread Aware Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/thread_aware/logo.png" alt="Thread Aware Logo" width="96">
 
 # Thread Aware
 
@@ -136,7 +136,7 @@ struct Point {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/thread_aware">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQburAvdYZeQXwbsxAmczn2sx8bfyf9Ch8-naMbc1jLWJX0UERhZIOCbHRocmVhZF9hd2FyZWYwLjEyLjSCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41gnN0aHJlYWRfYXdhcmVfbWFjcm9zZjAuMTIuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQburAvdYZeQXwbsxAmczn2sx8bfyf9Ch8-naMbc1jLWJX0UERhZIOCbHRocmVhZF9hd2FyZWYwLjEyLjSCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41gnN0aHJlYWRfYXdhcmVfbWFjcm9zZjAuMTIuNA
  [__link0]: https://docs.rs/thread_aware_core
  [__link1]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
  [__link10]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware

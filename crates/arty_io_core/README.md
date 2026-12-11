@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Arty Io Core Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty_io_core/logo.png" alt="Arty Io Core Logo" width="96">
 
 # Arty Io Core
 
@@ -121,7 +121,7 @@ the remaining drivers.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbYoL2Mp7MTlgbamkWuvzng3QbAUI01_5CIGkbQ9lrzDuMIDxhZIKCbGFydHlfaW9fY29yZWUwLjUuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjU
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbYoL2Mp7MTlgbamkWuvzng3QbAUI01_5CIGkbQ9lrzDuMIDxhZIKCbGFydHlfaW9fY29yZWUwLjUuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjU
  [__link0]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
  [__link1]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver
  [__link10]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions::thread

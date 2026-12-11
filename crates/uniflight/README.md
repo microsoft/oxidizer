@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Uniflight Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/uniflight/logo.png" alt="Uniflight Logo" width="96">
 
 # Uniflight
 
@@ -139,7 +139,7 @@ Use `--save-baseline` and `--baseline` flags to track regressions over time.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/uniflight">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb_4UF3EWQQjkbkYVYNK5rhqsbJxdEypQl1Y4bWzGNWNVA68hhZIOCbHBlcmZvcm1hYmxlc2UwLjYuMIJsdGhyZWFkX2F3YXJlZjAuMTIuNIJpdW5pZmxpZ2h0ZjAuMTEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb_4UF3EWQQjkbkYVYNK5rhqsbJxdEypQl1Y4bWzGNWNVA68hhZIOCbHBlcmZvcm1hYmxlc2UwLjYuMIJsdGhyZWFkX2F3YXJlZjAuMTIuNIJpdW5pZmxpZ2h0ZjAuMTEuMA
  [__link0]: https://docs.rs/uniflight/0.11.0/uniflight/struct.Merger.html
  [__link1]: https://docs.rs/uniflight/0.11.0/uniflight/?search=Merger::execute
  [__link10]: https://docs.rs/uniflight/0.11.0/uniflight/struct.LeaderPanicked.html

@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Data Privacy Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/data_privacy/logo.png" alt="Data Privacy Logo" width="96">
 
 # Data Privacy
 
@@ -192,7 +192,7 @@ assert_eq!(output_buffer, "********");
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/data_privacy">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbaPmyh-jBm90b5H9mU2JRAzgbIS0gQQzjBCMbyrHPi_M1NtBhZIOCbGRhdGFfcHJpdmFjeWYwLjEzLjSCcWRhdGFfcHJpdmFjeV9jb3JlZTAuMS41gnNkYXRhX3ByaXZhY3lfbWFjcm9zZjAuMTMuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbaPmyh-jBm90b5H9mU2JRAzgbIS0gQQzjBCMbyrHPi_M1NtBhZIOCbGRhdGFfcHJpdmFjeWYwLjEzLjSCcWRhdGFfcHJpdmFjeV9jb3JlZTAuMS41gnNkYXRhX3ByaXZhY3lfbWFjcm9zZjAuMTMuNA
  [__link0]: https://docs.rs/data_privacy_core/0.1.5/data_privacy_core/?search=Classified
  [__link1]: https://docs.rs/data_privacy_core/0.1.5/data_privacy_core/?search=Redactor
  [__link10]: https://docs.rs/data_privacy_macros/0.13.4/data_privacy_macros/?search=classified

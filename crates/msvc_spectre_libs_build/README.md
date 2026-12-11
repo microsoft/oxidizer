@@ -113,7 +113,7 @@ assert_eq!(SpectreArch::from_target_arch("riscv64"), None);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/msvc_spectre_libs_build">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbC52U2RKb8ycb6eQqnl9haVYb52EFsO7a-swbt-X_H4uXCoJhZIGCd21zdmNfc3BlY3RyZV9saWJzX2J1aWxkZTAuMS41
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbC52U2RKb8ycb6eQqnl9haVYb52EFsO7a-swbt-X_H4uXCoJhZIGCd21zdmNfc3BlY3RyZV9saWJzX2J1aWxkZTAuMS41
  [__link0]: https://docs.rs/msvc_spectre_libs
  [__link1]: https://docs.rs/msvc_spectre_libs
  [__link10]: https://docs.rs/msvc_spectre_libs_build/0.1.5/msvc_spectre_libs_build/flags/index.html

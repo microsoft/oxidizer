@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Layered Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/layered/logo.png" alt="Layered Logo" width="96">
 
 # Layered
 
@@ -117,7 +117,7 @@ Each service must implement [`Send`][__link7] and [`Sync`][__link8]. Each return
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/layered">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbe3brLzpMi1obGPHAbdPVJrYbat9e_USDOP4bIvkdvp9GXy5hZIGCZ2xheWVyZWRmMC4zLjEx
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbe3brLzpMi1obGPHAbdPVJrYbat9e_USDOP4bIvkdvp9GXy5hZIGCZ2xheWVyZWRmMC4zLjEx
  [__link0]: https://docs.rs/layered/0.3.11/layered/?search=Service
  [__link1]: https://docs.rs/tower
  [__link10]: https://docs.rs/layered/0.3.11/layered/?search=Intercept

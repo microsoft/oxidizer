@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Anyspawn Azure Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/anyspawn_azure/logo.png" alt="Anyspawn Azure Logo" width="96">
 
 # Anyspawn Azure
 
@@ -48,7 +48,7 @@ fn install_runtime(spawner: Spawner, clock: Clock) {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/anyspawn_azure">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbG3R9HTN6WQcb7BPkFt-c1lwbFJyoKmJddDMbd44aiRZ9MR1hZISCaGFueXNwYXduZjAuMTMuMIJuYW55c3Bhd25fYXp1cmVlMC45LjCCamF6dXJlX2NvcmVlMS4xLjCCZHRpY2tmMC4xMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbG3R9HTN6WQcb7BPkFt-c1lwbFJyoKmJddDMbd44aiRZ9MR1hZISCaGFueXNwYXduZjAuMTMuMIJuYW55c3Bhd25fYXp1cmVlMC45LjCCamF6dXJlX2NvcmVlMS4xLjCCZHRpY2tmMC4xMS4w
  [__link0]: https://crates.io/crates/anyspawn/0.13.0
  [__link1]: https://crates.io/crates/tick/0.11.0
  [__link2]: https://docs.rs/azure_core/1.1.0/azure_core/?search=async_runtime::AsyncRuntime

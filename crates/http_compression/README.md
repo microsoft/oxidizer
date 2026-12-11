@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Http Compression Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/http_compression/logo.png" alt="Http Compression Logo" width="96">
 
 # Http Compression
 
@@ -134,7 +134,7 @@ unchanged.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_compression">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQba4Ay20GeoPMbeDhVWWCtjjYb0vgSPiTQWh8bG_Mov4IwLllhZIKCa2NvbXByZXNzb3JzZTAuNy4wgnBodHRwX2NvbXByZXNzaW9uZTAuNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQba4Ay20GeoPMbeDhVWWCtjjYb0vgSPiTQWh8bG_Mov4IwLllhZIKCa2NvbXByZXNzb3JzZTAuNy4wgnBodHRwX2NvbXByZXNzaW9uZTAuNy4w
  [__link0]: https://docs.rs/http_compression/0.7.0/http_compression/?search=Compression
  [__link1]: https://docs.rs/http_compression/0.7.0/http_compression/?search=Client
  [__link10]: https://docs.rs/http_compression/0.7.0/http_compression/?search=CompressionLayer::compressible_types

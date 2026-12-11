@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Fetch Azure Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/fetch_azure/logo.png" alt="Fetch Azure Logo" width="96">
 
 # Fetch Azure
 
@@ -42,7 +42,7 @@ let options = ClientOptions {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_azure">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb2XybXibdNpYbrG-mgnpA7W8bLT5ta1-RWA4boCOuVO_mETlhZIOCamF6dXJlX2NvcmVlMS4xLjCCZWZldGNoZjAuMjMuMIJrZmV0Y2hfYXp1cmVmMC4xMy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb2XybXibdNpYbrG-mgnpA7W8bLT5ta1-RWA4boCOuVO_mETlhZIOCamF6dXJlX2NvcmVlMS4xLjCCZWZldGNoZjAuMjMuMIJrZmV0Y2hfYXp1cmVmMC4xMy4w
  [__link0]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/fetch_azure/0.13.0/fetch_azure/?search=HttpClient
  [__link2]: https://docs.rs/azure_core/1.1.0/azure_core/?search=http::HttpClient

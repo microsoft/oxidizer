@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Bytesbuf Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/logo.png" alt="Bytesbuf Logo" width="96">
 
 # Bytesbuf
 
@@ -509,7 +509,7 @@ See the `mem::testing` module for details (requires `test-util` Cargo feature).
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbxNFnSaMx7SUbxa8YrPh5hXcbAOSCuL9Qs3kb3zVXh5ynji5hZIGCaGJ5dGVzYnVmZjAuMTYuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbxNFnSaMx7SUbxa8YrPh5hXcbAOSCuL9Qs3kb3zVXh5ynji5hZIGCaGJ5dGVzYnVmZjAuMTYuMA
  [__link0]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
  [__link1]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
  [__link10]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
