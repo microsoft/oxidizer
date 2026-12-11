@@ -3,9 +3,9 @@
 
 //! Connecting I/O libraries to Arty.
 //!
-//! An I/O context gives an I/O library access to its driver, and the driver processes the I/O
-//! requests of that library. I/O libraries implement [`IoContext`](arty_io_core::IoContext) and
-//! [`Driver`](arty_io_core::Driver) from `arty_io_core`, and must add that crate as a direct
+//! An I/O context connects a library to its runtime-integrated driver. I/O
+//! libraries implement [`IoContext`](arty_io_core::IoContext) and
+//! [`Driver`](arty_io_core::Driver) from `arty_io_core`, which must be a direct
 //! dependency.
 //!
 //! # Use an I/O library
@@ -18,6 +18,7 @@
 //! # use std::task::Waker;
 //! # use arty::core::{Thread, ThreadAware};
 //! # use arty::io::Io;
+//! # use arty::runtime::Error;
 //! # use arty::task::Context;
 //! # use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
 //! # #[derive(Clone)]
@@ -58,8 +59,8 @@
 //! #     context: ExampleIo,
 //! # }
 //! # impl ExampleEndpoint {
-//! #     fn new(io: &Io) -> Self {
-//! #         Self { context: io.context::<ExampleIo>(&()) }
+//! #     fn new(io: &Io) -> Result<Self, Error> {
+//! #         Ok(Self { context: io.context::<ExampleIo>(|| Ok(()))? })
 //! #     }
 //! #
 //! #     fn submit(&self, request: &str) {
@@ -68,27 +69,49 @@
 //! # }
 //! # #[cfg(all(feature = "macros", feature = "rt"))]
 //! #[arty::main]
-//! async fn main(cx: Context) {
-//!     ExampleEndpoint::new(cx.io()).submit("request");
+//! async fn main(cx: Context) -> Result<(), Error> {
+//!     ExampleEndpoint::new(cx.io())?.submit("request");
+//!     Ok(())
 //! }
 //! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
 //! ```
 //!
 //! # Library configuration
 //!
-//! A context can need inputs such as a memory provider, a clock, or credentials. The library
-//! accepts them through its own builder as application-level values, such as `OpaqueMemory`,
-//! instead of exposing [`IoContext::ContextOptions`](arty_io_core::IoContext::ContextOptions).
-//! The builder keeps the [`Io`] and the other dependencies. When it builds the endpoint, it
-//! assembles the context options and calls [`context`](Io::context).
+//! A context may need application-level inputs such as a memory provider, a
+//! clock, or credentials. The library accepts those values through its own
+//! builder rather than exposing
+//! [`IoContext::ContextOptions`](arty_io_core::IoContext::ContextOptions).
+//! The builder keeps the [`Io`] and its other dependencies, then supplies an
+//! options provider when it creates the endpoint.
+//!
+//! Each context type can initialize only once in a runtime. If its options
+//! provider returns an error, Arty keeps that error as the source of the
+//! resulting [`Error`](crate::runtime::Error). The error is non-fatal for the
+//! runtime: that I/O driver is unavailable, and the context type stays
+//! unavailable for the runtime's lifetime without claiming the primary driver
+//! role. Concurrent waiters and later callers fail without running their
+//! options providers. The runtime remains available for other tasks and other
+//! I/O context types.
+//!
+//! Once the options provider succeeds, the runtime has committed to providing
+//! that I/O service. Failure to create or operate a worker's driver is fatal,
+//! so Arty shuts down the runtime. Options provider and context constructor
+//! panics also prevent another initialization attempt without claiming the
+//! primary driver role, while the panic itself follows the runtime's panic
+//! handling rules (see [`TaskPanic`](crate::runtime::hook::TaskPanic) and the
+//! [panic guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/PANICS.md)).
 //!
 //! # Driver roles
 //!
-//! Each worker creates one driver for a context type, when it first requests that
-//! context. The driver of the first context type registered in the runtime is
-//! [`Primary`](arty_io_core::DriverRole::Primary) and can wait for I/O. Drivers of
-//! later context types are [`Secondary`](arty_io_core::DriverRole::Secondary) and
-//! must not wait for I/O.
+//! The driver for the first context type registered in the runtime is
+//! [`Primary`](arty_io_core::DriverRole::Primary). It can wait for I/O.
+//! Drivers for later context types are
+//! [`Secondary`](arty_io_core::DriverRole::Secondary). They must not wait for I/O.
+//! [`Io::context`] creates each context type once per runtime. A successful
+//! first request determines its options, and Arty reuses the context without
+//! running later options providers. Each worker creates its driver when it first
+//! requests that context.
 //!
 //! The [I/O guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/IO.md)
 //! describes cross-thread access, failures, and shutdown.

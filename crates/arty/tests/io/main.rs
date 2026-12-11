@@ -53,46 +53,6 @@ assert_impl_all!(Io: Clone, Send, ThreadAware);
 assert_not_impl_any!(Io: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(RuntimeBuilder: Send, Sync);
 
-#[derive(Debug)]
-struct IoError(String);
-
-impl fmt::Display for IoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-trait IoTestExt {
-    fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, IoError>
-    where
-        C: IoContext,
-        C::ContextOptions: Clone + ThreadAware;
-}
-
-impl IoTestExt for Io {
-    fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, IoError>
-    where
-        C: IoContext,
-        C::ContextOptions: Clone + ThreadAware,
-    {
-        catch_unwind(AssertUnwindSafe(|| self.context::<C>(options))).map_err(|panic| {
-            let message = match panic.downcast::<String>() {
-                Ok(message) => *message,
-                Err(panic) => match panic.downcast::<&'static str>() {
-                    Ok(message) => (*message).to_owned(),
-                    Err(panic) => std::panic::resume_unwind(panic),
-                },
-            };
-            IoError(
-                message
-                    .strip_prefix("failed to access Arty I/O context: ")
-                    .unwrap_or(&message)
-                    .to_owned(),
-            )
-        })
-    }
-}
-
 trait Marker: Send + 'static {
     const NAME: &'static str;
 }
@@ -148,6 +108,9 @@ markers!(
     ShutdownWhileWaiting,
     ShutdownTaskCleanup,
     SystemBeforeSpawn,
+    OptionsFailure,
+    NestedOptionsFailureRecovery,
+    SpawnAtOptionsFailure,
 );
 
 #[derive(Clone, Copy)]
@@ -271,16 +234,21 @@ impl Scenario {
     fn wait_until_driver_blocked(&self) {
         let mut gate = self.driver_gate.lock().unwrap();
         if is_mutation_testing() {
-            gate = self.driver_gate_changed.wait_while(gate, |gate| !gate.entered).unwrap();
-            assert!(gate.entered);
+            gate = self
+                .driver_gate_changed
+                .wait_while(gate, |gate| !gate.entered && !gate.registration_exited)
+                .unwrap();
+            assert!(!gate.registration_exited, "registration task ended before entering the driver gate");
             return;
         }
         let (gate, timeout) = self
             .driver_gate_changed
-            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.entered)
+            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.entered && !gate.registration_exited)
             .unwrap();
         let entered = gate.entered;
+        let registration_exited = gate.registration_exited;
         drop(gate);
+        assert!(!registration_exited, "registration task ended before entering the driver gate");
         assert!(!timeout.timed_out(), "driver initialization did not reach its gate");
         assert!(entered);
     }
@@ -361,6 +329,28 @@ impl ThreadAware for ScenarioOptions {
 struct DriverGate {
     entered: bool,
     released: bool,
+    /// Reports task exit before driver initialization reaches this gate.
+    registration_exited: bool,
+}
+
+/// Wakes driver-gate waits when a registering task exits before gate entry.
+struct RegistrationExit {
+    scenario: Arc<Scenario>,
+}
+
+impl Drop for RegistrationExit {
+    fn drop(&mut self) {
+        self.scenario.driver_gate.lock().unwrap().registration_exited = true;
+        self.scenario.driver_gate_changed.notify_all();
+    }
+}
+
+impl ScenarioOptions {
+    fn observe_registration_exit(&self) -> RegistrationExit {
+        RegistrationExit {
+            scenario: Arc::clone(&self.0),
+        }
+    }
 }
 
 /// An action that context construction uses for nested-registration scenarios.
@@ -408,7 +398,12 @@ impl<M: Marker> IoContext for TestContext<M> {
         let action = options.context_action.lock().unwrap().take();
         match action {
             Some(ContextAction::RegisterSelf { io }) => {
-                let error = io.try_context::<Self>(&options).unwrap_err();
+                let error = io
+                    .context::<Self>({
+                        let options = options.clone();
+                        move || Ok(options)
+                    })
+                    .unwrap_err();
                 assert_eq!(error.to_string(), "I/O context retrieval cannot be nested during initialization");
             }
             None => {}

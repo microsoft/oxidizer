@@ -139,6 +139,8 @@ impl Debug for DispatcherClient {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public schedulers cannot fabricate endpoints or expose command queues and pool identity.
 mod tests {
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Waker;
 
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
@@ -156,31 +158,6 @@ mod tests {
 
         use crate::io::Io;
         use crate::runtime::worker::asynchronous::{SystemCommand, command_channel};
-
-        struct Options(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-        impl Clone for Options {
-            fn clone(&self) -> Self {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Self(std::sync::Arc::clone(&self.0))
-            }
-        }
-        #[derive(Clone)]
-        struct ProbeContext;
-        impl ThreadAware for ProbeContext {
-            fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-        }
-        impl IoContext for ProbeContext {
-            type ContextOptions = Options;
-            type Driver = TestDriver;
-
-            fn new(_options: Self::ContextOptions) -> Self {
-                Self
-            }
-
-            fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-                Ok(TestDriver)
-            }
-        }
 
         let thread = test_threads(1).remove(0);
         let (tx, rx) = command_channel();
@@ -202,12 +179,22 @@ mod tests {
             worker_shutdown.begin(ShutdownCause::default());
             drop(access);
         });
-        let result = io.try_context::<TestIo>(&());
+        let result = io.context::<TestIo>(|| Ok(()));
         assert_eq!(result.err().unwrap().to_string(), Error::runtime_shutting_down().to_string());
         worker.join().unwrap();
-        let clones = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        assert!(io.try_context::<ProbeContext>(&Options(std::sync::Arc::clone(&clones))).is_err());
-        assert_eq!(clones.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let provider_calls = StdArc::new(AtomicUsize::new(0));
+        assert!(
+            io.context::<TestIo>({
+                let provider_calls = StdArc::clone(&provider_calls);
+                move || {
+                    provider_calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+            })
+            .is_err()
+        );
+        // The rejected call returns before any worker can run the provider.
+        assert_eq!(provider_calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -466,11 +453,11 @@ mod tests {
 
     #[test]
     fn context_access_rejects_an_unregistered_worker() {
-        assert!(io(false).try_context::<TestIo>(&()).is_err());
+        assert!(io(false).context::<TestIo>(|| Ok(())).is_err());
     }
 
     #[test]
     fn context_access_rejects_a_closed_worker_channel() {
-        assert!(io(true).try_context::<TestIo>(&()).is_err());
+        assert!(io(true).context::<TestIo>(|| Ok(())).is_err());
     }
 }

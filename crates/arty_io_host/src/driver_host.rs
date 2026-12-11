@@ -21,6 +21,43 @@ use crate::telemetry::{
     IoDriverShutdownFailed, IoDriverStopped,
 };
 
+/// Describes why an I/O context could not be resolved.
+#[derive(Debug)]
+pub enum ContextError<E> {
+    /// The options provider returned an error while initializing the context.
+    Options(E),
+    /// This context type is unavailable because initialization failed.
+    Unavailable,
+    /// Context or worker-local driver setup failed.
+    Driver(DriverError),
+}
+
+impl<E> fmt::Display for ContextError<E>
+where
+    E: fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Options(error) => fmt::Display::fmt(error, f),
+            Self::Unavailable => f.write_str("I/O context is unavailable because initialization failed"),
+            Self::Driver(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl<E> std::error::Error for ContextError<E>
+where
+    E: std::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Options(error) => Some(error),
+            Self::Unavailable => None,
+            Self::Driver(error) => Some(error),
+        }
+    }
+}
+
 trait ErasedDriver {
     fn execute_cycle(&mut self, cycle: &mut Cycle) -> Result<(), DriverError>;
     fn shutdown(self: Box<Self>) -> Result<(), DriverError>;
@@ -146,7 +183,7 @@ impl Wake for DriverInterrupt {
 /// This type supports the unstable Arty runtime. For applications and
 /// libraries, use `arty` instead of depending on this crate directly.
 ///
-/// Dropping the host clears its interrupt target. It then attempts to shut down
+/// Dropping the host clears its interrupt target. It then tries to shut down
 /// each secondary driver before the primary driver. A returned shutdown error
 /// emits a diagnostic but does not stop the remaining shutdowns. A panic from a
 /// driver or diagnostic stops shutdown and propagates.
@@ -208,23 +245,69 @@ impl DriverHost {
     ///
     /// # Errors
     ///
-    /// Returns a driver error if the runtime failed or access overlaps a driver
-    /// operation. It also returns an error for nested initialization or a
-    /// driver creation failure.
+    /// Returns a driver error if this context type is unavailable because
+    /// initialization failed, the runtime failed, or access overlaps a driver
+    /// operation. It also returns an error when context setup requests another
+    /// context that needs driver initialization on this worker, or when driver
+    /// creation fails. This wrapper supplies options that cannot fail.
     ///
     /// # Panics
     ///
-    /// Panics from provider code, context cloning, context relocation,
+    /// Panics from the I/O library, context cloning, context relocation,
     /// diagnostics, and violated host invariants propagate.
+    #[inline]
     pub fn context<C>(&self, options: C::ContextOptions) -> Result<C, DriverError>
     where
         C: IoContext,
     {
-        self.runtime.check_failed()?;
-        let drivers = self
-            .drivers
-            .try_borrow()
-            .map_err(|_borrow_error| DriverError::from_message("I/O context retrieval cannot overlap driver cycle execution"))?;
+        match self.context_with::<C, std::convert::Infallible>(|| Ok(options)) {
+            Ok(context) => Ok(context),
+            Err(ContextError::Options(error)) => match error {},
+            Err(ContextError::Unavailable) => Err(DriverError::from_message(
+                "I/O context is unavailable because initialization failed",
+            )),
+            Err(ContextError::Driver(error)) => Err(error),
+        }
+    }
+
+    /// Returns this worker's context of type `C`.
+    ///
+    /// The first request creates the worker's local driver. The runtime calls
+    /// `options_provider` while it initializes the first context of type `C`.
+    ///
+    /// While the host runs the options provider, a nested context request can
+    /// reuse a driver that is already ready on this worker. A request that must
+    /// initialize another driver returns an error.
+    ///
+    /// # Errors
+    ///
+    /// An options provider error is non-fatal for the runtime. It makes this
+    /// context type unavailable for the lifetime of the runtime, without
+    /// reserving the primary driver role. Later calls fail without running
+    /// their options providers. The runtime remains available for other
+    /// context types and tasks.
+    ///
+    /// After the options provider succeeds, a driver creation error is fatal
+    /// for the runtime because the runtime has committed to providing this I/O
+    /// service. Driver operation errors reported by [`execute_cycle`](Self::execute_cycle)
+    /// are fatal for the runtime as well. Other driver errors indicate that
+    /// the runtime failed, access overlapped a driver operation, or context
+    /// setup requested another context that needs driver initialization.
+    ///
+    /// # Panics
+    ///
+    /// Panics from `options_provider`, the I/O library, context cloning,
+    /// context relocation, diagnostics, and violated host invariants propagate.
+    pub fn context_with<C, E>(&self, options_provider: impl FnOnce() -> Result<C::ContextOptions, E>) -> Result<C, ContextError<E>>
+    where
+        C: IoContext,
+    {
+        self.runtime.check_failed().map_err(ContextError::Driver)?;
+        let drivers = self.drivers.try_borrow().map_err(|_borrow_error| {
+            ContextError::Driver(DriverError::from_message(
+                "I/O context retrieval cannot overlap driver cycle execution",
+            ))
+        })?;
         let context = drivers
             .primary
             .as_ref()
@@ -236,33 +319,37 @@ impl DriverHost {
                 .downcast_ref::<C>()
                 .expect("worker-local I/O contexts are stored under their own TypeId")
                 .clone();
-            self.runtime.check_failed()?;
+            self.runtime.check_failed().map_err(ContextError::Driver)?;
             return Ok(context);
         }
         if self.initializing.replace(true) {
-            return Err(DriverError::from_message(
+            if self.runtime.is_unavailable::<C>().map_err(ContextError::Driver)? {
+                return Err(ContextError::Unavailable);
+            }
+            return Err(ContextError::Driver(DriverError::from_message(
                 "I/O context retrieval cannot be nested during initialization",
-            ));
+            )));
         }
         let _initialization = InitializationGuard(&self.initializing);
         let Resolution {
             mut context,
             role,
             initialization: _initialization,
-        } = self.runtime.resolve_context::<C>(options)?;
+        } = self.runtime.resolve_context::<C, E>(options_provider)?;
         context.relocate(None, &self.thread);
         let local = match self.create_local_driver::<C>(context, role) {
             Ok(local) => local,
             Err(error) => {
                 self.runtime.fail(&error);
-                return Err(error);
+                return Err(ContextError::Driver(error));
             }
         };
         let context = local.clone_context::<C>();
-        let mut drivers = self
-            .drivers
-            .try_borrow_mut()
-            .map_err(|_borrow_error| DriverError::from_message("I/O driver initialization cannot overlap cycle execution"))?;
+        let mut drivers = self.drivers.try_borrow_mut().map_err(|_borrow_error| {
+            ContextError::Driver(DriverError::from_message(
+                "I/O driver initialization cannot overlap cycle execution",
+            ))
+        })?;
         match local.role {
             DriverRole::Primary => {
                 assert!(
@@ -273,7 +360,7 @@ impl DriverHost {
             DriverRole::Secondary => drivers.secondaries.push(local),
         }
         drop(drivers);
-        self.runtime.check_failed()?;
+        self.runtime.check_failed().map_err(ContextError::Driver)?;
         Ok(context)
     }
 
@@ -296,7 +383,7 @@ impl DriverHost {
         }
     }
 
-    /// Detaches all drivers before it calls provider shutdown callbacks.
+    /// Detaches all drivers before it calls driver shutdown callbacks.
     fn shutdown_drivers(&self) {
         self.interrupt.clear();
         let mut drivers = self.drivers.borrow_mut();

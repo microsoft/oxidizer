@@ -108,17 +108,13 @@ The runtime has four groups of supporting services:
 
 - Blocking pools run blocking functions outside async workers, as described in
   [Threads](#threads).
-- I/O contexts provide access to I/O libraries, and their drivers process I/O
-  requests. Arty creates contexts once per runtime and drivers once per worker.
-  Applications pass `Io` to an I/O library. The library's builder collects its
-  other dependencies and keeps the concrete context and context options inside
-  its implementation.
-  The [I/O guide](IO.md) describes driver roles, access rules, failures, and
-  shutdown.
+- I/O contexts connect I/O libraries to the runtime, with each worker running
+  its own drivers. The [I/O guide](IO.md) covers initialization, driver roles,
+  access rules, failures, and shutdown.
 - Worker clocks wake tasks when their timers expire.
 - Monitoring owns one Seismograph connection and runtime registration per enabled
-  runtime. Runtime task state is reconstructed from retained lifecycle events.
-  A task that does not emit an event after recording starts is not visible.
+  runtime. Runtime task state is reconstructed from saved lifecycle events. A
+  task that does not emit an event after recording starts is not visible.
   Event recording is process-wide and separate from each runtime's connection.
   The [runtime API documentation](https://docs.rs/arty/latest/arty/runtime/index.html)
   describes collection and recording.
@@ -126,7 +122,7 @@ The runtime has four groups of supporting services:
 A task created while runtime-task recording is off has no spawn event. If
 recording starts later, Arty records its individual polls and registers its task identity. Cancellation is recorded only after a
 poll was recorded. Arty deliberately keeps the task's unmonitored executor state
-empty. It does not retain a monitoring token or invent missing creation events.
+empty. It does not keep a monitoring token or invent missing creation events.
 
 Arty owns the invariants that an executor task identity matches its monitoring
 token and that the token and worker come from the same runtime. Seismograph

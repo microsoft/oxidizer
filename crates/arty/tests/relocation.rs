@@ -503,7 +503,7 @@ fn relocated_context_initializes_io_on_the_destination_worker() {
                         let options = RelocationIoOptions(initialized);
                         async move |_| {
                             assert_eq!(thread::current().id(), destination);
-                            let _ = relocated.io().context::<RelocationIoContext>(&options);
+                            relocated.io().context::<RelocationIoContext>(move || Ok(options)).unwrap();
                         }
                     })
                     .await
