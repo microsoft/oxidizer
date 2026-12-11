@@ -1635,7 +1635,7 @@ mod tests {
         }
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_remote(
+        let join = dispatcher.core().spawn_remote(
             Some(&endpoint),
             |_| std::future::ready(()),
             seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
@@ -1747,7 +1747,9 @@ mod tests {
         let completed = std::rc::Rc::clone(&polled);
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
         let tasks = worker.tasks.clone();
-        crate::task::preparation::register_remote_factory(
+        crate::task::preparation::register_factory(
+            &worker.tasks,
+            worker_context(&worker),
             identity,
             None,
             None,
@@ -1755,8 +1757,6 @@ mod tests {
                 assert_eq!(tasks.current(), Some(identity));
                 completed.set(true);
             },
-            worker_context(&worker),
-            &worker.tasks,
             DiscardCompletion,
         );
         seismograph::recorder::without_recording(|| {
@@ -2426,7 +2426,7 @@ mod tests {
         let invoked = Arc::new(AtomicBool::new(false));
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_remote(
+        let join = dispatcher.core().spawn_remote(
             Some(&endpoint),
             {
                 let invoked = Arc::clone(&invoked);

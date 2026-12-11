@@ -91,7 +91,10 @@ impl Scheduler {
         let identity = TaskIdentity::from_location(Location::caller());
         match asynchronous::LocalWorker::try_spawn(&self.binding.worker, future_factory, identity) {
             Ok(join_handle) => join_handle,
-            Err(future_factory) => self.dispatcher.spawn_remote(Some(&self.binding.worker), future_factory, identity),
+            Err(future_factory) => self
+                .dispatcher
+                .core()
+                .spawn_remote(Some(&self.binding.worker), future_factory, identity),
         }
     }
 
@@ -123,7 +126,7 @@ impl Scheduler {
         R: ThreadAware + 'static,
     {
         let source = self.binding.thread.clone();
-        self.dispatcher.spawn_remote_relocating(
+        self.dispatcher.core().spawn_remote_relocating(
             None,
             move |cx| {
                 let mut data = data;
@@ -176,6 +179,7 @@ impl Scheduler {
         self.dispatcher.with_worker(destination, |worker| match worker {
             Some(worker) => self
                 .dispatcher
+                .core()
                 .spawn_remote_relocating(Some(worker), future_factory, identity),
             None => JoinHandle::invalid_destination(),
         })

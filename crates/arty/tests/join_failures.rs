@@ -277,12 +277,14 @@ fn shutdown_between_remote_tasks_skips_later_poll() {
                 let stopper = cx.scheduler().spawn_anywhere(cx.clone(), |cx| async move {
                     cx.control().shutdown();
                 });
-                let skipped = cx.scheduler().spawn_anywhere(Unaware((invoked, polled)), |Unaware((invoked, polled))| {
-                    invoked.store(true, Ordering::Release);
-                    async move {
-                        polled.store(true, Ordering::Release);
-                    }
-                });
+                let skipped = cx
+                    .scheduler()
+                    .spawn_anywhere(Unaware((invoked, polled)), |Unaware((invoked, polled))| {
+                        invoked.store(true, Ordering::Release);
+                        async move {
+                            polled.store(true, Ordering::Release);
+                        }
+                    });
                 (stopper, skipped)
             }
         })

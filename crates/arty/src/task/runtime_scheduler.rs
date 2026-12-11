@@ -118,6 +118,7 @@ impl RuntimeScheduler {
         let factory = unsafe { std::mem::transmute::<BoxedFutureFactory<'a, R>, BoxedFutureFactory<'static, R>>(factory) };
         let task = self
             .dispatcher
+            .core()
             .spawn_remote(None, factory, TaskIdentity::from_location(Location::caller()));
         futures::executor::block_on(task).map_err(Error::new)
     }
@@ -151,6 +152,7 @@ impl RuntimeScheduler {
             future_factory(cx, data)
         };
         self.dispatcher
+            .core()
             .spawn_remote(None, future_factory, TaskIdentity::from_location(Location::caller()))
     }
 

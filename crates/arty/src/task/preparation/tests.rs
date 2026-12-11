@@ -14,8 +14,8 @@ use futures::executor::block_on;
 
 use super::*;
 use crate::runtime::{Runtime, Shutdown, ThreadPool};
-use crate::task::handle::JoinHandlePool;
 use crate::task::JoinHandle;
+use crate::task::handle::JoinHandlePool;
 
 fn test_context() -> (Runtime, Context) {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
@@ -32,7 +32,7 @@ where
     let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
     let (handle, result_tx) = result_pool.handle();
     let factory = RemoteFutureFactory::new(move |cx, tasks| {
-        register_remote_factory(identity, None, None, future_factory, cx, tasks, result_tx);
+        register_factory(tasks, cx, identity, None, None, future_factory, result_tx);
     });
     (factory, handle)
 }

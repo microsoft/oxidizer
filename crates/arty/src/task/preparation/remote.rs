@@ -2,36 +2,17 @@
 // Licensed under the MIT License.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use arty_executor::{TaskCompletion, TaskSet};
+use arty_executor::TaskSet;
 use plurality::{Box as PoolBox, MultiPool, coerce};
-use seismograph_runtime::TaskIdentity;
-use seismograph_runtime::asynchronous::Task as MonitoringTask;
 
-use crate::runtime::hook::TaskObservers;
 use crate::task::Context;
-use crate::task::preparation::{discard_panicking_drop, register_future, resolve_factory_panic};
+use crate::task::preparation::discard_panicking_drop;
 
 thread_local! {
     static FUTURE_FACTORIES: MultiPool = MultiPool::new();
 }
 
-/// A future factory for a remote future scheduled from a different thread.
-///
-/// The factory must be `Send` so Arty can move it to the destination thread.
-/// The future that it creates does not need to be `Send`. The factory occupies a
-/// reusable slot in the storage pool of the submitting thread. Its owning handle
-/// can cross threads and outlive that pool, and does not depend on the stack of
-/// the submitting thread.
-///
-/// The factory registers its future with the task set instead of returning it.
-/// The concrete future type then stays visible, so the executor can store the
-/// future inline in its task storage pool. Returning the future requires a
-/// `Pin<Box<dyn Future>>` and a heap allocation for every remote spawn.
-///
-/// Dropping a `RemoteFutureFactory` without calling [`register`](Self::register)
-/// disposes its captures inside panic containment.
 trait ErasedFactory: Send {
     fn register(&self, cx: &Context, tasks: &TaskSet);
 }
@@ -65,6 +46,21 @@ impl<F> Drop for PendingFactory<F> {
     }
 }
 
+/// A future factory for a remote future scheduled from a different thread.
+///
+/// The factory must be `Send` so Arty can move it to the destination thread.
+/// The future that it creates does not need to be `Send`. The factory occupies a
+/// reusable slot in the storage pool of the submitting thread. Its owning handle
+/// can cross threads and outlive that pool, and does not depend on the stack of
+/// the submitting thread.
+///
+/// The factory registers its future with the task set instead of returning it.
+/// The concrete future type then stays visible, so the executor can store the
+/// future inline in its task storage pool. Returning the future requires a
+/// `Pin<Box<dyn Future>>` and a heap allocation for every remote spawn.
+///
+/// Dropping a `RemoteFutureFactory` without calling [`register`](Self::register)
+/// disposes its captures inside panic containment.
 pub(crate) struct RemoteFutureFactory {
     inner: PoolBox<dyn ErasedFactory>,
 }
@@ -90,60 +86,12 @@ impl RemoteFutureFactory {
     }
 }
 
-/// Builds a remote task future on the destination worker and registers it with `tasks`.
-///
-/// Captures passed to the remote closure should mention `future_factory` before `completion`
-/// so uninvoked disposal drops factory captures before notifying the join handle.
-pub(crate) fn register_remote_factory<FF, F, T>(
-    identity: TaskIdentity,
-    monitoring: Option<MonitoringTask>,
-    observers: Option<TaskObservers>,
-    future_factory: FF,
-    context: &Context,
-    tasks: &TaskSet,
-    completion: T,
-) where
-    FF: FnOnce(Context) -> F,
-    F: Future + 'static,
-    F::Output: 'static,
-    T: TaskCompletion<F::Output>,
-{
-    let shutdown = context.dispatcher().shutdown();
-    if let Some(cause) = shutdown.cause() {
-        discard_panicking_drop(future_factory);
-        drop(observers);
-        drop(monitoring);
-        completion.cancelled(cause);
-        return;
-    }
-
-    let observers = observers.map(|observers| observers.relocate_to(context.thread()));
-    let future = match catch_unwind(AssertUnwindSafe(|| future_factory(context.clone()))) {
-        Ok(future) => future,
-        Err(panic) => {
-            drop(observers);
-            let (panic, cause) = resolve_factory_panic(panic, monitoring, context);
-            completion.panicked(panic, cause);
-            return;
-        }
-    };
-
-    if let Some(cause) = shutdown.cause() {
-        discard_panicking_drop(future);
-        drop(observers);
-        drop(monitoring);
-        completion.cancelled(cause);
-        return;
-    }
-
-    register_future(tasks, identity, future, observers, monitoring, completion);
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public spawning cannot inject missing TLS pools or inspect private result disposal.
 mod tests {
     use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 

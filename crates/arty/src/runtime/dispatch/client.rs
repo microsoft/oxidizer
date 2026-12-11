@@ -9,8 +9,6 @@ use std::thread::ThreadId;
 
 use arty_executor::ShutdownCause;
 use performables::arc::Arc;
-use seismograph_runtime::TaskIdentity;
-use thread_aware::ThreadAware;
 
 use crate::runtime::dispatch::{DispatcherCore, WorkerRef};
 use crate::runtime::hook::HookRegistration;
@@ -18,7 +16,6 @@ use crate::runtime::shutdown::Shutdown;
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
-use crate::task::handle::JoinHandle;
 
 /// Cheap shared access to one runtime's routing and shutdown state.
 #[derive(Clone)]
@@ -67,36 +64,6 @@ impl DispatcherClient {
         self.core.shutdown()
     }
 
-    /// Submits a remote task to `worker`, or to the thread pool when `worker` is `None`.
-    pub(crate) fn spawn_remote<FF, F>(
-        &self,
-        worker: Option<&WorkerRef>,
-        future_factory: FF,
-        identity: TaskIdentity,
-    ) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        self.core.spawn_remote(worker, future_factory, identity)
-    }
-
-    /// Submits a remote task whose result relocates from the worker that runs it.
-    pub(crate) fn spawn_remote_relocating<FF, F>(
-        &self,
-        worker: Option<&WorkerRef>,
-        future_factory: FF,
-        identity: TaskIdentity,
-    ) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: ThreadAware + 'static,
-    {
-        self.core.spawn_remote_relocating(worker, future_factory, identity)
-    }
-
     pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
         self.core.access_io(worker, access)
     }
@@ -129,7 +96,8 @@ mod tests {
 
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
     use observed::Sink;
-    use thread_aware::Thread;
+    use seismograph_runtime::TaskIdentity;
+    use thread_aware::{Thread, ThreadAware};
 
     use super::*;
     use crate::runtime::dispatch::test_threads;
@@ -385,11 +353,11 @@ mod tests {
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
         let first = client.worker(threads[0].id()).unwrap();
-        drop(client.spawn_remote_relocating(Some(&first), |_| async {}, identity));
+        drop(client.core().spawn_remote_relocating(Some(&first), |_| async {}, identity));
         first_rx.spawn_receiver().try_recv().unwrap();
 
         let second = client.worker(threads[1].id()).unwrap();
-        drop(client.spawn_remote_relocating(Some(&second), |_| async {}, identity));
+        drop(client.core().spawn_remote_relocating(Some(&second), |_| async {}, identity));
         second_rx.spawn_receiver().try_recv().unwrap();
         seismograph::recorder(seismograph::recorder::Configuration::default());
     }

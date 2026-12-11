@@ -35,14 +35,13 @@ fn queued_remote_factory_drop_panic_does_not_interrupt_shutdown() {
     let queued = runtime
         .scheduler()
         .block_on(async move |cx| {
-            let queued = cx.scheduler().spawn_anywhere(
-                Unaware((capture, captured_invoked)),
-                |Unaware((capture, captured_invoked))| {
+            let queued = cx
+                .scheduler()
+                .spawn_anywhere(Unaware((capture, captured_invoked)), |Unaware((capture, captured_invoked))| {
                     captured_invoked.fetch_add(1, Ordering::SeqCst);
                     drop(capture);
                     std::future::ready(())
-                },
-            );
+                });
             cx.control().shutdown();
             queued
         })

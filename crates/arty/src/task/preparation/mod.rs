@@ -11,12 +11,11 @@ mod cleanup;
 mod remote;
 
 use arty_executor::{PanicAction, ShutdownCause, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet};
-use seismograph_runtime::asynchronous::Task as MonitoringTask;
-use seismograph_runtime::{TaskIdentity, TaskOutcome, TaskProperties};
-
 pub(crate) use blocking::{BlockingJob, prepare_blocking};
 pub(crate) use cleanup::discard_panicking_drop;
-pub(crate) use remote::{RemoteFutureFactory, register_remote_factory};
+pub(crate) use remote::RemoteFutureFactory;
+use seismograph_runtime::asynchronous::Task as MonitoringTask;
+use seismograph_runtime::{TaskIdentity, TaskOutcome, TaskProperties};
 
 use crate::runtime::hook::PollObservers;
 use crate::runtime::worker::asynchronous::LocalWorker;
@@ -40,8 +39,37 @@ pub(crate) fn start_async_monitoring<F: Future>(
     Some(task)
 }
 
+/// Builds a task future on the current worker and registers it with `tasks`.
+///
+/// A panic in `future_factory` completes the task as panicked and applies the runtime panic policy.
+/// Shutdown that starts after admission needs no check here: a stopping executor rejects the
+/// future, and a stopping worker cancels it before its first poll.
+pub(crate) fn register_factory<FF, F, T>(
+    tasks: &TaskSet,
+    context: &Context,
+    identity: TaskIdentity,
+    monitoring: Option<MonitoringTask>,
+    observers: Option<PollObservers>,
+    future_factory: FF,
+    completion: T,
+) where
+    FF: FnOnce(Context) -> F,
+    F: Future + 'static,
+    F::Output: 'static,
+    T: TaskCompletion<F::Output>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context.clone()))) {
+        Ok(future) => register_future(tasks, identity, future, observers, monitoring, completion),
+        Err(panic) => {
+            drop(observers);
+            let (panic, cause) = resolve_factory_panic(panic, monitoring, context);
+            completion.panicked(panic, cause);
+        }
+    }
+}
+
 #[cold]
-pub(crate) fn resolve_factory_panic(
+fn resolve_factory_panic(
     panic: TaskPanicPayload,
     monitoring: Option<MonitoringTask>,
     context: &Context,
@@ -63,7 +91,7 @@ pub(crate) fn resolve_factory_panic(
     (panic, cause)
 }
 
-pub(crate) fn register_future<F, T>(
+fn register_future<F, T>(
     tasks: &TaskSet,
     identity: TaskIdentity,
     future: F,

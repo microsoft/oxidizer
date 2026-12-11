@@ -9,7 +9,7 @@ use std::task::Waker;
 use std::thread::ThreadId;
 
 use arc_swap::ArcSwap;
-use arty_executor::{ShutdownCause, ShutdownError};
+use arty_executor::{ShutdownCause, ShutdownError, TaskCompletion};
 use foldhash::HashMap;
 #[cfg(test)]
 use nonempty::NonEmpty;
@@ -26,7 +26,7 @@ use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{RemoteFutureFactory, register_remote_factory, start_async_monitoring};
+use crate::task::preparation::{RemoteFutureFactory, register_factory, start_async_monitoring};
 
 #[derive(Debug)]
 pub(crate) struct WorkerEndpoint {
@@ -402,16 +402,7 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        let (monitoring, observers) = match self.admit_remote::<F>(identity) {
-            Ok(meta) => meta,
-            Err(cause) => return JoinHandle::shutdown(cause),
-        };
-        let (handle, result_tx) = self.remote_results.handle();
-        let factory = RemoteFutureFactory::new(move |cx, tasks| {
-            register_remote_factory(identity, monitoring, observers, future_factory, cx, tasks, result_tx);
-        });
-        self.dispatch_remote(worker, factory);
-        handle
+        self.submit_remote(worker, future_factory, identity, JoinHandlePool::handle, |result_tx, _| result_tx)
     }
 
     /// Submits a remote task whose result relocates from the worker that runs it.
@@ -426,41 +417,50 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        let (monitoring, observers) = match self.admit_remote::<F>(identity) {
-            Ok(meta) => meta,
-            Err(cause) => return JoinHandle::shutdown(cause),
-        };
-        let (handle, result_tx) = self.remote_results.relocating_handle();
-        let factory = RemoteFutureFactory::new(move |cx, tasks| {
-            register_remote_factory(
-                identity,
-                monitoring,
-                observers,
-                future_factory,
-                cx,
-                tasks,
-                result_tx.located(cx.thread().clone()),
-            );
-        });
-        self.dispatch_remote(worker, factory);
-        handle
+        self.submit_remote(
+            worker,
+            future_factory,
+            identity,
+            JoinHandlePool::relocating_handle,
+            |result_tx, cx: &Context| result_tx.located(cx.thread().clone()),
+        )
     }
 
-    fn admit_remote<F: Future>(
+    /// Packs `future_factory` into a remote factory and sends it to `worker` or the thread pool.
+    ///
+    /// `rent` creates the join handle and its sender. `complete` turns that sender into the
+    /// task completion on the worker that builds the future.
+    fn submit_remote<FF, F, Tx, T>(
         &self,
+        worker: Option<&WorkerRef>,
+        future_factory: FF,
         identity: TaskIdentity,
-    ) -> Result<(Option<seismograph_runtime::asynchronous::Task>, Option<TaskObservers>), ShutdownCause> {
+        rent: impl FnOnce(&JoinHandlePool) -> (JoinHandle<F::Output>, Tx),
+        complete: impl FnOnce(Tx, &Context) -> T + Send + 'static,
+    ) -> JoinHandle<F::Output>
+    where
+        FF: FnOnce(Context) -> F + Send + 'static,
+        F: Future + 'static,
+        F::Output: Send + 'static,
+        Tx: Send + 'static,
+        T: TaskCompletion<F::Output>,
+    {
         if let Some(cause) = self.shutdown().cause() {
-            return Err(cause);
+            return JoinHandle::shutdown(cause);
         }
         let monitoring = start_async_monitoring::<F>(self.monitoring(), identity, LocalWorker::current_task);
-        let observers = self
-            .submission_observers(identity)
-            .map_err(|error| self.fail(error.into_runtime_error()))?;
-        Ok((monitoring, observers))
-    }
-
-    fn dispatch_remote(&self, worker: Option<&WorkerRef>, future_factory: RemoteFutureFactory) {
+        let observers = match self.submission_observers(identity) {
+            Ok(observers) => observers,
+            // The runtime stops with the error of the hook, and the task does not start.
+            Err(error) => return JoinHandle::shutdown(self.fail(error.into_runtime_error())),
+        };
+        let (handle, result_tx) = rent(&self.remote_results);
+        // Uninvoked disposal drops captures in order of first use, so `future_factory` drops before
+        // `result_tx` notifies the join handle.
+        let future_factory = RemoteFutureFactory::new(move |cx, tasks| {
+            let observers = observers.map(|observers| observers.relocate_to(cx.thread()));
+            register_factory(tasks, cx, identity, monitoring, observers, future_factory, complete(result_tx, cx));
+        });
         match worker {
             Some(worker) => {
                 // A worker can close its channel before this send if shutdown already
@@ -469,12 +469,10 @@ impl DispatcherCore {
                 _ = worker.commands.spawn_sender().send(SpawnCommand { future_factory });
                 worker.waker.wake_by_ref();
             }
-            None => {
-                let job = RemoteTask::new(future_factory, self.owner.clone());
-                // A pool that the runtime released drops the job, which cancels the task.
-                self.pool.submit_remote(job);
-            }
+            // A pool that the runtime released drops the job, which cancels the task.
+            None => self.pool.submit_remote(RemoteTask::new(future_factory, self.owner.clone())),
         }
+        handle
     }
 
     /// Returns the attached worker that runs on `thread_id`.
@@ -911,7 +909,11 @@ mod tests {
         );
 
         let worker = dispatcher.worker(threads[1].id()).unwrap();
-        dispatcher.spawn_remote(Some(&worker), |_| async {}, TaskIdentity::from_location(std::panic::Location::caller()));
+        dispatcher.spawn_remote(
+            Some(&worker),
+            |_| async {},
+            TaskIdentity::from_location(std::panic::Location::caller()),
+        );
 
         assert_eq!((drain_spawn(&first_rx).len(), drain_spawn(&second_rx).len()), (0, 1),);
     }

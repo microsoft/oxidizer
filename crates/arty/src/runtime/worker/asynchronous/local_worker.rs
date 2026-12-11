@@ -2,24 +2,22 @@
 // Licensed under the MIT License.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use arty_executor::{Shutdown as ExecutorShutdown, ShutdownCause, TaskCompletion, TaskSet};
+use arty_executor::{Shutdown as ExecutorShutdown, ShutdownCause, TaskSet};
 use seismograph_runtime::TaskIdentity;
 use thread_aware::Thread;
 
 use crate::io::RuntimeDriverHost;
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::hook::{
-    self, ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, PollObservers, TaskObservers, TaskPanic, TaskSpawn,
-    WorkerRun,
+    self, ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, TaskObservers, TaskPanic, TaskSpawn, WorkerRun,
 };
 use crate::runtime::worker::{self, WorkerMarker};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{discard_panicking_drop, register_future, resolve_factory_panic, start_async_monitoring};
+use crate::task::preparation::{register_factory, start_async_monitoring};
 
 thread_local! {
     static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
@@ -232,6 +230,7 @@ impl LocalWorker {
     }
 
     /// Runs the `TaskSpawn` hooks of this worker until one of them returns an error.
+    #[cold]
     fn execute_spawn_hooks(origin: &Thread, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
         let hooks = SPAWN_HOOKS.with_borrow(|hooks| Arc::clone(hooks.as_ref().expect("a running worker retains its installed hooks")));
         debug_assert!(!hooks.is_empty(), "the scheduler flag tracks installed spawn hooks");
@@ -453,53 +452,28 @@ impl SchedulerContext {
     {
         let monitoring = start_async_monitoring::<F>(self.context.dispatcher().monitoring(), identity, || self.tasks.current());
         let observers = if self.has_spawn_hooks.get() {
-            match self.execute_spawn_hooks(identity) {
-                Ok(observers) => observers,
-                Err(handle) => {
-                    discard_panicking_drop(future_factory);
-                    return handle;
-                }
+            match LocalWorker::execute_spawn_hooks(&self.thread, identity) {
+                Ok(observers) => observers.map(|observers| observers.relocate_to(&self.thread)),
+                // The runtime stops with the error of the hook, and the task does not start.
+                Err(error) => return JoinHandle::shutdown(self.context.dispatcher().core().fail(error.into_runtime_error())),
             }
         } else {
             None
         };
-
-        let future = match catch_unwind(AssertUnwindSafe(|| future_factory(self.context.clone()))) {
-            Ok(future) => future,
-            Err(panic) => {
-                drop(observers);
-                let (panic, cause) = resolve_factory_panic(panic, monitoring, &self.context);
-                let (handle, result_tx) = self.results.handle();
-                result_tx.panicked(panic, cause);
-                return handle;
-            }
-        };
-
-        if let Some(cause) = self.context.dispatcher().shutdown().cause() {
-            discard_panicking_drop(future);
-            drop(observers);
-            return JoinHandle::shutdown(cause);
-        }
-
         let (handle, result_tx) = self.results.handle();
-        register_future(&self.tasks, identity, future, observers, monitoring, result_tx);
+        register_factory(
+            &self.tasks,
+            &self.context,
+            identity,
+            monitoring,
+            observers,
+            future_factory,
+            result_tx,
+        );
         if !self.tasks.is_executing() {
-            self.context.scheduler().worker().waker.wake_by_ref();
+            self.worker().waker.wake_by_ref();
         }
         handle
-    }
-
-    #[cold]
-    fn execute_spawn_hooks<R: Send + 'static>(&self, identity: TaskIdentity) -> Result<Option<PollObservers>, JoinHandle<R>> {
-        let observers = match LocalWorker::execute_spawn_hooks(&self.thread, identity) {
-            Ok(observers) => observers,
-            // The runtime stops with the error of the hook, and the task does not start.
-            Err(error) => return Err(JoinHandle::shutdown(self.context.dispatcher().core().fail(error.into_runtime_error()))),
-        };
-        if let Some(cause) = self.context.dispatcher().shutdown().cause() {
-            return Err(JoinHandle::shutdown(cause));
-        }
-        Ok(observers.map(|observers| observers.relocate_to(&self.thread)))
     }
 }
 

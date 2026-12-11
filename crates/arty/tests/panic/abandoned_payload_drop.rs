@@ -48,7 +48,9 @@ fn abandoned_remote_factory_payload_drop_is_contained() {
         .block_on(async move |cx| {
             let join = cx
                 .scheduler()
-                .spawn_anywhere(Unaware(payload), |Unaware(payload)| -> std::future::Ready<()> { panic_any(payload) });
+                .spawn_anywhere(Unaware(payload), |Unaware(payload)| -> std::future::Ready<()> {
+                    panic_any(payload)
+                });
             drop(join);
         })
         .unwrap();
