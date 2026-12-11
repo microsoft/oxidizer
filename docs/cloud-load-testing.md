@@ -27,7 +27,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
     -Action RunAll `
     -WslDistribution <distribution>
 ```
@@ -43,7 +43,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
     -Action RunAll `
     -BuildMode Remote
 ```
@@ -69,9 +69,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Up
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Deploy
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Run -Label baseline
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Up
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Deploy
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Run -Label baseline
 ```
 
 Add `-BuildMode Remote` to each `Deploy` command when the client VM must build the selected architecture.
@@ -85,8 +85,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Deploy
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Run -Label candidate
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Deploy
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Run -Label candidate
 ```
 
 Use the same VM size, server configuration, client arguments, and preset for both runs. Compare the baseline and candidate CSV files after the candidate run.
@@ -102,7 +102,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Down
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Down
 ```
 
 ## Read results
@@ -124,7 +124,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action Results
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Results
 ```
 
 ## Cost and cleanup
@@ -144,9 +144,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\environment\cloud\Invoke-CloudLoadTest.ps1 -Action List
+pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action List
 ```
 
 Review the list for orphan resource groups. Pass the correct `-RunId` to `-Action Down` for each orphan that has local state.
 
-Use the [manual load-test environment](../load_testing/environment/manual/README.md) when you need a persistent environment or a VM configuration that this automated suite does not provide.
+Use the [manual load-test environment](../load_testing/cloud-manual/README.md) when you need a persistent environment or a VM configuration that this automated suite does not provide.
