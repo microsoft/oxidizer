@@ -108,29 +108,9 @@ The runtime has four groups of supporting services:
 
 - Blocking pools run blocking functions outside async workers, as described in
   [Threads](#threads).
-- I/O contexts connect I/O libraries to the runtime, while each worker's driver
-  processes that library's requests. Each context type can initialize only
-  once in each runtime. The first caller supplies the options provider. If the
-  options provider returns an error, that I/O driver is unavailable, for
-  example because required hardware or device drivers are missing. Arty makes
-  that context type unavailable for the lifetime of the runtime and does not
-  retry it. Concurrent waiters and later callers receive a non-fatal error
-  without running their options providers. The type does not claim the primary
-  driver role, and the runtime remains available for other tasks and context
-  types. A panic in the options provider or context constructor also prevents
-  another initialization, and that context type does not claim the primary
-  role; normal panic handling still decides the wider runtime effect.
-  Successful initialization commits the runtime to providing that I/O service
-  and sets the context options for every worker. If a worker cannot create its
-  driver, or if driver operation fails, the service Arty promised to provide
-  has failed. Arty therefore stops the runtime because it cannot reliably
-  continue servicing user tasks. Every worker creates its driver on its first
-  request for a successfully initialized context.
-  Applications pass `Io` to an I/O library. The library's builder collects its
-  other dependencies and keeps the concrete context and context options inside
-  its implementation.
-  The [I/O guide](IO.md) describes driver roles, access rules, failures, and
-  shutdown.
+- I/O contexts connect I/O libraries to the runtime, with each worker running
+  its own drivers. The [I/O guide](IO.md) covers initialization, driver roles,
+  access rules, failures, and shutdown.
 - Worker clocks wake tasks when their timers expire.
 - Monitoring owns one Seismograph connection and runtime registration per enabled
   runtime. Runtime task state is reconstructed from saved lifecycle events. A
