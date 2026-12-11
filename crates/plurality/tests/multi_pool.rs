@@ -22,8 +22,6 @@
 //! safety in construction closures, and reentrancy at every point the cold path
 //! releases control.
 
-mod common;
-
 use core::alloc::Layout;
 use core::cell::{Cell, RefCell};
 use core::marker::PhantomData;
@@ -36,8 +34,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use allocator_api2::alloc::{AllocError as BackingAllocError, Allocator, Global};
-use common::{DropCounter, StaticAllocator};
 use plurality::{Arc as PoolArc, Box as PoolBox, Coercion, MultiPool, Pool, Rc as PoolRc, coerce};
+use plurality_testing::{DropCounter, StaticAllocator};
 
 // ── the layout spread ────────────────────────────────────────────────────
 //

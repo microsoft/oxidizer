@@ -18,14 +18,12 @@
 //! Tests for the `Rc` handle: shared, non-atomic refcounting, `get_mut`, and
 //! the non-atomic-to-atomic handoff when a freed slot is reused by an `Arc`.
 
-mod common;
-
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use common::DropCounter;
 use plurality::{Pool, Rc};
+use plurality_testing::DropCounter;
 
 #[test]
 fn rc_share_clone_and_drop() {

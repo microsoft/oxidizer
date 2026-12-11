@@ -21,8 +21,6 @@
 //! impls (`AsRef`, `AsMut`, `Borrow`, `BorrowMut`,
 //! `PartialEq`/`Eq`, `PartialOrd`/`Ord`, `Hash`, `Debug`/`Display`/`Pointer`).
 
-mod common;
-
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::marker::PhantomPinned;
@@ -31,8 +29,8 @@ use core::ptr::from_ref;
 use std::collections::{BTreeSet, HashSet};
 
 use allocator_api2::alloc::Global;
-use common::StaticAllocator;
 use plurality::{Alloc, Arc, Box, Coercion, Pool, Rc};
+use plurality_testing::StaticAllocator;
 
 #[test]
 fn as_ref_and_borrow_forward_to_value() {

@@ -18,13 +18,11 @@
 //! Tests for the `Box` handle: owned allocation, deref/mutation, and the
 //! uninitialized placement API.
 
-mod common;
-
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::DropCounter;
 use plurality::{Box as PoolBox, Pool};
+use plurality_testing::DropCounter;
 
 #[test]
 fn box_alloc_deref_mutate() {
