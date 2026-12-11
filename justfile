@@ -22,8 +22,16 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
     $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features')
     switch ('{{ package }}') {
         'compressors' {
-            $testArgs += @('--features', 'deflate', '--test', 'public_api')
+            $testArgs += @('--features', 'deflate', '--test', 'round_trip', '--test', 'format', '--test', 'level', '--test', 'limits', '--test', 'resources')
             $requiredTests = @(
+                'compression_levels_accept_exactly_the_portable_range: test',
+                'compression_level_conversions_and_named_values_match: test',
+                'compression_levels_order_by_effort: test',
+                'decompressor_limit_fallbacks_fill_only_unset_bounds: test',
+                'decompressor_limit_fallbacks_fill_an_unset_output_bound: test',
+                'resources_expose_usable_memory: test',
+                'resources_require_an_application_provider: test',
+                'format_all_lists_exactly_the_enabled_formats: test',
                 'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
             )
         }
