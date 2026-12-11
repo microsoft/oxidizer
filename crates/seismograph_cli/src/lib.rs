@@ -38,19 +38,9 @@
 //! to analyze recordings from code. You can also run `seismograph hotspot`
 //! to produce a Markdown summary without an interactive terminal.
 
-#[cfg(test)]
-mod allocation_identities;
-#[cfg(test)]
-mod allocator_sources;
-#[cfg(test)]
-mod allocator_topology;
-#[cfg(test)]
-mod allocator_view;
 mod commands;
 #[cfg(any(test, feature = "monitor"))]
 mod mimalloc_view;
-#[cfg(test)]
-mod snapshot_error;
 #[cfg(any(test, feature = "monitor"))]
 mod snapshot_symbols;
 

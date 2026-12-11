@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Remove `Resources::global()` and `Default` for `Resources`; callers now pass application-owned `Resources` explicitly.
+- Breaking: Public APIs expose types from `bytesbuf`, `seismograph`, and `seismograph_io`, which release incompatible versions.
+- Update test coverage and inherited workspace dependency requirements.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Update compressor buffers and recording integrations to the new contracts.

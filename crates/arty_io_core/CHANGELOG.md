@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.1] - 2026-12-09
+
+- Clarify application-owned I/O endpoint guidance in `IoContext` and crate documentation.
+- Update the local requirement for `thread_aware_core` from `^0.1.4` to `^0.1.5`.
+
 ## [0.5.0] - 2026-11-24
 
 - Breaking: Rename the required I/O context constructor from context to new.
