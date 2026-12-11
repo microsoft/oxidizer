@@ -22,14 +22,19 @@ Arty uses these public items across a crate boundary. The items do not form
 a standalone stable API.
 
 [`DriverHost::context_with`][__link1] keeps options construction lazy. Each context
-type can initialize only once. [`ContextError`][__link2] distinguishes the first
-options provider error, an initialization that already failed, and driver
-errors that can require runtime shutdown.
+type can initialize only once. An options provider error makes that context
+type unavailable for the runtime’s lifetime without stopping the runtime or
+claiming the primary driver role. Once options are provided, failure to
+create a driver is fatal because the runtime committed to that I/O service.
+[`ContextError`][__link2] covers context lookup outcomes, including options provider
+failure, an unavailable context type, and driver creation or host failure.
+Driver operation failures during `execute_cycle` return as
+[`DriverError`][__link3] directly.
 
 ## Quick start
 
-Create one [`IoRuntime`][__link3] for the runtime. Clone it for each worker, then
-create a [`DriverHost`][__link4] with the worker’s thread coordinate:
+Create one [`IoRuntime`][__link4] for the runtime. Clone it for each worker, then
+create a [`DriverHost`][__link5] with the worker’s thread coordinate:
 
 ```rust
 // One value owns the shared context registry and telemetry sink.
@@ -49,9 +54,10 @@ host.execute_cycle(Duration::ZERO)?;
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_host">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbIWEZmztXUbsb-g3FrKrKIFMblo3Sf1B1cp8b81IppzGR7cZhZIGCbGFydHlfaW9faG9zdGUwLjcuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbc1cQZBNIoqAbGIY_R5U6ku4b_vQjXpDag90bJkV01VdjjvJhZIKCbGFydHlfaW9fY29yZWUwLjUuMIJsYXJ0eV9pb19ob3N0ZTAuNy4w
  [__link0]: https://docs.rs/arty
  [__link1]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=DriverHost::context_with
  [__link2]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=ContextError
- [__link3]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=IoRuntime
- [__link4]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=DriverHost
+ [__link3]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverError
+ [__link4]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=IoRuntime
+ [__link5]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=DriverHost

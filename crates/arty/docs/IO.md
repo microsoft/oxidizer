@@ -19,11 +19,14 @@ that context. Later requests for a ready context reuse it without running
 their options providers.
 
 If the first options provider returns an error, `Io::context` keeps that error
-as the source of the returned `Error`. Arty will not try to initialize that
-context type again in the same runtime. Concurrent waiters and later callers
-receive `"I/O context initialization already failed"` without running their
-options providers. The runtime remains usable, and the failed context type
-never claims the primary driver role.
+as the source of the returned `Error`. This failure is non-fatal for the
+runtime. It means that the I/O driver is unavailable, for example because
+required hardware or device drivers are missing. Arty makes that context type
+unavailable for the lifetime of the same runtime and does not retry
+initialization. Concurrent waiters and later callers receive `"I/O context is
+unavailable because initialization failed"` without running their options
+providers. The runtime remains operational for other tasks and other I/O
+context types, and the unavailable type never claims the primary driver role.
 
 If the options provider or context constructor panics, Arty also will not try
 to initialize that context type again, and the context type does not claim the
@@ -33,7 +36,7 @@ the runtime's panic policy, while a panic during a context request from a
 non-worker thread stops the assigned worker and the runtime.
 
 While an options provider runs, nested access may reuse a driver that is
-already ready on the same worker. It can also observe an already-failed
+already ready on the same worker. It can also observe an unavailable
 context type without stopping the runtime. A nested context request that needs
 to initialize another driver returns an error and requests runtime shutdown,
 which prevents deadlocks and recursive worker initialization.
@@ -42,18 +45,22 @@ The first successfully initialized context type receives the primary driver
 role and may wait for I/O. Later context types receive secondary roles and must
 not wait. Each worker runs its secondary drivers before its primary driver.
 
-The worker assignment of a cloned `Context` or `Io` is frozen when the clone
-is created. `ThreadAware` relocation can assign it to another worker in the
-same runtime. A thread outside an Arty worker, including a Tokio task, can call
-`Io::context`; Arty dispatches the request to the assigned worker and waits for
-its response. Arty rejects access from a different Arty worker because two
-workers could otherwise wait for each other indefinitely.
+A cloned `Context` or `Io` inherits the source handle's current worker
+assignment when it is created. `ThreadAware` relocation updates that assignment
+when the clone moves to another worker in the same runtime. A thread outside an
+Arty worker, including a Tokio task, can call `Io::context`; Arty dispatches
+the request to the assigned worker and waits for its response. Arty rejects
+access from a different Arty worker because two workers could otherwise wait
+for each other indefinitely.
 
-Driver creation or execution failures stop the runtime. When driver creation
-fails, `Io::context` returns the driver error. Calls made from non-worker
-threads do not receive the original panic payload when an options provider or
-context constructor panics; the affected worker and runtime stop, and the
-caller receives an error. This path does not invoke `TaskPanic`.
+Once options are provided, the runtime has committed to supplying that I/O
+service. Driver creation failure or driver operation failure is therefore
+fatal: the promised service has failed, so Arty stops the runtime because it
+cannot reliably continue servicing user tasks. When driver creation fails,
+`Io::context` returns the driver error. Calls made from non-worker threads do
+not receive the original panic payload when an options provider or context
+constructor panics; the affected worker and runtime stop, and the caller
+receives an error. This path does not invoke `TaskPanic`.
 
 The [I/O example](../examples/arty_io.rs) uses `RuntimeControl::workers` and
 `Scheduler::spawn_at` to access one context type on every worker.

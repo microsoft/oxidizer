@@ -37,7 +37,7 @@ fn provider_panic_passes_through_on_the_assigned_worker() {
             }
         })
         .unwrap();
-    assert_eq!(error.to_string(), "I/O context initialization already failed");
+    assert_eq!(error.to_string(), "I/O context is unavailable because initialization failed");
     assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     runtime.stop().unwrap();
 }

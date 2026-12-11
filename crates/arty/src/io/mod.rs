@@ -85,15 +85,22 @@
 //! The builder keeps the [`Io`] and its other dependencies, then supplies an
 //! options provider when it creates the endpoint.
 //!
-//! Each context type can initialize only once in a runtime. If the first
-//! options provider returns an error, Arty keeps the error as the source of the
-//! resulting [`Error`](crate::runtime::Error) and does not try to create that
-//! context type again. Concurrent waiters and later callers fail without
-//! running their options providers. The runtime remains available, and the
-//! failed context type does not claim a driver role. Options provider panics
-//! and context constructor panics also prevent another initialization attempt,
-//! but normal panic handling still applies. A driver creation error stops the
-//! runtime.
+//! Each context type can initialize only once in a runtime. If its options
+//! provider returns an error, Arty keeps that error as the source of the
+//! resulting [`Error`](crate::runtime::Error). The error is non-fatal for the
+//! runtime: that I/O driver is unavailable, and the context type stays
+//! unavailable for the runtime's lifetime without claiming the primary driver
+//! role. Concurrent waiters and later callers fail without running their
+//! options providers. The runtime remains available for other tasks and other
+//! I/O context types.
+//!
+//! Once the options provider succeeds, the runtime has committed to providing
+//! that I/O service. Failure to create or operate a worker's driver is fatal,
+//! so Arty shuts down the runtime. Options provider and context constructor
+//! panics also prevent another initialization attempt without claiming the
+//! primary driver role, while the panic itself follows the runtime's panic
+//! handling rules (see [`TaskPanic`](crate::runtime::hook::TaskPanic) and the
+//! [panic guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/PANICS.md)).
 //!
 //! # Driver roles
 //!

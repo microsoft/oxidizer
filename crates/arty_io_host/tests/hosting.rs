@@ -911,9 +911,12 @@ fn options_failure_does_not_poison_runtime_or_claim_primary() {
         })
         .err()
         .unwrap();
-    assert!(matches!(retry, arty_io_host::ContextError::AlreadyFailed));
+    assert!(matches!(retry, arty_io_host::ContextError::Unavailable));
     let context_error = host.context::<Context<false>>(Arc::clone(&failed)).err().unwrap();
-    assert_eq!(context_error.to_string(), "I/O context initialization already failed");
+    assert_eq!(
+        context_error.to_string(),
+        "I/O context is unavailable because initialization failed"
+    );
 
     assert_eq!(next.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
     assert!(failed.roles.lock().unwrap().is_empty());

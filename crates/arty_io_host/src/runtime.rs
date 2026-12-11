@@ -121,7 +121,7 @@ impl Drop for RegisteredContextAccess<'_> {
 enum SlotPhase {
     Uninitialized,
     Initializing,
-    Exhausted,
+    Unavailable,
     Ready { context: Arc<RegisteredContext>, role: DriverRole },
 }
 
@@ -186,7 +186,7 @@ impl Drop for InitAttemptGuard<'_> {
             .state
             .lock()
             .expect("slot state remains valid because this guard records the terminal state");
-        state.phase = SlotPhase::Exhausted;
+        state.phase = SlotPhase::Unavailable;
         drop(state);
         self.0.state_changed.notify_all();
     }
@@ -248,7 +248,15 @@ impl Registry {
 ///
 /// The first context type the runtime successfully registers gets the primary
 /// role. Each later type gets the secondary role. A context type can initialize
-/// only once, and a failed initialization does not reserve a role.
+/// only once. If its options provider returns an error, that context type stays
+/// unavailable for the runtime's lifetime. That context type does not claim the
+/// primary role, and the runtime continues serving other context types and
+/// tasks.
+///
+/// Once options are available, the runtime commits to providing that I/O
+/// service. Failure to create a worker's driver or operate an existing driver
+/// is therefore fatal to the runtime.
+///
 /// A worker-local [`DriverHost`](crate::DriverHost) creates a driver when it
 /// first requests a context type.
 #[derive(Clone)]
@@ -370,7 +378,7 @@ impl IoRuntime {
                     state.phase = SlotPhase::Initializing;
                     break;
                 }
-                SlotPhase::Exhausted => return Err(ContextError::AlreadyFailed),
+                SlotPhase::Unavailable => return Err(ContextError::Unavailable),
             }
         }
 
@@ -426,8 +434,8 @@ impl IoRuntime {
         self.registry().check()
     }
 
-    /// Reports whether Arty will not retry initialization for `C`.
-    pub(crate) fn is_exhausted<C>(&self) -> Result<bool, DriverError>
+    /// Reports whether `C` is unavailable for this runtime.
+    pub(crate) fn is_unavailable<C>(&self) -> Result<bool, DriverError>
     where
         C: IoContext,
     {
@@ -443,7 +451,7 @@ impl IoRuntime {
         if let Some(message) = &state.failed {
             return Err(DriverError::from_message(message.as_ref()));
         }
-        Ok(matches!(state.phase, SlotPhase::Exhausted))
+        Ok(matches!(state.phase, SlotPhase::Unavailable))
     }
 
     pub(crate) fn fail(&self, error: &DriverError) {
@@ -668,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn options_failure_exhausts_context_without_claiming_primary() {
+    fn options_failure_marks_context_unavailable_without_claiming_primary() {
         let runtime = IoRuntime::new(Sink::noop());
         let provider_calls = Arc::new(AtomicUsize::new(0));
         let retry_provider_calls = Arc::clone(&provider_calls);
@@ -691,12 +699,12 @@ mod tests {
             })
             .err()
             .unwrap();
-        assert!(matches!(retry, ContextError::AlreadyFailed));
+        assert!(matches!(retry, ContextError::Unavailable));
         assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn fatal_failure_precedes_exhaustion_after_initial_registry_check() {
+    fn fatal_failure_precedes_unavailability_after_initial_registry_check() {
         let mut runtime = IoRuntime::new(Sink::noop());
         let failure = runtime
             .resolve_context::<TestContext, std::io::Error>(|| Err(std::io::Error::other("options failed")))
@@ -735,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn waiter_receives_already_failed_after_options_failure() {
+    fn waiter_receives_unavailable_after_options_failure() {
         let mut runtime = IoRuntime::new(Sink::noop());
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -771,7 +779,7 @@ mod tests {
         release_tx.send(()).unwrap();
 
         assert!(matches!(first.join().unwrap(), ContextError::Options(_)));
-        assert!(matches!(second.join().unwrap(), Err(ContextError::AlreadyFailed)));
+        assert!(matches!(second.join().unwrap(), Err(ContextError::Unavailable)));
         assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
 
         let second_context = runtime
@@ -818,11 +826,11 @@ mod tests {
         release_tx.send(()).unwrap();
 
         assert!(first.join().unwrap().is_err());
-        assert!(matches!(second.join().unwrap(), Err(ContextError::AlreadyFailed)));
+        assert!(matches!(second.join().unwrap(), Err(ContextError::Unavailable)));
         assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
         assert!(matches!(
             runtime.resolve_context::<TestContext, std::convert::Infallible>(|| Ok(())),
-            Err(ContextError::AlreadyFailed)
+            Err(ContextError::Unavailable)
         ));
 
         let second_context = runtime
@@ -832,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn constructor_panic_exhausts_context_without_claiming_primary() {
+    fn constructor_panic_marks_context_unavailable_without_claiming_primary() {
         let mut runtime = IoRuntime::new(Sink::noop());
         let (waiting_tx, waiting_rx) = mpsc::channel();
         runtime.set_waiter_hook(Arc::new(move |context_type| {
@@ -871,11 +879,11 @@ mod tests {
         release_tx.send(()).unwrap();
 
         assert!(first.join().unwrap().is_err());
-        assert!(matches!(second.join().unwrap(), Err(ContextError::AlreadyFailed)));
+        assert!(matches!(second.join().unwrap(), Err(ContextError::Unavailable)));
         assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
         assert!(matches!(
             runtime.resolve_context::<ConstructorPanicContext, std::convert::Infallible>(|| Ok(())),
-            Err(ContextError::AlreadyFailed)
+            Err(ContextError::Unavailable)
         ));
 
         let second_context = runtime

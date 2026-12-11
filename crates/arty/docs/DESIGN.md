@@ -111,16 +111,21 @@ The runtime has four groups of supporting services:
 - I/O contexts connect I/O libraries to the runtime, while each worker's driver
   processes that library's requests. Each context type can initialize only
   once in each runtime. The first caller supplies the options provider. If the
-  options provider returns an error, Arty does not retry creating that context
-  type. Concurrent waiters and later callers receive a non-fatal error without
-  running their options providers, and the type does not claim the primary
-  driver role. The runtime remains available. A panic in the options provider
-  or context constructor also prevents another initialization of that context
-  type and leaves the primary role unclaimed. That panic still follows the
-  normal panic policy and can stop a worker or the runtime. Successful
-  initialization sets the context options for the runtime, and every worker
-  creates its driver on its first request. A driver creation or execution error
-  stops the runtime.
+  options provider returns an error, that I/O driver is unavailable, for
+  example because required hardware or device drivers are missing. Arty makes
+  that context type unavailable for the lifetime of the runtime and does not
+  retry it. Concurrent waiters and later callers receive a non-fatal error
+  without running their options providers. The type does not claim the primary
+  driver role, and the runtime remains available for other tasks and context
+  types. A panic in the options provider or context constructor also prevents
+  another initialization, and that context type does not claim the primary
+  role; normal panic handling still decides the wider runtime effect.
+  Successful initialization commits the runtime to providing that I/O service
+  and sets the context options for every worker. If a worker cannot create its
+  driver, or if driver operation fails, the service Arty promised to provide
+  has failed. Arty therefore stops the runtime because it cannot reliably
+  continue servicing user tasks. Every worker creates its driver on its first
+  request for a successfully initialized context.
   Applications pass `Io` to an I/O library. The library's builder collects its
   other dependencies and keeps the concrete context and context options inside
   its implementation.

@@ -43,9 +43,9 @@ the `TaskPanic` hook.
 
 In contrast, an options provider error is an ordinary non-fatal result. The
 failure is permanent for that context type, so Arty will not try to create it
-again. The context type leaves the primary role unclaimed, and the runtime
-continues serving other context types. Later requests for the failed context
-type fail without running another options provider.
+again. The unavailable context type does not claim the primary role, and the
+runtime continues serving other context types. Later requests for the failed
+context type fail without running another options provider.
 
 `JoinError::is_panic()` identifies the task that panicked, and
 `JoinError::into_panic()` returns its original panic payload.

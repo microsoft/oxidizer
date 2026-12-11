@@ -47,8 +47,8 @@ impl Error {
         Self::new(IoOutsideWorkerError::new())
     }
 
-    pub(crate) fn io_context_already_failed() -> Self {
-        Self::new(IoContextAlreadyFailedError::new())
+    pub(crate) fn io_context_unavailable() -> Self {
+        Self::new(IoContextUnavailableError::new())
     }
 
     pub(crate) fn runtime_shutting_down() -> Self {
@@ -127,8 +127,8 @@ struct IoOutsideWorkerError;
 struct RuntimeShuttingDownError;
 
 #[ohno::error]
-#[display("I/O context initialization already failed")]
-struct IoContextAlreadyFailedError;
+#[display("I/O context is unavailable because initialization failed")]
+struct IoContextUnavailableError;
 
 #[ohno::error]
 struct IoFailure;
@@ -241,7 +241,7 @@ mod tests {
     fn io_validation_failures_preserve_private_leaf_identity_and_display_context() {
         let outside_worker = Error::io_outside_worker();
         let shutting_down = Error::runtime_shutting_down();
-        let already_failed = Error::io_context_already_failed();
+        let unavailable = Error::io_context_unavailable();
 
         assert_eq!(
             outside_worker.to_string(),
@@ -250,13 +250,7 @@ mod tests {
         assert!(outside_worker.source().unwrap().downcast_ref::<IoOutsideWorkerError>().is_some());
         assert_eq!(shutting_down.to_string(), "the runtime is shutting down");
         assert!(shutting_down.source().unwrap().downcast_ref::<RuntimeShuttingDownError>().is_some());
-        assert_eq!(already_failed.to_string(), "I/O context initialization already failed");
-        assert!(
-            already_failed
-                .source()
-                .unwrap()
-                .downcast_ref::<IoContextAlreadyFailedError>()
-                .is_some()
-        );
+        assert_eq!(unavailable.to_string(), "I/O context is unavailable because initialization failed");
+        assert!(unavailable.source().unwrap().downcast_ref::<IoContextUnavailableError>().is_some());
     }
 }

@@ -16,9 +16,14 @@
 //! a standalone stable API.
 //!
 //! [`DriverHost::context_with`] keeps options construction lazy. Each context
-//! type can initialize only once. [`ContextError`] distinguishes the first
-//! options provider error, an initialization that already failed, and driver
-//! errors that can require runtime shutdown.
+//! type can initialize only once. An options provider error makes that context
+//! type unavailable for the runtime's lifetime without stopping the runtime or
+//! claiming the primary driver role. Once options are provided, failure to
+//! create a driver is fatal because the runtime committed to that I/O service.
+//! [`ContextError`] covers context lookup outcomes, including options provider
+//! failure, an unavailable context type, and driver creation or host failure.
+//! Driver operation failures during `execute_cycle` return as
+//! [`DriverError`](arty_io_core::DriverError) directly.
 //!
 //! # Quick start
 //!

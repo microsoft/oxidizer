@@ -26,8 +26,8 @@ use crate::telemetry::{
 pub enum ContextError<E> {
     /// The options provider returned an error while initializing the context.
     Options(E),
-    /// Initialization for this context type already failed.
-    AlreadyFailed,
+    /// This context type is unavailable because initialization failed.
+    Unavailable,
     /// Context or worker-local driver setup failed.
     Driver(DriverError),
 }
@@ -39,7 +39,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Options(error) => fmt::Display::fmt(error, f),
-            Self::AlreadyFailed => f.write_str("I/O context initialization already failed"),
+            Self::Unavailable => f.write_str("I/O context is unavailable because initialization failed"),
             Self::Driver(error) => fmt::Display::fmt(error, f),
         }
     }
@@ -52,7 +52,7 @@ where
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Options(error) => Some(error),
-            Self::AlreadyFailed => None,
+            Self::Unavailable => None,
             Self::Driver(error) => Some(error),
         }
     }
@@ -245,11 +245,11 @@ impl DriverHost {
     ///
     /// # Errors
     ///
-    /// Returns a driver error if the runtime failed, initialization for this
-    /// context type already failed, or access overlaps a driver operation. It
-    /// also returns an error when context setup requests another context that
-    /// needs driver initialization on this worker, or when driver creation
-    /// fails. This wrapper supplies options that cannot fail.
+    /// Returns a driver error if this context type is unavailable because
+    /// initialization failed, the runtime failed, or access overlaps a driver
+    /// operation. It also returns an error when context setup requests another
+    /// context that needs driver initialization on this worker, or when driver
+    /// creation fails. This wrapper supplies options that cannot fail.
     ///
     /// # Panics
     ///
@@ -263,7 +263,9 @@ impl DriverHost {
         match self.context_with::<C, std::convert::Infallible>(|| Ok(options)) {
             Ok(context) => Ok(context),
             Err(ContextError::Options(error)) => match error {},
-            Err(ContextError::AlreadyFailed) => Err(DriverError::from_message("I/O context initialization already failed")),
+            Err(ContextError::Unavailable) => Err(DriverError::from_message(
+                "I/O context is unavailable because initialization failed",
+            )),
             Err(ContextError::Driver(error)) => Err(error),
         }
     }
@@ -279,12 +281,18 @@ impl DriverHost {
     ///
     /// # Errors
     ///
-    /// Returns the options provider's error without marking the runtime as
-    /// failed. Arty will not try to initialize that context type again. Later
-    /// calls fail without running their options providers, and no primary role
-    /// is reserved. Driver errors indicate that the runtime failed or access
-    /// overlapped a driver operation, context setup requested another context
-    /// that needs driver initialization, or driver creation failed.
+    /// An options provider error is non-fatal for the runtime. It makes this
+    /// context type unavailable for the lifetime of the runtime, without
+    /// reserving the primary driver role. Later calls fail without running
+    /// their options providers. The runtime remains available for other
+    /// context types and tasks.
+    ///
+    /// After the options provider succeeds, a driver creation error is fatal
+    /// for the runtime because the runtime has committed to providing this I/O
+    /// service. Driver operation errors reported by [`execute_cycle`](Self::execute_cycle)
+    /// are fatal for the runtime as well. Other driver errors indicate that
+    /// the runtime failed, access overlapped a driver operation, or context
+    /// setup requested another context that needs driver initialization.
     ///
     /// # Panics
     ///
@@ -315,8 +323,8 @@ impl DriverHost {
             return Ok(context);
         }
         if self.initializing.replace(true) {
-            if self.runtime.is_exhausted::<C>().map_err(ContextError::Driver)? {
-                return Err(ContextError::AlreadyFailed);
+            if self.runtime.is_unavailable::<C>().map_err(ContextError::Driver)? {
+                return Err(ContextError::Unavailable);
             }
             return Err(ContextError::Driver(DriverError::from_message(
                 "I/O context retrieval cannot be nested during initialization",

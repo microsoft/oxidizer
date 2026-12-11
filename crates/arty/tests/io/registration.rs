@@ -6,7 +6,7 @@
 use crate::*;
 
 #[test]
-fn options_failure_exhausts_context_without_claiming_primary() {
+fn options_failure_marks_context_unavailable_without_claiming_primary() {
     let runtime = runtime(1);
     let worker = worker_schedulers(&runtime, 1).pop().unwrap();
     let failed = Scenario::options(RolePlan::PreferPrimary);
@@ -49,7 +49,7 @@ fn options_failure_exhausts_context_without_claiming_primary() {
                         Ok(failed)
                     })
                     .unwrap_err();
-                assert_eq!(error.to_string(), "I/O context initialization already failed");
+                assert_eq!(error.to_string(), "I/O context is unavailable because initialization failed");
             }
         })
         .join()
@@ -62,7 +62,7 @@ fn options_failure_exhausts_context_without_claiming_primary() {
 }
 
 #[test]
-fn nested_lookup_handles_exhausted_context_and_claims_primary_for_next_type() {
+fn nested_lookup_handles_unavailable_context_and_claims_primary_for_next_type() {
     let runtime = runtime(1);
     let next = Scenario::options(RolePlan::PreferPrimary);
 
@@ -85,7 +85,7 @@ fn nested_lookup_handles_exhausted_context_and_claims_primary_for_next_type() {
                         let error = io
                             .context::<TestContext<OptionsFailure>>(|| Ok(Scenario::options(RolePlan::PreferPrimary)))
                             .unwrap_err();
-                        assert_eq!(error.to_string(), "I/O context initialization already failed");
+                        assert_eq!(error.to_string(), "I/O context is unavailable because initialization failed");
                         Ok(next)
                     })
                     .unwrap();
@@ -98,7 +98,7 @@ fn nested_lookup_handles_exhausted_context_and_claims_primary_for_next_type() {
 }
 
 #[test]
-fn concurrent_request_observes_already_failed_after_options_failure() {
+fn concurrent_request_observes_unavailable_after_options_failure() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
@@ -136,7 +136,7 @@ fn concurrent_request_observes_already_failed_after_options_failure() {
     release_provider_tx.send(()).unwrap();
 
     assert_eq!(first.join().unwrap().to_string(), "options failed");
-    assert_eq!(second.join().unwrap(), "I/O context initialization already failed");
+    assert_eq!(second.join().unwrap(), "I/O context is unavailable because initialization failed");
     assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
 
     workers[0]
