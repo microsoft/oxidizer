@@ -60,6 +60,7 @@
 //! [`collect_mimalloc()`](crate::collect_mimalloc) to request release of unused backing memory.
 //! Running workers can call it to collect their own cached pages.
 //! The call leaves allocator selection and allocation defaults unchanged.
+//! A thread without a Mimalloc heap collects shared backing without creating a heap or snapshot owner.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 

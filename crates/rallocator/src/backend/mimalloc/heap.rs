@@ -284,6 +284,8 @@ fn with_heap<R>(action: impl FnOnce(&mut Heap) -> R) -> R {
 /// This function affects only this linked Mimalloc instance, including
 /// allocations made through the dynamic backend when it selects Mimalloc.
 /// It does not select or change the allocation backend.
+/// If the calling thread has no Mimalloc heap, it collects only shared backing
+/// without creating a heap or registering a snapshot owner or source.
 ///
 /// # Examples
 ///
@@ -300,9 +302,15 @@ fn with_heap<R>(action: impl FnOnce(&mut Heap) -> R) -> R {
 /// rallocator::collect_mimalloc();
 /// ```
 pub fn collect_mimalloc() {
-    with_heap(|heap| {
-        // SAFETY: with_heap exclusively borrows the calling thread's heap.
-        unsafe { heap.collect_all(true) };
+    STORAGE.with(|storage| {
+        if storage.current.get().is_null() {
+            Memory::collect(true);
+        } else {
+            storage.thread.with(|heap| {
+                // SAFETY: ThreadHeap::with exclusively borrows the existing calling-thread heap.
+                unsafe { heap.collect_all(true) };
+            });
+        }
     });
 }
 
@@ -1777,6 +1785,7 @@ mod tests {
             let pointer = std::ptr::with_exposed_provenance_mut::<u8>(address);
             // SAFETY: The producer transferred its live block only for deallocation.
             unsafe { deallocate(pointer) };
+            crate::collect_mimalloc();
             STORAGE.with(|storage| !storage.current.get().is_null())
         })
         .join()

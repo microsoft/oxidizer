@@ -133,7 +133,9 @@ mod native {
             .flat_map(|worker| worker.join().expect("the burst worker must finish without a failed assertion"))
             .collect();
         let before = backed_samples(&addresses);
-        collect_mimalloc();
+        std::thread::spawn(collect_mimalloc)
+            .join()
+            .expect("the heapless collector must finish without a failed assertion");
         let after = backed_samples(&addresses);
         assert!(before >= addresses.len() * 3 / 4, "burst fixture retained only {before} samples");
         assert!(after <= before / 2, "burst backing: {before} before collection, {after} after");
