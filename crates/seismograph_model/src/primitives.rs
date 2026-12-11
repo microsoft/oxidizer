@@ -293,6 +293,7 @@ fn operation_group(
                 events: 0,
             })
         };
+        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Every retained stack ID uses the indexed branch. Here the group key includes the location, or neither call site has one.")]
         group.call_site.merge_location(fact.call_site.location());
         group.events = group.events.saturating_add(1);
     }
