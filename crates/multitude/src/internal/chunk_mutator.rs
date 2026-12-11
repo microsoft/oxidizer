@@ -919,7 +919,8 @@ mod tests {
                 assert_eq!(payload.as_ptr().len(), len);
                 assert_eq!(mutator.bump.get().as_ptr().addr(), address + (mem::size_of::<T>() * len).max(1));
                 // SAFETY: the ticket initialized the word immediately before its payload.
-                let stored_length = unsafe { ptr::read_unaligned((address - mem::size_of::<usize>()) as *const usize) };
+                let stored_length =
+                    unsafe { ptr::read_unaligned(payload.as_ptr().cast::<u8>().sub(mem::size_of::<usize>()).cast::<usize>()) };
                 assert_eq!(stored_length, len);
             }
         }
@@ -939,12 +940,13 @@ mod tests {
         }
         for len in [0_usize, 1, 2, 7] {
             assert!(mutator.rewind());
-            let before = mutator.bump.get().as_ptr().addr();
+            let before_ptr = mutator.bump.get().as_ptr();
+            let before = before_ptr.addr();
             let (ticket, _) = mutator.try_alloc_arc_slice::<AtomicStrong, u16>(len).unwrap();
             let payload = before.div_ceil(4) * 4 + (4 + mem::size_of::<usize>()).div_ceil(2) * 2;
             assert_eq!(mutator.bump.get().as_ptr().addr(), payload + (2 * len).max(1));
             // SAFETY: the Arc slice ticket wrote its length word before the payload.
-            let stored_length = unsafe { ptr::read_unaligned((payload - mem::size_of::<usize>()) as *const usize) };
+            let stored_length = unsafe { ptr::read_unaligned(before_ptr.with_addr(payload - mem::size_of::<usize>()).cast::<usize>()) };
             assert_eq!(stored_length, len);
             assert_eq!(ticket.init_copy_from_slice(&[17_u16; 7][..len]), &[17_u16; 7][..len]);
         }

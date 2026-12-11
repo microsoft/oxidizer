@@ -182,9 +182,8 @@ unsafe impl Allocator for ReentrantAllocator {
         if let Some((arena, Some(value))) = action {
             // SAFETY: the test installs the live arena pointer before the callback is armed.
             let arena = unsafe { &*arena };
-            let allocation = arena.alloc(value);
-            self.state.borrow_mut().observed = &raw const *allocation;
-            core::mem::forget(allocation);
+            let allocation = core::mem::ManuallyDrop::new(arena.alloc(value));
+            self.state.borrow_mut().observed = &raw const **allocation;
         } else if let Some((arena, None)) = action {
             // SAFETY: the test installs the live arena pointer before the callback is armed.
             let arena = unsafe { &*arena };
@@ -216,9 +215,8 @@ unsafe impl Allocator for ReentrantAllocator {
         if let Some((arena, value)) = arena_and_value {
             // SAFETY: the test installs the live arena pointer before the callback is armed.
             let arena = unsafe { &*arena };
-            let allocation = arena.alloc(value);
-            self.state.borrow_mut().observed = &raw const *allocation;
-            core::mem::forget(allocation);
+            let allocation = core::mem::ManuallyDrop::new(arena.alloc(value));
+            self.state.borrow_mut().observed = &raw const **allocation;
         }
     }
 }

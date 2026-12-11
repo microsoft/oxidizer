@@ -3578,6 +3578,7 @@ dependencies = [
  "ptr_meta",
  "serde",
  "serde_json",
+ "static_assertions",
  "widestring",
  "zerocopy",
 ]

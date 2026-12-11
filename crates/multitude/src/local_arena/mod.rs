@@ -727,10 +727,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// smart pointer produced by an in-place [`LocalVec`](crate::LocalVec) freeze.
     ///
     /// The hosting chunk is recovered from `value_ptr` by the 64 KiB mask.
-    /// If it is the chunk currently installed in `current`, the refcount is
-    /// drawn from the pre-credited surplus (non-atomic, like every hot-path
-    /// handout); otherwise the chunk is retired (pinned, already reconciled,
-    /// carrying no surplus) and a plain atomic increment is used.
+    /// Unlike the shared arena, `LocalChunk` has no pre-credited surplus.
+    /// Current and retired chunks therefore both take a checked local
+    /// increment and adopt the resulting reference.
     ///
     /// # Safety
     ///
@@ -742,14 +741,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // SAFETY: `header` carries full chunk-allocation provenance (caller
         // contract: `value_ptr` lies in a live chunk this arena pinned).
         let chunk = unsafe { NonNull::new_unchecked(LocalChunk::<A>::header_to_fat(header.as_ptr())) };
-        if self.current.borrow().chunk_ptr() == Some(chunk) {
-            self.acquire_current_chunk_ref(chunk)
-        } else {
-            // The buffer keeps the retired chunk pinned through the arena
-            // lifetime, so a checked local increment is sufficient.
-            unsafe { chunk.as_ref() }.inc_ref();
-            unsafe { ChunkRef::<A, LocalChunk<A>>::adopt(chunk) }
-        }
+        // The arena keeps the hosting chunk pinned for the buffer's lifetime,
+        // so a checked local increment is sufficient.
+        unsafe { chunk.as_ref() }.inc_ref();
+        unsafe { ChunkRef::<A, LocalChunk<A>>::adopt(chunk) }
     }
 }
 

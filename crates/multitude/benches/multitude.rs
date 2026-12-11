@@ -2381,6 +2381,7 @@ fn criterion_record_batch_benchmarks(criterion: &mut Criterion) {
     let allocations = Session::new();
     let standard_allocations = allocations.operation("multitude_record_batch_standard_vec");
     let box_allocations = allocations.operation("multitude_record_batch_arena_box_slice");
+    let local_box_allocations = allocations.operation("multitude_record_batch_local_box_slice");
     let vec_allocations = allocations.operation("multitude_record_batch_arena_vec_baseline");
     let mut decode = criterion.benchmark_group(RECORD_BATCH_DECODE_STANDARD_VEC.group_name());
     decode.bench_function(RECORD_BATCH_DECODE_STANDARD_VEC.benchmark_name(), |bencher| {
@@ -2407,7 +2408,10 @@ fn criterion_record_batch_benchmarks(criterion: &mut Criterion) {
     });
     decode.bench_function(RECORD_BATCH_DECODE_LOCAL_BOX_SLICE.benchmark_name(), |bencher| {
         let mut state = local_unescaped_state();
-        bencher.iter(|| local_box_slice_hot_path(&mut state.arena, &state.input));
+        bencher.iter_custom(|iters| {
+            let _span = local_box_allocations.measure_thread().iterations(iters);
+            time_sample(iters, || local_box_slice_hot_path(&mut state.arena, &state.input))
+        });
     });
     decode.finish();
 
