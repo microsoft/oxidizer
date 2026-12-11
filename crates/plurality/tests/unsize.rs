@@ -12,8 +12,6 @@
 //! slices that stay in the pool, including pin-preserving `Arc`/`Rc`
 //! conversions.
 
-mod common;
-
 use std::any::Any;
 use std::array::from_fn;
 use std::cell::Cell;
@@ -28,8 +26,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 
-use common::{DropCounter, StaticAllocator};
 use plurality::{Arc, Box, Coercion, Pool, Rc, coerce};
+use plurality_testing::{DropCounter, StaticAllocator};
 use static_assertions::assert_not_impl_any;
 
 trait Shape {

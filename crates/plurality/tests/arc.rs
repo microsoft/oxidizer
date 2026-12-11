@@ -18,13 +18,11 @@
 //! Tests for the `Arc` handle: shared ownership, atomic refcounting, and the
 //! uninitialized placement API.
 
-mod common;
-
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::DropCounter;
 use plurality::{Arc, Pool};
+use plurality_testing::DropCounter;
 
 #[test]
 fn arc_share_and_clone() {

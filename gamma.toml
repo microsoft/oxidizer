@@ -7,6 +7,7 @@ exclude-files = [
     "crates/fetch_winhttp_impl/src/testing/**",
     "crates/fakeable_test/**",
     "crates/observed_testing/**",
+    "crates/plurality_testing/**",
     "crates/rest_over_grpc_examples/**",
     "crates/rest_over_grpc_tests/**",
     "crates/testing_aids/**",

@@ -1,0 +1,33 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "plurality_testing"
+description = "Shared test helpers for plurality integration tests."
+version = "0.0.0"
+publish = false
+
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+include = { workspace = true }
+
+[package.metadata.cargo_check_external_types]
+# Internal crate (publish = false). It has no public compatibility contract, so
+# allow all external types rather than denying internal test helpers their use.
+allowed_external_types = ["*"]
+
+# Test-helper crate: the whole crate is covered opportunistically through
+# plurality tests, so its own line coverage is not a meaningful gate.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[dependencies]
+allocator-api2 = { workspace = true, features = ["alloc"] }
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints
