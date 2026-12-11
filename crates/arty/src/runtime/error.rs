@@ -19,7 +19,7 @@ use crate::runtime::shutdown::Shutdown;
 /// [`block_on`](crate::task::RuntimeScheduler::block_on), the source is a
 /// [`JoinError`](crate::task::JoinError).
 ///
-/// The error is thread-neutral. Relocation preserves its boxed source,
+/// The error is thread-neutral. Relocation keeps its boxed source,
 /// including an error returned by an I/O options provider.
 #[derive(Debug)]
 pub struct Error {

@@ -117,7 +117,7 @@ impl Drop for RegisteredContextAccess<'_> {
     }
 }
 
-/// Describes the single initialization attempt for a registered context type.
+/// Describes the initialization state of one registered context type.
 enum SlotPhase {
     Uninitialized,
     Initializing,
@@ -176,7 +176,7 @@ impl ContextSlot {
     }
 }
 
-/// Marks a slot unavailable when its initialization attempt returns or unwinds.
+/// Prevents another initialization when the current one returns or unwinds.
 struct InitAttemptGuard<'a>(&'a ContextSlot);
 
 impl Drop for InitAttemptGuard<'_> {
@@ -198,7 +198,7 @@ impl InitAttemptGuard<'_> {
     }
 }
 
-/// Rejects same-thread reentry while one lookup initializes a local driver.
+/// Rejects same-thread reentry while one context request initializes a driver.
 pub(crate) struct DriverInitializationGuard {
     slot: Arc<ContextSlot>,
     thread: std::thread::ThreadId,
@@ -227,7 +227,7 @@ impl Drop for DriverInitializationGuard {
 /// options, construction, formatting, or context cloning code runs.
 struct Registry {
     contexts: HashMap<TypeId, Arc<ContextSlot>>,
-    /// Set when the first successful construction claims the primary role.
+    /// Set when the first successful context construction claims the primary role.
     has_primary: bool,
     failure: Option<Arc<str>>,
 }
@@ -246,9 +246,9 @@ impl Registry {
 /// This type supports the unstable Arty runtime. For applications and
 /// libraries, use `arty` instead of depending on this crate directly.
 ///
-/// The first context type that completes construction gets the primary role.
-/// Each later type gets the secondary role. A context type permits one
-/// initialization attempt, and a failed attempt does not reserve a role.
+/// The first context type the runtime successfully registers gets the primary
+/// role. Each later type gets the secondary role. A context type can initialize
+/// only once, and a failed initialization does not reserve a role.
 /// A worker-local [`DriverHost`](crate::DriverHost) creates a driver when it
 /// first requests a context type.
 #[derive(Clone)]
@@ -309,7 +309,7 @@ impl IoRuntime {
         Ok(DriverHost::new(self, thread, owner_waker))
     }
 
-    /// Resolves a context while retaining the options provider's lazy behavior.
+    /// Resolves a context without running the options provider for a ready type.
     pub(crate) fn resolve_context<C, E>(
         &self,
         options_provider: impl FnOnce() -> Result<C::ContextOptions, E>,
@@ -337,7 +337,7 @@ impl IoRuntime {
         loop {
             // This mutex protects the one initialization attempt and the
             // published context. Its condition variable wakes waiters only
-            // when an attempt publishes or abandons that state.
+            // when initialization publishes or closes that state.
             let mut state = slot
                 .state
                 .lock()
@@ -391,8 +391,8 @@ impl IoRuntime {
         // user code.
         let mut registry = self.registry();
         if let Err(error) = registry.check() {
-            // Release the registry before the attempt guard acquires slot.state
-            // while recording exhaustion.
+            // Release the registry before the initialization guard acquires
+            // slot.state and records that Arty will not retry.
             drop(registry);
             return Err(ContextError::Driver(error));
         }
@@ -426,7 +426,7 @@ impl IoRuntime {
         self.registry().check()
     }
 
-    /// Reports whether initialization for `C` is permanently exhausted.
+    /// Reports whether Arty will not retry initialization for `C`.
     pub(crate) fn is_exhausted<C>(&self) -> Result<bool, DriverError>
     where
         C: IoContext,
@@ -492,7 +492,7 @@ impl IoRuntime {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    // The public API cannot pause both resolutions between slot lookup and initialization.
+    // The public API cannot pause both resolutions between finding a slot and starting initialization.
     #[test]
     fn resolve_context_preserves_prior_registry_failure_without_panicking() {
         let runtime = IoRuntime::new(Sink::noop());
@@ -580,11 +580,11 @@ mod tests {
         type Driver = TestDriver;
 
         fn new((): Self::ContextOptions) -> Self {
-            panic!("constructor panicked")
+            panic!("context constructor panicked")
         }
 
         fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-            unreachable!("a panicking constructor never creates a driver")
+            unreachable!("a panicking context constructor never creates a driver")
         }
     }
 
@@ -663,7 +663,7 @@ mod tests {
         let _ = first.join().unwrap();
         let _ = second.join().unwrap();
 
-        // Both joins make the provider count ready to read.
+        // Both joins make the options provider call count ready to read.
         assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
     }
 
@@ -798,7 +798,7 @@ mod tests {
                     let _ = runtime.resolve_context::<TestContext, std::convert::Infallible>(move || {
                         started_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
-                        panic!("provider panicked")
+                        panic!("options provider panicked")
                     });
                 }))
             }

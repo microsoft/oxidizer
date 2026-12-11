@@ -22,9 +22,9 @@ Arty uses these public items across a crate boundary. The items do not form
 a standalone stable API.
 
 [`DriverHost::context_with`][__link1] keeps options construction lazy. Each context
-type permits one initialization attempt. [`ContextError`][__link2] distinguishes the
-first provider error, exhausted initialization, and driver errors that can
-require runtime shutdown.
+type can initialize only once. [`ContextError`][__link2] distinguishes the first
+options provider error, an initialization that already failed, and driver
+errors that can require runtime shutdown.
 
 ## Quick start
 
@@ -49,7 +49,7 @@ host.execute_cycle(Duration::ZERO)?;
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_host">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNEdSLMzNkq8bF2BPZ-MXzQ8bBp4-lRe1XcUbt3XnrpyphWphZIGCbGFydHlfaW9faG9zdGUwLjcuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbIWEZmztXUbsb-g3FrKrKIFMblo3Sf1B1cp8b81IppzGR7cZhZIGCbGFydHlfaW9faG9zdGUwLjcuMA
  [__link0]: https://docs.rs/arty
  [__link1]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=DriverHost::context_with
  [__link2]: https://docs.rs/arty_io_host/0.7.0/arty_io_host/?search=ContextError

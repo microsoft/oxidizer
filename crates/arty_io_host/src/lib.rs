@@ -16,9 +16,9 @@
 //! a standalone stable API.
 //!
 //! [`DriverHost::context_with`] keeps options construction lazy. Each context
-//! type permits one initialization attempt. [`ContextError`] distinguishes the
-//! first provider error, exhausted initialization, and driver errors that can
-//! require runtime shutdown.
+//! type can initialize only once. [`ContextError`] distinguishes the first
+//! options provider error, an initialization that already failed, and driver
+//! errors that can require runtime shutdown.
 //!
 //! # Quick start
 //!

@@ -24,9 +24,9 @@ use crate::telemetry::{
 /// Describes why an I/O context could not be resolved.
 #[derive(Debug)]
 pub enum ContextError<E> {
-    /// The options provider returned an error on the initialization attempt.
+    /// The options provider returned an error while initializing the context.
     Options(E),
-    /// An earlier initialization attempt for this context type already failed.
+    /// Initialization for this context type already failed.
     AlreadyFailed,
     /// Context or worker-local driver setup failed.
     Driver(DriverError),
@@ -183,7 +183,7 @@ impl Wake for DriverInterrupt {
 /// This type supports the unstable Arty runtime. For applications and
 /// libraries, use `arty` instead of depending on this crate directly.
 ///
-/// Dropping the host clears its interrupt target. It then attempts to shut down
+/// Dropping the host clears its interrupt target. It then tries to shut down
 /// each secondary driver before the primary driver. A returned shutdown error
 /// emits a diagnostic but does not stop the remaining shutdowns. A panic from a
 /// driver or diagnostic stops shutdown and propagates.
@@ -245,11 +245,11 @@ impl DriverHost {
     ///
     /// # Errors
     ///
-    /// Returns a driver error if the runtime failed, this context type's only
-    /// initialization attempt already failed, or access overlaps a driver
-    /// operation. It also returns an error when context setup requests another
-    /// context that needs driver initialization on this worker, or when driver
-    /// creation fails. This wrapper supplies options that cannot fail.
+    /// Returns a driver error if the runtime failed, initialization for this
+    /// context type already failed, or access overlaps a driver operation. It
+    /// also returns an error when context setup requests another context that
+    /// needs driver initialization on this worker, or when driver creation
+    /// fails. This wrapper supplies options that cannot fail.
     ///
     /// # Panics
     ///
@@ -271,19 +271,18 @@ impl DriverHost {
     /// Returns this worker's context of type `C`.
     ///
     /// The first request creates the worker's local driver. The runtime calls
-    /// `options_provider` while it attempts to initialize the runtime's first
-    /// context of type `C`.
+    /// `options_provider` while it initializes the first context of type `C`.
     ///
-    /// While the host runs the options provider, a nested context lookup can
-    /// reuse a driver that is already ready on this worker. A lookup that must
+    /// While the host runs the options provider, a nested context request can
+    /// reuse a driver that is already ready on this worker. A request that must
     /// initialize another driver returns an error.
     ///
     /// # Errors
     ///
-    /// Returns the provider's error without marking the runtime as failed.
-    /// That attempt exhausts initialization for this context type: later calls
-    /// fail without invoking their providers, and no primary role is reserved.
-    /// Driver errors indicate that the runtime failed or access
+    /// Returns the options provider's error without marking the runtime as
+    /// failed. Arty will not try to initialize that context type again. Later
+    /// calls fail without running their options providers, and no primary role
+    /// is reserved. Driver errors indicate that the runtime failed or access
     /// overlapped a driver operation, context setup requested another context
     /// that needs driver initialization, or driver creation failed.
     ///
@@ -376,7 +375,7 @@ impl DriverHost {
         }
     }
 
-    /// Detaches all drivers before it calls provider shutdown callbacks.
+    /// Detaches all drivers before it calls driver shutdown callbacks.
     fn shutdown_drivers(&self) {
         self.interrupt.clear();
         let mut drivers = self.drivers.borrow_mut();

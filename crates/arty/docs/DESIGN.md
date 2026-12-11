@@ -109,17 +109,18 @@ The runtime has four groups of supporting services:
 - Blocking pools run blocking functions outside async workers, as described in
   [Threads](#threads).
 - I/O contexts connect I/O libraries to the runtime, while each worker's driver
-  processes that library's requests. Arty permits one initialization attempt
-  for each context type in each runtime. The first caller supplies the options
-  provider. A returned provider error exhausts initialization for that context
+  processes that library's requests. Each context type can initialize only
+  once in each runtime. The first caller supplies the options provider. If the
+  options provider returns an error, Arty does not retry creating that context
   type. Concurrent waiters and later callers receive a non-fatal error without
-  invoking their providers, and the type does not claim the primary driver
-  role. A panic in the provider or context constructor also exhausts the
-  attempt without claiming that role, but the panic follows the normal panic
-  policy instead of becoming a recoverable provider error. Successful
-  initialization establishes the context options for the runtime, and every
-  worker creates its driver on its first request. A driver creation or
-  execution error stops the runtime.
+  running their options providers, and the type does not claim the primary
+  driver role. The runtime remains available. A panic in the options provider
+  or context constructor also prevents another initialization of that context
+  type and leaves the primary role unclaimed. That panic still follows the
+  normal panic policy and can stop a worker or the runtime. Successful
+  initialization sets the context options for the runtime, and every worker
+  creates its driver on its first request. A driver creation or execution error
+  stops the runtime.
   Applications pass `Io` to an I/O library. The library's builder collects its
   other dependencies and keeps the concrete context and context options inside
   its implementation.
@@ -127,8 +128,8 @@ The runtime has four groups of supporting services:
   shutdown.
 - Worker clocks wake tasks when their timers expire.
 - Monitoring owns one Seismograph connection and runtime registration per enabled
-  runtime. Runtime task state is reconstructed from retained lifecycle events.
-  A task that does not emit an event after recording starts is not visible.
+  runtime. Runtime task state is reconstructed from saved lifecycle events. A
+  task that does not emit an event after recording starts is not visible.
   Event recording is process-wide and separate from each runtime's connection.
   The [runtime API documentation](https://docs.rs/arty/latest/arty/runtime/index.html)
   describes collection and recording.
@@ -136,7 +137,7 @@ The runtime has four groups of supporting services:
 A task created while runtime-task recording is off has no spawn event. If
 recording starts later, Arty records its individual polls and registers its task identity. Cancellation is recorded only after a
 poll was recorded. Arty deliberately keeps the task's unmonitored executor state
-empty. It does not retain a monitoring token or invent missing creation events.
+empty. It does not keep a monitoring token or invent missing creation events.
 
 Arty owns the invariants that an executor task identity matches its monitoring
 token and that the token and worker come from the same runtime. Seismograph

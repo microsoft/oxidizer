@@ -12,56 +12,58 @@ remain private to the builder. The builder supplies an options provider that
 returns either the context options or a boxed error implementing
 `Error + Send + Sync`.
 
-Arty gives each context type one initialization attempt per runtime. The first
-request owns that attempt and runs its options provider. Successful
-initialization fixes the options used by every worker, and each worker creates
-its local driver when it first requests that context. Later requests for a
-ready context reuse it without invoking their providers.
+Each context type can initialize only once in a runtime. The first request
+runs its options provider. Successful initialization fixes the options used by
+every worker, and each worker creates its local driver when it first requests
+that context. Later requests for a ready context reuse it without running
+their options providers.
 
-If the first provider returns an error, `Io::context` preserves that error as
-the source of the returned `Error`. That failed attempt exhausts initialization
-for the context type. Concurrent waiters and subsequent callers receive
-`"I/O context initialization already failed"` without invoking their providers.
-The runtime remains usable, and the failed context type never claims the
-primary driver role.
+If the first options provider returns an error, `Io::context` keeps that error
+as the source of the returned `Error`. Arty will not try to initialize that
+context type again in the same runtime. Concurrent waiters and later callers
+receive `"I/O context initialization already failed"` without running their
+options providers. The runtime remains usable, and the failed context type
+never claims the primary driver role.
 
-Initialization is also exhausted if the options provider or the context
-constructor panics, and the failed context type does not claim the primary
-driver role. The panic still follows the normal path described in
+If the options provider or context constructor panics, Arty also will not try
+to initialize that context type again, and the context type does not claim the
+primary driver role. The panic still follows the normal path described in
 [panic handling](PANICS.md). In particular, an uncaught async-task panic uses
-the runtime's panic policy, while a panic during a lookup from a non-worker
-thread stops the assigned worker and the runtime.
+the runtime's panic policy, while a panic during a context request from a
+non-worker thread stops the assigned worker and the runtime.
 
 While an options provider runs, nested access may reuse a driver that is
-already ready on the same worker. A nested lookup that needs to initialize
-another driver returns an error instead, which prevents deadlocks and recursive
-worker initialization.
+already ready on the same worker. It can also observe an already-failed
+context type without stopping the runtime. A nested context request that needs
+to initialize another driver returns an error and requests runtime shutdown,
+which prevents deadlocks and recursive worker initialization.
 
 The first successfully initialized context type receives the primary driver
 role and may wait for I/O. Later context types receive secondary roles and must
 not wait. Each worker runs its secondary drivers before its primary driver.
 
-A cloned `Context` or `Io` retains its worker assignment. `ThreadAware`
-relocation can assign it to another worker in the same runtime. A thread
-outside an Arty worker, including a Tokio task, can call `Io::context`; Arty
-dispatches the request to the assigned worker and waits for its response.
-Arty rejects access from a different Arty worker because two workers could
-otherwise wait for each other indefinitely.
+The worker assignment of a cloned `Context` or `Io` is frozen when the clone
+is created. `ThreadAware` relocation can assign it to another worker in the
+same runtime. A thread outside an Arty worker, including a Tokio task, can call
+`Io::context`; Arty dispatches the request to the assigned worker and waits for
+its response. Arty rejects access from a different Arty worker because two
+workers could otherwise wait for each other indefinitely.
 
-Driver construction or execution failures stop the runtime. When driver
-construction fails, `Io::context` returns the driver error. Calls made from
-non-worker threads do not receive the original panic payload when an options
-provider or context constructor panics; the affected worker and runtime stop,
-and the caller receives an error. This path does not invoke `TaskPanic`.
+Driver creation or execution failures stop the runtime. When driver creation
+fails, `Io::context` returns the driver error. Calls made from non-worker
+threads do not receive the original panic payload when an options provider or
+context constructor panics; the affected worker and runtime stop, and the
+caller receives an error. This path does not invoke `TaskPanic`.
 
 The [I/O example](../examples/arty_io.rs) uses `RuntimeControl::workers` and
 `Scheduler::spawn_at` to access one context type on every worker.
 
 During shutdown, Arty cancels a worker's tasks before shutting down its
-drivers. It attempts every driver that started, even when another driver's
-shutdown fails. `Runtime::stop` does not report driver shutdown errors. If a
-thread detaches its async worker, Arty follows the same shutdown sequence for
-that worker without affecting drivers on other workers.
+drivers. If a driver returns a shutdown error, Arty continues shutting down the
+remaining drivers. If a driver or diagnostic panics during shutdown, remaining
+drivers might not be shut down. `Runtime::stop` does not report driver shutdown
+errors. If a thread detaches its async worker, Arty follows the same shutdown
+sequence for that worker without affecting drivers on other workers.
 
 For synchronous I/O without an Arty driver, use `Scheduler::spawn_blocking`.
 The default `ThreadPool` runs the function on a separate thread, so the function
