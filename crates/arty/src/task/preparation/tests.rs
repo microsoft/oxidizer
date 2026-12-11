@@ -25,7 +25,7 @@ fn test_context() -> (Runtime, Context) {
 
 fn prepare_remote_for_test<FF, F>(result_pool: &JoinHandlePool, future_factory: FF) -> (RemoteFutureFactory, JoinHandle<F::Output>)
 where
-    FF: FnOnce(Context) -> F + Send + 'static,
+    FF: FnOnce(&Context) -> F + Send + 'static,
     F: Future + 'static,
     F::Output: Send + 'static,
 {

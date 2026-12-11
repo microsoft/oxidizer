@@ -11,14 +11,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::error::Error as StdError;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::task::{Poll, Waker};
 use std::{io, thread};
 
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn, WorkerRun};
 use arty::runtime::policy::MonitorPolicy;
 use arty::runtime::thread::{BlockingTask, Error, Pool, Registry, RemoteRequest, RemoteTask, Worker};
-use arty::runtime::{Runtime, ThreadPool};
+use arty::runtime::{Runtime, RuntimeControl, ShutdownCause, ThreadPool};
 use testing_aids::TEST_TIMEOUT;
 use thread_aware::{Thread, ThreadAware, Unaware};
 
@@ -226,6 +226,49 @@ fn a_task_that_waits_in_the_pool_ends_when_shutdown_reaches_its_worker() {
     thread::spawn(move || joined.send(waiting.join()).unwrap());
     assert!(result.recv_timeout(TEST_TIMEOUT).unwrap().unwrap_err().is_shutdown());
     drop(busy);
+    runtime.stop().unwrap();
+}
+
+#[test]
+fn shutdown_during_a_pool_request_discards_the_returned_factory() {
+    struct ShutdownOnRequest {
+        job: Mutex<Option<RemoteTask>>,
+        control: Arc<OnceLock<RuntimeControl>>,
+    }
+
+    impl Pool for ShutdownOnRequest {
+        fn start(&self, _registry: &Registry) -> StartResult {
+            Ok(())
+        }
+
+        fn submit_remote(&self, task: RemoteTask) {
+            assert!(self.job.lock().unwrap().replace(task).is_none());
+        }
+
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
+            let job = self.job.lock().unwrap().take()?;
+            self.control.get().unwrap().shutdown();
+            Some(job)
+        }
+
+        fn execute_blocking(&self, _task: BlockingTask) {}
+    }
+
+    let control = Arc::new(OnceLock::new());
+    let (runtime, registry) = build_attachable(
+        Runtime::builder(),
+        ShutdownOnRequest {
+            job: Mutex::default(),
+            control: Arc::clone(&control),
+        },
+    );
+    control.set(runtime.control().clone()).unwrap();
+
+    let task = runtime.scheduler().spawn_anywhere((), |_, ()| -> std::future::Ready<()> {
+        panic!("a stopped worker must not call the factory");
+    });
+    registry.attach_worker().unwrap().run();
+    assert_eq!(task.join().unwrap_err().shutdown_cause(), Some(ShutdownCause::Requested));
     runtime.stop().unwrap();
 }
 

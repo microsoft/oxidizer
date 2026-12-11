@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::mem;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::task::Waker;
 use std::thread::ThreadId;
@@ -149,9 +148,7 @@ impl ExecutorShared {
         I: TaskObserver,
     {
         if self.shutdown().is_triggered() {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(future))) {
-                crate::discard_task_panic_payload(panic);
-            }
+            drop(future);
             let cause = self.shutdown().cause();
             drop(observer);
             if let Some(mut task) = monitoring {
@@ -212,6 +209,8 @@ impl Drop for CurrentTask<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use super::*;
 
     #[test]

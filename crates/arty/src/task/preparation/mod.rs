@@ -42,8 +42,6 @@ pub(crate) fn start_async_monitoring<F: Future>(
 /// Builds a task future on the current worker and registers it with `tasks`.
 ///
 /// A factory panic completes the task as panicked and applies the runtime panic policy.
-/// Shutdown that starts after admission needs no check here: a stopping executor rejects the
-/// future, and a stopping worker cancels it before its first poll.
 pub(crate) fn register_factory<FF, F, T>(
     tasks: &TaskSet,
     context: &Context,
@@ -52,13 +50,22 @@ pub(crate) fn register_factory<FF, F, T>(
     observers: Option<TaskObservers>,
     (future_factory, completion): (FF, T),
 ) where
-    FF: FnOnce(Context) -> F,
+    FF: FnOnce(&Context) -> F,
     F: Future + 'static,
     F::Output: 'static,
     T: TaskCompletion<F::Output>,
 {
     let observers = observers.map(|observers| observers.relocate_to(context.thread()));
-    let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context.clone()))) {
+    // Hooks and pool callbacks can start shutdown after the task was accepted.
+    if let Some(cause) = context.dispatcher().shutdown().cause() {
+        drop(future_factory);
+        drop(observers);
+        drop(monitoring);
+        completion.cancelled(cause);
+        return;
+    }
+
+    let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context))) {
         Ok(future) => future,
         Err(panic) => {
             drop(observers);

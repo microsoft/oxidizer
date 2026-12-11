@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context as PollContext, Poll, Waker};
 
-use arty::runtime::hook::TaskPanic;
+use arty::runtime::hook::{HookFn, TaskPanic, TaskSpawn};
 use arty::runtime::{Runtime, RuntimeBuilder, ShutdownCause, ThreadPool};
 use arty::task::JoinError;
 #[cfg(feature = "macros")]
@@ -142,6 +142,26 @@ fn shutdown_rejects_a_direct_worker_submission_before_factory_invocation() {
     runtime.stop().unwrap();
 
     assert!(!invoked.load(Ordering::Acquire));
+}
+
+#[test]
+fn a_spawn_hook_can_stop_the_worker_before_it_calls_the_factory() {
+    let runtime = runtime();
+    runtime
+        .scheduler()
+        .block_on(async |cx| {
+            cx.control()
+                .on(HookFn::<TaskSpawn, _>::new(Unaware(cx.control().clone()), |_, Unaware(control)| {
+                    control.shutdown();
+                    Ok(())
+                }));
+            let rejected = cx.scheduler().spawn(|_| -> std::future::Ready<()> {
+                panic!("a stopped worker must not call the factory");
+            });
+            assert_eq!(rejected.await.unwrap_err().shutdown_cause(), Some(ShutdownCause::Requested));
+        })
+        .unwrap();
+    runtime.stop().unwrap();
 }
 
 #[test]

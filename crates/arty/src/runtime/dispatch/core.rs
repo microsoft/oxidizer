@@ -402,7 +402,7 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.submit_remote(worker, future_factory, identity, JoinHandlePool::handle)
+        self.submit_remote(worker, move |cx| future_factory(cx.clone()), identity, JoinHandlePool::handle)
     }
 
     /// Submits a remote task whose result relocates from the worker that runs it.
@@ -413,7 +413,7 @@ impl DispatcherCore {
         identity: TaskIdentity,
     ) -> JoinHandle<F::Output>
     where
-        FF: FnOnce(Context) -> F + Send + 'static,
+        FF: FnOnce(&Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
@@ -431,7 +431,7 @@ impl DispatcherCore {
         rent: impl FnOnce(&JoinHandlePool) -> (JoinHandle<F::Output>, T),
     ) -> JoinHandle<F::Output>
     where
-        FF: FnOnce(Context) -> F + Send + 'static,
+        FF: FnOnce(&Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
         T: TaskCompletion<F::Output> + Send,

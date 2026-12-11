@@ -68,6 +68,10 @@ where
     ///
     /// Registration does not wake the executor owner. The caller must arrange an
     /// [`execute_cycle`](crate::Executor::execute_cycle) after registration.
+    ///
+    /// # Panics
+    ///
+    /// If shutdown rejects the task, a panic while dropping the future propagates to the caller.
     pub fn register(self, completion: impl TaskCompletion<F::Output>) {
         self.shared
             .add_task(self.identity, self.future, self.observer, self.monitoring, completion);

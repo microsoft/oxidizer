@@ -219,6 +219,7 @@ impl LocalWorker {
                 None
             };
             let (handle, result_tx) = current.results.handle();
+            let future_factory = move |cx: &Context| future_factory(cx.clone());
             register_factory(tasks, context, identity, monitoring, observers, (future_factory, result_tx));
             if !tasks.is_executing() {
                 worker.waker.wake_by_ref();

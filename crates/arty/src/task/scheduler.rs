@@ -58,9 +58,11 @@ impl Scheduler {
 
     /// Spawns an async task on this scheduler's worker.
     ///
-    /// The factory runs on that worker, so the returned future can be non-[`Send`]. Arty does not
-    /// relocate captured values or the result. Use [`spawn_blocking`](Self::spawn_blocking) for
-    /// blocking calls.
+    /// The factory runs on that worker, so the returned future can be non-[`Send`].
+    /// On that worker, Arty can call the factory before `spawn` returns.
+    /// From another thread, Arty queues the factory for the worker.
+    /// Arty does not relocate captured values or the result.
+    /// Use [`spawn_blocking`](Self::spawn_blocking) for blocking calls.
     ///
     /// # Examples
     ///
@@ -171,7 +173,7 @@ impl Scheduler {
         R: ThreadAware + 'static,
     {
         let source = self.binding.thread.clone();
-        let future_factory = move |cx: Context| {
+        let future_factory = move |cx: &Context| {
             let mut data = data;
             data.relocate(Some(&source), cx.thread());
             f(data)
