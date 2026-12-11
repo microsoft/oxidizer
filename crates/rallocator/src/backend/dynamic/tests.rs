@@ -81,6 +81,8 @@ fn each_setting_freezes_one_backend_and_warns_only_on_initialization() {
         let address = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
+                    crate::collect_mimalloc();
+                    assert!(!mimalloc::has_current_owner());
                     let owner = selected(&cache, |_| panic!("a second thread must not read the environment again"));
                     assert_eq!(owner, first);
                     // SAFETY: The checked nonzero layout is valid for this backend.
@@ -90,6 +92,7 @@ fn each_setting_freezes_one_backend_and_warns_only_on_initialization() {
                     assert_eq!(bytes, &[0; 83]);
                     bytes.fill(0xb7);
                     owner.publish_state();
+                    crate::collect_mimalloc();
                     // A fresh worker has a native owner only for the allocator it actually used.
                     assert_eq!(snmalloc::has_current_owner(), expected == Choice::Snmalloc);
                     assert_eq!(mimalloc::has_current_owner(), expected == Choice::Mimalloc);
