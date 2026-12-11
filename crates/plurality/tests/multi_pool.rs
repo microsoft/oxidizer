@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use allocator_api2::alloc::{AllocError as BackingAllocError, Allocator, Global};
-use common::DropCounter;
+use common::{DropCounter, StaticAllocator};
 use plurality::{Arc as PoolArc, Box as PoolBox, Coercion, MultiPool, Pool, Rc as PoolRc, coerce};
 
 // ── the layout spread ────────────────────────────────────────────────────
@@ -392,7 +392,7 @@ fn alloc_reads_back_a_spread_of_layouts() {
 /// given, so that no method reaches its layout pool by a path of its own.
 #[test]
 fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
-    let pool = MultiPool::new();
+    let pool = MultiPool::builder().allocator(StaticAllocator).build();
 
     assert_eq!(*pool.alloc_with(|| 1_u32), 1);
 
@@ -423,6 +423,16 @@ fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
 
     // One layout served every one of them.
     assert_eq!(pool.layouts(), 1);
+}
+
+#[test]
+fn borrowed_allocator_supports_non_pinning_allocations() {
+    let allocator = Global;
+    let pool = MultiPool::builder().allocator(&allocator).build();
+
+    assert_eq!(*pool.alloc_box(1_u32), 1);
+    assert_eq!(*pool.alloc_arc(2_u32), 2);
+    assert_eq!(*pool.alloc_rc(3_u32), 3);
 }
 
 // ── coercion ─────────────────────────────────────────────────────────────

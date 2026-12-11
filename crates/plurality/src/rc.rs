@@ -164,16 +164,21 @@ impl<T, A: Allocator> Rc<T, A> {
 
     /// Erases a pinned sized owner while preserving its pinning guarantee.
     ///
-    /// The allocation stays fixed and no ordinary owner is exposed.
+    /// The allocation stays fixed and no ordinary owner is exposed. Pinning
+    /// requires `A: 'static`.
     #[must_use]
-    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Rc<U, A>> {
-        // SAFETY: the ordinary owner exists only inside this method. `unsize`
-        // changes pointer metadata without moving or exposing the value, and
-        // the resulting owner is re-pinned before it can escape.
+    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Rc<U, A>>
+    where
+        A: 'static,
+    {
+        // SAFETY: `this` is already pinned, and `unsize` changes only pointer
+        // metadata without moving or exposing the value. `A: 'static`
+        // guarantees the backing allocator cannot reclaim storage while a
+        // forgotten handle retains its pool claim.
         unsafe {
             let owner = Pin::into_inner_unchecked(this);
             let erased = Self::unsize(owner, coercion);
-            Rc::into_pin_fresh(erased)
+            Pin::new_unchecked(erased)
         }
     }
 }
@@ -194,9 +199,14 @@ impl<T: ?Sized, A: Allocator> Rc<T, A> {
     /// No ordinary, unpinned alias to this allocation may exist. Existing
     /// aliases, if any, must already be pinned owners.
     #[inline]
-    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self> {
+    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self>
+    where
+        A: 'static,
+    {
         // SAFETY: the caller guarantees that no ordinary alias exists, and the
-        // owner retains the occupied slot at a stable address.
+        // owner retains the occupied slot at a stable address. A `'static`
+        // allocator cannot be reclaimed while a forgotten pin retains its pool
+        // claim.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -298,3 +308,20 @@ fn rc_clone_checks_the_actual_increment_result_at_the_overflow_boundary() {
     assert!(requested);
     assert_eq!(*value, 17);
 }
+
+/// Preserves the allocator lifetime requirement for pinned unsized `Rc` owners.
+///
+/// ```compile_fail
+/// use core::fmt::Debug;
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Pool, Rc, coerce};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let pinned = Pin::new(pool.alloc_rc(1));
+/// let _: Pin<Rc<dyn Debug, _>> = Rc::unsize_pin(pinned, coerce!(dyn Debug));
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct RcPinRequiresStaticAllocator;
