@@ -99,6 +99,7 @@ hashbrown = { workspace = true, features = ["allocator-api2", "default-hasher"] 
 metabench = { path = "../metabench" }
 mimalloc = { workspace = true }
 multitude_macros = { path = "../multitude_macros" }
+multitude_testing = { workspace = true }
 ptr_meta = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["alloc", "raw_value"] }

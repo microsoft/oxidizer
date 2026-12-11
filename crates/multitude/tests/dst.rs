@@ -12,8 +12,6 @@
 
 #![cfg(feature = "dst")]
 
-mod common;
-
 mod dst {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
@@ -26,9 +24,6 @@ mod dst {
     use std::thread;
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn alloc_dst_arc_byte_slice() {
@@ -176,9 +171,6 @@ mod dst_box {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn alloc_dst_box_byte_slice() {
@@ -559,9 +551,6 @@ mod dst_panic_safety {
 
     use multitude::Arena;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn dst_arc_init_panic_then_evict_is_sound() {
         let arena = Arena::new();
@@ -603,7 +592,7 @@ mod allocation_layouts {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::panic::catch_unwind;
 
-    use crate::common::FailingAllocator as _FA;
+    use multitude_testing::FailingAllocator as _FA;
     fn fail_arena() -> Arena<_FA> {
         Arena::new_in(_FA::new(0))
     }
@@ -620,8 +609,7 @@ mod allocation_layouts {
     impl Drop for OneByteDrop {
         fn drop(&mut self) {}
     }
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn alloc_box_oversized_drop_type_uses_has_drop_layout() {
@@ -720,7 +708,7 @@ mod allocation_layouts {
     fn try_alloc_dst_arc_refill_failure_propagates() {
         // Small chunk + failing allocator: first chunk acquire succeeds, the
         // refill needed for a second allocation that doesn't fit fails.
-        let alloc = common::SendFailingAllocator::new(1);
+        let alloc = multitude_testing::SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         let layout = core::alloc::Layout::array::<u8>(2048).unwrap();
         let mut errs = 0;
@@ -737,7 +725,7 @@ mod allocation_layouts {
     // Drop-needing DST shared path: refill failure inside `try_reserve_dst_shared_with_entry`.
     #[test]
     fn try_alloc_dst_arc_drop_refill_failure_propagates() {
-        let alloc = common::SendFailingAllocator::new(1);
+        let alloc = multitude_testing::SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         // String isn't Send via Arc, but `Vec<u8>` is.
         let layout = core::alloc::Layout::array::<Vec<u8>>(64).unwrap();
@@ -780,8 +768,7 @@ mod layout_and_ownership {
     impl Drop for OneByteDrop {
         fn drop(&mut self) {}
     }
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn allocate_shared_layout_high_align_offset_zero_preserved() {
@@ -925,8 +912,7 @@ mod alloc_unsized_extras {
     use core::alloc::Layout;
 
     use multitude::Arena;
-
-    use crate::common::SyncFailingAllocator;
+    use multitude_testing::SendFailingAllocator;
 
     #[derive(Default)]
     struct D(#[expect(dead_code, reason = "field gives the type a non-zero size")] u32);
@@ -996,7 +982,7 @@ mod alloc_unsized_extras {
 
     #[test]
     fn try_alloc_dst_box_refill_failure_returns_err() {
-        let arena = Arena::new_in(SyncFailingAllocator::new(0));
+        let arena = Arena::new_in(SendFailingAllocator::new(0));
         let layout = Layout::new::<u32>();
         // SAFETY: refill failure fires before init.
         let r = unsafe {

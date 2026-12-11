@@ -6,6 +6,7 @@ exclude-files = [
     # Shared test fixtures are not production behavior.
     "crates/fetch_winhttp_impl/src/testing/**",
     "crates/fakeable_test/**",
+    "crates/multitude_testing/**",
     "crates/observed_testing/**",
     "crates/rest_over_grpc_examples/**",
     "crates/rest_over_grpc_tests/**",

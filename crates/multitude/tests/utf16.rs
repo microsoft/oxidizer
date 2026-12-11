@@ -12,8 +12,6 @@
 
 #![cfg(feature = "utf16")]
 
-mod common;
-
 fn panic_message(f: impl FnOnce()) -> std::string::String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");
 
@@ -28,9 +26,6 @@ mod utf16_smoke {
 
     use multitude::Arena;
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn alloc_utf16_str_box() {
@@ -77,9 +72,6 @@ mod utf16_string_builder {
 
     use multitude::{Arena, FromIn as _};
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn push_and_pop() {
@@ -457,9 +449,6 @@ mod utf16_format {
     use multitude::strings::format_utf16;
     use widestring::utf16str;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn format_utf16_basic() {
         let arena = Arena::new();
@@ -520,9 +509,6 @@ mod utf16_serde {
     use multitude::Arena;
     use widestring::utf16str;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn arc_serializes_as_utf8_string() {
         let arena = Arena::new();
@@ -556,9 +542,6 @@ mod utf16_cross_thread {
 
     use multitude::Arena;
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn arc_send_across_threads() {
@@ -604,11 +587,8 @@ mod utf16_coverage {
 
     use multitude::strings::{String, Utf16String};
     use multitude::{Arc, Arena, Box, FromIn as _};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
     use widestring::{Utf16Str, utf16str};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-    use crate::common::{FailingAllocator, SendFailingAllocator};
 
     fn expect_panic<F: FnOnce()>(f: F) {
         let r = std::panic::catch_unwind(AssertUnwindSafe(f));
@@ -1299,9 +1279,6 @@ mod string_storage {
     use multitude::strings::Utf16String;
     use widestring::utf16str;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[test]
     fn truncate_to_zero_clears_string() {
         let arena = Arena::new();
@@ -1573,8 +1550,6 @@ mod collection_contracts {
     use multitude::{Arena, ArenaBuilder, Box, FromIn as _};
     use widestring::{Utf16Str, utf16str};
 
-    use crate::common;
-
     fn hash_value<T: Hash>(value: &T) -> u64 {
         let mut hasher = DefaultHasher::new();
         value.hash(&mut hasher);
@@ -1827,7 +1802,7 @@ mod collection_contracts {
 
     #[test]
     fn test_box_utf16_str_drop_releases_chunk_after_arena_drop() {
-        let alloc = common::TrackingAllocator::new();
+        let alloc = multitude_testing::TrackingAllocator::new();
         let boxed: multitude::Box<multitude::strings::Utf16Str, _> = {
             let arena = Arena::builder().allocator_in(alloc.clone()).build();
             arena.alloc_utf16_str_box(utf16str!("hello"))
@@ -1850,7 +1825,7 @@ mod collection_contracts {
 
     #[test]
     fn test_vec_from_iter_in_uses_nonzero_size_hint() {
-        let arena = Arena::new_in(common::FailingAllocator::new(1));
+        let arena = Arena::new_in(multitude_testing::FailingAllocator::new(1));
         let v = ArenaVec::from_iter_in([1_u32, 2, 3], &arena);
 
         assert_eq!(v.as_slice(), &[1, 2, 3]);
@@ -2012,7 +1987,7 @@ mod collection_contracts {
 
     #[test]
     fn test_arena_drop_clears_current_chunk_slots() {
-        let alloc = common::TrackingAllocator::new();
+        let alloc = multitude_testing::TrackingAllocator::new();
         {
             let arena = Arena::builder().allocator_in(alloc.clone()).build();
             let value = arena.alloc(123_u64);
@@ -2990,10 +2965,8 @@ mod allocation_and_conversion {
     use multitude::strings::Utf16String;
     use multitude::vec::FromIteratorIn;
     use multitude::{Arena, ArenaBuilder, FromIn as _};
+    use multitude_testing::FailingAllocator;
     use widestring::utf16str;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator};
 
     #[test]
     #[should_panic(expected = "the backing allocator failed to provide memory")]
@@ -3131,9 +3104,7 @@ mod allocation_and_editing {
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     extern crate alloc;
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn vec_shrink_reclaims_spare_capacity_and_handles_exact_fit() {

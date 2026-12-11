@@ -3584,6 +3584,7 @@ dependencies = [
  "metabench",
  "mimalloc",
  "multitude_macros",
+ "multitude_testing",
  "ptr_meta",
  "serde",
  "serde_json",
@@ -3608,6 +3609,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "multitude_testing"
+version = "0.0.0"
+dependencies = [
+ "allocator-api2 0.4.0",
 ]
 
 [[package]]

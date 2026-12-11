@@ -10,8 +10,6 @@
 
 //! Public behavior tests for `LocalArena`.
 
-mod common;
-
 use core::alloc::Layout;
 use core::cell::{Cell, RefCell};
 use core::marker::PhantomPinned;
@@ -341,7 +339,7 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
         }
     }
 
-    let allocator = common::TrackingAllocator::new();
+    let allocator = multitude_testing::TrackingAllocator::new();
     let arena = LocalArena::new_in(allocator.clone());
     let count = core::cell::Cell::new(0);
     let allocation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -358,7 +356,7 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
             panic!("drop");
         }
     }
-    let allocator = common::TrackingAllocator::new();
+    let allocator = multitude_testing::TrackingAllocator::new();
     let arena = LocalArena::new_in(allocator.clone());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(arena.alloc_box(Panics))));
     assert!(result.is_err());

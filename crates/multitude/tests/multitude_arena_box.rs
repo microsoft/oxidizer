@@ -12,8 +12,6 @@
 )]
 #![allow(clippy::collection_is_never_read, reason = "tests retain smart pointers to keep chunks alive")]
 
-mod common;
-
 use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use multitude::{Arena, Box};
@@ -405,7 +403,7 @@ fn box_drop_panic_releases_refcount() {
     }
 
     DROPS.store(0, Ordering::SeqCst);
-    let allocator = common::TrackingAllocator::new();
+    let allocator = multitude_testing::TrackingAllocator::new();
     let arena = Arena::new_in(allocator.clone());
 
     let result = catch_unwind(AssertUnwindSafe(|| {
