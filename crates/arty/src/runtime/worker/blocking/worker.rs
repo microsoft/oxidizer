@@ -20,7 +20,7 @@ use crate::runtime::thread::{BlockingTask, SharedPool};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
 use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{BlockingJob, SpawnOptions, prepare_blocking};
+use crate::task::preparation::{BlockingJob, prepare_blocking, task_properties};
 
 const ERR_POISONED_LOCK: &str = "poisoned lock - cannot continue execution because security and privacy guarantees can no longer be upheld";
 
@@ -273,7 +273,7 @@ impl Worker {
         // Both pools share one `prepare_blocking` call, so that the compiler inlines it here.
         let mut monitoring = self.monitoring.blocking_task(identity);
         if let Some(task) = &mut monitoring {
-            task.spawned(|| SpawnOptions::context(size_of::<F>(), crate::runtime::worker::asynchronous::LocalWorker::current_task()));
+            task.spawned(|| task_properties(size_of::<F>(), crate::runtime::worker::asynchronous::LocalWorker::current_task()));
         }
         let (task, join_handle) = prepare_blocking(&self.remote_results, body, monitoring);
         if matches!(runtime_shutdown.state(), ShutdownState::Started) {

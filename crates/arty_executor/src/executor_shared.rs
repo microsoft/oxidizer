@@ -142,19 +142,19 @@ impl ExecutorShared {
         monitoring: Option<seismograph_runtime::asynchronous::Task>,
         completion: T,
     ) where
-        F: IntoFuture + 'static,
+        F: Future + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
         I: TaskObserver,
     {
-        let mut monitoring = monitoring;
         if self.shutdown().is_triggered() {
-            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
-            return;
-        }
-        let future = future.into_future();
-        if self.shutdown().is_triggered() {
-            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
+            drop(future);
+            let cause = self.shutdown().cause();
+            drop(observer);
+            if let Some(mut task) = monitoring {
+                task.complete(seismograph_runtime::TaskOutcome::Cancelled);
+            }
+            completion.cancelled(cause);
             return;
         }
         if let Some(monitoring) = monitoring {
@@ -162,25 +162,6 @@ impl ExecutorShared {
         } else {
             self.register_task(identity, future, observer, Unmonitored, completion);
         }
-    }
-
-    fn reject_task<R, T, I>(
-        observer: I,
-        monitoring: Option<seismograph_runtime::asynchronous::Task>,
-        completion: T,
-        cause: crate::ShutdownCause,
-    ) where
-        R: 'static,
-        T: TaskCompletion<R>,
-        I: TaskObserver,
-    {
-        // TaskObserver requires non-panicking cleanup. Do not add containment
-        // for an observer that violates that contract.
-        drop(observer);
-        if let Some(mut task) = monitoring {
-            task.complete(seismograph_runtime::TaskOutcome::Cancelled);
-        }
-        completion.cancelled(cause);
     }
 
     #[inline]

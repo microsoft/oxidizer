@@ -9,16 +9,12 @@ use std::thread::ThreadId;
 
 use arty_executor::ShutdownCause;
 use performables::arc::Arc;
-use seismograph_runtime::TaskIdentity;
-use thread_aware::ThreadAware;
 
+use crate::runtime::Workers;
 use crate::runtime::dispatch::{DispatcherCore, WorkerRef};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
 use crate::runtime::worker::blocking::Worker;
-use crate::runtime::{Error, Workers};
-use crate::task::Context;
-use crate::task::handle::JoinHandle;
 
 /// Cheap shared access to one runtime's routing and shutdown state.
 #[derive(Clone)]
@@ -67,54 +63,6 @@ impl DispatcherClient {
         self.core.shutdown()
     }
 
-    /// Submits to a previously resolved worker without discarding destination affinity.
-    pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        self.core.spawn_on_worker(worker, future_factory, identity)
-    }
-
-    /// Gives a task to the thread pool.
-    pub(crate) fn place<FF, F>(&self, future_factory: FF, options: crate::task::preparation::SpawnOptions) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        self.core.place(future_factory, options)
-    }
-
-    /// Gives a task to the thread pool, and relocates its result.
-    pub(crate) fn place_relocating<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: ThreadAware + 'static,
-    {
-        self.core.place_relocating(future_factory, identity)
-    }
-
-    pub(crate) fn spawn_at_worker_relocating<FF, F>(
-        &self,
-        worker: &WorkerRef,
-        future_factory: FF,
-        identity: TaskIdentity,
-    ) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: ThreadAware + 'static,
-    {
-        self.core.spawn_at_worker_relocating(worker, future_factory, identity)
-    }
-
-    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
-        self.core.access_io(worker, access)
-    }
-
     pub(crate) fn register_hook(&self, hook: HookRegistration) {
         self.core.register_hook(hook);
     }
@@ -143,11 +91,14 @@ mod tests {
 
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
     use observed::Sink;
-    use thread_aware::Thread;
+    use seismograph_runtime::TaskIdentity;
+    use thread_aware::{Thread, ThreadAware};
 
     use super::*;
+    use crate::runtime::Error;
     use crate::runtime::dispatch::test_threads;
     use crate::runtime::testing::{blocking_worker, worker_endpoint};
+    use crate::task::Context;
     use crate::task::scheduler::Scheduler;
 
     #[test]
@@ -236,7 +187,7 @@ mod tests {
     #[test]
     fn private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
         use crate::io::Io;
-        use crate::runtime::worker::asynchronous::{SpawnCommand, command_channel};
+        use crate::runtime::worker::asynchronous::command_channel;
 
         let threads = test_threads(2);
         let (first_tx, first_rx) = command_channel();
@@ -273,17 +224,17 @@ mod tests {
         context.relocate(Some(&threads[1]), &foreign);
         assert_eq!(context.thread(), &threads[1]);
         drop(context.scheduler().spawn(async |_| 17));
-        assert!(matches!(second_rx.spawn_receiver().try_recv().unwrap(), SpawnCommand { .. }));
+        second_rx.spawn_receiver().try_recv().unwrap();
         first_rx.spawn_receiver().try_recv().unwrap_err();
         drop(source.scheduler().spawn(async |_| 19));
-        assert!(matches!(first_rx.spawn_receiver().try_recv().unwrap(), SpawnCommand { .. }));
+        first_rx.spawn_receiver().try_recv().unwrap();
         second_rx.spawn_receiver().try_recv().unwrap_err();
 
         let mut scheduler = source.scheduler().clone();
         scheduler.relocate(None, &threads[1]);
         scheduler.relocate(Some(&threads[1]), &foreign);
         drop(scheduler.spawn(async |_| 23));
-        assert!(matches!(second_rx.spawn_receiver().try_recv().unwrap(), SpawnCommand { .. }));
+        second_rx.spawn_receiver().try_recv().unwrap();
         first_rx.spawn_receiver().try_recv().unwrap_err();
     }
 
@@ -399,11 +350,11 @@ mod tests {
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
         let first = client.worker(threads[0].id()).unwrap();
-        drop(client.spawn_at_worker_relocating(&first, |_| async {}, identity));
+        drop(client.core().spawn_remote_relocating(Some(&first), |_| async {}, identity));
         first_rx.spawn_receiver().try_recv().unwrap();
 
         let second = client.worker(threads[1].id()).unwrap();
-        drop(client.spawn_at_worker_relocating(&second, |_| async {}, identity));
+        drop(client.core().spawn_remote_relocating(Some(&second), |_| async {}, identity));
         second_rx.spawn_receiver().try_recv().unwrap();
         seismograph::recorder(seismograph::recorder::Configuration::default());
     }

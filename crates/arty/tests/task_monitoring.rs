@@ -251,6 +251,122 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
 
 #[test]
 #[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn factory_panic_records_task_panicked_outcome() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-factory-panic-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(arty::runtime::hook::TaskPanic::ignore())
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    let panicked = runtime
+        .scheduler()
+        .spawn_anywhere((), |_, ()| -> std::future::Ready<()> { panic!("recorded factory panic") });
+    assert!(panicked.join().unwrap_err().is_panic());
+
+    let events = capture_runtime(name).events;
+    assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskPanicked).count(), 1);
+    assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskCanceled).count(), 0);
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn nested_factory_spawns_record_factory_task_as_parent_and_restore_on_panic() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-factory-parent-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(arty::runtime::hook::TaskPanic::ignore())
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    // Remote factory spawns a child task directly while building its future.
+    let remote = runtime.scheduler().spawn_anywhere((), |cx, ()| {
+        let child = cx.scheduler().spawn(|_| std::future::ready(1_u8));
+        async move { child.await.unwrap() }
+    });
+    assert_eq!(remote.join().unwrap(), 1);
+
+    let remote_events = capture_runtime(name).events;
+    let remote_spawns = remote_events
+        .iter()
+        .filter(|event| event.kind == EventKind::TaskSpawned)
+        .map(|event| {
+            let payload = event.runtime().unwrap();
+            (payload.subject_id, payload.related_id)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(remote_spawns.len(), 2);
+    assert_eq!(remote_spawns[0].1, 0, "the remote root task has no parent");
+    assert_eq!(
+        remote_spawns[1].1, remote_spawns[0].0,
+        "a child spawned inside a remote factory records the remote task as its parent"
+    );
+
+    seismograph::recorder::clear_buffers().unwrap();
+
+    // Local factory spawns a grandchild task, and a panicking local factory restores the outer task identity.
+    runtime
+        .scheduler()
+        .block_on(async |cx| {
+            let local_parent = cx.scheduler().spawn(|child_cx| {
+                let grandchild = child_cx.scheduler().spawn(|_| std::future::ready(2_u8));
+                async move { grandchild.await.unwrap() }
+            });
+            assert_eq!(local_parent.await.unwrap(), 2);
+
+            let panicked = cx.scheduler().spawn(|_| -> std::future::Ready<()> {
+                panic!("factory panic restores current task identity");
+            });
+            assert!(panicked.await.unwrap_err().is_panic());
+
+            let sibling = cx.scheduler().spawn(|_| std::future::ready(3_u8));
+            assert_eq!(sibling.await.unwrap(), 3);
+        })
+        .unwrap();
+
+    let local_events = capture_runtime(name).events;
+    let local_spawns = local_events
+        .iter()
+        .filter(|event| event.kind == EventKind::TaskSpawned)
+        .map(|event| {
+            let payload = event.runtime().unwrap();
+            (payload.subject_id, payload.related_id)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(local_spawns.len(), 5);
+    let (root_id, root_parent) = local_spawns[0];
+    let (local_parent_id, local_parent_of) = local_spawns[1];
+    let (_grandchild_id, grandchild_parent) = local_spawns[2];
+    let (_panicked_id, panicked_parent) = local_spawns[3];
+    let (_sibling_id, sibling_parent) = local_spawns[4];
+    assert_eq!(root_parent, 0);
+    assert_eq!(local_parent_of, root_id);
+    assert_eq!(
+        grandchild_parent, local_parent_id,
+        "a child spawned inside a local factory records the factory task as its parent"
+    );
+    assert_eq!(panicked_parent, root_id);
+    assert_eq!(
+        sibling_parent, root_id,
+        "a panicking local factory must restore the caller task identity"
+    );
+
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
 fn remote_task_records_spawn_before_the_destination_consumes_its_submission() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();

@@ -136,7 +136,7 @@ fn local_factory_runs_once_and_preserves_future_borrows() {
                     (*value, polls, thread::current().id())
                 }
             });
-            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
             assert_eq!(child.await.unwrap(), (42, 2, owner));
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         })

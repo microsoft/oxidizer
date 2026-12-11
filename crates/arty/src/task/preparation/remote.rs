@@ -1,40 +1,38 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::Cell;
-
 use arty_executor::TaskSet;
 use plurality::{Box as PoolBox, MultiPool, coerce};
-use thread_aware::ThreadAware;
 
 use crate::task::Context;
-use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{DeferredTaskFactory, SpawnOptions, discard_panicking_drop};
+use crate::task::preparation::discard_panicking_drop;
 
 thread_local! {
     static FUTURE_FACTORIES: MultiPool = MultiPool::new();
 }
 
-struct TaskFactory<F> {
-    pending: Option<F>,
+trait ErasedFactory: Send + Unpin {
+    fn register(&mut self, cx: &Context, tasks: &TaskSet);
 }
 
-impl<F> TaskFactory<F> {
-    fn new(inner: F) -> Self {
-        Self { pending: Some(inner) }
-    }
+struct PendingFactory<F> {
+    factory: Option<F>,
+}
 
-    fn into_inner(mut self) -> F {
-        self.pending.take().expect("a queued factory is consumed exactly once")
+// Only the future requires pinning. This wrapper never pins the factory or its captures.
+impl<F> Unpin for PendingFactory<F> {}
+
+impl<F: FnOnce(&Context, &TaskSet) + Send + 'static> ErasedFactory for PendingFactory<F> {
+    fn register(&mut self, cx: &Context, tasks: &TaskSet) {
+        self.factory.take().expect("a remote factory is registered exactly once")(cx, tasks);
     }
 }
 
-impl<F> Drop for TaskFactory<F> {
+impl<F> Drop for PendingFactory<F> {
     fn drop(&mut self) {
-        let Some(factory) = self.pending.take() else {
-            return;
-        };
-        discard_panicking_drop(factory);
+        if let Some(factory) = self.factory.take() {
+            discard_panicking_drop(factory);
+        }
     }
 }
 
@@ -50,83 +48,23 @@ impl<F> Drop for TaskFactory<F> {
 /// The concrete future type then stays visible, so the executor can store the
 /// future inline in its task storage pool. Returning the future requires a
 /// `Pin<Box<dyn Future>>` and a heap allocation for every remote spawn.
-type ErasedRemoteFutureFactory = dyn Fn(Context, &TaskSet) + Send;
-
-pub(crate) struct RemoteFutureFactory {
-    inner: PoolBox<ErasedRemoteFutureFactory>,
-}
+///
+/// Dropping a `RemoteFutureFactory` without calling [`register`](Self::register)
+/// disposes its captures inside panic containment.
+#[derive(derive_more::Debug)]
+pub(crate) struct RemoteFutureFactory(#[debug(skip)] PoolBox<dyn ErasedFactory>);
 
 impl RemoteFutureFactory {
-    pub(crate) fn new(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
-        let factory = Cell::new(Some(factory));
-        // A pooled box cannot move an erased FnOnce out of its slot. Take the concrete
-        // closure through Cell instead, without requiring its captures to be Unpin.
-        let factory = move |cx: Context, tasks: &TaskSet| {
-            factory.take().expect("a remote factory is registered exactly once")(cx, tasks);
-        };
-        let mut factory = Some(factory);
-        let inner = FUTURE_FACTORIES
-            .try_with(|pool| {
-                let factory = factory.take().expect("the pooled allocation consumes the factory once");
-                PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
-            })
-            .unwrap_or_else(|_| {
-                let pool = MultiPool::new();
-                let factory = factory.take().expect("the fallback allocation consumes the factory once");
-                PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
-            });
-        Self { inner }
+    pub(crate) fn new(factory: impl FnOnce(&Context, &TaskSet) + Send + 'static) -> Self {
+        let allocate = |pool: &MultiPool| pool.alloc_box(PendingFactory { factory: None });
+        let mut slot = FUTURE_FACTORIES.try_with(allocate).unwrap_or_else(|_| allocate(&MultiPool::new()));
+        slot.factory = Some(factory);
+        Self(PoolBox::unsize(slot, coerce!(dyn ErasedFactory)))
     }
 
-    pub(crate) fn register(self, cx: Context, tasks: &TaskSet) {
-        (self.inner)(cx, tasks);
+    pub(crate) fn register(mut self, cx: &Context, tasks: &TaskSet) {
+        self.0.register(cx, tasks);
     }
-}
-
-pub(crate) fn prepare_remote<FF, F>(
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: Send + 'static,
-{
-    let (handle, result_tx) = result_pool.handle();
-    let future_factory = TaskFactory::new(future_factory);
-    let future_factory = RemoteFutureFactory::new(move |cx, tasks| {
-        let future_factory = future_factory.into_inner();
-        let destination = cx.thread().clone();
-        let inner = DeferredTaskFactory::new(future_factory, cx);
-        options.register(&destination, tasks, inner, result_tx);
-    });
-    (future_factory, handle)
-}
-
-/// Prepares a task whose join handle relocates the result from the worker that runs the task.
-///
-/// The worker is unknown until the task starts, so the result carries it.
-pub(crate) fn prepare_remote_relocating<FF, F>(
-    result_pool: &JoinHandlePool,
-    future_factory: FF,
-    options: SpawnOptions,
-) -> (RemoteFutureFactory, JoinHandle<F::Output>)
-where
-    FF: FnOnce(Context) -> F + Send + 'static,
-    F: Future + 'static,
-    F::Output: ThreadAware + 'static,
-{
-    let (handle, result_tx) = result_pool.relocating_handle();
-    let future_factory = TaskFactory::new(future_factory);
-    let future_factory = RemoteFutureFactory::new(move |cx, tasks| {
-        let future_factory = future_factory.into_inner();
-        let destination = cx.thread().clone();
-        let inner = DeferredTaskFactory::new(future_factory, cx);
-        let completion = result_tx.located(destination.clone());
-        options.register(&destination, tasks, inner, completion);
-    });
-    (future_factory, handle)
 }
 
 #[cfg(test)]
@@ -155,15 +93,15 @@ mod tests {
 
     #[test]
     fn remote_factory_reuses_its_pool_slot() {
-        fn factory(_: Context, _: &TaskSet) {}
+        fn factory(_: &Context, _: &TaskSet) {}
 
         let first = RemoteFutureFactory::new(factory);
-        let address = std::ptr::from_ref(&*first.inner).cast::<()>();
+        let address = std::ptr::from_ref(&*first.0).cast::<()>();
         let chunks = FUTURE_FACTORIES.with(MultiPool::chunks_allocated);
         drop(first);
         let second = RemoteFutureFactory::new(factory);
 
-        assert_eq!(std::ptr::from_ref(&*second.inner).cast::<()>(), address);
+        assert_eq!(std::ptr::from_ref(&*second.0).cast::<()>(), address);
         assert_eq!(FUTURE_FACTORIES.with(MultiPool::chunks_allocated), chunks);
     }
 
@@ -183,19 +121,21 @@ mod tests {
     }
 
     #[test]
-    fn queued_factory_disposes_a_panicking_factory_without_unwinding() {
-        let dropped = AtomicBool::new(false);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            struct PanicOnDrop<'a>(&'a AtomicBool);
+    fn remote_factory_disposes_a_panicking_capture_without_unwinding() {
+        let dropped = std::sync::Arc::new(AtomicBool::new(false));
+        let capture_dropped = std::sync::Arc::clone(&dropped);
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            struct PanicOnDrop(std::sync::Arc<AtomicBool>);
 
-            impl Drop for PanicOnDrop<'_> {
+            impl Drop for PanicOnDrop {
                 fn drop(&mut self) {
                     self.0.store(true, Ordering::Release);
                     panic!("factory drop");
                 }
             }
 
-            drop(TaskFactory::new(PanicOnDrop(&dropped)));
+            let capture = PanicOnDrop(capture_dropped);
+            drop(RemoteFutureFactory::new(move |_, _| drop(capture)));
         }));
         result.unwrap();
         assert!(dropped.load(Ordering::Acquire));

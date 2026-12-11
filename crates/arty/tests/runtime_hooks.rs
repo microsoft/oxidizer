@@ -902,7 +902,7 @@ impl ThreadAware for RelocatedPoll {
 
 impl TaskObserver for RelocatedPoll {
     fn poll_start(&mut self) {
-        assert!(!self.factory_created.load(Ordering::Acquire));
+        assert!(self.factory_created.load(Ordering::Acquire));
         let destination = self.relocation.lock().unwrap().unwrap().1;
         assert_eq!(destination, thread::current().id());
         self.began.store(true, Ordering::Release);
@@ -922,7 +922,7 @@ impl ThreadAware for TargetTaskData {
 }
 
 #[test]
-fn detached_scheduler_relocates_and_starts_observer_before_factory() {
+fn detached_scheduler_relocates_observer_before_factory_and_starts_before_poll() {
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let factory_created = Arc::new(AtomicBool::new(false));
     let relocation = Arc::new(Mutex::new(None));
