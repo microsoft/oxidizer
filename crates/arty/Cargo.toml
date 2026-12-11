@@ -98,6 +98,7 @@ derive_more = { workspace = true, features = ["debug"] }
 events_once = { workspace = true }
 foldhash = { workspace = true, features = ["std"] }
 futures = { workspace = true, features = ["executor", "async-await"] }
+insta = { workspace = true, features = ["filters"] }
 many_cpus = { workspace = true, features = ["test-util"] }
 metabench = { path = "../metabench" }
 nonempty = { workspace = true }
