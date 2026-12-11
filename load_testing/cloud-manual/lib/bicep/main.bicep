@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 // Top-level deployment for the Oxidizer load test environment.
-// Resource group scope. Consumed by ../deploy.ps1, which prepares the
+// Resource group scope. Consumed by ../../deploy.ps1, which prepares the
 // secrets (Windows password, SSH key pair, Windows installer script body)
 // before invoking this template.
 //
@@ -67,7 +67,7 @@ param keyVaultName string
 param tags object = {
   Environment: 'NonProd'
   Purpose: 'LoadTesting'
-  ManagedBy: 'load_testing/environment/manual/deploy.ps1'
+  ManagedBy: 'load_testing/cloud-manual/deploy.ps1'
 }
 
 // ---------------- Modules ----------------

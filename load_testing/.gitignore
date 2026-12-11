@@ -1,7 +1,7 @@
 /bin/
 /results/
 /load_testing.zip
-/environment/cloud/.state/
+/cloud-auto/.state/
 /cert.pem
 /key.pem
 /cert.pfx

@@ -393,8 +393,9 @@ foreach ($name in $resolvedNames) {
 
 if ($sessions | Where-Object { $_.Protocol -eq 'Ssh' }) {
     if (-not (Test-Path $SshPrivateKeyFile)) {
+        $credentialsScript = Join-Path $PSScriptRoot 'Get-Credentials.ps1'
         Write-Warning "SSH private key not found at $SshPrivateKeyFile."
-        Write-Warning 'Run: pwsh -File scripts\Get-Credentials.ps1 -Output SshKey'
+        Write-Warning "Run: pwsh -File `"$credentialsScript`" -Output SshKey"
     }
 }
 
