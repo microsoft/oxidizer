@@ -274,6 +274,10 @@ impl LocalWorker {
     /// Runs the `TaskSpawn` hooks of this worker until one of them returns an error.
     #[cold]
     fn execute_spawn_hooks(origin: Thread, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
+        debug_assert!(
+            SPAWN_HOOKS.with_borrow(|hooks| hooks.as_ref().is_some_and(|hooks| !hooks.is_empty())),
+            "the scheduler flag tracks installed spawn hooks"
+        );
         let mut event = TaskSpawn::new(Some(origin), identity);
         LOCAL_SPAWN_HOOK.execute(&mut event)?;
         Ok(event.into_observers())
@@ -719,6 +723,65 @@ mod tests {
 
         assert!(relocation_saw_no_observers);
         assert_eq!(callbacks, 1);
+    }
+
+    #[test]
+    fn local_factory_panic_triggers_local_executor_shutdown_immediately() {
+        let (executor_shutdown_triggered, dispatcher_shutdown_started, task_panicked) = std::thread::spawn(|| {
+            let thread = ThreadBuilder::default().build(std::thread::current().id());
+            let shutdown = Shutdown::default();
+            let (commands, _command_rx) = crate::runtime::worker::asynchronous::command_channel();
+            let core = test_dispatcher(
+                NonEmpty::new(worker_endpoint(
+                    commands,
+                    Waker::noop().clone(),
+                    thread.clone(),
+                    blocking_worker(shutdown.clone()),
+                )),
+                shutdown.clone(),
+            );
+            let dispatcher = DispatcherClient::new(core);
+            let io_runtime = arty_io_host::IoRuntime::new(observed::Sink::noop());
+            let io = crate::io::Io::new(io_runtime.clone(), dispatcher.clone(), thread.clone());
+            let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
+            let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
+            let executor = Executor::builder().thread(thread.clone()).build();
+            let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &thread, Waker::noop().clone());
+            LocalWorker::install(
+                monitoring_worker(),
+                context.clone(),
+                executor.tasks(),
+                executor.shutdown(),
+                driver_host,
+                Vec::new(),
+            );
+
+            let worker = context.scheduler().worker();
+            let mut join = std::pin::pin!(
+                LocalWorker::try_spawn(
+                    worker,
+                    |_| -> std::future::Ready<()> { panic!("local factory shutdown trigger") },
+                    TaskIdentity::from_location(std::panic::Location::caller()),
+                )
+                .ok()
+                .unwrap()
+            );
+            let executor_shutdown_triggered = executor.shutdown().is_triggered();
+            let dispatcher_shutdown_started = shutdown.cause().is_some();
+            let task_panicked = matches!(
+                join.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(error)) if error.is_panic()
+            );
+
+            LocalWorker::clear_scheduler();
+            (executor_shutdown_triggered, dispatcher_shutdown_started, task_panicked)
+        })
+        .join()
+        .unwrap();
+
+        assert!(executor_shutdown_triggered);
+        assert!(dispatcher_shutdown_started);
+        assert!(task_panicked);
     }
 
     #[test]

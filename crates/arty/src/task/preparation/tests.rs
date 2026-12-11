@@ -112,7 +112,57 @@ fn remote_factory_panic_is_delivered_to_joiner() {
     let (_runtime, cx) = test_context();
     factory.register(&cx, &executor.tasks());
     run_to_completion(&mut executor);
+    assert!(cx.dispatcher().shutdown().cause().is_some());
+    assert!(result_pool.shutdown().cause().is_some());
     assert!(block_on(handle).unwrap_err().is_panic());
+}
+
+#[test]
+fn register_factory_runs_attached_task_observers() {
+    use std::sync::atomic::AtomicUsize;
+
+    use thread_aware::{Thread, ThreadAware};
+
+    use crate::runtime::hook::{TaskObserver, TaskSpawn};
+
+    struct CountingObserver(Arc<AtomicUsize>);
+
+    impl ThreadAware for CountingObserver {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    impl TaskObserver for CountingObserver {
+        fn poll_start(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn poll_end(&mut self, _outcome: Poll<()>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
+    let mut event = TaskSpawn::new(None, identity);
+    event.observe(CountingObserver(Arc::clone(&calls)));
+    let observers = event.into_observers();
+
+    let result_pool = JoinHandlePool::new(Shutdown::default());
+    let (handle, result_tx) = result_pool.handle();
+    let mut executor = Executor::builder().owner_waker(Waker::noop().clone()).build();
+    let (_runtime, cx) = test_context();
+    register_factory(
+        &executor.tasks(),
+        &cx,
+        identity,
+        None,
+        observers,
+        (|_: &Context| std::future::ready(7_u8), result_tx),
+    );
+    run_to_completion(&mut executor);
+
+    assert_eq!(block_on(handle).unwrap(), 7);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 #[test]
