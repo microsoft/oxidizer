@@ -72,6 +72,13 @@ The detachable owners provide pinning according to their ownership discipline:
   pointer metadata, not the allocation or the value's address, and never
   exposes an ordinary owner.
 
+All pinning entry points require `A: 'static`. If a pinned handle used a
+borrowed allocator, the allocator's borrow could end while the forgotten
+handle still retained its slot claim. Reclaiming the allocator's backing
+storage in that state would not run `T`'s destructor. A `'static` allocator
+keeps its storage available whenever a forgotten pinned handle can retain a
+claim.
+
 Uniqueness-checked mutable access on ordinary shared owners is compatible with
 this model precisely because pinned shared construction prevents ordinary
 owners from coexisting with the pinned family.
@@ -169,7 +176,9 @@ departs.
 Forgetting a handle instead of dropping it is sound, and its slot stays occupied
 for as long as the pool's memory exists. A detachable handle also keeps its unit
 of the pool-level count, so the pool's memory outlives the forgotten handle
-along with the slot.
+along with the slot. Pinning additionally requires a `'static` allocator, so
+that backing storage cannot be reclaimed through an allocator borrow that ends
+while a forgotten pin retains its claim.
 
 Teardown may run on whatever thread happens to drop the last handle, which need
 not be the allocator thread. This is sound because a zero pool-level count

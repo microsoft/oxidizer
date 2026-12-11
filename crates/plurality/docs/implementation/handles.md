@@ -40,7 +40,8 @@ whatever thread the last handle happens to die.
 pinning surface, including a pinned view of the value and the conversion from
 an owned to a pinned handle. `DerefMut` is available when `T: Unpin`, which is
 what keeps a pinned `Box` from handing out a mutable reference to a value whose
-address was promised to be stable.
+address was promised to be stable. Every pinning entry point requires
+`A: 'static`, so a forgotten pin cannot outlive the allocator backing its slot.
 
 ## `Arc`
 
@@ -53,6 +54,7 @@ consideration above.
 
 `Arc` exposes uniqueness queries — a mutable borrow when the count is one, and
 pointer identity — and offers no `DerefMut`, because sharing is the point.
+Fresh pinned construction and pinned unsizing require `A: 'static`.
 
 ## `Rc`
 
@@ -72,6 +74,9 @@ implementations are not available on stable. Under `loom` the counter accesses
 switch to instrumented atomic operations with `Relaxed` ordering, because the
 model checker cannot observe raw-pointer traffic and would otherwise report no
 access at all.
+
+Fresh pinned construction and pinned unsizing require `A: 'static`, as they do
+for `Arc`.
 
 ## `Alloc`
 
