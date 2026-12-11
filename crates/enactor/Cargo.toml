@@ -4,7 +4,7 @@
 [package]
 name = "enactor"
 description = "Typed actors with prioritized lifecycle control for the Arty thread-per-core runtime."
-version = "0.1.0"
+version = "0.2.0"
 readme = "README.md"
 keywords = ["oxidizer", "actor", "async", "arty", "thread-per-core"]
 categories = ["asynchronous", "concurrency"]

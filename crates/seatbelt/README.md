@@ -182,20 +182,20 @@ Enable the features that the service needs:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCa3JlY292ZXJhYmxlZTAuMy4xgmhzZWF0YmVsdGYwLjEzLjCCZHRpY2tmMC4xMC4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
- [__link0]: https://crates.io/crates/layered/0.3.10
- [__link1]: https://docs.rs/layered/0.3.10/layered/?search=Stack
- [__link10]: https://docs.rs/seatbelt/0.13.0/seatbelt/hedging/index.html
- [__link11]: https://docs.rs/seatbelt/0.13.0/seatbelt/breaker/index.html
- [__link12]: https://docs.rs/seatbelt/0.13.0/seatbelt/fallback/index.html
- [__link13]: https://docs.rs/seatbelt/0.13.0/seatbelt/chaos/index.html
- [__link14]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::injection
- [__link15]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::latency
- [__link16]: https://docs.rs/observed/0.31.0/observed/?search=Sink
- [__link17]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext::sink
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCa3JlY292ZXJhYmxlZTAuMy4ygmhzZWF0YmVsdGYwLjE0LjCCZHRpY2tmMC4xMS4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
+ [__link0]: https://crates.io/crates/layered/0.3.11
+ [__link1]: https://docs.rs/layered/0.3.11/layered/?search=Stack
+ [__link10]: https://docs.rs/seatbelt/0.14.0/seatbelt/hedging/index.html
+ [__link11]: https://docs.rs/seatbelt/0.14.0/seatbelt/breaker/index.html
+ [__link12]: https://docs.rs/seatbelt/0.14.0/seatbelt/fallback/index.html
+ [__link13]: https://docs.rs/seatbelt/0.14.0/seatbelt/chaos/index.html
+ [__link14]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::injection
+ [__link15]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::latency
+ [__link16]: https://docs.rs/observed/0.32.0/observed/?search=Sink
+ [__link17]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext::sink
  [__link18]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout.rs
  [__link19]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout_advanced.rs
- [__link2]: https://docs.rs/tick/0.10.0/tick/?search=Clock
+ [__link2]: https://docs.rs/tick/0.11.0/tick/?search=Clock
  [__link20]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry.rs
  [__link21]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry_advanced.rs
  [__link22]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry_outage.rs
@@ -206,21 +206,21 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link27]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/tower.rs
  [__link28]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.rs
  [__link29]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.json
- [__link3]: https://crates.io/crates/tick/0.10.0
+ [__link3]: https://crates.io/crates/tick/0.11.0
  [__link30]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection.rs
  [__link31]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection_advanced.rs
  [__link32]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_latency.rs
- [__link33]: https://docs.rs/seatbelt/0.13.0/seatbelt/timeout/index.html
- [__link34]: https://docs.rs/seatbelt/0.13.0/seatbelt/retry/index.html
- [__link35]: https://docs.rs/seatbelt/0.13.0/seatbelt/hedging/index.html
- [__link36]: https://docs.rs/seatbelt/0.13.0/seatbelt/breaker/index.html
- [__link37]: https://docs.rs/seatbelt/0.13.0/seatbelt/fallback/index.html
- [__link38]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::injection
- [__link39]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::latency
- [__link4]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext
+ [__link33]: https://docs.rs/seatbelt/0.14.0/seatbelt/timeout/index.html
+ [__link34]: https://docs.rs/seatbelt/0.14.0/seatbelt/retry/index.html
+ [__link35]: https://docs.rs/seatbelt/0.14.0/seatbelt/hedging/index.html
+ [__link36]: https://docs.rs/seatbelt/0.14.0/seatbelt/breaker/index.html
+ [__link37]: https://docs.rs/seatbelt/0.14.0/seatbelt/fallback/index.html
+ [__link38]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::injection
+ [__link39]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::latency
+ [__link4]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext
  [__link40]: https://docs.rs/tower-service/0.3.3/tower_service/?search=Service
- [__link5]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext
- [__link6]: https://docs.rs/recoverable/0.3.1/recoverable/?search=RecoveryInfo
- [__link7]: https://docs.rs/recoverable/0.3.1/recoverable/?search=Recovery
- [__link8]: https://docs.rs/seatbelt/0.13.0/seatbelt/timeout/index.html
- [__link9]: https://docs.rs/seatbelt/0.13.0/seatbelt/retry/index.html
+ [__link5]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext
+ [__link6]: https://docs.rs/recoverable/0.3.2/recoverable/?search=RecoveryInfo
+ [__link7]: https://docs.rs/recoverable/0.3.2/recoverable/?search=Recovery
+ [__link8]: https://docs.rs/seatbelt/0.14.0/seatbelt/timeout/index.html
+ [__link9]: https://docs.rs/seatbelt/0.14.0/seatbelt/retry/index.html
