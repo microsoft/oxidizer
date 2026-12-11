@@ -1414,10 +1414,7 @@ fn runtime_task_search_popup_shows_input_and_errors() {
     };
     assert!(!app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL));
     assert!(app.task_search_popup.is_none());
-    assert_eq!(
-        app.status,
-        "Task ID search is available in Runtime Task after a snapshot is loaded."
-    );
+    assert_eq!(app.status, "Task ID search is available in Detail after a snapshot is loaded.");
     if let Screen::Connected { tab, .. } = &mut app.screen {
         *tab = MonitorTab::RuntimeTask;
     }

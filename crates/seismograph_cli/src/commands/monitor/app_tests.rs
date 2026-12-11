@@ -405,11 +405,13 @@ fn opening_a_runtime_task_discards_the_poll_from_the_previous_task() {
         (KeyCode::Enter, Some(capture.as_ref()), true),
         (KeyCode::Enter, None, false),
         (KeyCode::Up, Some(capture.as_ref()), true),
-        (KeyCode::Up, None, true),
+        (KeyCode::Up, None, false),
         (KeyCode::Down, Some(capture.as_ref()), true),
         (KeyCode::Down, None, false),
-        (KeyCode::Home, Some(capture.as_ref()), false),
-        (KeyCode::End, Some(capture.as_ref()), false),
+        (KeyCode::Home, Some(capture.as_ref()), true),
+        (KeyCode::Home, None, false),
+        (KeyCode::End, Some(capture.as_ref()), true),
+        (KeyCode::End, None, false),
     ] {
         let selected_poll = Some((1, 8, 2));
         let mut view = RuntimeViewState {
