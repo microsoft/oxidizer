@@ -9,13 +9,11 @@
 #![allow(clippy::items_after_statements, reason = "test-local helpers are clearer beside their use")]
 #![allow(clippy::unwrap_used, reason = "coverage tests")]
 
-mod common;
-
 use core::fmt::Debug;
 
-use common::{FailingAllocator, SyncFailingAllocator};
 use multitude::de::{DeserializationLimits, DeserializeIn, DeserializeInSeed};
 use multitude::{Arc, Arena, Box, Cow, Rc};
+use multitude_testing::{FailingAllocator, SendFailingAllocator};
 use serde::de::value::{BorrowedStrDeserializer, Error as ValueError, SeqDeserializer, StringDeserializer, U64Deserializer};
 use serde::de::{DeserializeSeed as _, Deserializer, Visitor};
 
@@ -195,7 +193,7 @@ fn sized_pointer_and_root_adapters_cover_success_limit_and_allocation_errors() {
     let failing = Arena::new_in(FailingAllocator::new(0));
     assert!(<Box<u64, _> as DeserializeIn<'_, _>>::deserialize_in(&failing, U64Deserializer::<ValueError>::new(1)).is_err());
     assert!(<Rc<u64, _> as DeserializeIn<'_, _>>::deserialize_in(&failing, U64Deserializer::<ValueError>::new(1)).is_err());
-    let sync_failing = Arena::new_in(SyncFailingAllocator::new(0));
+    let sync_failing = Arena::new_in(SendFailingAllocator::new(0));
     assert!(<Arc<u64, _> as DeserializeIn<'_, _>>::deserialize_in(&sync_failing, U64Deserializer::<ValueError>::new(1)).is_err());
 }
 

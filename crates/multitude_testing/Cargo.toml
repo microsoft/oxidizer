@@ -1,0 +1,34 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "multitude_testing"
+description = "Shared test helpers for the multitude crate."
+version = "0.0.0"
+readme = "README.md"
+publish = false
+
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+include = { workspace = true }
+
+[package.metadata.cargo_check_external_types]
+# This unpublished test-helper crate has no public compatibility contract, so
+# allow every external type used by its testing API.
+allowed_external_types = ["*"]
+
+# This test-helper crate is excluded from coverage instrumentation because its
+# behavior is validated only through the production crates' tests.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[dependencies]
+allocator-api2 = { workspace = true, features = ["alloc"] }
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

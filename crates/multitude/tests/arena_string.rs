@@ -15,8 +15,6 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::approx_constant, reason = "test uses 3.14 intentionally as a display value")]
 
-mod common;
-
 use core::cmp::Ordering;
 
 use multitude::strings::String;
@@ -155,7 +153,7 @@ fn traits_compile() {
     assert!(s < big);
     assert_eq!(s.cmp(&big), Ordering::Less);
     assert_eq!(s.partial_cmp(&big), Some(Ordering::Less));
-    assert_eq!(common::hash_of(&s), common::hash_of(&other));
+    assert_eq!(multitude_testing::hash_of(&s), multitude_testing::hash_of(&other));
 }
 
 #[test]
@@ -211,7 +209,7 @@ fn try_with_capacity_in_zero_does_not_allocate() {
 fn try_push_str_returns_err_on_alloc_failure() {
     use multitude::AllocError;
     // FailingAllocator with 0 budget: every allocate() fails.
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut s = arena.alloc_string();
     let err: AllocError = s.try_push_str("x").unwrap_err();
@@ -220,7 +218,7 @@ fn try_push_str_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_push_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut s = arena.alloc_string();
     let _ = s.try_push('x').unwrap_err();
@@ -228,7 +226,7 @@ fn try_push_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_reserve_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut s = arena.alloc_string();
     let _ = s.try_reserve(16).unwrap_err();
@@ -236,7 +234,7 @@ fn try_reserve_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_with_capacity_in_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let result = arena.try_alloc_string_with_capacity(16);
     let _ = result.unwrap_err();
@@ -732,8 +730,6 @@ mod arena_str {
 
     use multitude::Arena;
 
-    use crate::common;
-
     #[test]
     fn arena_arc_str_basic() {
         let arena = Arena::new();
@@ -771,7 +767,7 @@ mod arena_str {
         assert!(s < big);
         assert_eq!(s.cmp(&big), Ordering::Less);
         assert_eq!(s.partial_cmp(&big), Some(Ordering::Less));
-        assert_eq!(common::hash_of(&s), common::hash_of(&other));
+        assert_eq!(multitude_testing::hash_of(&s), multitude_testing::hash_of(&other));
     }
 
     #[test]
@@ -817,8 +813,6 @@ mod arena_box_str {
     use std::collections::{BTreeMap, HashMap};
 
     use multitude::{Arena, Box};
-
-    use crate::common;
 
     #[test]
     fn arena_box_str_basic() {
@@ -893,7 +887,7 @@ mod arena_box_str {
         assert!(s < big);
         assert_eq!(s.cmp(&big), Ordering::Less);
         assert_eq!(s.partial_cmp(&big), Some(Ordering::Less));
-        assert_eq!(common::hash_of(&s), common::hash_of(&other));
+        assert_eq!(multitude_testing::hash_of(&s), multitude_testing::hash_of(&other));
     }
 
     #[test]
@@ -991,9 +985,6 @@ mod storage_and_ownership {
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
     use multitude::Arena;
     use multitude::strings::String as MString;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn with_capacity_zero_does_not_allocate() {
@@ -1099,9 +1090,6 @@ mod format_macro {
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     #[test]
     fn format_macro_basic() {

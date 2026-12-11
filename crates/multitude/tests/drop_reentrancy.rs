@@ -10,8 +10,6 @@
 
 //! Drop and teardown reentrancy tests.
 
-mod common;
-
 mod arena_drop_reentrancy {
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
     #![allow(clippy::unwrap_used, reason = "test code")]
@@ -26,8 +24,6 @@ mod arena_drop_reentrancy {
 
     use multitude::{Arc, Arena};
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
     #[test]
     fn drop_runs_destructors_that_drop_other_smart_pointers() {
         static OUTER: AtomicUsize = AtomicUsize::new(0);
@@ -277,9 +273,6 @@ mod alloc_reentrancy {
     use core::cell::Cell;
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 }
 
 mod drop_behavior {
@@ -290,7 +283,4 @@ mod drop_behavior {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 }

@@ -10,11 +10,9 @@
 #![allow(clippy::assertions_on_result_states, reason = "tests assert Result states directly")]
 #![allow(clippy::cast_possible_truncation, reason = "test code casts small known-bounded indices")]
 
-mod common;
-
-use common::{FailingAllocator, SendFailingAllocator};
 use multitude::Arena;
 use multitude::vec::Vec as MVec;
+use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
 // ===========================================================================
 // A. Local uninit / zeroed family
@@ -411,16 +409,15 @@ mod alloc_panics_on_failing_allocator {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use multitude::Arena;
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
     #[cfg(feature = "utf16")]
     use widestring::utf16str;
-
-    use crate::common::{FailingAllocator, SyncFailingAllocator};
 
     fn fa() -> Arena<FailingAllocator> {
         Arena::new_in(FailingAllocator::new(0))
     }
-    fn sfa() -> Arena<SyncFailingAllocator> {
-        Arena::new_in(SyncFailingAllocator::new(0))
+    fn sfa() -> Arena<SendFailingAllocator> {
+        Arena::new_in(SendFailingAllocator::new(0))
     }
 
     #[test]
@@ -767,13 +764,12 @@ mod try_alloc_returns_err_on_failing_allocator {
     #![allow(clippy::needless_borrows_for_generic_args, reason = "tests prefer explicit borrows")]
     #![allow(clippy::redundant_slicing, reason = "tests prefer explicit slicing")]
     use multitude::Arena;
+    use multitude_testing::SendFailingAllocator;
     #[cfg(feature = "utf16")]
     use widestring::utf16str;
 
-    use crate::common::SyncFailingAllocator;
-
-    fn fa() -> Arena<SyncFailingAllocator> {
-        Arena::new_in(SyncFailingAllocator::new(0))
+    fn fa() -> Arena<SendFailingAllocator> {
+        Arena::new_in(SendFailingAllocator::new(0))
     }
 
     #[test]
