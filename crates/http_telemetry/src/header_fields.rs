@@ -15,7 +15,7 @@ use observed::processing::FieldVisitorFn;
 use observed::{Value, VisitFields};
 use smallvec::SmallVec;
 
-use crate::interner::intern;
+use crate::interner::{intern, intern_data_class};
 
 pub(crate) const REQUEST_HEADER_PREFIX: &str = "http.request.header.";
 pub(crate) const RESPONSE_HEADER_PREFIX: &str = "http.response.header.";
@@ -38,7 +38,7 @@ pub(crate) fn header_fields(header_dataclass_map: &HeaderMap<DataClass>, prefix:
             .map(|(header_name, data_class)| HeaderField {
                 header_name: header_name.clone(),
                 descriptor: FieldDescriptor::log_only(intern(&format!("{prefix}{header_name}"))),
-                data_class: data_class.clone(),
+                data_class: intern_data_class(data_class),
             })
             .collect(),
     )
@@ -125,6 +125,8 @@ impl fmt::Display for JoinedValues<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr;
+
     use super::*;
 
     struct RejectNonEmptyWrites;
@@ -143,5 +145,17 @@ mod tests {
         };
 
         assert_eq!([written(&[b"a"]), written(&[b"", b"a"]), written(&[b"\xff"])], [Err(fmt::Error); 3]);
+    }
+
+    #[test]
+    fn header_field_keeps_a_data_class_from_a_file_with_interned_text() {
+        let from_file: DataClass = serde_json::from_str(r#""loaded/header""#).unwrap();
+        let mut data_classes: HeaderMap<DataClass> = HeaderMap::default();
+        data_classes.insert(HeaderName::from_static("x-loaded"), from_file);
+
+        let fields = header_fields(&data_classes, REQUEST_HEADER_PREFIX).unwrap();
+
+        let data_class = &fields[0].data_class;
+        assert!(ptr::eq(data_class.taxonomy(), intern("loaded")) && ptr::eq(data_class.name(), intern("header")));
     }
 }

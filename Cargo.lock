@@ -2674,6 +2674,7 @@ dependencies = [
 name = "http_telemetry"
 version = "0.3.0"
 dependencies = [
+ "arc-swap",
  "bytesbuf",
  "criterion",
  "data_privacy",
@@ -2693,7 +2694,10 @@ dependencies = [
  "ohno 0.5.4",
  "parking_lot 0.13.0",
  "routerama",
+ "serde",
+ "serde_json",
  "smallvec",
+ "tempfile",
  "templated_uri",
  "tick",
  "tokio",

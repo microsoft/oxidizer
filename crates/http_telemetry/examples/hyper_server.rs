@@ -56,7 +56,7 @@ use http::header::{CONTENT_TYPE, HOST, LOCATION};
 use http::{HeaderName, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use http_extensions::{HttpBodyBuilder, HttpError, HttpRequest};
-use http_telemetry::{MediaTypeError, Telemetry};
+use http_telemetry::{MediaType, MediaTypeError, Telemetry};
 use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
@@ -228,13 +228,14 @@ async fn main() -> Result<(), MediaTypeError> {
             Ok::<_, HttpError>(response)
         }
     });
+    let json = MediaType::new("application/json")?;
     let telemetry = Telemetry::server(sink)
         .excluded_paths([BasePath::from_static("/health/")])
         .route_resolver(BookRoute::resolver())
         .route_parameter_data_classes([("book", PUBLIC)])
         .request_header_data_classes([(REQUEST_ID, PUBLIC)])
-        .log_request_bodies(["application/json"], PUBLIC)?
-        .log_response_bodies(["application/json"], PUBLIC)?;
+        .log_request_bodies([json.clone()], PUBLIC)
+        .log_response_bodies([json], PUBLIC);
     let service = Arc::new((telemetry, handler).into_service());
 
     // hyper serves each connection, and takes HTTP/1.1 and HTTP/2 on the same port.

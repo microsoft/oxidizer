@@ -354,10 +354,43 @@
 //! # let _ = response;
 //! # }
 //! ```
+//!
+//! # Configuration from files
+//!
+//! [`ServerConfig`] and [`ClientConfig`] hold the configuration of HTTP telemetry, and the method `config` of
+//! [`TelemetryLayer`] applies it to a layer. With the feature `serde`, a service can read the configuration from a file
+//! in any serde format. A data class is written as `taxonomy/name`.
+//!
+//! ```
+//! # fn main() {
+//! # #[cfg(feature = "serde")] {
+//! use http_telemetry::{ServerConfig, Telemetry};
+//! use observed::Sink;
+//!
+//! let config: ServerConfig = serde_json::from_str(
+//!     r#"{
+//!         "excluded_paths": ["/health/"],
+//!         "request_header_data_classes": { "x-request-id": "example/public" },
+//!         "log_request_bodies": { "media_types": ["application/json"], "data_class": "example/public" }
+//!     }"#,
+//! )
+//! .expect("the text holds a valid configuration");
+//! let layer = Telemetry::server(Sink::noop()).config(&config);
+//! # let _ = layer;
+//! # }
+//! # }
+//! ```
+//!
+//! To change the configuration at runtime, without a restart, take the handle of the layer with
+//! [`TelemetryLayer::config_handle`] when the service starts, and call [`ConfigHandle::update`] each time the
+//! configuration changes. In the example
+//! [`http_telemetry_config`](https://github.com/microsoft/oxidizer/blob/main/crates/http_telemetry/examples/http_telemetry_config.rs),
+//! a thread watches the configuration file and calls `update` when the file changes.
 
 mod body_buffer;
 mod body_field;
 mod client;
+mod config;
 mod drop_guard;
 mod header_fields;
 mod interner;
@@ -368,6 +401,7 @@ mod shared;
 mod telemetry;
 
 pub use client::Client;
-pub use media_types::MediaTypeError;
+pub use config::{BodyLoggingConfig, ClientConfig, ConfigHandle, ServerConfig};
+pub use media_types::{MediaType, MediaTypeError};
 pub use server::Server;
 pub use telemetry::{Telemetry, TelemetryLayer};
