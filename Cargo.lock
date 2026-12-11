@@ -356,6 +356,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "arty_mio"
+version = "0.1.0"
+dependencies = [
+ "arty",
+ "arty_io_core",
+ "criterion",
+ "ctor",
+ "data_privacy",
+ "metabench",
+ "mio",
+ "observed",
+ "observed_testing",
+ "ohno 0.5.4",
+ "performables",
+ "static_assertions",
+ "testing_aids",
+ "thread_aware",
+ "thread_aware_core",
+]
+
+[[package]]
 name = "arty_tokio"
 version = "0.4.0"
 dependencies = [
