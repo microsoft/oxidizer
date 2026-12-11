@@ -56,14 +56,6 @@ pub(crate) fn register_factory<FF, F, T>(
     T: TaskCompletion<F::Output>,
 {
     let observers = observers.map(|observers| observers.relocate_to(context.thread()));
-    // Hooks and pool callbacks can start shutdown after the task was accepted.
-    if let Some(cause) = context.dispatcher().shutdown().cause() {
-        drop(future_factory);
-        drop(observers);
-        drop(monitoring);
-        completion.cancelled(cause);
-        return;
-    }
 
     let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context))) {
         Ok(future) => future,

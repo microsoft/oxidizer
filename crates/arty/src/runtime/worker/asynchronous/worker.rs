@@ -300,9 +300,6 @@ impl Worker {
         if self.run_hooks_changed.get() {
             return CycleAction::Rewrap;
         }
-        if matches!(self.shutdown.state(), ShutdownState::Started) {
-            return CycleAction::Shutdown;
-        }
 
         let spawn_batch_exhausted = matches!(self.process_spawn_commands(), BatchProgress::LimitReached);
         let jobs_exhausted = self.take_jobs() == JOBS_PER_CYCLE;
@@ -345,12 +342,8 @@ impl Worker {
         } else if
         // #[gamma::skip(cond.always_false, relational.gt_to_lt, literal.int_increment, tag = "timeout", reason = "A worker that ignores the jobs it took sleeps while their tasks wait, so the test run hangs.")]
         self.take_jobs() > 0 {
-            if matches!(self.shutdown.state(), ShutdownState::Started) {
-                CycleAction::Shutdown
-            } else {
-                // Before the worker sleeps, the thread pool can give it more work.
-                CycleAction::Poll
-            }
+            // Before the worker sleeps, the thread pool can give it more work.
+            CycleAction::Poll
         } else if RuntimeDriverHost::has_primary_current() {
             CycleAction::WaitForIo(next_timer)
         } else {
@@ -408,9 +401,6 @@ impl Worker {
     /// The worker asks until the pool has no task for it, or until it took
     /// `JOBS_PER_CYCLE` tasks.
     fn take_jobs(&self) -> usize {
-        if matches!(self.shutdown.state(), ShutdownState::Started) {
-            return 0;
-        }
         let ReadyWorkerState { context, .. } = self
             .state
             .as_ref()
@@ -425,9 +415,6 @@ impl Worker {
             job.start(context, &self.tasks);
             // #[gamma::skip(stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Without the count, a pool that keeps receiving tasks keeps the worker in this loop, so the test run hangs.")]
             taken = taken.saturating_add(1);
-            if matches!(self.shutdown.state(), ShutdownState::Started) {
-                break;
-            }
         }
         taken
     }
@@ -452,9 +439,6 @@ impl Worker {
         // during this batch, prepare_cycle stops before polling newly registered tasks.
         let mut processed = 0_usize;
         for future_factory in std::iter::from_fn(|| commands.spawn_receiver().try_recv().ok()).take(COMMANDS_PER_CYCLE) {
-            if matches!(self.shutdown.state(), ShutdownState::Started) {
-                return BatchProgress::Drained;
-            }
             future_factory.register(context, &self.tasks);
             processed = processed.saturating_add(1);
             if !commands.system_receiver().is_empty() {
@@ -2389,7 +2373,7 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_published_during_registration_skips_later_user_factories() {
+    fn shutdown_published_during_registration_cancels_later_tasks_before_polling() {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
@@ -2404,16 +2388,15 @@ mod tests {
                 shutdown.begin(ShutdownCause::default());
             }))
             .unwrap();
-        let invoked = Arc::new(AtomicBool::new(false));
+        let polled = Arc::new(AtomicBool::new(false));
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
         let join = dispatcher.core().spawn_remote(
             Some(&endpoint),
             {
-                let invoked = Arc::clone(&invoked);
-                move |_| {
-                    invoked.store(true, Ordering::Relaxed);
-                    std::future::ready(())
+                let polled = Arc::clone(&polled);
+                move |_| async move {
+                    polled.store(true, Ordering::Relaxed);
                 }
             },
             seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
@@ -2421,7 +2404,7 @@ mod tests {
 
         assert!(worker.execute_step().is_break());
 
-        assert!(!invoked.load(Ordering::Relaxed));
+        assert!(!polled.load(Ordering::Relaxed));
         let mut join = std::pin::pin!(join);
         let std::task::Poll::Ready(Err(error)) = join.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())) else {
             panic!("task registered during shutdown must be cancelled");

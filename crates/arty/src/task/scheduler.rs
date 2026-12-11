@@ -156,13 +156,10 @@ impl Scheduler {
         F: Future<Output = R> + 'static,
         R: ThreadAware + 'static,
     {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
-            return join_handle;
-        }
         let identity = TaskIdentity::from_location(Location::caller());
         self.dispatcher.with_worker(destination, |worker| match worker {
             Some(worker) => self.spawn_relocating(Some(worker), data, f, identity),
-            None => JoinHandle::invalid_destination(),
+            None => JoinHandle::try_from_shutdown(self.dispatcher.shutdown()).unwrap_or_else(JoinHandle::invalid_destination),
         })
     }
 

@@ -230,7 +230,7 @@ fn a_task_that_waits_in_the_pool_ends_when_shutdown_reaches_its_worker() {
 }
 
 #[test]
-fn shutdown_during_a_pool_request_discards_the_returned_factory() {
+fn shutdown_during_a_pool_request_cancels_the_task_before_poll() {
     struct ShutdownOnRequest {
         job: Mutex<Option<RemoteTask>>,
         control: Arc<OnceLock<RuntimeControl>>,
@@ -264,11 +264,15 @@ fn shutdown_during_a_pool_request_discards_the_returned_factory() {
     );
     control.set(runtime.control().clone()).unwrap();
 
-    let task = runtime.scheduler().spawn_anywhere((), |_, ()| -> std::future::Ready<()> {
-        panic!("a stopped worker must not call the factory");
-    });
+    let polled = Arc::new(AtomicBool::new(false));
+    let task = runtime
+        .scheduler()
+        .spawn_anywhere(Unaware(Arc::clone(&polled)), |_, Unaware(polled)| async move {
+            polled.store(true, Ordering::Release);
+        });
     registry.attach_worker().unwrap().run();
     assert_eq!(task.join().unwrap_err().shutdown_cause(), Some(ShutdownCause::Requested));
+    assert!(!polled.load(Ordering::Acquire));
     runtime.stop().unwrap();
 }
 
