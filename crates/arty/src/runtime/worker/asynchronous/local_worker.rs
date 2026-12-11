@@ -228,9 +228,8 @@ impl LocalWorker {
                 return Ok(handle);
             }
             let tasks = &current.tasks;
-            let monitoring = start_async_monitoring::<F>(dispatcher.monitoring(), identity, || {
-                FACTORY_TASK.get().or_else(|| tasks.current())
-            });
+            let monitoring =
+                start_async_monitoring::<F>(dispatcher.monitoring(), identity, || FACTORY_TASK.get().or_else(|| tasks.current()));
             let observers = if current.has_spawn_hooks.get() {
                 match Self::execute_spawn_hooks(context.thread().clone(), identity) {
                     Ok(observers) => observers,
