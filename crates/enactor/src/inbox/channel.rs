@@ -135,7 +135,7 @@ impl<T> Receiver<T> {
 
 /// Creates a bounded channel that allocates room for messages as they queue up.
 pub(crate) fn bounded<T>(capacity: NonZeroUsize) -> (Sender<T>, Receiver<T>) {
-    let (tx, rx) = channel::bounded_lazy(capacity);
+    let (tx, rx) = channel::bounded_lazy(capacity.get());
     (Sender(tx), Receiver(rx))
 }
 

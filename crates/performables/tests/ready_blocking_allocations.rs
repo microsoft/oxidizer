@@ -5,7 +5,6 @@
 
 #![cfg(not(miri))]
 
-use std::num::NonZeroUsize;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -70,7 +69,7 @@ fn measure_heap<T>(operation: impl FnOnce() -> T) -> (T, u64, u64) {
 
 #[test]
 fn lazy_bounded_queue_creation_reserves_no_buffer() {
-    let (channel, allocations, bytes) = measure_heap(|| bounded_lazy::<u64>(NonZeroUsize::new(1024).unwrap()));
+    let (channel, allocations, bytes) = measure_heap(|| bounded_lazy::<u64>(1024));
     assert_eq!(allocations, 1);
     assert!(bytes <= 200, "a lazy bounded queue's shared state needs {bytes} bytes");
     drop(channel);
@@ -128,7 +127,7 @@ fn warmed_blocking_timeouts_do_not_allocate() {
 
 #[test]
 fn ready_queue_send_and_receive_do_not_allocate() {
-    for (sender, receiver) in [bounded(1), bounded_lazy(NonZeroUsize::MIN), unbounded()] {
+    for (sender, receiver) in [bounded(1), bounded_lazy(1), unbounded()] {
         sender.try_send(0).unwrap();
         receiver.try_recv().unwrap();
         let measured = measure_allocations(|| (sender.send(7), receiver.recv()));
@@ -139,7 +138,7 @@ fn ready_queue_send_and_receive_do_not_allocate() {
 
 #[test]
 fn lazy_bounded_queue_allocates_its_buffer_on_the_first_send() {
-    let (eager, lazy) = measure_allocations(|| (bounded::<u64>(1024), bounded_lazy::<u64>(NonZeroUsize::new(1024).unwrap()))).0;
+    let (eager, lazy) = measure_allocations(|| (bounded::<u64>(1024), bounded_lazy::<u64>(1024))).0;
     let ((), eager_send) = measure_allocations(|| eager.0.try_send(7).unwrap());
     let ((), lazy_send) = measure_allocations(|| lazy.0.try_send(7).unwrap());
 

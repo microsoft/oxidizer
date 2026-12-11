@@ -57,16 +57,17 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 /// example the mailboxes of many actors. In every other way it works like
 /// [`bounded`].
 ///
+/// # Panics
+///
+/// Panics if `capacity` is zero.
+///
 /// # Examples
 ///
 /// ```
-/// use std::num::NonZeroUsize;
-///
 /// use performables::sync::channel;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// const CAPACITY: NonZeroUsize = NonZeroUsize::new(1024).expect("1024 is not zero");
-/// let (sender, receiver) = channel::bounded_lazy::<u64>(CAPACITY);
+/// let (sender, receiver) = channel::bounded_lazy::<u64>(1024);
 ///
 /// // The channel has no buffer yet. This send allocates room for one value.
 /// sender.try_send(7)?;
@@ -75,8 +76,8 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 /// # }
 /// ```
 #[must_use]
-pub fn bounded_lazy<T>(capacity: NonZeroUsize) -> (Sender<T>, Receiver<T>) {
-    queue(Some(capacity), VecDeque::new())
+pub fn bounded_lazy<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    queue(Some(nonzero_capacity(capacity)), VecDeque::new())
 }
 
 /// Creates an unbounded multi-producer, multi-consumer queue channel.
@@ -2942,7 +2943,7 @@ mod tests {
 
     #[test]
     fn lazy_queue_doubles_its_buffer_up_to_its_capacity() {
-        let (sender, _receiver) = super::bounded_lazy(std::num::NonZeroUsize::new(5).unwrap());
+        let (sender, _receiver) = super::bounded_lazy(5);
         let buffer_size = || sender.shared.state().values.capacity();
         assert_eq!(buffer_size(), 0);
 

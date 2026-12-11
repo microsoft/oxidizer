@@ -9,7 +9,6 @@
 mod waker_support;
 
 use std::iter::from_fn;
-use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1018,14 +1017,9 @@ fn channel_operations_share_runtime_telemetry_identity() {
 /// Creates a bounded queue with the given capacity.
 type BoundedConstructor<T> = fn(usize) -> (Sender<T>, Receiver<T>);
 
-/// Creates a lazy bounded queue from a plain capacity, like [`bounded`] takes.
-fn bounded_lazy_usize<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    bounded_lazy(NonZeroUsize::new(capacity).expect("the bounded queue tests use nonzero capacities"))
-}
-
 /// Returns each bounded constructor with its name, for assertion messages.
 fn bounded_constructors<T>() -> [(&'static str, BoundedConstructor<T>); 2] {
-    [("bounded", bounded::<T>), ("bounded_lazy", bounded_lazy_usize::<T>)]
+    [("bounded", bounded::<T>), ("bounded_lazy", bounded_lazy::<T>)]
 }
 
 #[test]

@@ -319,7 +319,7 @@ fn pick(len: usize, choice: u8) -> Option<usize> {
 
 fn run(script: &Script) {
     let capacity = NonZeroUsize::MIN.saturating_add(usize::from(script.capacity % 4));
-    let channels = [("bounded", bounded(capacity.get())), ("bounded_lazy", bounded_lazy(capacity))];
+    let channels = [("bounded", bounded(capacity.get())), ("bounded_lazy", bounded_lazy(capacity.get()))];
     for (constructor, channel) in channels {
         let mut harness = Harness::new(constructor, capacity, channel);
         for (index, &step) in script.steps.iter().take(MAX_STEPS).enumerate() {
