@@ -112,8 +112,8 @@ must then reject new operations.
 
 When an async worker shuts down, the runtime stops calling `execute_cycle`. It synchronously
 calls [`Driver::shutdown`][__link15] for every driver that the worker owns. Each driver rejects new
-operations and uses a finite shutdown limit. A returned [`DriverError`][__link16] does not stop the
-runtime from attempting to shut down the remaining drivers.
+operations. A returned [`DriverError`][__link16] does not stop the runtime from attempting to shut down
+the remaining drivers.
 
 
 <hr/>
@@ -121,21 +121,21 @@ runtime from attempting to shut down the remaining drivers.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbKwi10RKfXWwb3V7vIS1nNKQbikfCF7f-dAsbkTEDdfGlU0hhZIKCbGFydHlfaW9fY29yZWUwLjUuMIJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjQ
- [__link0]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=IoContext
- [__link1]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=Driver
- [__link10]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverOptions::thread
- [__link11]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverOptions
- [__link12]: https://docs.rs/thread_aware_core/0.1.4/thread_aware_core/?search=ThreadAware
- [__link13]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverOptions
- [__link14]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=Driver::waker
- [__link15]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=Driver::shutdown
- [__link16]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverError
- [__link2]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=Driver::execute_cycle
- [__link3]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=IoContext::ContextOptions
- [__link4]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverRole::Primary
- [__link5]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverOptions
- [__link6]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=Cycle::max_wait
- [__link7]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=DriverRole::Secondary
- [__link8]: https://docs.rs/thread_aware_core/0.1.4/thread_aware_core/?search=ThreadAware::relocate
- [__link9]: https://docs.rs/arty_io_core/0.5.0/arty_io_core/?search=IoContext::driver
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbYoL2Mp7MTlgbamkWuvzng3QbAUI01_5CIGkbQ9lrzDuMIDxhZIKCbGFydHlfaW9fY29yZWUwLjUuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjU
+ [__link0]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
+ [__link1]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver
+ [__link10]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions::thread
+ [__link11]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
+ [__link12]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
+ [__link13]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
+ [__link14]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::waker
+ [__link15]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::shutdown
+ [__link16]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverError
+ [__link2]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::execute_cycle
+ [__link3]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext::ContextOptions
+ [__link4]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverRole::Primary
+ [__link5]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
+ [__link6]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Cycle::max_wait
+ [__link7]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverRole::Secondary
+ [__link8]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
+ [__link9]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext::driver

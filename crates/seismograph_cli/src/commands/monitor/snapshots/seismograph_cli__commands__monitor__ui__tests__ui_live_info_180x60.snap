@@ -4,7 +4,7 @@ expression: "render_sized(&app, width, height)"
 ---
 180x60
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Live event-class rates · events/s ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Allocations 5/s  General 0/s  Arc deref 0/s  Runtime 9/s  I/O 0/s  Cache 0/s                                                                                                      │
@@ -48,7 +48,7 @@ expression: "render_sized(&app, width, height)"
 │Runtime tasks     : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
 │I/O               : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
 │Cache             : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
-│Memory / thread   : 18.00 MiB                                                           ││                                                                                        │
+│Memory / thread   : 19.00 MiB                                                           ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │

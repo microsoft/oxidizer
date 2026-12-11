@@ -3,14 +3,13 @@
 
 //! Primitive families, operation groups, objects, and raw stack groups.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use seismograph::recorder::event::{EventPayload, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
-use crate::StackId;
-use crate::build::{EventObservation, EventObserver};
+use crate::CallSite;
 use crate::capture::Storage;
 pub use crate::operations::Family as FamilyKind;
 use crate::operations::Operation;
@@ -71,9 +70,9 @@ pub struct OperationGroup {
     hotspots: Box<[Hotspot]>,
 }
 
-/// One exact raw stack group for an operation.
+/// One call-site group for an operation.
 pub struct Hotspot {
-    stack_id: Option<StackId>,
+    call_site: CallSite,
     events: u64,
 }
 
@@ -82,11 +81,11 @@ pub(crate) struct Fact {
     pub(crate) thread_id: ThreadId,
     pub(crate) operation: Operation,
     pub(crate) object_id: ObjectId,
-    pub(crate) stack_id: Option<StackId>,
+    pub(crate) call_site: CallSite,
 }
 
 pub(crate) struct Builder {
-    event_indices: Vec<usize>,
+    event_indices: Vec<u32>,
 }
 
 impl Builder {
@@ -94,70 +93,103 @@ impl Builder {
         Self { event_indices: Vec::new() }
     }
 
+    pub(crate) fn observe_index(&mut self, index: usize) {
+        self.event_indices
+            .push(u32::try_from(index).expect("retained event count was validated to fit in 32 bits"));
+    }
+
     pub(crate) fn finish(self, storage: &Arc<Storage>) -> Model {
-        let raw = self
+        let stack_count = storage.stacks.len();
+        // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "When has_lock_poison is true, summary falls back to aggregate_summary which produces the same global counts.")]
+        let mut has_lock_poison = false;
+        let facts = self
             .event_indices
             .into_iter()
-            .filter_map(|index| {
+            .filter_map(|raw_index| {
+                let index = usize::try_from(raw_index).expect("u32 fits in usize");
                 let event = &storage.events[index];
                 // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Builder::observe retains an event only when it maps to a supported non-allocation Operation, and retained event kinds are immutable.")]
                 let operation = Operation::from_event_kind(event.kind)?;
                 let object_id = object_id(event.payload)?;
+                has_lock_poison |= operation.is_lock_poison();
                 Some(Fact {
                     thread_id: event.thread_id,
                     operation,
                     object_id,
-                    stack_id: event.stack.clone(),
+                    call_site: event.call_site.clone(),
                 })
             })
             .collect::<Vec<_>>();
-        let facts = raw.clone();
-        let identified = raw
-            .iter()
-            .filter(|fact| !fact.operation.is_lock_poison())
-            .map(|fact| (fact.operation.family(), fact.object_id))
-            .collect::<BTreeSet<_>>();
-        let mut classified = Vec::<(FamilyKind, Fact)>::new();
-        for fact in raw {
+        let identified = has_lock_poison.then(|| {
+            facts
+                .iter()
+                .filter(|fact| !fact.operation.is_lock_poison())
+                .map(|fact| (fact.operation.family() as u8, fact.object_id))
+                .collect::<HashSet<_>>()
+        });
+        let mut by_family: [Vec<&Fact>; FamilyKind::COUNT] = std::array::from_fn(|_| Vec::new());
+        for fact in &facts {
             if fact.operation.is_lock_poison() {
+                let identified = identified
+                    .as_ref()
+                    .expect("identified set is built whenever lock poison is present");
                 let mut matched = false;
                 // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Both candidate families are always checked and later emitted in FamilyKind::PRIMITIVES order, so this temporary iteration order is unobservable.")]
                 for family in [FamilyKind::Mutex, FamilyKind::RwLock] {
-                    if identified.contains(&(family, fact.object_id)) {
-                        classified.push((family, fact.clone()));
+                    if identified.contains(&(family as u8, fact.object_id)) {
+                        by_family[family as usize].push(fact);
                         matched = true;
                     }
                 }
                 if !matched {
-                    classified.push((FamilyKind::UnknownLock, fact));
+                    by_family[FamilyKind::UnknownLock as usize].push(fact);
                 }
             } else {
-                classified.push((fact.operation.family(), fact));
+                by_family[fact.operation.family() as usize].push(fact);
             }
         }
-        let mut family_order = FamilyKind::PRIMITIVES.to_vec();
-        // #[gamma::skip(cond.always_true, relational.eq_to_ne, tag = "equivalent", reason = "Appending UnknownLock without an UnknownLock fact is removed immediately by family returning None, while real UnknownLock facts still append it.")]
-        if classified.iter().any(|(family, _)| *family == FamilyKind::UnknownLock) {
-            family_order.push(FamilyKind::UnknownLock);
+        let mut families = Vec::new();
+        // #[gamma::skip(unary.remove_not, tag = "equivalent", reason = "Reusing per-family object/thread sets is an optimization over aggregate_summary; falling back to aggregate_summary produces the same Summary.")]
+        let mut all_objects = (!has_lock_poison).then(HashSet::new);
+        // #[gamma::skip(unary.remove_not, tag = "equivalent", reason = "Reusing per-family object/thread sets is an optimization over aggregate_summary; falling back to aggregate_summary produces the same Summary.")]
+        let mut all_threads = (!has_lock_poison).then(HashSet::new);
+        let mut all_contentions = 0_u64;
+        for kind in FamilyKind::PRIMITIVES {
+            if let Some((built, objects, threads)) = family(kind, &by_family[kind as usize], stack_count) {
+                if let (Some(total_objects), Some(total_threads)) = (&mut all_objects, &mut all_threads) {
+                    total_objects.extend(objects);
+                    total_threads.extend(threads);
+                    all_contentions = all_contentions.saturating_add(built.summary.contentions);
+                }
+                families.push(built);
+            }
         }
-        let families = family_order
-            .into_iter()
-            .filter_map(|kind| family(kind, &classified))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let summary = aggregate_summary(facts.iter());
+        if let Some((built, _, _)) = family(FamilyKind::UnknownLock, &by_family[FamilyKind::UnknownLock as usize], stack_count) {
+            families.push(built);
+        }
+        let summary = if let (Some(objects), Some(threads)) = (all_objects, all_threads) {
+            Summary {
+                events: u64::try_from(facts.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
+                objects: u64::try_from(objects.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
+                threads: u64::try_from(threads.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
+                contentions: all_contentions,
+            }
+        } else {
+            aggregate_summary(facts.iter())
+        };
         Model {
             summary,
-            families,
+            families: families.into_boxed_slice(),
             facts: facts.into_boxed_slice(),
-        }
-    }
-}
-
-impl EventObserver for Builder {
-    fn observe(&mut self, event: EventObservation) {
-        if Operation::from_event_kind(event.kind).is_some_and(|operation| !operation.is_allocation()) {
-            self.event_indices.push(event.index);
         }
     }
 }
@@ -170,54 +202,139 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
     }
 }
 
-fn family(kind: FamilyKind, classified: &[(FamilyKind, Fact)]) -> Option<Family> {
-    let facts = classified
-        .iter()
-        .filter(|(family, _)| *family == kind)
-        .map(|(_, fact)| fact)
-        .collect::<Vec<_>>();
+// #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "stack_count sizes the direct-indexed by_stack fast-path; zeroing it routes all hotspots through by_other with identical sorted output.")]
+fn family(kind: FamilyKind, facts: &[&Fact], stack_count: usize) -> Option<(Family, HashSet<ObjectId>, HashSet<ThreadId>)> {
     if facts.is_empty() {
         return None;
     }
-    let operations = kind
-        .operations()
-        .iter()
-        .filter_map(|&operation| operation_group(operation, &facts))
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    Some(Family {
-        kind,
-        summary: aggregate_summary(facts.iter().copied()),
-        operations,
-    })
+    let ops = kind.operations();
+    let mut by_op = vec![Vec::<&Fact>::new(); ops.len()];
+    for &fact in facts {
+        let slot = ops
+            .iter()
+            .position(|&op| op == fact.operation)
+            .expect("family facts contain only operations belonging to that family");
+        by_op[slot].push(fact);
+    }
+    let mut operations = Vec::with_capacity(ops.len());
+    let mut family_objects = HashSet::new();
+    let mut family_threads = HashSet::new();
+    let mut family_contentions = 0_u64;
+    for (&operation, op_facts) in ops.iter().zip(by_op) {
+        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Extra trailing None slots in by_stack are skipped by flatten and do not change hotspot output.")]
+        if let Some((group, objects, threads)) = operation_group(operation, &op_facts, stack_count) {
+            family_objects.extend(objects);
+            family_threads.extend(threads);
+            family_contentions = family_contentions.saturating_add(group.summary.contentions);
+            operations.push(group);
+        }
+    }
+    let summary = Summary {
+        events: u64::try_from(facts.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
+        objects: u64::try_from(family_objects.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
+        threads: u64::try_from(family_threads.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
+        contentions: family_contentions,
+    };
+    Some((
+        Family {
+            kind,
+            summary,
+            operations: operations.into_boxed_slice(),
+        },
+        family_objects,
+        family_threads,
+    ))
 }
 
-fn operation_group(operation: Operation, facts: &[&Fact]) -> Option<OperationGroup> {
-    let facts = facts.iter().copied().filter(|fact| fact.operation == operation).collect::<Vec<_>>();
+// #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "stack_count sizes the direct-indexed by_stack fast-path; zeroing it routes all hotspots through by_other with identical sorted output.")]
+fn operation_group(
+    operation: Operation,
+    facts: &[&Fact],
+    stack_count: usize,
+) -> Option<(OperationGroup, HashSet<ObjectId>, HashSet<ThreadId>)> {
     if facts.is_empty() {
         return None;
     }
-    let mut by_stack = BTreeMap::<Option<StackId>, u64>::new();
-    for fact in &facts {
-        let count = by_stack.entry(fact.stack_id.clone()).or_default();
-        *count = count.saturating_add(1);
+    // #[gamma::skip(literal.int_increment, range.exclusive_to_inclusive, expr.increment, tag = "equivalent", reason = "Unused trailing None slots in by_stack are skipped by flatten, and missing slots fall back to by_other with identical sorted output.")]
+    let mut by_stack: Vec<Option<Hotspot>> = (0..stack_count).map(|_| None).collect();
+    let mut by_other = HashMap::<CallSite, Hotspot>::new();
+    let mut objects = HashSet::new();
+    let mut threads = HashSet::new();
+    let is_contention = operation.is_contention();
+    for &fact in facts {
+        objects.insert(fact.object_id);
+        threads.insert(fact.thread_id);
+        if let Some(stack_id) = fact.call_site.stack_id()
+            && let Ok(slot) = usize::try_from(stack_id.get())
+            && let Some(entry) = by_stack.get_mut(slot)
+        {
+            let group = entry.get_or_insert_with(|| Hotspot {
+                call_site: fact.call_site.clone(),
+                events: 0,
+            });
+            group.call_site.merge_location(fact.call_site.location());
+            group.events = group.events.saturating_add(1);
+            continue;
+        }
+        let group = if let Some(group) = by_other.get_mut(&fact.call_site) {
+            group
+        } else {
+            by_other.entry(fact.call_site.clone()).or_insert_with(|| Hotspot {
+                call_site: fact.call_site.clone(),
+                events: 0,
+            })
+        };
+        group.call_site.merge_location(fact.call_site.location());
+        group.events = group.events.saturating_add(1);
     }
-    let hotspots = by_stack
-        .into_iter()
-        .map(|(stack_id, events)| Hotspot { stack_id, events })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    Some(OperationGroup {
-        operation,
-        summary: aggregate_summary(facts),
-        hotspots,
-    })
+    let events = u64::try_from(facts.len()).unwrap_or(
+        // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+        u64::MAX,
+    );
+    let summary = Summary {
+        events,
+        objects: u64::try_from(objects.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
+        threads: u64::try_from(threads.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
+        contentions: if is_contention { events } else { 0 },
+    };
+    let mut hotspots = Vec::new();
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Extending and sorting an empty by_other map is a no-op.")]
+    if !by_other.is_empty() {
+        hotspots.extend(by_other.into_values());
+        hotspots.sort_unstable_by(|left, right| left.call_site.cmp(&right.call_site));
+    }
+    // CallSite ordering places Unknown and Location before Stack, and stacks in StackId order.
+    hotspots.extend(by_stack.into_iter().flatten());
+    Some((
+        OperationGroup {
+            operation,
+            summary,
+            hotspots: hotspots.into_boxed_slice(),
+        },
+        objects,
+        threads,
+    ))
 }
 
 fn aggregate_summary<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Summary {
     let mut events = 0_u64;
-    let mut objects = BTreeSet::new();
-    let mut threads = BTreeSet::new();
+    let mut objects = HashSet::new();
+    let mut threads = HashSet::new();
     let mut contentions = 0_u64;
     for fact in facts {
         events = events.saturating_add(1);
@@ -304,10 +421,10 @@ impl OperationGroup {
 }
 
 impl Hotspot {
-    /// Returns the exact raw stack identity, including the no-stack group.
+    /// Returns the unified call-site identity for this group.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 
     /// Returns retained event occurrences.
@@ -344,7 +461,7 @@ impl std::fmt::Debug for OperationGroup {
 impl std::fmt::Debug for Hotspot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hotspot")
-            .field("stack_id", &self.stack_id)
+            .field("call_site", &self.call_site)
             .field("events", &self.events)
             .finish()
     }
@@ -352,58 +469,43 @@ impl std::fmt::Debug for Hotspot {
 
 #[cfg(test)]
 mod tests {
-    use seismograph::recorder::event::{EventKind, ObjectId};
+    use seismograph::Location;
+    use seismograph::recorder::event::ObjectId;
     use seismograph::recorder::thread::ThreadId;
 
     use super::{Fact, aggregate_summary, operation_group};
-    use crate::StackId;
-    use crate::build::{EventObservation, EventObserver};
     use crate::operations::Operation;
+    use crate::{CallSite, StackId};
 
     #[test]
     fn operation_groups_count_duplicate_stack_events() {
         let stack = StackId::from_index(0).unwrap();
+        let location = Location::new("src/lock.rs", 12, 5);
         let facts = [
             Fact {
                 thread_id: ThreadId::new(1),
                 operation: Operation::MutexContention,
                 object_id: ObjectId::new(1),
-                stack_id: Some(stack.clone()),
+                call_site: CallSite::from_stack(stack.clone()),
             },
             Fact {
                 thread_id: ThreadId::new(2),
                 operation: Operation::MutexContention,
                 object_id: ObjectId::new(1),
-                stack_id: Some(stack),
+                call_site: CallSite::new(Some(stack), Some(location.clone())),
             },
         ];
         let refs = facts.iter().collect::<Vec<_>>();
-        let group = operation_group(Operation::MutexContention, &refs).unwrap();
+        let (group, _, _) = operation_group(Operation::MutexContention, &refs, 1).unwrap();
         assert_eq!(group.summary.events(), 2);
         assert_eq!(group.hotspots().len(), 1);
         assert_eq!(group.hotspots()[0].events(), 2);
+        assert_eq!(group.hotspots()[0].call_site().location(), Some(&location));
 
         let summary = aggregate_summary(facts.iter());
         assert_eq!(
             (summary.events(), summary.objects(), summary.threads(), summary.contentions()),
             (2, 1, 2, 2)
         );
-    }
-
-    #[test]
-    fn builder_observes_only_nonallocation_primitive_operations() {
-        let mut builder = super::Builder::new();
-        for (index, kind) in [EventKind::Allocation, EventKind::CacheHit, EventKind::MutexAccess]
-            .into_iter()
-            .enumerate()
-        {
-            builder.observe(EventObservation {
-                index,
-                thread_id: ThreadId::new(1),
-                kind,
-                is_runtime: false,
-            });
-        }
-        assert_eq!(builder.event_indices, [2]);
     }
 }

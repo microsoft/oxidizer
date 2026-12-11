@@ -76,7 +76,7 @@ impl Aggregator {
     /// Subscribes to process health without granting access to register components.
     #[must_use]
     pub fn monitor(&self) -> Monitor {
-        Monitor::new(Arc::clone(&self.shared), self.shared.worker.subscribe(&self.shared.changes))
+        Monitor::new(Arc::clone(&self.shared), self.shared.worker.subscribe(&self.shared.state.changes))
     }
 }
 
@@ -110,6 +110,11 @@ pub(crate) struct AggregatorShared {
     next_component: AtomicU64,
     registry: Mutex<HashMap<Arc<str>, RegistryEntry>>,
     worker: Arc<Worker>,
+    state: Arc<ProcessState>,
+}
+
+/// Worker turns can retain this state without retaining their own join handle.
+pub(crate) struct ProcessState {
     blockers: Arc<ProcessBlockers>,
     health: AtomicU8,
     changes: WatchSender<()>,
@@ -148,7 +153,7 @@ struct RegistryEntry {
 
 /// Owned only by the worker. A component ID is never reused, even if its name is registered again.
 pub(crate) struct ProcessAggregate {
-    root: Weak<AggregatorShared>,
+    root: Weak<ProcessState>,
     components: HashMap<u64, Health>,
     counts: [usize; Health::COUNT],
 }
@@ -156,21 +161,24 @@ pub(crate) struct ProcessAggregate {
 impl AggregatorShared {
     fn new(sink: Sink) -> Arc<Self> {
         let (changes, _) = watch(());
-        Arc::new_cyclic(|root| Self {
-            next_component: AtomicU64::default(),
-            registry: Mutex::new(HashMap::default()),
-            worker: Worker::new(ProcessAggregate::new(Weak::clone(root)), sink),
+        let state = Arc::new(ProcessState {
             blockers: Arc::default(),
             // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Both 2 and 3 decode to Unhealthy; the raw byte is private and subsequent writes replace it.")]
             health: AtomicU8::new(health_bits(Health::Unhealthy)),
             changes,
+        });
+        Arc::new(Self {
+            next_component: AtomicU64::default(),
+            registry: Mutex::new(HashMap::default()),
+            worker: Worker::new(ProcessAggregate::new(Arc::downgrade(&state)), sink),
+            state,
         })
     }
 
     pub(crate) fn health(&self) -> Health {
         if self.worker.is_running() {
             // Acquire: observe the snapshot published by the worker.
-            Health::from_index(self.health.load(Ordering::Acquire))
+            Health::from_index(self.state.health.load(Ordering::Acquire))
         } else {
             Health::Unhealthy
         }
@@ -185,7 +193,7 @@ impl AggregatorShared {
         registry.retain(|_, component| component.owner.strong_count() > 0);
         let id = next_id(&self.next_component);
         let name: Arc<str> = Arc::from(name);
-        let (shared, actor) = ComponentShared::new(Arc::clone(&name), id, self.worker.sender.clone(), Arc::clone(&self.blockers));
+        let (shared, actor) = ComponentShared::new(Arc::clone(&name), id, self.worker.sender.clone(), Arc::clone(&self.state.blockers));
         let owner = ComponentOwner::new(Arc::clone(&shared), Arc::clone(&self.worker));
         registry.insert(
             name,
@@ -222,7 +230,7 @@ impl AggregatorShared {
 }
 
 impl ProcessAggregate {
-    pub(crate) fn new(root: Weak<AggregatorShared>) -> Self {
+    pub(crate) fn new(root: Weak<ProcessState>) -> Self {
         Self {
             root,
             components: HashMap::default(),
@@ -309,6 +317,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn in_flight_aggregation_does_not_keep_the_worker_alive() {
+        let root = Aggregator::new(Sink::noop());
+        let aggregate = ProcessAggregate::new(Arc::downgrade(&root.shared.state));
+        let in_flight = aggregate.root.upgrade().unwrap();
+        let worker = Arc::downgrade(&root.shared.worker);
+
+        drop(root);
+
+        assert!(worker.upgrade().is_none());
+        drop(in_flight);
+    }
+
+    #[test]
     fn worker_shutdown_finishes_the_last_registered_components_report() {
         execute_or_terminate_process(|| {
             let root = Aggregator::new(Sink::noop());
@@ -328,12 +349,12 @@ mod tests {
         let mut monitor = root.monitor();
         let (work, pending) = mpsc::channel();
         let component = |id, name| {
-            let (shared, actor) = ComponentShared::new(Arc::from(name), id, work.clone(), Arc::clone(&root.shared.blockers));
+            let (shared, actor) = ComponentShared::new(Arc::from(name), id, work.clone(), Arc::clone(&root.shared.state.blockers));
             (Component::new(ComponentOwner::new(shared, Arc::clone(&root.shared.worker))), actor)
         };
         let (first, mut first_actor) = component(1, "first");
         let (second, mut second_actor) = component(2, "second");
-        let mut aggregate = ProcessAggregate::new(Arc::downgrade(&root.shared));
+        let mut aggregate = ProcessAggregate::new(Arc::downgrade(&root.shared.state));
         let mut advance = |actor: &mut _| {
             let Work::Component(next) = pending.try_recv().unwrap() else {
                 panic!("expected a component turn");
@@ -373,7 +394,7 @@ mod tests {
     fn process_transitions_publish_the_worst_remaining_state() {
         let root = Aggregator::new(Sink::noop());
         let mut monitor = root.monitor();
-        let mut model = ProcessAggregate::new(Arc::downgrade(&root.shared));
+        let mut model = ProcessAggregate::new(Arc::downgrade(&root.shared.state));
         for (id, state, expected) in [
             (1, Some(Health::Healthy), Health::Healthy),
             // Registering and removing another healthy component changes the reports even
@@ -400,7 +421,7 @@ mod tests {
     fn report_only_refresh_notifies_process_observers() {
         let root = Aggregator::new(Sink::noop());
         let mut monitor = root.monitor();
-        let mut model = ProcessAggregate::new(Arc::downgrade(&root.shared));
+        let mut model = ProcessAggregate::new(Arc::downgrade(&root.shared.state));
         model.set(1, Health::Healthy);
         assert_eq!(monitor.changed().now_or_never(), Some(()));
 

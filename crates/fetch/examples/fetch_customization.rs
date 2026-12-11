@@ -16,8 +16,6 @@ mod utils;
 
 #[tokio::main]
 async fn main() -> Result<(), ohno::AppError> {
-    utils::init_tracing();
-
     // Use a fake handler to simulate request failures.
     let fake_handler = FakeHandler::from_fn(|req| {
         let status_code = match fastrand::u32(0..10) {
@@ -31,7 +29,7 @@ async fn main() -> Result<(), ohno::AppError> {
             .build()
     });
 
-    // The sink prints the request events.
+    // The sink prints the request events and the resilience events.
     let client = HttpClient::builder_fake(fake_handler, FakeDeps::with_clock(&tick::Clock::new_frozen(), utils::print_sink()))
         .standard_pipeline(|pipeline, _context| {
             pipeline

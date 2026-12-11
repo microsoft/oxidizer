@@ -4,13 +4,13 @@ expression: render(&app)
 ---
 180x60
 ┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Task Details · #1 ─────────────────────────────────────────────────────────────────────┐┌ Stack Trace ───────────────────────────────────────────────────────────────────────────┐
-│Spawn hierarchy                                                                         ││Backtrace unavailable for this task.                                                    │
-│  0  #1  location not retained  [selected]                                              ││                                                                                        │
-│                                                                                        ││                                                                                        │
-│                                                                                        ││                                                                                        │
+│Location                                                                                ││Backtrace unavailable for this task.                                                    │
+│  not captured                                                                          ││                                                                                        │
+│Spawn hierarchy                                                                         ││                                                                                        │
+│  0  #1  not captured  [selected]                                                       ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │

@@ -29,7 +29,7 @@ compiler diagnostic tokens.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_macros_impl">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbHO6d1u3kh8Yb2OIRyiQ1n-EbwxjHx3oKg-MbH3IJL5nTfNZhZIGCcGFydHlfbWFjcm9zX2ltcGxlMC43LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbHO6d1u3kh8Yb2OIRyiQ1n-EbwxjHx3oKg-MbH3IJL5nTfNZhZIGCcGFydHlfbWFjcm9zX2ltcGxlMC44LjA
  [__link0]: https://docs.rs/arty_macros
- [__link1]: https://docs.rs/arty_macros_impl/0.7.0/arty_macros_impl/fn.main.html
- [__link2]: https://docs.rs/arty_macros_impl/0.7.0/arty_macros_impl/fn.test.html
+ [__link1]: https://docs.rs/arty_macros_impl/0.8.0/arty_macros_impl/fn.main.html
+ [__link2]: https://docs.rs/arty_macros_impl/0.8.0/arty_macros_impl/fn.test.html

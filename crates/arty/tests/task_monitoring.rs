@@ -153,6 +153,10 @@ fn assert_queue_and_execution_timing(events: &[&Event], blocking: bool) {
 }
 
 fn assert_poll_timing(events: &[&Event]) -> HashSet<EventKind> {
+    let spawned_body_size = events
+        .iter()
+        .find(|event| event.kind == EventKind::TaskSpawned)
+        .map(|event| event.runtime().unwrap().value_0);
     let mut started = None;
     let mut outcomes = HashSet::new();
     for event in events {
@@ -163,7 +167,9 @@ fn assert_poll_timing(events: &[&Event]) -> HashSet<EventKind> {
             EventKind::TaskPollFinished => {
                 let _start = started.take().expect("each poll finish follows a poll start");
                 let payload = event.runtime().unwrap();
-                assert_eq!(payload.value_0, 0);
+                if let Some(body_size) = spawned_body_size {
+                    assert_eq!(payload.value_0, body_size);
+                }
                 assert_eq!(payload.value_1, 0);
             }
             EventKind::TaskCompleted | EventKind::TaskCanceled | EventKind::TaskPanicked => {
@@ -217,6 +223,11 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
         .scheduler()
         .block_on(async |context| {
             context.scheduler().spawn_anywhere((), |()| SizedReady([1; 17])).await.unwrap();
+            context
+                .scheduler()
+                .spawn_at(context.thread(), (), |()| SizedReady([1; 17]))
+                .await
+                .unwrap();
         })
         .unwrap();
 
@@ -224,15 +235,16 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
     let spawned = events
         .iter()
         .filter(|event| event.kind == EventKind::TaskSpawned)
-        .filter(|event| {
-            event
-                .runtime()
-                .is_some_and(|payload| payload.value_0 == size_of::<SizedReady>() as u64)
-        })
+        .filter(|event| event.runtime().is_some_and(|payload| payload.related_id != 0))
         .collect::<Vec<_>>();
-    assert_eq!(spawned.len(), 1);
-    let payload = spawned[0].runtime().unwrap();
-    assert_ne!(payload.related_id, 0, "a nested task records its parent");
+    assert_eq!(spawned.len(), 2);
+    let tasks = task_events(&events);
+    for event in spawned {
+        let payload = event.runtime().unwrap();
+        assert_ne!(payload.related_id, 0, "a nested task records its parent");
+        assert!(payload.value_0 >= size_of::<SizedReady>() as u64);
+        assert_poll_timing(&tasks[&TaskId::from_raw(payload.subject_id).unwrap()]);
+    }
 
     runtime.stop().unwrap();
 }
@@ -585,6 +597,149 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
     let (workers, outcomes) = blocking_runs(&capture_runtime(name));
     assert_eq!((workers.len(), outcomes), (1, (1, 0)));
     assert_ne!(thread, std::thread::current().id());
+
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn async_worker_drive_reports_executor_cycles_with_task_counts() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-worker-cycle-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    let registration = runtime_registration(name);
+
+    // Run a task that wakes itself immediately so consecutive executor cycles complete without parking.
+    let result = runtime
+        .scheduler()
+        .block_on(async |_| {
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if yielded {
+                    Poll::Ready(7_u32)
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+            .await
+        })
+        .unwrap();
+    assert_eq!(result, 7);
+
+    runtime.stop().unwrap();
+    let events = capture_events(registration.id);
+    let cycle_events = events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
+        .collect::<Vec<_>>();
+    let started_count = cycle_events
+        .iter()
+        .filter(|event| event.kind == EventKind::WorkerCycleStarted)
+        .count();
+    let finished_cycles = cycle_events
+        .iter()
+        .filter(|event| event.kind == EventKind::WorkerCycleFinished)
+        .map(|event| {
+            let payload = event.runtime().unwrap();
+            (payload.value_0, payload.value_1)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(started_count, finished_cycles.len());
+    assert_eq!(finished_cycles, [(1, 0), (0, 1)]);
+}
+
+struct SizedYield {
+    body: [u8; 17],
+    first_poll: bool,
+}
+
+impl Future for SizedYield {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        assert_eq!(this.body[0], 1);
+        if std::mem::take(&mut this.first_poll) {
+            seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn normal_and_late_recordings_report_the_same_body_size() {
+    fn future(_: arty::task::Context, (): ()) -> SizedYield {
+        SizedYield {
+            body: [1; 17],
+            first_poll: true,
+        }
+    }
+
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-stored-future-size";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    let registration = runtime_registration(name);
+
+    let run_and_measure = |record_from_spawn: bool, run: &dyn Fn()| {
+        seismograph::recorder(if record_from_spawn {
+            seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled())
+        } else {
+            seismograph::recorder::Configuration::default()
+        });
+        seismograph::recorder::clear_buffers().unwrap();
+        run();
+        let events = capture_events(registration.id);
+        let tasks = task_events(&events);
+        assert_eq!(tasks.len(), 1);
+        let events = tasks.values().next().unwrap();
+        let finished_sizes = events
+            .iter()
+            .filter(|event| event.kind == EventKind::TaskPollFinished)
+            .map(|event| event.runtime().unwrap().value_0)
+            .collect::<Vec<_>>();
+        let size = *finished_sizes.first().unwrap();
+        assert!(size > 0);
+        assert!(finished_sizes.iter().all(|&value| value == size));
+        let spawned = events.iter().find(|event| event.kind == EventKind::TaskSpawned);
+        if record_from_spawn {
+            assert_eq!(spawned.unwrap().runtime().unwrap().value_0, size);
+        } else {
+            assert!(spawned.is_none());
+        }
+        size
+    };
+
+    let scheduler = runtime.scheduler().block_on(async |context| context.scheduler().clone()).unwrap();
+    let spawn_normal = run_and_measure(true, &|| scheduler.spawn(|cx| future(cx, ())).join().unwrap());
+    let spawn_late = run_and_measure(false, &|| scheduler.spawn(|cx| future(cx, ())).join().unwrap());
+    assert_eq!(spawn_normal, spawn_late);
+
+    let spawn_anywhere_normal = run_and_measure(true, &|| runtime.scheduler().spawn_anywhere((), future).join().unwrap());
+    let spawn_anywhere_late = run_and_measure(false, &|| runtime.scheduler().spawn_anywhere((), future).join().unwrap());
+    assert_eq!(spawn_anywhere_normal, spawn_anywhere_late);
+    assert!(spawn_anywhere_normal >= size_of::<SizedYield>() as u64);
+
+    let block_on_normal = run_and_measure(true, &|| runtime.scheduler().block_on(|cx| future(cx, ())).unwrap());
+    let block_on_late = run_and_measure(false, &|| runtime.scheduler().block_on(|cx| future(cx, ())).unwrap());
+    assert_eq!(block_on_normal, block_on_late);
 
     runtime.stop().unwrap();
 }

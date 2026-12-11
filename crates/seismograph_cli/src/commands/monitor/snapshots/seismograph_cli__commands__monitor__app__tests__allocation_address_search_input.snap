@@ -4,7 +4,7 @@ expression: render(&app)
 ---
 120x28
 ┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-2 of 2 · source 0 accepted / 0 overwritten ─────────────────────────────────────────────────────────────┐
 │ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                              │
@@ -21,8 +21,8 @@ expression: render(&app)
 │                                │                                                    │                                │
 └ Unmatched retained allocations └────────────────────────────────────────────────────┘ro overwrites ──────────────────┘
 ┌ Stack Trace · application frames · 0x0000000000000002 ───────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                │
 │  0  0x0000000000000002                                                                                               │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

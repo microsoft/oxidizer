@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.4] - 2026-12-09
+
+- Update inherited `syn` requirement and align with the `data_privacy` version group at `0.13.4`.
+- Update the local requirement for `data_privacy_macros_impl` from `=0.13.3` to `=0.13.4`.
+
 ## [0.13.3] - 2026-11-24
 
 - Update the private privacy macro shim and compiler-error conversion.

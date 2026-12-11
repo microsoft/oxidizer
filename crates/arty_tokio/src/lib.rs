@@ -16,6 +16,7 @@
 //! # #[arty::main]
 //! # async fn main(cx: Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 //! cx.control().tokio_compat().await;
+//! // Every worker that was live during the call now runs tasks inside Tokio.
 //! let value = tokio::spawn(async { 42 }).await?;
 //! assert_eq!(value, 42);
 //! # Ok(())

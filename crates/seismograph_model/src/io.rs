@@ -7,17 +7,16 @@
 //! events for one operation before it assigns that operation to the resource
 //! from its last retained event. Resources own their operations directly.
 
-use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use foldhash::{HashMap, HashMapExt};
 use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
 
-use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
-use crate::{Error, EventCollection, EventId, EventSummary, StackId};
+use crate::{CallSite, Error, EventCollection, EventId, EventSummary};
 
 /// Logical I/O operation family.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -82,7 +81,7 @@ pub struct Operation {
     timestamp: EventTimestamp,
     started_at: Option<EventTimestamp>,
     finished_at: Option<EventTimestamp>,
-    stack_id: Option<StackId>,
+    call_site: CallSite,
 }
 
 pub(crate) struct Builder {
@@ -345,10 +344,10 @@ impl Operation {
         self.timestamp
     }
 
-    /// Returns the stack from the last retained event.
+    /// Returns the unified call-site identity from the last retained event.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 }
 
@@ -358,8 +357,8 @@ impl Builder {
     }
 
     pub(crate) fn finish(self, storage: &Arc<Storage>) -> Result<Model, Error> {
-        let mut resources = BTreeMap::<IoResourceId, ResourceBuilder>::new();
-        let mut operations = BTreeMap::<IoOperationId, OperationBuilder>::new();
+        let mut resources = HashMap::<IoResourceId, ResourceBuilder>::new();
+        let mut operations = HashMap::<IoOperationId, OperationBuilder>::new();
 
         for index in self.event_indices {
             let event = &storage.events[index];
@@ -397,17 +396,22 @@ impl Builder {
             }
         }
 
-        let mut operations_by_resource = BTreeMap::<IoResourceId, Vec<Operation>>::new();
+        let total_operations = operations.len();
+        let mut operations_by_resource = HashMap::<IoResourceId, Vec<Operation>>::with_capacity(resources.len());
         for (id, operation) in operations {
             let operation = operation.finish(id, storage);
             operations_by_resource.entry(operation.resource_id).or_default().push(operation);
         }
 
-        let mut model_resources = Vec::with_capacity(resources.len());
-        let mut resources_by_id = HashMap::with_capacity(resources.len());
-        let mut operations_by_id = HashMap::new();
-        for (id, mut resource) in resources {
-            let operations = operations_by_resource.remove(&id).unwrap_or_default();
+        let mut sorted_resources = resources.into_iter().collect::<Vec<_>>();
+        sorted_resources.sort_unstable_by_key(|(id, _)| *id);
+
+        let mut model_resources = Vec::with_capacity(sorted_resources.len());
+        let mut resources_by_id = HashMap::with_capacity(sorted_resources.len());
+        let mut operations_by_id = HashMap::with_capacity(total_operations);
+        for (id, mut resource) in sorted_resources {
+            let mut operations = operations_by_resource.remove(&id).unwrap_or_default();
+            operations.sort_unstable_by_key(|operation| operation.id);
             resource.summary.operations = u64::try_from(operations.len()).unwrap_or(
                 // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
                 u64::MAX,
@@ -456,11 +460,9 @@ impl Builder {
     }
 }
 
-impl EventObserver for Builder {
-    fn observe(&mut self, event: EventObservation) {
-        if event.kind.is_io() {
-            self.event_indices.push(event.index);
-        }
+impl Builder {
+    pub(crate) fn observe_index(&mut self, index: usize) {
+        self.event_indices.push(index);
     }
 }
 
@@ -526,7 +528,7 @@ impl OperationBuilder {
             timestamp: last.timestamp,
             started_at: self.started_at,
             finished_at: self.finished_at,
-            stack_id: last.stack.clone(),
+            call_site: last.call_site.clone(),
         }
     }
 }
@@ -594,7 +596,7 @@ mod tests {
             instant: None,
             kind: EventKind::CacheHit,
             payload: EventPayload::Object(ObjectId::new(1)),
-            stack: None,
+            call_site: crate::CallSite::unknown(),
         };
         let mut resource = ResourceBuilder::default();
         resource.record(0, &event, &payload);

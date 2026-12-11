@@ -4,7 +4,7 @@ expression: "render_sized(&app, 180, 50)"
 ---
 180x50
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Live Activity · events / second ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Waiting for the first one-second activity sample...                                                                                                                               │
@@ -44,7 +44,7 @@ expression: "render_sized(&app, 180, 50)"
 │Runtime tasks     : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
 │I/O               : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
 │Cache             : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
-│Memory / thread   : 18.00 MiB                                                           ││                                                                                        │
+│Memory / thread   : 19.00 MiB                                                           ││                                                                                        │
 │Statistics                                                                              ││                                                                                        │
 │Recorder threads  : 17                                                                  ││                                                                                        │
 │Telemetry memory  : 987 B                                                               ││                                                                                        │

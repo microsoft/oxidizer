@@ -177,11 +177,11 @@ atomics). The generated resolvers run on bare-metal targets; the
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/routerama">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbHOi8QcR7GzUbWNQ2_S3ygncb4N9E3BpA5FAbBPdYPdGfr2NhZIGCaXJvdXRlcmFtYWUwLjMuMg
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbHOi8QcR7GzUbWNQ2_S3ygncb4N9E3BpA5FAbBPdYPdGfr2NhZIGCaXJvdXRlcmFtYWUwLjMuMw
  [__link0]: macro@resolver
- [__link1]: https://docs.rs/routerama/0.3.2/routerama/?search=Resolver
- [__link2]: https://docs.rs/routerama/0.3.2/routerama/?search=RouteTable
- [__link3]: https://docs.rs/routerama/0.3.2/routerama/?search=Resolver::resolve
+ [__link1]: https://docs.rs/routerama/0.3.3/routerama/?search=Resolver
+ [__link2]: https://docs.rs/routerama/0.3.3/routerama/?search=RouteTable
+ [__link3]: https://docs.rs/routerama/0.3.3/routerama/?search=Resolver::resolve
  [__link4]: https://docs.rs/routerama/latest/routerama/query/derive.FromQuery.html
  [__link5]: https://docs.rs/routerama/latest/routerama/query/derive.ToQuery.html
  [__link6]: https://docs.rs/routerama/latest/routerama/query/derive.FromQuery.html

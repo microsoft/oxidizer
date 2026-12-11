@@ -20,6 +20,7 @@ then spawn Tokio tasks and use libraries that need a Tokio runtime context:
 
 ```rust
 cx.control().tokio_compat().await;
+// Every worker that was live during the call now runs tasks inside Tokio.
 let value = tokio::spawn(async { 42 }).await?;
 assert_eq!(value, 42);
 ```
@@ -39,7 +40,7 @@ Arty.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_tokio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbA2QSN2bzd4IbD1DZzwfgfl4bDFMIbwXcreMbDujmupTC0vJhZIKCZGFydHllMC43LjCCamFydHlfdG9raW9lMC4zLjA
- [__link0]: https://crates.io/crates/arty/0.7.0
- [__link1]: https://docs.rs/arty_tokio/0.3.0/arty_tokio/?search=TokioCompatExt
- [__link2]: https://docs.rs/arty/0.7.0/arty/?search=task::Context
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbyArRfVcyOfobFzhr7Gzm6Wsb4YGSohCuiX4bnnmzeo5YzadhZIKCZGFydHllMC44LjCCamFydHlfdG9raW9lMC40LjA
+ [__link0]: https://crates.io/crates/arty/0.8.0
+ [__link1]: https://docs.rs/arty_tokio/0.4.0/arty_tokio/?search=TokioCompatExt
+ [__link2]: https://docs.rs/arty/0.8.0/arty/?search=task::Context

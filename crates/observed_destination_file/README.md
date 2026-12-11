@@ -99,10 +99,10 @@ in the destination output.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbvD6lqoaVNSUbEExrBL1P5JIbk5UInIQvsP4bui0mP_1VDQVhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
- [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbvD6lqoaVNSUbEExrBL1P5JIbk5UInIQvsP4bui0mP_1VDQVhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMi4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__link0]: https://docs.rs/observed_destination_file/0.2.0/observed_destination_file/?search=rolling_file_logs
  [__link1]: https://docs.rs/performables/
- [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
- [__link3]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=Retention::MaxFiles
- [__link4]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=Retention::Age
+ [__link2]: https://docs.rs/observed_destination_file/0.2.0/observed_destination_file/?search=rolling_file_logs
+ [__link3]: https://docs.rs/observed_destination_file/0.2.0/observed_destination_file/?search=Retention::MaxFiles
+ [__link4]: https://docs.rs/observed_destination_file/0.2.0/observed_destination_file/?search=Retention::Age
  [__link5]: https://docs.rs/opentelemetry_sdk/0.33.1/opentelemetry_sdk/?search=logs::LogProcessor::force_flush

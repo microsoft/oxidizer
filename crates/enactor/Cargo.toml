@@ -4,7 +4,7 @@
 [package]
 name = "enactor"
 description = "Typed actors with prioritized lifecycle control for the Arty thread-per-core runtime."
-version = "0.1.0"
+version = "0.2.0"
 readme = "README.md"
 keywords = ["oxidizer", "actor", "async", "arty", "thread-per-core"]
 categories = ["asynchronous", "concurrency"]
@@ -23,7 +23,8 @@ allowed_external_types = [
     "arty::task::context::Context",
     "futures_core::stream::Stream",
     "ohno::*",
-    "oneshot::*",
+    "performables::error::Error",
+    "performables::sync::channel::OneshotReceiver",
     "thread_aware_core::thread::Thread",
     "thread_aware_core::thread_aware::ThreadAware",
     "tick::clock::Clock",
@@ -36,7 +37,6 @@ all-features = true
 arty = { workspace = true, features = ["rt"] }
 futures = { workspace = true, features = ["std"] }
 ohno = { workspace = true }
-oneshot = { workspace = true, features = ["std", "async"] }
 performables = { workspace = true }
 thread_aware = { workspace = true, features = ["std", "derive"] }
 tick = { workspace = true }
@@ -47,7 +47,6 @@ benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
 flume = { workspace = true, features = ["async"] }
 futures = { workspace = true, features = ["std", "executor", "async-await"] }
-oneshot = { workspace = true, features = ["std", "async"] }
 tick = { path = "../tick", features = ["test-util"] }
 
 [[test]]

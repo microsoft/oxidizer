@@ -7,14 +7,15 @@
 
 use std::time::Duration;
 
+mod common;
 mod snapshots;
 
+use common::{model_from_events, snapshot_from_events};
 use seismograph::recorder::event::{
-    Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
-use seismograph::snapshot::DecodedSnapshot;
 use seismograph_model::cache::{ExactRatio, Outcome, TierKey, TierRole};
 use seismograph_model::io::OperationKind;
 use seismograph_model::{Label, Model};
@@ -121,18 +122,11 @@ fn io_with_repeated_and_reassigned_operations() -> Model {
     events[3].call_stack.clear();
     io_payload(&mut events[1]).unwrap().outcome = IoOutcome::Error;
     io_payload(&mut events[4]).unwrap().outcome = IoOutcome::Error;
-    Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.clock = EventClock::ProcessMonotonic;
-            value.total_events = u64::try_from(events.len()).unwrap();
-            value.events = events;
-            value
-        };
-        value
-    })
-    .unwrap()
+    let total = u64::try_from(events.len()).unwrap();
+    let mut snapshot = snapshot_from_events(events);
+    snapshot.events.clock = EventClock::ProcessMonotonic;
+    snapshot.events.total_events = total;
+    Model::from_snapshot(snapshot).unwrap()
 }
 
 #[test]
@@ -212,7 +206,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(start_only.duration(), None);
     assert_eq!(finish_only.timestamp(), EventTimestamp::from_ticks(u64::MAX));
     assert_eq!(start_only.timestamp(), EventTimestamp::from_ticks(0));
-    assert!(start_only.stack_id().is_some());
+    assert!(start_only.call_site().stack_id().is_some());
     assert!(start_only.last_failure_event_id().is_none());
     assert_eq!(repeated.duration(), Some(Duration::from_nanos(6)));
     assert_eq!(repeated.events().summary().retained, 4);
@@ -228,7 +222,7 @@ fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
     let owner = model.io().get(operation.resource_id()).unwrap();
     let last = owner.events().get(&operation.last_event_id()).unwrap();
     assert_eq!(
-        (last.kind(), operation.thread_id(), operation.stack_id()),
+        (last.kind(), operation.thread_id(), operation.call_site().stack_id()),
         (EventKind::IoWriteFinished, ThreadId::new(8), None)
     );
     let failed = operation.last_failure_event_id().unwrap();
@@ -242,21 +236,22 @@ fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
 
 #[test]
 fn io_last_failure_uses_chronology_instead_of_source_order() {
+    let location = seismograph::Location::new("src/io.rs", 25, 4);
     let mut newer = io_event(EventKind::IoReadFinished, 1, 1, 100, 1);
     io_payload(&mut newer).unwrap().outcome = IoOutcome::Error;
-    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1);
+    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1).location(location.clone());
     older.sequence = EventSequence::new(2);
     io_payload(&mut older).unwrap().outcome = IoOutcome::Error;
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.events = vec![newer, older];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let model = model_from_events(vec![newer, older]);
+    assert_eq!(
+        model
+            .io()
+            .operation(IoOperationId::from_raw(1).unwrap())
+            .unwrap()
+            .call_site()
+            .location(),
+        Some(&location)
+    );
     let resource = model.io().get(IoResourceId::from_raw(1).unwrap()).unwrap();
 
     let failure = resource.last_failure_event_id().unwrap();
@@ -278,19 +273,10 @@ fn io_last_failure_uses_chronology_instead_of_source_order() {
 
 #[test]
 fn io_duration_requires_a_known_clock() {
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.events = vec![
-                io_event(EventKind::IoReadStarted, 1, 1, 10, 1),
-                io_event(EventKind::IoReadFinished, 1, 1, 20, 1),
-            ];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let model = model_from_events(vec![
+        io_event(EventKind::IoReadStarted, 1, 1, 10, 1),
+        io_event(EventKind::IoReadFinished, 1, 1, 20, 1),
+    ]);
     let operation = model.io().operation(IoOperationId::from_raw(1).unwrap()).unwrap();
     assert_eq!(operation.duration(), None);
 }
@@ -331,16 +317,7 @@ fn cache_with_all_outcomes() -> Model {
         cache_event(1, None, EventKind::CacheInserted),
         cache_event(u64::MAX - 1, Some(u64::MAX), EventKind::CacheMiss),
     ]);
-    Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.events = events;
-            value
-        };
-        value
-    })
-    .unwrap()
+    model_from_events(events)
 }
 
 #[test]
@@ -430,7 +407,7 @@ fn cache_outcomes_point_back_to_the_recorded_kind_thread_and_stack() {
             let event = model.capture().events().get(&operation.event_id()).unwrap();
             assert_eq!(operation.outcome().event_kind(), event.kind());
             assert_eq!(operation.thread_id(), event.thread_id());
-            assert_eq!(operation.stack_id(), event.stack_id());
+            assert_eq!(operation.call_site().stack_id(), event.call_site().stack_id());
         }
     }
 }
@@ -447,34 +424,50 @@ fn io_and_cache_reject_retained_events_without_the_required_payload() {
             "retained cache event does not contain an object or numeric payload",
         ),
     ] {
-        let error = Model::from_snapshot({
-            let mut value = DecodedSnapshot::new();
-            value.events = {
-                let mut value = Events::new();
-                value.events = vec![event];
-                value
-            };
-            value
-        })
-        .unwrap_err();
+        let error = Model::from_snapshot(snapshot_from_events(vec![event])).unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
 }
 
 #[test]
 fn cache_global_ratios_require_lookup_outcomes() {
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.events = vec![cache_event(1, None, EventKind::CacheInserted)];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let model = model_from_events(vec![cache_event(1, None, EventKind::CacheInserted)]);
 
     assert_eq!(model.cache().summary().hit_ratio(), None);
     assert_eq!(model.cache().summary().miss_ratio(), None);
     assert_eq!(model.cache().summary().error_ratio(), None);
+}
+
+#[test]
+fn io_resources_operations_and_cache_tiers_are_sorted_deterministically() {
+    let mut events = (1_u64..=12)
+        .rev()
+        .map(|resource| io_event(EventKind::IoReadFinished, resource, resource, resource, resource))
+        .collect::<Vec<_>>();
+    events.extend(
+        (101_u64..=112)
+            .rev()
+            .map(|operation| io_event(EventKind::IoReadFinished, operation, 1, operation, operation)),
+    );
+    events.extend((1_u64..=12).rev().map(|id| cache_event(id, None, EventKind::CacheHit)));
+
+    let model = model_from_events(events);
+
+    let resource_ids = model.io().resources().iter().map(|r| r.id().get()).collect::<Vec<_>>();
+    assert_eq!(resource_ids, (1..=12).collect::<Vec<_>>());
+
+    let operation_ids = model.io().resources()[0]
+        .operations()
+        .iter()
+        .map(|op| op.id().get())
+        .collect::<Vec<_>>();
+    let mut expected_ops = vec![1];
+    expected_ops.extend(101..=112);
+    assert_eq!(operation_ids, expected_ops);
+
+    let tier_keys = model.cache().tiers().iter().map(|t| t.key().clone()).collect::<Vec<_>>();
+    let expected_tiers = (1_u64..=12)
+        .map(|id| TierKey::new(ObjectId::new(id), TierRole::Primary))
+        .collect::<Vec<_>>();
+    assert_eq!(tier_keys, expected_tiers);
 }

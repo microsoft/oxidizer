@@ -5,7 +5,7 @@ expression: buffer_text(&terminal)
 100x12
 ┌ Task Type Details ───────────────────────────────────────────────────────────────────────────────┐
 │Location                                                                                          │
-│  descriptor #17                                                                                  │
+│  src/task_17.rs:17:1                                                                             │
 │Outcomes                                                                                          │
 │Succeeded: 0                                                                                      │
 │Canceled : 0                                                                                      │

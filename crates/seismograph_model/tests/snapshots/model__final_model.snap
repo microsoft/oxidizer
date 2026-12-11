@@ -192,7 +192,6 @@ Model {
                     runtime_id: RuntimeId(
                         18446744073709551615,
                     ),
-                    type_id: None,
                     subject_id: 18446744073709551615,
                     related_id: 18446744073709551614,
                     value_0: 18446744073709551613,

@@ -83,9 +83,9 @@ assert_eq!(immediate.get_delay(), Some(Duration::ZERO));
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/recoverable">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbY0hfIDkWC34bkouStVmTC7sb-9MluT5VeHsbHYU6y2PQAQhhZIGCa3JlY292ZXJhYmxlZTAuMy4x
- [__link0]: https://docs.rs/recoverable/0.3.1/recoverable/?search=RecoveryInfo::never
- [__link1]: https://docs.rs/recoverable/0.3.1/recoverable/struct.RecoveryInfo.html
- [__link2]: https://docs.rs/recoverable/0.3.1/recoverable/trait.Recovery.html
- [__link3]: https://docs.rs/recoverable/0.3.1/recoverable/enum.RecoveryKind.html
- [__link4]: https://docs.rs/recoverable/0.3.1/recoverable/?search=RecoveryInfo::delay
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbY0hfIDkWC34bkouStVmTC7sb-9MluT5VeHsbHYU6y2PQAQhhZIGCa3JlY292ZXJhYmxlZTAuMy4y
+ [__link0]: https://docs.rs/recoverable/0.3.2/recoverable/?search=RecoveryInfo::never
+ [__link1]: https://docs.rs/recoverable/0.3.2/recoverable/struct.RecoveryInfo.html
+ [__link2]: https://docs.rs/recoverable/0.3.2/recoverable/trait.Recovery.html
+ [__link3]: https://docs.rs/recoverable/0.3.2/recoverable/enum.RecoveryKind.html
+ [__link4]: https://docs.rs/recoverable/0.3.2/recoverable/?search=RecoveryInfo::delay

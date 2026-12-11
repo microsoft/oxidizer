@@ -4,7 +4,7 @@ expression: buffer_text(&terminal)
 ---
 180x60
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ I/O Resources · 1-1 of 1 · 2 retained I/O events · capture: 10 accepted, 1 overwritten (10.0%) ──────────────────────────────────────────────────────────────────────────────────┐
 │Resource              Kind             Reads    Writes            Requested           Completed▼    Errors                                                                        │
@@ -61,5 +61,5 @@ expression: buffer_text(&terminal)
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
-└ buffer #3 · 10.00 KiB across 3 span(s) · resource File ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+└ Location: not captured · buffer #3 · 10.00 KiB across 3 span(s) · resource File ─────────────────────────────────────────────────────────────────────────────────────────────────┘
  F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag borders to resize │ Esc disconnect │ q quit 12:34:56 (now)

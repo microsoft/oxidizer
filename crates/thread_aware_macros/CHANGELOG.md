@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.4] - 2026-12-09
+
+- Update inherited `syn` requirement and align with the `thread_aware` version group at `0.12.4`.
+- Update the local requirement for `thread_aware_macros_impl` from `=0.12.3` to `=0.12.4`.
+
 ## [0.12.3] - 2026-11-24
 
 - Update the private relocation derive shim and implementation requirement.

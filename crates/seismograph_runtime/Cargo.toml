@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph_runtime"
-version = "0.6.0"
+version = "0.7.0"
 description = "Process-wide multi-runtime telemetry source for seismograph."
 readme = "README.md"
 keywords = ["runtime", "telemetry", "diagnostics", "profiling"]
@@ -32,7 +32,9 @@ all-features = true
 test-util = []
 
 [dependencies]
+postcard.workspace = true
 seismograph.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
 
 [dev-dependencies]
 seismograph = { path = "../seismograph", features = ["test-util"] }

@@ -1,10 +1,10 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
-expression: first
+expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ lazy.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Threads · 1-1 of 1 ───────────────────────────────────────────────────────────┐┌ Operations · 1-2 of 2 ──────────────────────────────────────────────────────────────────────────┐
 │ID         Name                                           Retained▼ Overwritten││Operation▲                       Events    Objects       Threads                                 │
@@ -30,12 +30,9 @@ expression: first
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │
 └───────────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Threads (including self) observed on the same Arc objects · 1-1 o┐┌ Objects · 1-1 of 1 ──────────────────────────┐┌ Stack Trace · object 0x0000000000000001 ─────────────────────┐
-│ID         Name▲                                   Objects  Events││Object             Own   Rel otal▼            ││Selected thread operation · 1 event(s)                        │
-│#1         - (self)                                      1       1││0000000000000001     1     1     2            ││    0  app::work                                              │
-│                                                                  ││                                              ││                                                              │
-│                                                                  ││                                              ││Related thread operation · 1 event(s)                         │
-│                                                                  ││                                              ││    0  app::work                                              │
+┌ Threads (including self) observed on the same Arc objects · 1-1 o┐┌ Objects · 1-1 of 1 ──────────────────────────┐┌ Selected thread · 1 event(s) · 0x1 ──────────────────────────┐
+│ID         Name▲                                   Objects  Events││Object             Own   Rel otal▼            ││Location: not captured                                        │
+│#1         - (self)                                      1       1││0000000000000001     1     1     2            ││  0  app::work                                                │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
@@ -48,7 +45,10 @@ expression: first
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
-│                                                                  ││                                              ││                                                              │
+│                                                                  ││                                              │└──────────────────────────────────────────────────────────────┘
+│                                                                  ││                                              │┌ Related thread · 1 event(s) · 0x1 ───────────────────────────┐
+│                                                                  ││                                              ││Location: not captured                                        │
+│                                                                  ││                                              ││  0  app::work                                                │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │
 │                                                                  ││                                              ││                                                              │

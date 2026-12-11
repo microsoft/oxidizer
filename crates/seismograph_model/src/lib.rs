@@ -6,11 +6,17 @@
 
 //! Immutable in-memory models for one Seismograph snapshot.
 //!
+//! > [!IMPORTANT]
+//! > This crate is a utility library. Its public API changes frequently.
+//! > Do not use it in production services.
+//! > Performance is not a focus. Creating a model requires substantial resources.
+//!
 //! [`Model::from_snapshot`] consumes decoded snapshot data and stores each
-//! source event once. The constructor interns ordered stacks, builds thread
+//! source event once. The constructor interns ordered stacks and builds thread
 //! membership, allocation lifetimes, primitive groups, I/O operations, cache
-//! tiers, thread relationships, and chronological indexes in one source-event
-//! pass. It also decodes each known runtime and allocator source once.
+//! tiers, and thread relationships in one source-event pass. Chronological
+//! indexes are built on demand. It also decodes each known runtime and
+//! allocator source once.
 //! A [`Model`] can represent the complete snapshot or a filtered logical
 //! selection. Each model exposes read-only domain data with eager summaries.
 //! Filtered models keep the original capture sources and immutable event
@@ -30,6 +36,7 @@
 pub mod allocations;
 mod build;
 pub mod cache;
+mod call_site;
 mod capture;
 mod enums;
 mod error;
@@ -46,8 +53,9 @@ pub mod task_history;
 pub mod threads;
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+pub use call_site::{CallSite, CallSiteKind};
 pub use capture::Capture;
 pub use enums::Label;
 pub use error::Error;
@@ -84,7 +92,8 @@ pub(crate) struct ModelData {
     pub(crate) runtime: runtime::Model,
     pub(crate) task_history: Arc<task_history::Model>,
     pub(crate) selection: SelectionSummary,
-    pub(crate) filter: Arc<filter::Index>,
+    pub(crate) runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
+    pub(crate) filter: OnceLock<Arc<filter::Index>>,
 }
 
 impl Model {

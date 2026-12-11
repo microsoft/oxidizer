@@ -25,9 +25,10 @@ capabilities, and data classification features.
 The crate centers around several key abstractions:
 
 * [`Uri`][__link0] - Flexible URI type composed of an optional [`BaseUri`][__link1] and an optional path/query
-* [`BaseUri`][__link2] - Lightweight type representing scheme, authority, and optional base path ([`BasePath`][__link3])
-* [`PathAndQueryTemplate`][__link4] - RFC 6570 Level 3 compliant URI templating
-* [`Escaped`][__link5] and [`EscapedString`][__link6] - Generic newtype wrapper proving a value is properly escaped for URI components
+* [`BaseUri`][__link2] - Lightweight type representing an [`Origin`][__link3] and optional base path ([`BasePath`][__link4])
+* [`Origin`][__link5] - Validated scheme and authority (non-empty host, optional `u16` port, and no userinfo)
+* [`PathAndQueryTemplate`][__link6] - RFC 6570 Level 3 compliant URI templating
+* [`Escaped`][__link7] and [`EscapedString`][__link8] - Generic newtype wrapper proving a value is properly escaped for URI components
   by not containing any reserved characters
 
 ## Basic Usage
@@ -77,7 +78,7 @@ let uri = Uri::default()
 
 ## URI Escaping Guarantees
 
-The [`Escaped<T>`][__link7] newtype wraps values that are guaranteed
+The [`Escaped<T>`][__link9] newtype wraps values that are guaranteed
 to contain only valid URI characters. This prevents common URI injection vulnerabilities:
 
 ```rust
@@ -97,7 +98,7 @@ assert!(invalid.is_err());
 ```
 
 Built-in valid types include numeric types (`u32`, `u64`, etc.), `Uuid` (with the `uuid` feature),
-IP addresses, and validated [`EscapedString`][__link8] instances.
+IP addresses, and validated [`EscapedString`][__link10] instances.
 
 ## Telemetry Labels
 
@@ -139,7 +140,7 @@ struct UserPath {
 
 ## RFC 6570 Template Compliance
 
-The templating system implements [RFC 6570][__link9]
+The templating system implements [RFC 6570][__link11]
 Level 3 URI Template specification. Supported expansions include:
 
 * Simple string expansion: `{var}`
@@ -151,12 +152,12 @@ Level 3 URI Template specification. Supported expansions include:
 Note: Fragment expansion (`{#var}`) from RFC 6570 is **not supported** because URI
 fragments are stripped by the `http` crate and ignored by HTTP clients.
 
-Template variables must implement [`Escape`][__link10] (except for reserved expansions,
-which use [`Raw`][__link11]) to ensure the resulting URI is valid.
+Template variables must implement [`Escape`][__link12] (except for reserved expansions,
+which use [`Raw`][__link13]) to ensure the resulting URI is valid.
 
 ### Undefined Values (`Option<T>`)
 
-Per [RFC 6570 section 2.3][__link12], template
+Per [RFC 6570 section 2.3][__link14], template
 variables may be *undefined*. Use `Option<T>` to model this: a `None` value is treated
 as undefined and the variable (along with its prefix or separator) is omitted from the
 rendered URI.
@@ -185,12 +186,41 @@ let path = ItemSearch {
 assert_eq!(path.render(), "/items?query=rust");
 ```
 
+## Origin and Authority Validation
+
+[`Origin`][__link15], [`BaseUri`][__link16], and [`Uri`][__link17] do not support userinfo (`@`) in the
+authority, such as `https://user:password@example.com/`. Every constructor
+rejects userinfo with a [`UriError`][__link18] across all schemes and never echoes
+credentials in the error message. [`Origin`][__link19] and [`BaseUri`][__link20] render
+unredacted in logs and telemetry, and
+[RFC 6454, section 4][__link21],
+[RFC 9110, section 4.2.4][__link22],
+and [RFC 3986, section 3.2.1][__link23]
+exclude, forbid, or deprecate credentials in URIs.
+
+Authorities must contain a non-empty host without stray brackets or URI
+delimiters ([RFC 3986, sections 3.2 and 3.2.2][__link24]
+and [RFC 9110, section 4.2.1][__link25]).
+Explicit ports must contain only ASCII digits in the `u16` range
+(`0..=65535`, [RFC 3986, section 3.2.3][__link26]
+and [RFC 9293, section 3.1][__link27]).
+A trailing colon with an empty port, such as `https://example.com:`, is
+accepted and stripped
+([RFC 3986, section 6.2.3][__link28]
+and [RFC 9110, section 4.2.3][__link29]).
+Schemes must conform to
+[RFC 3986, section 3.1][__link30],
+and [`Uri`][__link31] rejects scheme-less authority-form targets such as
+`example.com:443`
+([RFC 3986, section 3][__link32]
+and [RFC 9112, section 3.2.3][__link33]).
+
 ## Integration with HTTP Ecosystem
 
 This crate seamlessly integrates with the broader Rust HTTP ecosystem by re-exporting
-and building upon the standard [`http`][__link13] crate types. The resulting [`Uri`][__link14] can be converted
-to an [`http::Uri`][__link15] for use with HTTP clients
-and servers based on [`hyper`][__link16] like [`reqwest`][__link17].
+and building upon the standard [`http`][__link34] crate types. The resulting [`Uri`][__link35] can be converted
+to an [`http::Uri`][__link36] for use with HTTP clients
+and servers based on [`hyper`][__link37] like [`reqwest`][__link38].
 
 
 <hr/>
@@ -198,22 +228,43 @@ and servers based on [`hyper`][__link16] like [`reqwest`][__link17].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/templated_uri">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbreJMElgxp0kbqex4QSgBMK8bdglL8RqN6aobvSfumN6CAithZIKCZGh0dHBlMS41LjCCbXRlbXBsYXRlZF91cmllMC43LjI
- [__link0]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
- [__link1]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
- [__link10]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Escape
- [__link11]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Raw
- [__link12]: https://datatracker.ietf.org/doc/html/rfc6570#section-2.3
- [__link13]: https://docs.rs/http/latest/http/
- [__link14]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
- [__link15]: https://docs.rs/http/1.5.0/http/?search=Uri
- [__link16]: https://docs.rs/hyper/latest/hyper/
- [__link17]: https://docs.rs/reqwest/latest/reqwest/
- [__link2]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
- [__link3]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BasePath
- [__link4]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=PathAndQueryTemplate
- [__link5]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Escaped
- [__link6]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=EscapedString
- [__link7]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Escaped
- [__link8]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=EscapedString
- [__link9]: https://datatracker.ietf.org/doc/html/rfc6570
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbNdxB6nagHlwbk8WZL_ePQ_wb9I5Hwj1GbIobpVJC3hRnz0ZhZIKCZGh0dHBlMS41LjCCbXRlbXBsYXRlZF91cmllMC44LjA
+ [__link0]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
+ [__link1]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link10]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=EscapedString
+ [__link11]: https://datatracker.ietf.org/doc/html/rfc6570
+ [__link12]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Escape
+ [__link13]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Raw
+ [__link14]: https://datatracker.ietf.org/doc/html/rfc6570#section-2.3
+ [__link15]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link16]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link17]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
+ [__link18]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=UriError
+ [__link19]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link2]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link20]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link21]: https://www.rfc-editor.org/rfc/rfc6454.html#section-4
+ [__link22]: https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4
+ [__link23]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.1
+ [__link24]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2
+ [__link25]: https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.1
+ [__link26]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.3
+ [__link27]: https://www.rfc-editor.org/rfc/rfc9293.html#section-3.1
+ [__link28]: https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3
+ [__link29]: https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3
+ [__link3]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link30]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3.1
+ [__link31]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
+ [__link32]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3
+ [__link33]: https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3
+ [__link34]: https://docs.rs/http/latest/http/
+ [__link35]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
+ [__link36]: https://docs.rs/http/1.5.0/http/?search=Uri
+ [__link37]: https://docs.rs/hyper/latest/hyper/
+ [__link38]: https://docs.rs/reqwest/latest/reqwest/
+ [__link4]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BasePath
+ [__link5]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link6]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=PathAndQueryTemplate
+ [__link7]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Escaped
+ [__link8]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=EscapedString
+ [__link9]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Escaped

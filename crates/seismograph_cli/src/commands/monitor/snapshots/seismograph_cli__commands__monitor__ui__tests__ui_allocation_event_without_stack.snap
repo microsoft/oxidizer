@@ -4,7 +4,7 @@ expression: render(&app)
 ---
 180x60
 ┌ allocation-events.seismograph · offline · read-only ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Retained allocation/resize/free records · e hotspots · 1-4 of 4 · source 10 accepted / 1 overwritten ────────────────────────────────────────────────────────────────────────────┐
 │Record                                                                                                                                                                            │
@@ -39,13 +39,13 @@ expression: render(&app)
 │                                                                                                                                                                                  │
 └ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Operation detail / stack ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                                                                            │
 │Operation: alloc · actor recorder thread 1 (consumer) · sequence 12                                                                                                               │
 │Selection lifetime #8 · origin recorder log 1 · matched retained allocation/free pair (source capture)                                                                            │
 │Address 0xa · requested 0 B · alignment 8 B · recorded heap key 1                                                                                                                 │
 │Addresses and source correlation keys may repeat. Pairing uses timestamp, recorder thread, then sequence order, not global lifetime identity.                                     │
 │Captured operation stack:                                                                                                                                                         │
 │Backtraces were not captured for this operation.                                                                                                                                  │
-│                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │

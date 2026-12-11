@@ -7,14 +7,13 @@
 //! fallback role. Every retained cache event becomes one direct child operation
 //! of its tier.
 
-use std::collections::{BTreeMap, HashMap};
-
+use foldhash::{HashMap, HashMapExt};
 use seismograph::recorder::event::{EventKind, EventPayload, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
-use crate::{Error, EventId, StackId};
+use crate::{CallSite, Error, EventId};
 
 /// Primary or fallback role of one cache tier.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -130,7 +129,7 @@ pub struct Operation {
     event_id: EventId,
     thread_id: ThreadId,
     outcome: Outcome,
-    stack_id: Option<StackId>,
+    call_site: CallSite,
 }
 
 pub(crate) struct Builder {
@@ -328,10 +327,10 @@ impl Operation {
         &self.outcome
     }
 
-    /// Returns the retained stack identity.
+    /// Returns the unified call-site identity for this cache operation.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 }
 
@@ -341,7 +340,7 @@ impl Builder {
     }
 
     pub(crate) fn finish(self, storage: &Storage) -> Result<Model, Error> {
-        let mut grouped = BTreeMap::<TierKey, Vec<Operation>>::new();
+        let mut grouped = HashMap::<TierKey, Vec<Operation>>::new();
         for index in self.event_indices {
             let event = &storage.events[index];
             // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Builder::observe retains an event only when Outcome::from_event_kind returns Some, and retained event kinds are immutable.")]
@@ -353,22 +352,30 @@ impl Builder {
                 event_id: EventId::from_index(index).expect("cache source positions were validated while capture storage was built"),
                 thread_id: event.thread_id,
                 outcome,
-                stack_id: event.stack.clone(),
+                call_site: event.call_site.clone(),
             });
         }
+
+        let mut grouped = grouped.into_iter().collect::<Vec<_>>();
+        grouped.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
 
         let mut tiers = Vec::with_capacity(grouped.len());
         let mut tiers_by_key = HashMap::with_capacity(grouped.len());
         for (key, operations) in grouped {
             let summary = tier_summary(&operations);
-            let mut outcome_counts = BTreeMap::<Outcome, u64>::new();
+            let mut outcome_counts = [0_u64; Outcome::ALL.len()];
             for operation in &operations {
-                let count = outcome_counts.entry(operation.outcome.clone()).or_default();
-                *count = count.saturating_add(1);
+                let slot = operation.outcome.index();
+                outcome_counts[slot] = outcome_counts[slot].saturating_add(1);
             }
-            let outcomes = outcome_counts
-                .into_iter()
-                .map(|(outcome, events)| OutcomeSummary { outcome, events })
+            let outcomes = Outcome::ALL
+                .iter()
+                .zip(outcome_counts)
+                .filter(|(_, events)| *events > 0)
+                .map(|(outcome, events)| OutcomeSummary {
+                    outcome: outcome.clone(),
+                    events,
+                })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
             tiers_by_key.insert(key.clone(), tiers.len());
@@ -405,6 +412,58 @@ impl EventObserver for Builder {
 }
 
 impl Outcome {
+    const ALL: [Self; 22] = [
+        Self::Hit,
+        Self::Miss,
+        Self::Expired,
+        Self::GetError,
+        Self::Inserted,
+        Self::InsertRejected,
+        Self::InsertError,
+        Self::Invalidated,
+        Self::InvalidateError,
+        Self::Cleared,
+        Self::ClearError,
+        Self::RefreshHit,
+        Self::RefreshMiss,
+        Self::RefreshError,
+        Self::Evicted,
+        Self::ComputeSucceeded,
+        Self::ComputeFailed,
+        Self::ComputeReturnedNone,
+        Self::PromotionAccepted,
+        Self::PromotionRejected,
+        Self::PromotionFailed,
+        Self::RefreshSuppressed,
+    ];
+
+    const fn index(&self) -> usize {
+        match self {
+            Self::Hit => 0,
+            Self::Miss => 1,
+            Self::Expired => 2,
+            Self::GetError => 3,
+            Self::Inserted => 4,
+            Self::InsertRejected => 5,
+            Self::InsertError => 6,
+            Self::Invalidated => 7,
+            Self::InvalidateError => 8,
+            Self::Cleared => 9,
+            Self::ClearError => 10,
+            Self::RefreshHit => 11,
+            Self::RefreshMiss => 12,
+            Self::RefreshError => 13,
+            Self::Evicted => 14,
+            Self::ComputeSucceeded => 15,
+            Self::ComputeFailed => 16,
+            Self::ComputeReturnedNone => 17,
+            Self::PromotionAccepted => 18,
+            Self::PromotionRejected => 19,
+            Self::PromotionFailed => 20,
+            Self::RefreshSuppressed => 21,
+        }
+    }
+
     /// Returns the producer event kind represented by this outcome.
     #[must_use]
     pub const fn event_kind(&self) -> EventKind {

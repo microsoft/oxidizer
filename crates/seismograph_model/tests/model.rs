@@ -6,14 +6,16 @@
 #![expect(clippy::too_many_lines, reason = "one end-to-end fixture snapshots the complete public model")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+mod common;
 mod snapshots;
 
 use std::fmt;
 use std::time::Duration;
 
+use common::{model_from_events, snapshot_from_events};
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
 use seismograph::recorder::event::{
-    Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
@@ -114,7 +116,7 @@ fn final_model(model: &Model) -> FinalModel<'_> {
             .map(|(anchor, instant)| instant.duration_since(anchor).as_nanos()),
         kind: event.kind(),
         payload: event.payload(),
-        stack_id: event.stack_id().map(|id| id.get()),
+        stack_id: event.call_site().stack_id().map(|id| id.get()),
         stack: event.stack().map(|stack| stack.iter().map(|address| address.get()).collect()),
     };
     FinalModel {
@@ -242,23 +244,15 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
             &[],
         ),
     ];
-    let snapshot = {
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.clock = EventClock::ProcessMonotonic;
-            value.total_events = 9;
-            value.lost_events = 2;
-            value.recording = recording;
-            value.threads = thread_logs.clone();
-            value.events = source_events;
-            value
-        };
-        value.sources = sources.clone();
-        value.symbols = symbols.clone();
-        value.capture_duration = std::time::Duration::MAX;
-        value
-    };
+    let mut snapshot = snapshot_from_events(source_events);
+    snapshot.events.clock = EventClock::ProcessMonotonic;
+    snapshot.events.total_events = 9;
+    snapshot.events.lost_events = 2;
+    snapshot.events.recording = recording;
+    snapshot.events.threads = thread_logs.clone();
+    snapshot.sources = sources.clone();
+    snapshot.symbols = symbols.clone();
+    snapshot.capture_duration = std::time::Duration::MAX;
 
     let model = Model::from_snapshot(snapshot).unwrap();
     snapshots::assert_debug_snapshot!("final_model", final_model(&model));
@@ -277,8 +271,8 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
     assert_eq!(capture.symbols(), symbols);
     let captured = capture.events().iter().collect::<Vec<_>>();
     assert_eq!(captured.iter().map(|event| event.id().get()).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
-    assert_eq!(captured[0].stack_id(), captured[1].stack_id());
-    assert_ne!(captured[0].stack_id(), captured[2].stack_id());
+    assert_eq!(captured[0].call_site().stack_id(), captured[1].call_site().stack_id());
+    assert_ne!(captured[0].call_site().stack_id(), captured[2].call_site().stack_id());
     assert_eq!(
         captured[0].stack().unwrap().iter().map(|address| address.get()).collect::<Vec<_>>(),
         [11, 22, 11]
@@ -321,8 +315,8 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
         [0, 1, 2, 3]
     );
     assert_eq!(
-        worker.events().iter().next().unwrap().stack_id(),
-        capture.events().iter().next().unwrap().stack_id()
+        worker.events().iter().next().unwrap().call_site().stack_id(),
+        capture.events().iter().next().unwrap().call_site().stack_id()
     );
     let metadata_only = threads.get(ThreadId::new(8)).unwrap();
     assert_eq!(metadata_only.name(), Some("metadata only"));
@@ -343,24 +337,16 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
 #[test]
 fn interval_queries_are_half_open_chronological_and_deduplicate_by_event_identity() {
     let duplicate = EventPayload::Object(ObjectId::new(5));
-    let snapshot = {
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.clock = EventClock::ProcessMonotonic;
-            value.total_events = 6;
-            value.events = vec![
-                event(2, 2, 2, EventKind::MutexAccess, duplicate, &[]),
-                event(1, 2, 1, EventKind::MutexAccess, duplicate, &[]),
-                event(1, 1, 1, EventKind::MutexAccess, duplicate, &[]),
-                event(1, 3, 3, EventKind::MutexAccess, duplicate, &[]),
-                event(1, 0, 0, EventKind::MutexAccess, duplicate, &[]),
-                event(1, 4, 4, EventKind::MutexAccess, duplicate, &[]),
-            ];
-            value
-        };
-        value
-    };
+    let mut snapshot = snapshot_from_events(vec![
+        event(2, 2, 2, EventKind::MutexAccess, duplicate, &[]),
+        event(1, 2, 1, EventKind::MutexAccess, duplicate, &[]),
+        event(1, 1, 1, EventKind::MutexAccess, duplicate, &[]),
+        event(1, 3, 3, EventKind::MutexAccess, duplicate, &[]),
+        event(1, 0, 0, EventKind::MutexAccess, duplicate, &[]),
+        event(1, 4, 4, EventKind::MutexAccess, duplicate, &[]),
+    ]);
+    snapshot.events.clock = EventClock::ProcessMonotonic;
+    snapshot.events.total_events = 6;
     let model = Model::from_snapshot(snapshot).unwrap();
     let events = model.capture().events();
     let anchor = model.capture().instant_anchor().unwrap();
@@ -381,16 +367,14 @@ fn interval_queries_are_half_open_chronological_and_deduplicate_by_event_identit
 
 #[test]
 fn time_queries_reject_an_unavailable_clock_but_known_zero_ticks_are_valid() {
-    let unknown = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.events = vec![event(1, 1, 0, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(1)), &[])];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let unknown = model_from_events(vec![event(
+        1,
+        1,
+        0,
+        EventKind::MutexAccess,
+        EventPayload::Object(ObjectId::new(1)),
+        &[],
+    )]);
     let error = unknown
         .capture()
         .events()
@@ -398,20 +382,27 @@ fn time_queries_reject_an_unavailable_clock_but_known_zero_ticks_are_valid() {
         .unwrap_err();
     assert!(error.is_clock_unavailable());
     assert_eq!(error.to_string().lines().next(), Some("capture timestamp clock is unavailable"));
+    assert!(
+        unknown
+            .capture()
+            .events()
+            .in_ranges(&[std::time::Instant::now()..std::time::Instant::now()])
+            .unwrap_err()
+            .is_clock_unavailable()
+    );
     assert_eq!(unknown.capture().instant_anchor(), None);
     assert_eq!(unknown.capture().events().iter().next().unwrap().instant(), None);
 
-    let known = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.clock = EventClock::ProcessMonotonic;
-            value.events = vec![event(1, 1, 0, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(1)), &[])];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let mut known_snapshot = snapshot_from_events(vec![event(
+        1,
+        1,
+        0,
+        EventKind::MutexAccess,
+        EventPayload::Object(ObjectId::new(1)),
+        &[],
+    )]);
+    known_snapshot.events.clock = EventClock::ProcessMonotonic;
+    let known = Model::from_snapshot(known_snapshot).unwrap();
     let anchor = known.capture().instant_anchor().unwrap();
     assert_eq!(
         known
@@ -458,23 +449,14 @@ fn malformed_and_repeated_known_sources_return_explicit_errors() {
 #[test]
 fn address_reuse_does_not_join_unrelated_arc_histories() {
     let object = EventPayload::Object(ObjectId::new(4));
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.events = vec![
-                event(1, 0, 0, EventKind::ArcClone, object, &[]),
-                event(1, 1, 1, EventKind::ArcCreate, object, &[]),
-                event(1, 2, 2, EventKind::ArcDrop, object, &[]),
-                event(1, 3, 5, EventKind::ArcCreate, object, &[]),
-                event(2, 0, 5, EventKind::ArcDrop, object, &[]),
-                event(2, 1, 6, EventKind::ArcDeref, object, &[]),
-            ];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let model = model_from_events(vec![
+        event(1, 0, 0, EventKind::ArcClone, object, &[]),
+        event(1, 1, 1, EventKind::ArcCreate, object, &[]),
+        event(1, 2, 2, EventKind::ArcDrop, object, &[]),
+        event(1, 3, 5, EventKind::ArcCreate, object, &[]),
+        event(2, 0, 5, EventKind::ArcDrop, object, &[]),
+        event(2, 1, 6, EventKind::ArcDeref, object, &[]),
+    ]);
     let histories = model.task_history().histories();
     let operations = histories
         .iter()
@@ -513,23 +495,15 @@ fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_
             &[],
         )
     };
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.recording = Policies::new().runtime_tasks(Policy::enabled());
-            value.events = vec![
-                lifecycle(1, EventKind::BlockingTaskStarted, 2, 20, 0),
-                lifecycle(2, EventKind::TaskPollStarted, 1, 10, 0),
-                event(1, 3, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(4)), &[]),
-                lifecycle(4, EventKind::TaskPollFinished, 1, 10, 2),
-                lifecycle(5, EventKind::BlockingTaskCompleted, 2, 20, 4),
-            ];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let mut snapshot = snapshot_from_events(vec![
+        lifecycle(1, EventKind::BlockingTaskStarted, 2, 20, 0),
+        lifecycle(2, EventKind::TaskPollStarted, 1, 10, 0),
+        event(1, 3, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(4)), &[]),
+        lifecycle(4, EventKind::TaskPollFinished, 1, 10, 2),
+        lifecycle(5, EventKind::BlockingTaskCompleted, 2, 20, 4),
+    ]);
+    snapshot.events.recording = Policies::new().runtime_tasks(Policy::enabled());
+    let model = Model::from_snapshot(snapshot).unwrap();
     assert_eq!((model.runtime().summary().polls, model.runtime().summary().executions), (1, 1));
     let history = model.task_history();
     assert_eq!(
@@ -571,24 +545,16 @@ fn overlapping_actors_for_one_task_keep_numeric_lock_history_ambiguous() {
             &[],
         )
     };
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.recording = Policies::new().runtime_tasks(Policy::enabled());
-            value.events = vec![
-                lifecycle(1, EventKind::BlockingTaskStarted, 1, 0),
-                lifecycle(2, EventKind::TaskPollStarted, 1, 0),
-                numeric(3, EventKind::MutexAccess),
-                numeric(4, EventKind::LockPoisonObserved),
-                lifecycle(5, EventKind::TaskPollFinished, 1, 3),
-                lifecycle(6, EventKind::BlockingTaskCompleted, 1, 5),
-            ];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let mut snapshot = snapshot_from_events(vec![
+        lifecycle(1, EventKind::BlockingTaskStarted, 1, 0),
+        lifecycle(2, EventKind::TaskPollStarted, 1, 0),
+        numeric(3, EventKind::MutexAccess),
+        numeric(4, EventKind::LockPoisonObserved),
+        lifecycle(5, EventKind::TaskPollFinished, 1, 3),
+        lifecycle(6, EventKind::BlockingTaskCompleted, 1, 5),
+    ]);
+    snapshot.events.recording = Policies::new().runtime_tasks(Policy::enabled());
+    let model = Model::from_snapshot(snapshot).unwrap();
 
     assert_eq!((model.runtime().summary().polls, model.runtime().summary().executions), (1, 1));
     assert_eq!(model.task_history().summary().ambiguous(), 2);
@@ -609,24 +575,16 @@ fn overlapping_actors_for_one_task_keep_numeric_lock_history_ambiguous() {
 
 #[test]
 fn diagnostic_output_summarizes_the_capture_but_keeps_individual_event_evidence() {
-    let model = Model::from_snapshot({
-        let mut value = DecodedSnapshot::new();
-        value.events = {
-            let mut value = Events::new();
-            value.clock = EventClock::ProcessMonotonic;
-            value.events = vec![event(
-                4,
-                7,
-                0,
-                EventKind::MutexAccess,
-                EventPayload::Object(ObjectId::new(5)),
-                &[166],
-            )];
-            value
-        };
-        value
-    })
-    .unwrap();
+    let mut snapshot = snapshot_from_events(vec![event(
+        4,
+        7,
+        0,
+        EventKind::MutexAccess,
+        EventPayload::Object(ObjectId::new(5)),
+        &[166],
+    )]);
+    snapshot.events.clock = EventClock::ProcessMonotonic;
+    let model = Model::from_snapshot(snapshot).unwrap();
     let capture = model.capture();
     let events = capture.events();
     let start = capture.instant_anchor().unwrap();

@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::mouse::{ListTarget, MouseRows};
 
@@ -22,6 +22,36 @@ pub(super) fn sort_heading(label: &str, selected: bool, descending: bool) -> Str
 
 pub(super) fn directed(ordering: Ordering, descending: bool) -> Ordering {
     if descending { ordering.reverse() } else { ordering }
+}
+
+pub(super) fn compare_optional<T: Ord>(left: Option<T>, right: Option<T>) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+pub(super) fn centered_rect(area: Rect, maximum_width: u16, maximum_height: u16) -> Rect {
+    let width = area.width.min(maximum_width);
+    let height = area.height.min(maximum_height);
+    Rect::new(
+        area.x.saturating_add(area.width.saturating_sub(width) / 2),
+        area.y.saturating_add(area.height.saturating_sub(height) / 2),
+        width,
+        height,
+    )
+}
+
+pub(super) fn draw_empty_panel_with_message(frame: &mut ratatui::Frame<'_>, area: Rect, title: &'static str, unavailable: Option<&str>) {
+    let line = unavailable.map_or_else(|| Line::from("No snapshot captured."), |message| Line::from(message.to_owned()));
+    frame.render_widget(
+        Paragraph::new(line)
+            .style(Style::default().fg(Color::DarkGray))
+            .block(Block::default().title(title).borders(Borders::ALL)),
+        area,
+    );
 }
 
 pub(super) fn sort_headers<T: Copy + Eq>(headers: Vec<&str>, sorts: &[T], selected: T, descending: bool) -> Vec<String> {

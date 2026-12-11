@@ -9,7 +9,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
 use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance};
@@ -74,16 +74,13 @@ fn snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> DecodedSnapshot {
     }
 }
 
-fn runtime_payload(task: u64, _worker: Option<u64>, descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
-    EventPayload::Runtime({
-        let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-        value.type_id = TypeDescriptorId::from_raw(descriptor);
-        value.subject_id = task;
-        value.related_id = 0;
-        value.value_0 = value_0;
-        value.value_1 = value_1;
-        value
-    })
+fn runtime_payload(task: u64, _worker: Option<u64>, _descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
+    EventPayload::Runtime(
+        RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+            .subject_id(task)
+            .value_0(value_0)
+            .value_1(value_1),
+    )
 }
 
 #[test]
@@ -301,6 +298,53 @@ fn equal_count_noncontiguous_models_are_independent_and_share_source_storage() {
     assert_eq!(one.primitives().summary().events(), 2);
     assert_eq!(two.primitives().summary().events(), 2);
     assert_eq!(one.threads().threads().iter().map(|thread| thread.events().len()).sum::<usize>(), 2);
+}
+
+#[test]
+fn filtering_clones_and_filtered_models_reuses_capture_selection() {
+    let model = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::ArcClone, EventPayload::Object(ObjectId::new(1)), &[10]),
+            event(2, EventKind::ArcClone, EventPayload::Object(ObjectId::new(2)), &[20]),
+        ],
+        vec![symbol(10, "alpha::work"), symbol(20, "beta::work")],
+    ))
+    .unwrap();
+    let cloned = model.clone();
+    let alpha = Filter::parse("crate:alpha", "", false, RuntimeStackMode::Event).unwrap();
+    let beta = Filter::parse("crate:beta", "", false, RuntimeStackMode::Event).unwrap();
+
+    let filtered_alpha = cloned.filter(&alpha).unwrap();
+    let refiltered_beta = filtered_alpha.filter(&beta).unwrap();
+    let direct_beta = model.filter(&beta).unwrap();
+
+    assert_eq!(
+        filtered_alpha
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert_eq!(
+        refiltered_beta
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(
+        direct_beta
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [1]
+    );
 }
 
 #[test]
@@ -624,4 +668,264 @@ fn filtering_keeps_capture_wide_ambiguous_actor_evidence() {
     let event = &view.task_history().histories()[0].events()[0];
     assert!(event.ambiguous());
     assert!(event.actor().is_none());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one filter integration test exercises sparse, dense, bitset-word-boundary, and Spawn-vs-Event projection contracts together"
+)]
+fn filtering_covers_sparse_projection_high_indices_multi_record_lifetimes_and_spawn_counts() {
+    let alloc = |id: u64, addr: u64, size: u64| {
+        EventPayload::Allocation(
+            Allocation::new(
+                AllocationId::new(id),
+                EventThreadId::new(0),
+                HeapId::new(1),
+                HeapKind::General,
+                Address::new(addr),
+            )
+            .size(size)
+            .alignment(8),
+        )
+    };
+    let resize = |id: u64, old_addr: u64, new_addr: u64, old_size: u64, new_size: u64| {
+        EventPayload::Reallocation(
+            Reallocation::new(
+                AllocationId::new(id),
+                HeapId::new(1),
+                HeapKind::General,
+                Address::new(old_addr),
+                Address::new(new_addr),
+            )
+            .old_size(old_size)
+            .new_size(new_size)
+            .alignment(8),
+        )
+    };
+
+    let mut events = Vec::new();
+    let mut seq = 1_u64;
+    let mut push = |thread: u64, kind: EventKind, payload: EventPayload, stack: &[u64]| {
+        let mut ev = Event::new(ThreadId::new(thread), EventSequence::new(seq), kind, payload)
+            .timestamp(EventTimestamp::from_ticks(seq))
+            .call_stack(stack.iter().copied().map(Address::new).collect());
+        ev.thread_id = ThreadId::new(thread);
+        events.push(ev);
+        seq += 1;
+    };
+
+    // 65 noise objects push later selected events past bitset word index 64 and make projection sparse.
+    for obj in 1..=65_u64 {
+        push(1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(obj)), &[20]);
+    }
+    // Task 1: spawned by noise (20), polled by app (10) with two attributed events (one alloc, one mutex).
+    push(1, EventKind::TaskSpawned, runtime_payload(1, None, 0, 16, 0), &[20]);
+    push(1, EventKind::TaskPollStarted, runtime_payload(1, Some(1), 0, 0, 1), &[10]);
+    push(1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(500)), &[10]);
+    push(1, EventKind::Allocation, alloc(501, 0x501, 32), &[10]);
+    push(1, EventKind::TaskPollFinished, runtime_payload(1, Some(1), 0, 16, 0), &[10]);
+
+    // Task 2: spawned by app (10), polled by noise (20) with a noise-stack mutex event and an app-stack alloc.
+    push(2, EventKind::TaskSpawned, runtime_payload(2, None, 0, 16, 0), &[10]);
+    push(2, EventKind::TaskPollStarted, runtime_payload(2, Some(2), 0, 0, 1), &[20]);
+    push(2, EventKind::Allocation, alloc(601, 0x601, 64), &[10]);
+    push(2, EventKind::TaskPollFinished, runtime_payload(2, Some(2), 0, 16, 0), &[20]);
+
+    // Interleaved 3-record lifetime (602) and 2-record lifetime (603), all selected by app (10), plus a CacheHit (no history).
+    push(2, EventKind::Allocation, alloc(602, 0x602, 16), &[10]);
+    push(2, EventKind::Allocation, alloc(603, 0x603, 24), &[10]);
+    push(2, EventKind::Reallocation, resize(602, 0x602, 0x612, 16, 48), &[10]);
+    push(2, EventKind::Deallocation, alloc(603, 0x603, 24), &[10]);
+    push(2, EventKind::Deallocation, alloc(602, 0x612, 48), &[10]);
+    push(2, EventKind::CacheHit, EventPayload::Object(ObjectId::new(700)), &[10]);
+
+    // Two-event lifetime where only the second event (dealloc) matches app (10) in sparse mode.
+    push(2, EventKind::Allocation, alloc(604, 0x604, 16), &[20]);
+    push(2, EventKind::Deallocation, alloc(604, 0x604, 16), &[10]);
+    // Two-event lifetime where only the first event (alloc) matches app (10) in sparse mode.
+    push(2, EventKind::Allocation, alloc(605, 0x605, 16), &[10]);
+    push(2, EventKind::Deallocation, alloc(605, 0x605, 16), &[20]);
+
+    let mut snap = snapshot(events, vec![symbol(10, "app::work"), symbol(20, "noise::work")]);
+    snap.events.threads = vec![
+        ThreadLog::new(ThreadId::new(1)).name("worker-1"),
+        ThreadLog::new(ThreadId::new(2)).name("worker-2"),
+    ];
+    let model = Model::from_snapshot(snap).unwrap();
+
+    // Event mode (sparse projection: 14 selected events vs 73+ histories).
+    let event_view = model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(event_view.selection().tasks.selected, 2);
+    assert_eq!(event_view.selection().allocations.selected, 5);
+    assert_eq!(event_view.allocations().summary().reallocations(), 1);
+    let lt_602 = event_view
+        .allocations()
+        .lifetimes()
+        .iter()
+        .find(|lt| lt.records().len() == 3)
+        .unwrap();
+    assert_eq!(
+        lt_602
+            .records()
+            .map(seismograph_model::allocations::Record::operation)
+            .collect::<Vec<_>>(),
+        [Operation::Allocation, Operation::Reallocation, Operation::Deallocation]
+    );
+    let lt_603 = event_view
+        .allocations()
+        .lifetimes()
+        .iter()
+        .find(|lt| lt.records().len() == 2)
+        .unwrap();
+    assert_eq!(
+        lt_603
+            .records()
+            .map(seismograph_model::allocations::Record::operation)
+            .collect::<Vec<_>>(),
+        [Operation::Allocation, Operation::Deallocation]
+    );
+    // Filtered owner histograms reflect the selected allocation origin sizes (not resize sizes) on thread 2.
+    let owner_2 = event_view.allocations().owners().iter().find(|o| o.thread_id().get() == 2).unwrap();
+    // 601: 64B (bucket 7), 602: 16B (bucket 5), 603: 24B (bucket 5), 605: 16B (bucket 5) -> 3 in bucket 5, 1 in bucket 7, 0 in bucket 6 (48B resize).
+    assert_eq!(owner_2.allocated_histogram()[5], 3);
+    assert_eq!(owner_2.allocated_histogram()[6], 0);
+    assert_eq!(owner_2.allocated_histogram()[7], 1);
+
+    // Sparse projection keeps 2-event history order and 1-of-2 partial histories.
+    let h_603 = event_view
+        .task_history()
+        .histories()
+        .iter()
+        .find(|h| h.identity() == &ObjectIdentity::Allocation(lt_603.id()))
+        .unwrap();
+    assert_eq!(
+        h_603
+            .events()
+            .iter()
+            .map(seismograph_model::task_history::HistoryEvent::operation)
+            .collect::<Vec<_>>(),
+        [Operation::Allocation, Operation::Deallocation]
+    );
+
+    // Spawn mode: Task 2 is spawned by app (selected), Task 1 is spawned by noise (excluded) but has app-stack attributed events.
+    let spawn_view = model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap())
+        .unwrap();
+    assert_eq!(spawn_view.selection().allocations.selected, 5);
+    assert_eq!(spawn_view.selection().tasks.selected, 2);
+    assert_eq!(spawn_view.selection().events.selected, 14);
+
+    // Dense projection with excluded 1-event and 2-event histories (`HistoryEvents::One`/`Two` exclusion)
+    // plus a 3-event lifetime filtered down to 2 events (`HistoryEvents::from_vec` len 2 ordering),
+    // plus a poll-only task with unknown spawn provenance (exercises `show_unknown` task mark)
+    // and a runtime-only task with no attributed operations (exercises `mark_actor` in Event and Spawn modes).
+    let dense_model = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(1)), &[20]),
+            event(2, EventKind::MutexRelease, EventPayload::Object(ObjectId::new(1)), &[20]),
+            event(3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(9)), &[20]),
+            event(4, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(2)), &[10]),
+            // 3-record lifetime where middle resize is noise -> filtered to 2 events [Allocation, Deallocation].
+            event(5, EventKind::Allocation, alloc(701, 0x701, 16), &[10]),
+            event(6, EventKind::Reallocation, resize(701, 0x701, 0x711, 16, 32), &[20]),
+            event(7, EventKind::Deallocation, alloc(701, 0x711, 32), &[10]),
+            // Poll-only task 30 (unknown spawn stack, noise poll), runtime-only task 31 (app spawn + app poll),
+            // noise-spawned task 32 with an app-stack poll (only visible via Event-mode runtime event mark),
+            // and noise-spawned parent task 35 polling while spawning app-stack child task 33 (verifies Spawn mode does not mark parent via actor_by_event).
+            event(8, EventKind::TaskPollStarted, runtime_payload(30, Some(1), 0, 0, 1), &[20]),
+            event(9, EventKind::TaskPollFinished, runtime_payload(30, Some(1), 10, 0, 1), &[20]),
+            event(10, EventKind::TaskSpawned, runtime_payload(31, None, 0, 16, 0), &[10]),
+            event(11, EventKind::TaskPollStarted, runtime_payload(31, Some(1), 0, 0, 1), &[10]),
+            event(12, EventKind::TaskPollFinished, runtime_payload(31, Some(1), 10, 0, 1), &[10]),
+            event(13, EventKind::TaskSpawned, runtime_payload(32, None, 0, 16, 0), &[20]),
+            event(14, EventKind::TaskPollStarted, runtime_payload(32, Some(1), 0, 0, 1), &[10]),
+            event(15, EventKind::TaskPollFinished, runtime_payload(32, Some(1), 10, 0, 1), &[10]),
+            event(16, EventKind::TaskSpawned, runtime_payload(35, None, 0, 16, 0), &[20]),
+            Event::new(
+                ThreadId::new(3),
+                EventSequence::new(1),
+                EventKind::TaskPollStarted,
+                runtime_payload(35, Some(1), 0, 0, 1),
+            )
+            .timestamp(EventTimestamp::from_ticks(17))
+            .call_stack(vec![Address::new(20)]),
+            Event::new(
+                ThreadId::new(3),
+                EventSequence::new(2),
+                EventKind::TaskSpawned,
+                runtime_payload(33, Some(35), 0, 16, 0),
+            )
+            .timestamp(EventTimestamp::from_ticks(18))
+            .call_stack(vec![Address::new(10)]),
+            Event::new(
+                ThreadId::new(3),
+                EventSequence::new(3),
+                EventKind::TaskPollFinished,
+                runtime_payload(35, Some(1), 10, 0, 1),
+            )
+            .timestamp(EventTimestamp::from_ticks(19))
+            .call_stack(vec![Address::new(20)]),
+        ],
+        vec![symbol(10, "app::work"), symbol(20, "noise::work")],
+    ))
+    .unwrap();
+    let task_35 = dense_model.runtime().runtimes()[0]
+        .tasks()
+        .find(|t| t.key().task_id().get() == 35)
+        .unwrap();
+    assert_eq!(task_35.polls().len(), 1);
+    assert_eq!(task_35.polls()[0].events().len(), 3);
+    let dense_hide = dense_model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(dense_hide.task_history().histories().len(), 2);
+    assert_eq!(dense_hide.selection().tasks.selected, 3);
+    let h_701 = &dense_hide.task_history().histories()[0];
+    assert_eq!(
+        h_701
+            .events()
+            .iter()
+            .map(seismograph_model::task_history::HistoryEvent::operation)
+            .collect::<Vec<_>>(),
+        [Operation::Allocation, Operation::Deallocation]
+    );
+    let dense_show_unknown = dense_model
+        .filter(&Filter::parse("crate:app", "", true, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(dense_show_unknown.selection().tasks.selected, 4);
+    let dense_spawn = dense_model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap())
+        .unwrap();
+    assert_eq!(dense_spawn.selection().tasks.selected, 2);
+
+    // Exact 65-event capture (tests `div_ceil(64)` vs `div_ceil(65)` at index 64) with sparse out-of-order duplicate history touches.
+    let mut exact65 = Vec::new();
+    for i in 1..=62_u64 {
+        exact65.push(event(i, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(i)), &[20]));
+    }
+    // Index 62 touches object 20 (history 19), index 63 touches object 10 (history 9), index 64 touches object 10 again (dedup + sort + index 64!).
+    exact65.push(event(63, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(20)), &[10]));
+    exact65.push(event(64, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[10]));
+    exact65.push(event(65, EventKind::MutexRelease, EventPayload::Object(ObjectId::new(10)), &[10]));
+    assert_eq!(exact65.len(), 65);
+    let sparse65 = Model::from_snapshot(snapshot(exact65, vec![symbol(10, "app::work"), symbol(20, "noise::work")]))
+        .unwrap()
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(sparse65.task_history().histories().len(), 2);
+    assert_eq!(
+        sparse65
+            .task_history()
+            .histories()
+            .iter()
+            .map(|h| h.identity().clone())
+            .collect::<Vec<_>>(),
+        [
+            ObjectIdentity::Address(ObjectId::new(10)),
+            ObjectIdentity::Address(ObjectId::new(20))
+        ]
+    );
 }

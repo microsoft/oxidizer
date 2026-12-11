@@ -11,19 +11,21 @@ use std::time::Duration;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, AskError, Context, Reply, TellError};
 use futures::poll;
+use performables::sync::channel;
 use tick::{Clock, ClockControl};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Gate {
-    started: oneshot::Sender<()>,
-    release: oneshot::Receiver<()>,
+    started: channel::OneshotSender<()>,
+    release: channel::OneshotReceiver<()>,
 }
 
 enum Request {
     Echo(u32, Reply<u32>),
     Ping(Reply<()>),
     Hold(Reply<u32>),
+    Cancel(Reply<u32>),
     Block(Gate),
 }
 
@@ -44,6 +46,7 @@ impl Actor for Responder {
                 let _ = reply.send(());
             }
             Request::Hold(reply) => self.held.push(reply),
+            Request::Cancel(reply) => drop(reply),
             Request::Block(gate) => {
                 let _ = gate.started.send(());
                 let _ = gate.release.await;
@@ -66,9 +69,9 @@ fn is_tell_error(error: &AskError) -> bool {
     error.source().and_then(|source| source.downcast_ref::<TellError>()).is_some()
 }
 
-async fn block(actor: &ActorRef<Request>) -> oneshot::Sender<()> {
-    let (started, started_rx) = oneshot::channel();
-    let (release, release_rx) = oneshot::channel();
+async fn block(actor: &ActorRef<Request>) -> channel::OneshotSender<()> {
+    let (started, started_rx) = channel::oneshot();
+    let (release, release_rx) = channel::oneshot();
     actor
         .tell(Request::Block(Gate {
             started,
@@ -87,6 +90,18 @@ async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
     let value = actor.ask_with_timeout(7, &frozen_clock(), TIMEOUT, Request::Echo).await.unwrap();
 
     assert_eq!(value, 7);
+}
+
+#[arty::test]
+async fn dropped_reply_before_the_deadline_is_canceled(cx: TaskContext) {
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
+
+    let error = actor.ask_timeout(&frozen_clock(), TIMEOUT, Request::Cancel).await.unwrap_err();
+
+    assert_eq!(
+        (error.is_canceled(), error.is_timeout(), error.is_closed(), is_tell_error(&error)),
+        (true, false, false, false)
+    );
 }
 
 #[arty::test]

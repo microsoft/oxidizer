@@ -135,7 +135,7 @@ pub(super) fn resolve(lookup: &mut Symbol, resolve_address: impl FnOnce(*mut std
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
+    use crate::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, ObjectId};
     use crate::recorder::thread::ThreadId;
 
     fn unresolved(address: u64) -> Symbol {
@@ -150,13 +150,10 @@ mod tests {
 
     #[test]
     fn capture_resolves_each_distinct_nonzero_frame_once_across_event_kinds() {
-        let event = |kind, stack: &[u64]| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(1)),
-            call_stack: stack.iter().copied().map(Address::new).collect(),
+        let event = |kind, stack: &[u64]| {
+            Event::new(ThreadId::new(1), EventSequence::new(1), kind, ObjectId::new(1))
+                .timestamp(EventTimestamp::from_ticks(1))
+                .call_stack(stack.iter().copied().map(Address::new).collect())
         };
         let events = Events {
             events: vec![

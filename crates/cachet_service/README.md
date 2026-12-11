@@ -45,7 +45,7 @@ let tier = ServiceAdapter::new(my_service);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet_service">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbcrlL8sHnAG4b1ofYj6gT3UEbqnvnufpKEjIbZAmyA7kxTiRhZIKCbmNhY2hldF9zZXJ2aWNlZTAuNi4ygmtjYWNoZXRfdGllcmUwLjYuMg
- [__link0]: https://docs.rs/cachet_service/0.6.2/cachet_service/?search=ServiceAdapter
- [__link1]: https://docs.rs/cachet_tier/0.6.2/cachet_tier/?search=CacheTier
- [__link2]: https://docs.rs/cachet_service/0.6.2/cachet_service/?search=ServiceAdapter
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbcrlL8sHnAG4b1ofYj6gT3UEbqnvnufpKEjIbZAmyA7kxTiRhZIKCbmNhY2hldF9zZXJ2aWNlZTAuNi4zgmtjYWNoZXRfdGllcmUwLjYuMw
+ [__link0]: https://docs.rs/cachet_service/0.6.3/cachet_service/?search=ServiceAdapter
+ [__link1]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheTier
+ [__link2]: https://docs.rs/cachet_service/0.6.3/cachet_service/?search=ServiceAdapter

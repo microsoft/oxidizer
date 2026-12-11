@@ -54,8 +54,8 @@ Explicit snapshot capture can use [`read_response`][__link3] for larger payloads
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_protocol">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbFLenhdGDKMwb0saM79EzH40bOTduY5XtY3sbEV8LJfdVzMlhZIGCdHNlaXNtb2dyYXBoX3Byb3RvY29sZTAuNC4w
- [__link0]: https://docs.rs/seismograph_protocol/0.4.0/seismograph_protocol/?search=discovery::Directory::current
- [__link1]: https://docs.rs/seismograph_protocol/0.4.0/seismograph_protocol/?search=io::MonitorIo
- [__link2]: https://docs.rs/seismograph_protocol/0.4.0/seismograph_protocol/fn.read_control_response.html
- [__link3]: https://docs.rs/seismograph_protocol/0.4.0/seismograph_protocol/fn.read_response.html
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbFLenhdGDKMwb0saM79EzH40bOTduY5XtY3sbEV8LJfdVzMlhZIGCdHNlaXNtb2dyYXBoX3Byb3RvY29sZTAuNC4x
+ [__link0]: https://docs.rs/seismograph_protocol/0.4.1/seismograph_protocol/?search=discovery::Directory::current
+ [__link1]: https://docs.rs/seismograph_protocol/0.4.1/seismograph_protocol/?search=io::MonitorIo
+ [__link2]: https://docs.rs/seismograph_protocol/0.4.1/seismograph_protocol/fn.read_control_response.html
+ [__link3]: https://docs.rs/seismograph_protocol/0.4.1/seismograph_protocol/fn.read_response.html

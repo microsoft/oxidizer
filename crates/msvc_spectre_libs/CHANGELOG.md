@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.5] - 2026-12-09
+
+- Maintenance release updating the local `msvc_spectre_libs_build` requirement.
+- Update the local requirement for `msvc_spectre_libs_build` from `^0.1.4` to `^0.1.5`.
+
 ## [0.2.4] - 2026-11-24
 
 - Update the MSVC Spectre build-helper requirement.
