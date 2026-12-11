@@ -1075,19 +1075,20 @@ impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
         // Count the receiver out before the cancel below, which can run waker
         // code. A waker that panics then cannot leave the channel open with
-        // no receiver.
+        // no receiver. The buffered values leave the lock first, because
+        // their destructors can use this channel.
         let (senders, buffered) = {
             let mut state = self.shared.state();
             state.receivers -= 1;
             if state.receivers != 0 {
-                (None, None)
+                (None, VecDeque::new())
             } else {
                 state.closed = true;
                 let buffered = std::mem::take(&mut state.values);
                 self.shared.publish(&mut state);
                 let mut senders = WakeList::new();
                 drain_waiters(&mut state.send_waiters, &mut senders);
-                (Some(senders), Some(buffered))
+                (Some(senders), buffered)
             }
         };
         if let Some(senders) = senders {
