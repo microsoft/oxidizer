@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Caller locations reported by Arty for actor and monitor tasks.
+//! Caller locations reported by Arty for actor, monitor, and supervisor tasks.
 
 use arty::runtime::hook::{HookFn, TaskSpawn};
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox};
-use flume::{Receiver, unbounded};
+use enactor::{Actor, ActorRef, ActorSystem, Context};
 use futures::stream::empty;
+use performables::sync::channel::{Receiver, unbounded};
 use thread_aware::unaware;
 
 struct Idle;
@@ -21,22 +21,29 @@ impl Actor for Idle {
 fn record_spawns(cx: &TaskContext) -> Receiver<String> {
     let (sender, receiver) = unbounded();
     cx.control().on(HookFn::<TaskSpawn, _>::new(unaware(sender), |event, sender| {
-        let _ = sender.clone().into_inner().send(format!("{event:?}"));
+        _ = sender.clone().into_inner().try_send(format!("{event:?}"));
         Ok(())
     }));
     receiver
 }
 
 fn assert_location(receiver: &Receiver<String>, line: u32, column: u32) {
+    assert_locations(receiver, 1, line, column);
+}
+
+/// Asserts that exactly `count` tasks were spawned, all from the given line and column.
+fn assert_locations(receiver: &Receiver<String>, count: usize, line: u32, column: u32) {
     // Spawn hooks run before spawn returns, so a missing event is not a worker race.
-    let mut events = receiver.try_iter();
-    let event = events.next();
-    assert!(event.is_some(), "missing spawn event");
-    let extra = events.next();
-    assert!(extra.is_none(), "unexpected extra spawn event: {extra:?}");
+    let events: Vec<String> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+    assert_eq!(events.len(), count, "unexpected spawn events: {events:?}");
+    for event in &events {
+        assert_event_location(event, line, column);
+    }
+}
+
+fn assert_event_location(event: &str, line: u32, column: u32) {
     let location = event
-        .as_deref()
-        .and_then(|event| event.split_once("location: Location { file: "))
+        .split_once("location: Location { file: ")
         .and_then(|(_, location)| location.split_once(", line: "));
     let expected_file = format!("{:?}", file!());
     assert_eq!(location.map(|(file, _)| file), Some(expected_file.as_str()), "{event:?}");
@@ -65,7 +72,7 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
     actor.stop().await.unwrap();
 
     let line = line!() + 1;
-    let actor = system.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
+    let actor = system.spawn_with((), |()| Idle);
     assert_location(&locations, line, 24);
     actor.stop().await.unwrap();
 
@@ -74,32 +81,32 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
     assert_location(&locations, line, 17);
     actor.stop().await.unwrap();
 
+    let builder = system.builder();
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_location(&locations, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
+    let builder = system.builder().stream(empty());
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_location(&locations, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     for worker in [cx.thread().clone(), other] {
         let builder = system.builder().thread(worker.clone());
         let line = line!() + 1;
-        let actor = builder.spawn(Idle);
-        assert_location(&locations, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system.builder().thread(worker.clone());
-        let line = line!() + 1;
-        let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-        assert_location(&locations, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system.builder().thread(worker.clone()).stream(empty());
-        let line = line!() + 1;
-        let actor = builder.spawn(Idle);
+        let actor = builder.spawn_with((), |()| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
 
         let builder = system.builder().thread(worker).stream(empty());
         let line = line!() + 1;
-        let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
+        let actor = builder.spawn_with((), |()| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
@@ -119,6 +126,51 @@ async fn monitor_task_reports_the_monitor_call(cx: TaskContext) {
 
     worker.stop().await.unwrap();
     worker.exit().await;
+    supervisor.stop().await.unwrap();
+    supervisor.exit().await;
+}
+
+#[arty::test(workers = 2)]
+async fn supervised_spawns_report_the_spawn_call_for_the_actor_and_its_end_task(cx: TaskContext) {
+    let system = ActorSystem::new(&cx);
+    let supervisor = system.builder().spawn(Idle);
+    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
+    let locations = record_spawns(&cx);
+
+    let builder = system.builder().supervisor(supervisor.actor(), |_| ());
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_locations(&locations, 2, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
+    let builder = system.builder().supervisor(supervisor.actor(), |_| ()).stream(empty());
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_locations(&locations, 2, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
+    for worker in [cx.thread().clone(), other] {
+        let builder = system.builder().thread(worker.clone()).supervisor(supervisor.actor(), |_| ());
+        let line = line!() + 1;
+        let actor = builder.spawn_with((), |()| Idle);
+        assert_locations(&locations, 2, line, 29);
+        actor.stop().await.unwrap();
+        actor.exit().await;
+
+        let builder = system
+            .builder()
+            .thread(worker)
+            .supervisor(supervisor.actor(), |_| ())
+            .stream(empty());
+        let line = line!() + 1;
+        let actor = builder.spawn_with((), |()| Idle);
+        assert_locations(&locations, 2, line, 29);
+        actor.stop().await.unwrap();
+        actor.exit().await;
+    }
+
     supervisor.stop().await.unwrap();
     supervisor.exit().await;
 }

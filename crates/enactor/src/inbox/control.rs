@@ -1,15 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Control-queue messages for the inbox of an actor.
+//! Stop and drain requests for the inbox of an actor.
 //!
-//! Stop and drain requests use a dedicated queue so they can preempt ordinary
-//! message delivery.
+//! The requests use their own queue, so they go before the messages in the
+//! mailbox.
 
-use super::channel::{SendError, Sender};
-use super::state::State;
+use crate::inbox::state::State;
+use crate::inbox::{SendError, Sender};
 
-/// Lifecycle signals sent over the inbox control queue.
+/// A stop or drain request, sent over the control queue of an inbox.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Signal {
@@ -28,18 +28,12 @@ impl Signal {
     }
 }
 
-/// Item carried on the inbox control queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Control {
-    Signal(Signal),
-}
-
-impl Sender<Control> {
-    pub(crate) async fn stop(&self) -> Result<(), SendError<Control>> {
-        self.send(Control::Signal(Signal::Stop)).await
+impl Sender<Signal> {
+    pub(crate) async fn stop(&self) -> Result<(), SendError<Signal>> {
+        self.send(Signal::Stop).await
     }
 
-    pub(crate) async fn drain(&self) -> Result<(), SendError<Control>> {
-        self.send(Control::Signal(Signal::Drain)).await
+    pub(crate) async fn drain(&self) -> Result<(), SendError<Signal>> {
+        self.send(Signal::Drain).await
     }
 }

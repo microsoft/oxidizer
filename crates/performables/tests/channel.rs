@@ -8,6 +8,7 @@
 #[path = "support/waker.rs"]
 mod waker_support;
 
+use std::iter::from_fn;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -410,9 +411,11 @@ fn poll_recv_waits_again_after_each_value() {
 #[test]
 fn poll_recv_takes_a_value_that_arrives_while_it_registers() {
     let (sender, mut receiver) = bounded(1);
-    let hook_sender = sender.clone();
     // A registration clones the waker, and this clone sends a value.
-    let waker = clone_hook_waker(move || hook_sender.try_send(7).unwrap());
+    let waker = clone_hook_waker({
+        let sender = sender.clone();
+        move || sender.try_send(7).unwrap()
+    });
 
     assert_eq!(receiver.poll_recv(&mut Context::from_waker(&waker)), Poll::Ready(Ok(7)));
 
@@ -426,59 +429,162 @@ fn poll_recv_takes_a_value_that_arrives_while_it_registers() {
     assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(8)));
 }
 
+/// A receiver that waits with a waker that counts its wake-ups.
+struct Waiting {
+    receiver: Receiver<u32>,
+    counter: Arc<WakeCounter>,
+    waker: Waker,
+}
+
+impl Waiting {
+    /// Polls `receiver` with a new counting waker. The channel must be empty.
+    fn start(mut receiver: Receiver<u32>) -> Self {
+        let counter = Arc::new(WakeCounter::default());
+        let waker = test_waker(&counter);
+        assert!(receiver.poll_recv(&mut Context::from_waker(&waker)).is_pending());
+        Self { receiver, counter, waker }
+    }
+
+    fn poll(&mut self) -> Poll<Result<u32, performables::Error>> {
+        self.receiver.poll_recv(&mut Context::from_waker(&self.waker))
+    }
+
+    fn wakes(&self) -> usize {
+        self.counter.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Returns the waiting receiver that a send woke, and then the other one.
+///
+/// The channel can wake either receiver, so the tests take their roles from
+/// the wake-up instead of from the order in which the receivers started.
+fn split_by_wake([first, second]: [Waiting; 2]) -> (Waiting, Waiting) {
+    match (first.wakes(), second.wakes()) {
+        (1, 0) => (first, second),
+        (0, 1) => (second, first),
+        wakes => panic!("a send must wake exactly one waiting receiver, but the wake counts are {wakes:?}"),
+    }
+}
+
 #[test]
 fn poll_recv_takes_back_its_registration_when_it_gets_a_value_without_a_wake_up() {
-    let (sender, mut first) = bounded(2);
-    let mut second = first.clone();
-    let first_counter = Arc::new(WakeCounter::default());
-    let first_waker = test_waker(&first_counter);
-    let mut first_context = Context::from_waker(&first_waker);
-    let second_counter = Arc::new(WakeCounter::default());
-    let second_waker = test_waker(&second_counter);
-    let mut second_context = Context::from_waker(&second_waker);
-    // `second` waits first, so the next send wakes it, not `first`.
-    assert!(second.poll_recv(&mut second_context).is_pending());
-    assert!(first.poll_recv(&mut first_context).is_pending());
+    let (sender, receiver) = bounded(2);
+    let waiting = [Waiting::start(receiver.clone()), Waiting::start(receiver)];
     sender.try_send(1).unwrap();
+    let (mut woken, mut other) = split_by_wake(waiting);
 
-    // `first` takes the value before `second` runs, and stops waiting.
-    assert_eq!(first.poll_recv(&mut first_context), Poll::Ready(Ok(1)));
-    assert!(second.poll_recv(&mut second_context).is_pending());
+    // The receiver that was not woken takes the value, and stops waiting.
+    assert_eq!(other.poll(), Poll::Ready(Ok(1)));
+    assert!(woken.poll().is_pending());
     sender.try_send(2).unwrap();
 
-    assert_eq!(
-        (first_counter.0.load(Ordering::Relaxed), second_counter.0.load(Ordering::Relaxed)),
-        (0, 2)
-    );
-    assert_eq!(second.poll_recv(&mut second_context), Poll::Ready(Ok(2)));
+    assert_eq!((woken.wakes(), other.wakes()), (2, 0));
+    assert_eq!(woken.poll(), Poll::Ready(Ok(2)));
 }
 
 #[test]
 fn dropping_a_receiver_passes_on_only_a_wake_up_that_it_did_not_use() {
-    let (sender, mut first) = bounded(1);
-    let mut second = first.clone();
-    let mut noop_context = Context::from_waker(Waker::noop());
-    let counter = Arc::new(WakeCounter::default());
-    let waker = test_waker(&counter);
-    let mut second_context = Context::from_waker(&waker);
-    assert!(first.poll_recv(&mut noop_context).is_pending());
-    assert!(second.poll_recv(&mut second_context).is_pending());
+    let (sender, receiver) = bounded(1);
+    let waiting = [Waiting::start(receiver.clone()), Waiting::start(receiver)];
     sender.try_send(1).unwrap();
+    let (woken, mut other) = split_by_wake(waiting);
 
-    // The send woke `first`, which drops without taking the value.
-    drop(first);
-    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-    assert_eq!(second.poll_recv(&mut second_context), Poll::Ready(Ok(1)));
+    // The woken receiver drops without taking the value, so the other one wakes.
+    drop(woken);
+    assert_eq!(other.wakes(), 1);
+    assert_eq!(other.poll(), Poll::Ready(Ok(1)));
 
-    let mut third = second.clone();
-    assert!(third.poll_recv(&mut noop_context).is_pending());
-    assert!(second.poll_recv(&mut second_context).is_pending());
+    let waiting = [Waiting::start(other.receiver.clone()), Waiting::start(other.receiver)];
     sender.try_send(2).unwrap();
+    let (mut woken, other) = split_by_wake(waiting);
 
-    // The send woke `third`, which takes the value before it drops.
-    assert_eq!(third.poll_recv(&mut noop_context), Poll::Ready(Ok(2)));
-    drop(third);
+    // The woken receiver takes the value before it drops, so the other one does not wake.
+    assert_eq!(woken.poll(), Poll::Ready(Ok(2)));
+    drop(woken);
+    assert_eq!(other.wakes(), 0);
+}
+
+#[test]
+fn poll_recv_with_a_new_waker_gets_a_value_that_another_thread_sends_meanwhile() {
+    let (sender, receiver) = bounded(1);
+    let mut waiting = Waiting::start(receiver);
+    let new_counter = Arc::new(WakeCounter::default());
+    // The end of the thread must not close the channel, because a close would
+    // also wake the receiver.
+    let _keep_open = sender.clone();
+    let sending = std::thread::spawn(move || sender.try_send(7).unwrap());
+
+    // The send can come before, during, or after this poll replaces the waker.
+    let polled = waiting.receiver.poll_recv(&mut Context::from_waker(&test_waker(&new_counter)));
+    join_with_timeout(sending);
+    let wakes = (waiting.wakes(), new_counter.0.load(Ordering::Relaxed));
+
+    match polled {
+        Poll::Ready(value) => assert_eq!(value, Ok(7)),
+        Poll::Pending => {
+            // A send that took the old waker first also cleared the queued
+            // flag, so the poll would have retried and returned the value. A
+            // poll that waits therefore left the new waker in the queue, and
+            // only the new waker gets the wake-up.
+            assert_eq!(wakes, (0, 1), "(old waker wakes, new waker wakes)");
+            assert_eq!(waiting.poll(), Poll::Ready(Ok(7)));
+        }
+    }
+}
+
+/// A waker that panics when its last handle drops.
+struct PanicOnDrop;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the waker exists to panic when its last handle drops, which `Waker::noop` cannot do"
+)]
+impl Wake for PanicOnDrop {
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        panic!("the waker panicked on drop");
+    }
+}
+
+#[test]
+fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
+    let (sender, mut receiver) = bounded::<u32>(1);
+    let waker = Waker::from(Arc::new(PanicOnDrop));
+    assert!(receiver.poll_recv(&mut Context::from_waker(&waker)).is_pending());
+    // The registration now holds the last handle to the waker.
+    drop(waker);
+
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver)));
+
+    assert!(dropped.is_err());
+    assert!(sender.is_closed());
+}
+
+#[cfg(feature = "futures-sink")]
+#[test]
+fn dropping_the_final_receiver_wakes_senders_before_its_waker_panics() {
+    use futures_sink::Sink;
+
+    let (mut reserving_sender, mut receiver) = bounded::<u32>(1);
+    let sender = reserving_sender.clone();
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(Pin::new(&mut reserving_sender).poll_ready(&mut context).is_ready());
+
+    let receive_waker = Waker::from(Arc::new(PanicOnDrop));
+    assert!(receiver.poll_recv(&mut Context::from_waker(&receive_waker)).is_pending());
+    drop(receive_waker);
+
+    let counter = Arc::new(WakeCounter::default());
+    let send_waker = test_waker(&counter);
+    let mut send = pin!(sender.send_async(7));
+    assert!(send.as_mut().poll(&mut Context::from_waker(&send_waker)).is_pending());
+
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver))).is_err());
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(send.as_mut().poll(&mut Context::from_waker(&send_waker)), Poll::Ready(Err(error)) if error.is_closed()));
 }
 
 #[test]
@@ -956,7 +1062,7 @@ fn bounded_queues_keep_order_while_the_buffer_grows_and_wraps_around() {
         }
         sender.try_send(values.next().unwrap()).unwrap();
         assert!(sender.try_send(usize::MAX).unwrap_err().is_full(), "{name}");
-        delivered.extend(std::iter::from_fn(|| receiver.try_recv().ok()));
+        delivered.extend(from_fn(|| receiver.try_recv().ok()));
 
         assert_eq!(delivered, (0..values.next().unwrap()).collect::<Vec<_>>(), "{name}");
     }
@@ -972,7 +1078,7 @@ fn bounded_queues_hand_values_from_one_thread_to_another_in_order() {
                 sender.send(value).unwrap();
             }
         });
-        let consumer = std::thread::spawn(move || std::iter::from_fn(|| receiver.recv().ok()).collect::<Vec<_>>());
+        let consumer = std::thread::spawn(move || from_fn(|| receiver.recv().ok()).collect::<Vec<_>>());
 
         join_with_timeout(producer);
 
@@ -987,10 +1093,12 @@ fn bounded_queues_deliver_each_value_to_exactly_one_of_many_receivers() {
         let (sender, receiver) = make(3);
         #[expect(clippy::needless_collect, reason = "every thread must start before the test joins any of them")]
         let producers: Vec<_> = (0..THREADS)
-            .map(|_| {
+            .map(|producer| {
                 let sender = sender.clone();
+                // Each producer sends its own range, so every sent value is different.
+                let first = producer * CHANNEL_ITEMS_PER_PRODUCER;
                 std::thread::spawn(move || {
-                    for value in 0..CHANNEL_ITEMS_PER_PRODUCER {
+                    for value in first..first + CHANNEL_ITEMS_PER_PRODUCER {
                         sender.send(value).unwrap();
                     }
                 })
@@ -999,18 +1107,18 @@ fn bounded_queues_deliver_each_value_to_exactly_one_of_many_receivers() {
         let consumers: Vec<_> = (0..THREADS)
             .map(|_| {
                 let receiver = receiver.clone();
-                std::thread::spawn(move || std::iter::from_fn(|| receiver.recv().ok()).collect::<Vec<_>>())
+                std::thread::spawn(move || from_fn(|| receiver.recv().ok()).collect::<Vec<_>>())
             })
             .collect();
         drop((sender, receiver));
         producers.into_iter().for_each(join_with_timeout);
 
-        let mut deliveries = vec![0; CHANNEL_ITEMS_PER_PRODUCER];
+        let mut deliveries = vec![0; THREADS * CHANNEL_ITEMS_PER_PRODUCER];
         for value in consumers.into_iter().flat_map(join_with_timeout) {
             deliveries[value] += 1;
         }
 
-        assert_eq!(deliveries, vec![THREADS; CHANNEL_ITEMS_PER_PRODUCER], "{name}");
+        assert_eq!(deliveries, vec![1; THREADS * CHANNEL_ITEMS_PER_PRODUCER], "{name}");
     }
 }
 
@@ -1035,16 +1143,10 @@ fn bounded_queues_drop_each_value_exactly_once() {
         ] {
             let drops = Arc::new(AtomicUsize::new(0));
             let (sender, receiver) = make(50);
-            let consumer_receiver = receiver.clone();
-            let consumer = std::thread::spawn(move || {
-                for _ in 0..handed_over {
-                    drop(consumer_receiver.recv().unwrap());
-                }
-            });
             for _ in 0..handed_over {
-                sender.send(DropCounter(Arc::clone(&drops))).unwrap();
+                sender.try_send(DropCounter(Arc::clone(&drops))).unwrap();
+                drop(receiver.try_recv().unwrap());
             }
-            join_with_timeout(consumer);
             for _ in 0..left_queued {
                 sender.try_send(DropCounter(Arc::clone(&drops))).unwrap();
             }

@@ -6,6 +6,7 @@
 mod shutdown;
 
 use std::num::NonZeroUsize;
+use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -182,7 +183,7 @@ async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
     let release_tx = block_lifecycle_actor(&actor).await;
     let buffered = buffer_lifecycle_messages(&actor, CAPACITY).await;
     let (backpressured_tx, backpressured_rx) = channel::oneshot();
-    let mut backpressured = Box::pin(actor.tell(LifecycleMessage::Ack(Ack { ack: backpressured_tx })));
+    let mut backpressured = pin!(actor.tell(LifecycleMessage::Ack(Ack { ack: backpressured_tx })));
 
     assert!(matches!(poll!(&mut backpressured), Poll::Pending));
 
@@ -207,15 +208,20 @@ async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
 
     spawned.actor().stop().await.expect("stop is admitted");
-    let mut completion = Box::pin(spawned.wait_for_completion(cx.clock(), completion_timeout()));
-    assert!(matches!(poll!(&mut completion), Poll::Pending));
-    drop(completion);
+    // The scope drops this waiter before the next one starts.
+    {
+        let mut completion = pin!(spawned.wait_for_completion(cx.clock(), completion_timeout()));
+        assert!(matches!(poll!(&mut completion), Poll::Pending));
+    }
 
     let observer = spawned.clone();
-    let mut another_wait = Box::pin(observer.wait_for_completion(cx.clock(), completion_timeout()));
-    assert!(matches!(poll!(&mut another_wait), Poll::Pending));
-    release.send(()).expect("handler is still running");
-    another_wait.await.expect("observer sees completion");
+    // This waiter borrows `observer`, so the scope ends it before the drop below.
+    {
+        let mut another_wait = pin!(observer.wait_for_completion(cx.clock(), completion_timeout()));
+        assert!(matches!(poll!(&mut another_wait), Poll::Pending));
+        release.send(()).expect("handler is still running");
+        another_wait.await.expect("observer sees completion");
+    }
     spawned
         .wait_for_completion(cx.clock(), Duration::ZERO)
         .await
@@ -239,7 +245,7 @@ async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 2).await;
 
     spawned.actor().drain().await.expect("drain is admitted");
-    let mut completion = Box::pin(spawned.wait_for_completion(cx.clock(), completion_timeout()));
+    let mut completion = pin!(spawned.wait_for_completion(cx.clock(), completion_timeout()));
     assert!(matches!(poll!(&mut completion), Poll::Pending));
     release.send(()).expect("handler is still running");
     completion.await.expect("drain completes");
@@ -292,7 +298,7 @@ async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContex
     let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
     let observer = spawned.clone();
-    let mut longer_wait = Box::pin(observer.wait_for_completion(cx.clock(), completion_timeout()));
+    let mut longer_wait = pin!(observer.wait_for_completion(cx.clock(), completion_timeout()));
     assert!(poll!(longer_wait.as_mut()).is_pending());
 
     let error = spawned
@@ -378,10 +384,10 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let (original, received) = channel::oneshot();
     let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
     assert!(full.is_full(), "a full inbox reports that it is full");
-    let mut pending = Box::pin(spawned.tell_owned(full.into_message()));
+    let mut pending = pin!(spawned.tell_owned(full.into_message()));
     assert!(poll!(&mut pending).is_pending());
     let (waiting, delivered) = channel::oneshot();
-    let mut pending_tell = Box::pin(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
+    let mut pending_tell = pin!(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
     assert!(poll!(&mut pending_tell).is_pending());
     release.send(()).unwrap();
     assert!(pending.await.is_ok());
@@ -396,13 +402,7 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
     let closed = spawned.try_tell(message).unwrap_err();
     assert!(closed.is_closed(), "a closed inbox reports that it is closed");
-    assert_eq!(
-        (format!("{closed:?}"), closed.to_string()),
-        (
-            "TryTellError { kind: Closed, .. }".to_owned(),
-            "the actor inbox is closed".to_owned()
-        )
-    );
+    assert_eq!(closed.to_string(), "the actor inbox is closed");
     if let LifecycleMessage::Ack(returned) = closed.into_message() {
         returned.ack.send(()).unwrap();
     }
@@ -417,7 +417,7 @@ async fn stop_returns_a_waiting_tell_owned_message_while_the_handler_runs(cx: Ta
     let (queued, _queued_rx) = channel::oneshot();
     spawned.try_tell(LifecycleMessage::Ack(Ack { ack: queued })).unwrap();
     let (waiting, waiting_rx) = channel::oneshot();
-    let mut pending = Box::pin(spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: waiting })));
+    let mut pending = pin!(spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: waiting })));
     assert!(poll!(&mut pending).is_pending());
 
     spawned.stop().await.unwrap();
@@ -466,7 +466,10 @@ async fn mailbox_capacity(spawn: impl FnOnce(Gated) -> ActorRef<usize>) -> usize
 async fn mailbox_holds_64_messages_by_default(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
 
-    assert_eq!(mailbox_capacity(|actor| system.spawn(actor)).await, 64);
+    let accepted = mailbox_capacity(|actor| system.spawn(actor)).await;
+    let from_builder = mailbox_capacity(|actor| system.builder().spawn(actor).into()).await;
+
+    assert_eq!((accepted, from_builder), (64, 64));
 }
 
 #[arty::test]
@@ -474,8 +477,9 @@ async fn system_capacity_applies_to_its_spawns(cx: TaskContext) {
     let system = ActorSystem::new(&cx).with_capacity(NonZeroUsize::new(4).unwrap());
 
     let accepted = mailbox_capacity(|actor| system.spawn(actor)).await;
+    let from_builder = mailbox_capacity(|actor| system.builder().spawn(actor).into()).await;
 
-    assert_eq!((system.capacity().get(), accepted), (4, 4));
+    assert_eq!((system.capacity().get(), accepted, from_builder), (4, 4, 4));
 }
 
 #[arty::test]

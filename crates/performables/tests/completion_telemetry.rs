@@ -24,14 +24,36 @@ mod waker_support;
 
 static RECORDING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Records the events of one test, and lets one test record at a time.
+///
+/// The drop turns recording off again before it releases the lock, even when
+/// the test fails, so a failed test does not change the recorder of the next.
+struct Recording {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Recording {
+    fn start(events_per_thread: usize) -> Self {
+        // A test that failed poisoned the lock, but its drop reset the recorder.
+        let lock = RECORDING_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(events_per_thread)),
+        );
+        Self { _lock: lock }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 #[test]
 fn notification_during_waker_registration_records_exactly_one_success() {
-    let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
-    );
+    let _recording = Recording::start(1024);
     let notify = std::sync::Arc::new(Notify::<Async>::new());
     let signal = std::sync::Arc::clone(&notify);
     let waker = waker_support::clone_hook_waker(move || signal.notify_one());
@@ -45,17 +67,11 @@ fn notification_during_waker_registration_records_exactly_one_success() {
     });
     drop(wait);
     assert!(!notify.try_wait());
-    seismograph::recorder(Configuration::default());
 }
 
 #[test]
 fn barrier_follower_records_access_only_when_its_generation_completes() {
-    let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
-    );
+    let _recording = Recording::start(1024);
     let barrier = std::sync::Arc::new(Barrier::<Async>::new(2));
     let mut first = Box::pin(barrier.wait_async());
     let mut cx = Context::from_waker(Waker::noop());
@@ -81,7 +97,6 @@ fn barrier_follower_records_access_only_when_its_generation_completes() {
         count(EventKind::BarrierAccess),
         after_leader.load(std::sync::atomic::Ordering::Relaxed) + 1
     );
-    seismograph::recorder(Configuration::default());
 }
 
 #[cfg(test)]
@@ -101,45 +116,12 @@ fn delta(kind: EventKind, expected: usize, operation: impl FnOnce()) {
 }
 
 #[test]
-fn poll_recv_records_one_contention_for_each_wait() {
-    let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
-    );
-    let (sender, mut receiver) = bounded::<u32>(1);
-    let mut cx = Context::from_waker(Waker::noop());
-
-    delta(EventKind::ChannelReceiveContention, 1, || {
-        for _ in 0..3 {
-            assert!(receiver.poll_recv(&mut cx).is_pending());
-        }
-    });
-    sender.try_send(1).unwrap();
-    delta(EventKind::ChannelReceiveContention, 0, || {
-        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(1)));
-    });
-    delta(EventKind::ChannelReceiveContention, 1, || {
-        assert!(receiver.poll_recv(&mut cx).is_pending());
-    });
-    drop((sender, receiver));
-    seismograph::recorder(Configuration::default());
-}
-
-#[test]
 fn telemetry_records_one_contention_and_only_actual_state_transitions() {
-    let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(if cfg!(miri) { 128 } else { 1024 })),
-    );
+    let _recording = Recording::start(if cfg!(miri) { 128 } else { 1024 });
     ready_lock_and_cell_events();
     notification_and_barrier_events();
     lock_contention_events();
     channel_events();
-    seismograph::recorder(Configuration::default());
 }
 
 #[cfg(test)]

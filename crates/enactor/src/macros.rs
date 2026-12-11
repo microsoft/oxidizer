@@ -13,14 +13,18 @@
 /// # Examples
 ///
 /// ```rust
-/// # use enactor::{ActorRef, AskError, Reply};
-/// # type UserId = u64;
-/// # #[derive(Debug, PartialEq, Eq)] struct User;
-/// # enum Message { Lookup(UserId, Reply<User>) }
-/// # async fn example(actor: ActorRef<Message>, id: UserId) -> Result<User, AskError> {
-/// let user = enactor::ask!(actor, Message::Lookup(id)).await?;
-/// # Ok(user)
-/// # }
+/// use enactor::{ActorRef, AskError, Reply};
+///
+/// struct User;
+///
+/// enum Message {
+///     // `ask!` fills in the `Reply` field.
+///     Lookup(u64, Reply<User>),
+/// }
+///
+/// async fn find(actor: &ActorRef<Message>, id: u64) -> Result<User, AskError> {
+///     enactor::ask!(actor, Message::Lookup(id)).await
+/// }
 /// ```
 #[macro_export]
 macro_rules! ask {
@@ -42,23 +46,28 @@ macro_rules! ask {
 /// [`AskError::is_timeout`](crate::AskError::is_timeout) reports a missed
 /// deadline.
 ///
-/// A request that timed out can still be handled. If the mailbox accepted the
-/// request before the deadline, the actor still handles it and its reply is
-/// dropped.
+/// A timeout does not cancel a request that the mailbox already took, so the
+/// actor can still handle it. If it does, [`Reply::send`](crate::Reply::send)
+/// returns the answer in its error.
 ///
 /// # Examples
 ///
 /// ```rust
-/// # use std::time::Duration;
-/// # use enactor::{ActorRef, AskError, Reply};
-/// # use tick::Clock;
-/// # type UserId = u64;
-/// # #[derive(Debug, PartialEq, Eq)] struct User;
-/// # enum Message { Lookup(UserId, Reply<User>) }
-/// # async fn example(actor: ActorRef<Message>, id: UserId, clock: &Clock) -> Result<User, AskError> {
-/// let user = enactor::ask_timeout!(actor, Message::Lookup(id), clock, Duration::from_secs(1)).await?;
-/// # Ok(user)
-/// # }
+/// use std::time::Duration;
+///
+/// use enactor::{ActorRef, AskError, Reply};
+/// use tick::Clock;
+///
+/// struct User;
+///
+/// enum Message {
+///     // `ask_timeout!` fills in the `Reply` field.
+///     Lookup(u64, Reply<User>),
+/// }
+///
+/// async fn find(actor: &ActorRef<Message>, id: u64, clock: &Clock) -> Result<User, AskError> {
+///     enactor::ask_timeout!(actor, Message::Lookup(id), clock, Duration::from_secs(1)).await
+/// }
 /// ```
 #[macro_export]
 macro_rules! ask_timeout {
@@ -75,12 +84,15 @@ macro_rules! ask_timeout {
 /// # Examples
 ///
 /// ```rust
-/// # use enactor::{ActorRef, TellError};
-/// # enum Message { Tick }
-/// # async fn example(actor: ActorRef<Message>) -> Result<(), TellError> {
-/// enactor::tell!(actor, Message::Tick).await?;
-/// # Ok(())
-/// # }
+/// use enactor::{ActorRef, TellError};
+///
+/// enum Message {
+///     Tick,
+/// }
+///
+/// async fn tick(actor: &ActorRef<Message>) -> Result<(), TellError> {
+///     enactor::tell!(actor, Message::Tick).await
+/// }
 /// ```
 #[macro_export]
 macro_rules! tell {
@@ -92,12 +104,12 @@ macro_rules! tell {
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
+    use std::num::NonZeroUsize;
 
     use futures::executor::block_on;
 
-    use crate::Reply;
-    use crate::actor::{ActorId, ActorRef};
-    use crate::inbox::{Control, channel};
+    use crate::inbox::{Signal, channel};
+    use crate::{ActorId, ActorRef, Reply};
 
     enum Message {
         Lookup(u8, Reply<u8>),
@@ -105,8 +117,8 @@ mod tests {
 
     #[test]
     fn ask_macro_accepts_constructor_syntax() {
-        let (message_tx, mut message_rx) = channel::bounded::<Message>(1);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (message_tx, mut message_rx) = channel::bounded::<Message>(NonZeroUsize::MIN);
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {

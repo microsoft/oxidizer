@@ -7,15 +7,10 @@
 //! access to that state. Implement [`Actor`] for behavior, then spawn the value
 //! with [`ActorSystem`](crate::ActorSystem).
 
-use crate::Message;
-
-mod actor_id;
-mod actor_ref;
-mod context;
-
 pub use self::actor_id::ActorId;
 pub use self::actor_ref::{ActorRef, TryTellError};
 pub use self::context::Context;
+use crate::Message;
 
 /// Defines the messages that an actor accepts and how it handles each one.
 ///
@@ -23,6 +18,19 @@ pub use self::context::Context;
 /// order the mailbox received them. A handler has `&mut self`, so it changes
 /// actor state without a lock. The next message waits until the current
 /// handler returns, including every `.await` inside it.
+///
+/// # Worker threads
+///
+/// An actor runs on one worker for its whole life, so the actor and the
+/// futures of its handlers need not be [`Send`]. The spawn method decides what
+/// must be `Send`. [`ActorSystem::spawn`](crate::ActorSystem::spawn) moves a
+/// ready actor to its worker, so the actor must be `Send`.
+/// [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with) moves data and
+/// a function to the worker, and the function creates the actor there from
+/// the data. Only the data must be `Send`.
+///
+/// Use `spawn_with` for state that cannot move between threads, such as an
+/// `Rc`, or for state that belongs to one worker, such as Arty I/O.
 ///
 /// # Examples
 ///
@@ -53,7 +61,7 @@ pub use self::context::Context;
 ///     }
 /// }
 /// ```
-pub trait Actor: Send + 'static {
+pub trait Actor: 'static {
     /// The message type that this actor accepts, usually an enum.
     type Message: Message;
 
@@ -65,7 +73,54 @@ pub trait Actor: Send + 'static {
     /// If the handler panics, the actor ends with
     /// [`ActorExit::Panicked`](crate::ActorExit::Panicked) and
     /// [`on_shutdown`](Self::on_shutdown) does not run.
-    fn handle(&mut self, msg: Self::Message, ctx: &mut Context<Self::Message>) -> impl Future<Output = ()> + Send;
+    fn handle(&mut self, msg: Self::Message, ctx: &mut Context<Self::Message>) -> impl Future<Output = ()>;
+
+    /// Prepares the actor before it handles its first message.
+    ///
+    /// Enactor calls this hook once, on the worker of the actor, after the
+    /// actor is created and before the first message. Use `ctx` as in a
+    /// handler, for example to start a timer. A [`Context::stop`] or
+    /// [`Context::drain`] request from this hook takes effect before the first
+    /// message.
+    ///
+    /// The hook cannot wait. If setup must wait, for example for I/O, send the
+    /// actor a setup message from this hook with
+    /// [`ActorRef::try_tell`], and wait in the handler of that message. The
+    /// setup message comes after the messages that are already in the mailbox.
+    ///
+    /// The default implementation does nothing. If the hook panics, the actor
+    /// ends with [`ActorExit::Panicked`](crate::ActorExit::Panicked) and
+    /// [`on_shutdown`](Self::on_shutdown) does not run.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{Actor, Context};
+    ///
+    /// enum Message {
+    ///     Tick,
+    /// }
+    ///
+    /// struct Heartbeat;
+    ///
+    /// impl Actor for Heartbeat {
+    ///     type Message = Message;
+    ///
+    ///     // Start the interval before the first message arrives.
+    ///     fn on_start(&mut self, ctx: &mut Context<Message>) {
+    ///         ctx.start_interval(Duration::from_secs(1), || Message::Tick);
+    ///     }
+    ///
+    ///     async fn handle(&mut self, message: Message, _ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Tick => println!("still running"),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn on_start(&mut self, _ctx: &mut Context<Self::Message>) {}
 
     /// Finishes work that the actor owns after its mailbox closes.
     ///
@@ -76,8 +131,8 @@ pub trait Actor: Send + 'static {
     /// waits for this hook to return.
     ///
     /// The default implementation does nothing. The hook does not run after a
-    /// handler panic, after the Arty runtime aborts the actor task, or after a
-    /// process abort.
+    /// panic in a handler or in [`on_start`](Self::on_start), after the Arty
+    /// runtime aborts the actor task, or after a process abort.
     ///
     /// # Examples
     ///
@@ -108,7 +163,11 @@ pub trait Actor: Send + 'static {
     ///     }
     /// }
     /// ```
-    fn on_shutdown(&mut self) -> impl Future<Output = ()> + Send {
+    fn on_shutdown(&mut self) -> impl Future<Output = ()> {
         async {}
     }
 }
+
+mod actor_id;
+mod actor_ref;
+mod context;

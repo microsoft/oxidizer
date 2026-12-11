@@ -4,12 +4,51 @@
 //! A supervisor that restarts a worker after the worker panics.
 //!
 //! The supervisor asks the actor system to monitor its worker. When the worker
-//! panics, the supervisor starts a new worker, monitors it, and replaces its
-//! reference to the old worker.
+//! panics, the supervisor gets the actor system from its handler context,
+//! starts a new worker, monitors it, and replaces its reference to the old
+//! worker.
 
+use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply};
+use performables::sync::channel::{Sender as RestartSender, unbounded as restart_channel};
 
 const RESTARTS: u32 = 3;
+
+enum SupervisorMessage {
+    Forward(WorkerMessage),
+    WorkerExited(ActorExit),
+}
+
+struct Supervisor {
+    worker: ActorRef<WorkerMessage>,
+    restarts: u32,
+    restarted: RestartSender<u32>,
+}
+
+impl Actor for Supervisor {
+    type Message = SupervisorMessage;
+
+    async fn handle(&mut self, msg: SupervisorMessage, ctx: &mut Context<SupervisorMessage>) {
+        match msg {
+            SupervisorMessage::Forward(message) => {
+                self.worker.tell(message).await.expect("main forwards only to a running worker");
+            }
+            SupervisorMessage::WorkerExited(ActorExit::Panicked) => {
+                let system = ctx.system();
+                let worker = system.builder().spawn(Worker);
+                system.monitor(&worker, ctx.actor_ref(), SupervisorMessage::WorkerExited);
+                self.worker = worker.into();
+                self.restarts += 1;
+                println!(
+                    "restart {}: the worker panicked, so the supervisor started a new one",
+                    self.restarts
+                );
+                self.restarted.try_send(self.restarts).expect("main waits for every restart");
+            }
+            SupervisorMessage::WorkerExited(_) => {}
+        }
+    }
+}
 
 enum WorkerMessage {
     Square(u64, Reply<u64>),
@@ -24,7 +63,7 @@ impl Actor for Worker {
     async fn handle(&mut self, msg: WorkerMessage, _ctx: &mut Context<WorkerMessage>) {
         match msg {
             WorkerMessage::Square(value, reply) => {
-                let _ = reply.send(value * value);
+                _ = reply.send(value * value);
             }
             #[expect(clippy::panic, reason = "the example worker fails on purpose")]
             WorkerMessage::Poison => panic!("the worker received a poison message"),
@@ -32,49 +71,12 @@ impl Actor for Worker {
     }
 }
 
-enum SupervisorMessage {
-    Forward(WorkerMessage),
-    WorkerExited(ActorExit),
-}
-
-struct Supervisor {
-    system: ActorSystem,
-    worker: ActorRef<WorkerMessage>,
-    restarts: u32,
-    restarted: flume::Sender<u32>,
-}
-
-impl Actor for Supervisor {
-    type Message = SupervisorMessage;
-
-    async fn handle(&mut self, msg: SupervisorMessage, ctx: &mut Context<SupervisorMessage>) {
-        match msg {
-            SupervisorMessage::Forward(message) => {
-                self.worker.tell(message).await.expect("main forwards only to a running worker");
-            }
-            SupervisorMessage::WorkerExited(ActorExit::Panicked) => {
-                let worker = self.system.builder().spawn(Worker);
-                self.system.monitor(&worker, ctx.actor_ref(), SupervisorMessage::WorkerExited);
-                self.worker = worker.into();
-                self.restarts += 1;
-                println!(
-                    "restart {}: the worker panicked, so the supervisor started a new one",
-                    self.restarts
-                );
-                self.restarted.send(self.restarts).expect("main waits for every restart");
-            }
-            SupervisorMessage::WorkerExited(_) => {}
-        }
-    }
-}
-
 #[arty::main(panic = ignore)]
-async fn main(cx: arty::task::Context) {
+async fn main(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (restarted, restart_count) = flume::unbounded();
+    let (restarted, restart_count) = restart_channel();
     let worker = system.builder().spawn(Worker);
     let supervisor: ActorRef<SupervisorMessage> = system.spawn(Supervisor {
-        system: system.clone(),
         worker: worker.actor().clone(),
         restarts: 0,
         restarted,

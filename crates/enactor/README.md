@@ -15,6 +15,10 @@
 
 Typed actors for the [Arty][__link0] thread-per-core runtime.
 
+An actor is a task that owns its state and handles one message at a time.
+Other code changes that state only by sending the actor a message, so the
+state needs no lock.
+
 ## Quick start
 
 Define a message enum and an actor, spawn the actor, then send it work.
@@ -61,10 +65,6 @@ async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error +
 
 ## Purpose
 
-An actor is a task that owns its state and handles one message at a time.
-Other code changes that state only by sending the actor a message, so the
-state needs no lock.
-
 Arty runs each task on one worker thread for the whole life of the task.
 Enactor runs each actor as one Arty task. This crate adds the parts that a
 plain task and a channel do not give you:
@@ -73,7 +73,8 @@ plain task and a channel do not give you:
 * Request and reply (“ask”) without a hand-made reply channel.
 * Stop and drain requests that do not wait behind a full mailbox.
 * Timers that send messages to their own actor and end with it.
-* A report of how each actor ended, which a supervisor actor can receive.
+* A report of how each actor started and ended, which a supervisor actor
+  can receive.
 
 ## Overview
 
@@ -85,14 +86,15 @@ plain task and a channel do not give you:
   Clones of a handle share the same mailbox.
 * [`SpawnedActor`][__link4] is the handle that a builder spawn returns. It also
   knows the worker thread of the actor and can wait for the actor to end.
-* [`ActorBuilder`][__link5] sets the worker thread, the mailbox capacity, or an extra
-  message stream before a spawn.
+* [`ActorBuilder`][__link5] sets the worker thread, the mailbox capacity, an extra
+  message stream, or a supervisor before a spawn.
 * [`Context`][__link6] gives a handler its own handle, its [`ActorId`][__link7], the actor
   system for child actors, timers, and stop and drain requests.
 * [`TimerHandle`][__link8] cancels a timer.
 * [`Reply`][__link9] sends one answer back to an ask.
-* [`Inbox`][__link10] is the mailbox that a receive-loop actor reads.
-* [`ActorExit`][__link11] tells how an actor ended.
+* [`ActorExit`][__link10] tells how an actor ended.
+* [`ActorEvent`][__link11] is a start or end event that an actor sends to its
+  supervisor.
 
 ### Errors
 
@@ -101,40 +103,44 @@ plain task and a channel do not give you:
   closed. It gives the message back.
 * [`AskError`][__link14]: an ask failed. Its methods tell you why.
 * [`CompletionTimeoutError`][__link15]: the actor did not end before a deadline.
-* [`RecvError`][__link16] and [`TryRecvError`][__link17]: an [`Inbox`][__link18] has no message to give.
 
 ## Messages
 
 One enum usually holds every message that an actor accepts. A variant that
 needs no answer carries only its data. A variant that needs an answer ends
-with a [`Reply<T>`][__link19] field, and the handler sends the answer through it.
+with a [`Reply<T>`][__link16] field, and the handler sends the answer through it.
 
 |To do this|Use|
 |----------|---|
-|Send and wait for mailbox space|[`ActorRef::tell`][__link20] or [`tell!`][__link21]|
-|Send and get the message back if the mailbox is closed|[`ActorRef::tell_owned`][__link22]|
-|Send only if the mailbox has space now|[`ActorRef::try_tell`][__link23]|
-|Ask with a variant that has only a `Reply`, or with a closure|[`ActorRef::ask`][__link24]|
-|Ask with a variant that has one more field|[`ActorRef::ask_with`][__link25]|
-|Ask with a variant that has more fields|[`ask!`][__link26]|
-|Ask with a deadline|[`ActorRef::ask_timeout`][__link27], [`ActorRef::ask_with_timeout`][__link28], or [`ask_timeout!`][__link29]|
+|Send and wait for mailbox space|[`ActorRef::tell`][__link17] or [`tell!`][__link18]|
+|Send and get the message back if the mailbox is closed|[`ActorRef::tell_owned`][__link19]|
+|Send only if the mailbox has space now|[`ActorRef::try_tell`][__link20]|
+|Ask with a variant that has only a `Reply`, or with a closure|[`ActorRef::ask`][__link21]|
+|Ask with a variant that has one more field|[`ActorRef::ask_with`][__link22]|
+|Ask with a variant that has more fields|[`ask!`][__link23]|
+|Ask with a deadline|[`ActorRef::ask_timeout`][__link24], [`ActorRef::ask_with_timeout`][__link25], or [`ask_timeout!`][__link26]|
 
 One deadline covers the wait for mailbox space and the wait for the answer.
-If the deadline passes after the mailbox took the request, the actor still
-handles it and the answer is dropped.
+A timeout does not cancel a request that the mailbox already took, so the
+actor can still handle it. If it does, [`Reply::send`][__link27] returns the answer
+in its error.
 
 ## Mailbox and control queue
 
 Each actor has two queues. Messages go into a mailbox with a fixed capacity.
-When the mailbox is full, [`ActorRef::tell`][__link30] waits for space. Stop and drain
+When the mailbox is full, [`ActorRef::tell`][__link28] waits for space. Stop and drain
 requests go into a separate control queue with no limit. The actor reads the
 control queue before it takes the next message, so a full mailbox does not
 delay a stop.
 
 A mailbox holds 64 messages unless you change it. It allocates room for
 messages only as they queue up, and it keeps that room after it empties.
-[`ActorSystem::with_capacity`][__link31] sets the capacity for every later spawn
-from that system. [`ActorBuilder::capacity`][__link32] sets it for one spawn.
+[`ActorSystem::with_capacity`][__link29] sets the capacity for every later spawn
+from that system. [`ActorBuilder::capacity`][__link30] sets it for one spawn.
+
+A busy actor does not keep its worker to itself. Between two messages, it
+lets the other tasks on its worker run from time to time, even when its
+next message is ready.
 
 The mailbox and the control queue are channels from `performables`. To
 record their activity as Seismograph telemetry, turn on the `seismograph`
@@ -143,48 +149,65 @@ of its own for this.
 
 ## Timers
 
-[`Context::start_timer`][__link33] sends the actor a message once, after a delay.
-[`Context::start_interval`][__link34] sends the actor a new message every period.
-The clock of the Arty runtime measures the time. A delay or a period of less
-than 1 millisecond counts as 1 millisecond.
+[`Context::start_timer`][__link31] sends the actor a message once, after a delay.
+[`Context::start_interval`][__link32] sends the actor a new message every period.
+Each period starts when the actor next waits for a message after it gets
+the previous timer message. A slow handler therefore delays the next timer
+message, and timer messages do not pile up. The clock of the Arty runtime
+measures the time. A delay or a period of less than 1 millisecond counts as
+1 millisecond.
 
 A timer message does not use mailbox space. The actor gets it after stop
 and drain requests and before mailbox messages. After a timer message, a
 mailbox message that waits goes first, so timers cannot keep the mailbox
 waiting. After a stop or drain
 request, timers give no more messages. Every timer ends when its actor ends.
-To end a timer earlier, call [`TimerHandle::cancel`][__link35].
+To end a timer earlier, call [`TimerHandle::cancel`][__link33].
 
 ## Worker threads
 
-[`ActorSystem::spawn`][__link36] runs the actor on the worker that the system is bound
-to: the worker of the task context that it came from. [`ActorSystem::bind`][__link37]
+[`ActorSystem::spawn`][__link34] runs the actor on the worker that the system is bound
+to: the worker of the task context that it came from. [`ActorSystem::bind`][__link35]
 binds a system to the worker of another task.
-[`ActorBuilder::thread`][__link38] puts an actor on another worker of the same Arty
-runtime. Pass it the [`SpawnedActor::thread`][__link39] of another actor, so the two
+[`ActorBuilder::thread`][__link36] puts an actor on another worker of the same Arty
+runtime. Pass it the [`SpawnedActor::thread`][__link37] of another actor, so the two
 can trade messages without a cross-thread wake-up, or a worker from Arty’s
-[`RuntimeControl::workers`][__link40] to
+[`RuntimeControl::workers`][__link38] to
 spread actors over the workers.
+After you call [`ActorBuilder::thread`][__link39], use `spawn_with` to create the
+actor on its worker. The builder no longer has a `spawn` method, even if
+you select the worker that the system is bound to.
 
-Inside a handler, [`Context::system`][__link41] spawns child actors. A child that is
-spawned without a thread runs on the worker of its parent.
+In a handler, call `ctx.system().spawn(child)` to run a child actor on the
+same worker as its parent. See [`Context::system`][__link40].
 
 Arty records the source location of each `spawn` or `spawn_with` call for
 the actor task, including calls through a builder or to another worker.
-The debug output of [`TaskSpawn`][__link42] shows the
+The debug output of [`TaskSpawn`][__link41] shows the
 spawn call site, not an internal Enactor line.
 Wrappers around these methods must use `#[track_caller]` to preserve their caller’s location.
 
-An actor value moves to its worker as it is: Enactor relocates only its own
-context. Create state that belongs to a worker, such as Arty I/O, on that
-worker. Start an Arty task there with `spawn_at`, which relocates the task
-context and the [`ActorSystem`][__link43] that you pass to it, and spawn the actor
-from that task:
+[`ActorSystem::spawn`][__link42] moves the actor value to its worker as it is, so the
+actor must be `Send`. Arty does not relocate the actor. Enactor relocates
+only its own context. To create the actor on its worker, use
+[`ActorSystem::spawn_with`][__link43] or [`ActorBuilder::spawn_with`][__link44]. They take data
+and a plain function, `make`. Inside the actor task, on the worker of the
+actor, `make` creates the actor from the data. The actor need not be
+`Send`. Use them for state that cannot move between threads, such as an
+`Rc`, or for state that belongs to one worker, such as Arty I/O.
+
+When the actor goes to another worker, Arty relocates the data to that
+worker before `make` runs. Arty does the same with the data of
+[`Scheduler::spawn_at`][__link45]. `make` is a
+function, not a closure, so it cannot capture state. A closure could
+capture state that Arty does not relocate. With data and a function,
+everything that reaches the other worker is in the data, and Arty
+relocates it. To reach the state of the worker in `make`, put a clone of
+the Arty task context or of an [`ActorSystem`][__link46] in the data:
 
 ```rust
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context};
-use thread_aware::{Unaware, unaware};
+use enactor::{Actor, ActorSystem, Context};
 
 /// State that must be created on the worker that uses it.
 struct Socket;
@@ -203,41 +226,56 @@ impl Actor for Client {
     async fn handle(&mut self, _request: u32, _ctx: &mut Context<u32>) {}
 }
 
-// Runs on the destination worker, where Arty relocated `cx` and `system`.
-async fn start_client((cx, system): (TaskContext, ActorSystem)) -> Unaware<ActorRef<u32>> {
-    unaware(system.spawn(Client(Socket::open(&cx))))
+#[arty::main]
+async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let worker = cx
+        .control()
+        .workers()
+        .last()
+        .expect("an Arty runtime has at least one worker");
+    // Arty relocates the task context to `worker`, and `make` runs there.
+    let client = ActorSystem::new(&cx)
+        .builder()
+        .thread(worker)
+        .spawn_with(cx.clone(), |cx| Client(Socket::open(&cx)));
+    client.tell(1).await?;
+    Ok(())
 }
-
-let system = ActorSystem::new(&cx);
-let worker = cx.control().workers().last().expect("an Arty runtime has at least one worker");
-let client = cx
-    .scheduler()
-    .spawn_at(&worker, (cx.clone(), system), start_client)
-    .await?
-    .into_inner();
-client.tell(1).await?;
 ```
 
 ## Lifecycle and supervision
 
+Before its first message, an actor runs [`Actor::on_start`][__link47] on its worker.
+The hook can start timers, or it can stop or drain the actor before any
+message.
+
 An actor ends in one of these ways:
 
-* [`ActorRef::stop`][__link44] or [`Context::stop`][__link45] ends it after the current
+* [`ActorRef::stop`][__link48] or [`Context::stop`][__link49] ends it after the current
   message. Messages still in the mailbox are dropped.
-* [`ActorRef::drain`][__link46] or [`Context::drain`][__link47] closes the mailbox, lets the
+* [`ActorRef::drain`][__link50] or [`Context::drain`][__link51] closes the mailbox, lets the
   actor handle every message already in it, then ends it.
-* A handler panics.
+* The actor panics: in a handler, in `on_start`, or in the `make` function
+  of `spawn_with`.
 * The Arty runtime shuts down.
 
-After a stop or a drain, the actor runs [`Actor::on_shutdown`][__link48] to finish
+After a stop or a drain, the actor runs [`Actor::on_shutdown`][__link52] to finish
 work that it owns. A stop or drain request returns before the actor ends.
-To wait for the end, use [`SpawnedActor::wait_for_completion`][__link49] or
-[`SpawnedActor::exit`][__link50].
+To wait for the end, use [`SpawnedActor::wait_for_completion`][__link53] or
+[`SpawnedActor::exit`][__link54].
 
-[`ActorSystem::monitor`][__link51] sends the [`ActorExit`][__link52] of one actor to another
+[`ActorSystem::monitor`][__link55] sends the [`ActorExit`][__link56] of one actor to another
 actor as a message. A supervisor actor uses it to start a new actor after a
 panic.
 The monitor task records the source location of the `monitor` call.
+
+[`ActorBuilder::supervisor`][__link57] sets a supervisor before the spawn. The new
+actor then sends it an [`ActorEvent`][__link58] when it starts and when it ends.
+`Started` comes after `on_start` and before the first message. `Ended`
+carries the same [`ActorExit`][__link59] that `monitor` sends. Use `monitor` for an
+actor that already runs, and `supervisor` to also learn when an actor
+starts. The task that sends `Ended` records the source location of the
+spawn call.
 
 ## Waits that never end
 
@@ -246,52 +284,24 @@ only between two messages. A handler that waits for work that only its own
 actor can do therefore waits forever, and a stop does not end the wait. These
 handlers never finish:
 
-* A handler that asks its own actor through [`Context::actor_ref`][__link53].
+* A handler that asks its own actor through [`Context::actor_ref`][__link60].
 * A handler that tells its own actor while its own mailbox is full.
 * Two handlers of two actors that tell each other while both mailboxes are
   full.
+* A handler that spawns an actor with its own actor as supervisor, then
+  waits for the new actor while its own mailbox is full. The new actor
+  handles no message before its `Started` event finds mailbox space.
 
-To send to your own actor, use [`ActorRef::try_tell`][__link54], or a timer from
-[`Context::start_timer`][__link55], which needs no mailbox space. Between two actors
+To send to your own actor, use [`ActorRef::try_tell`][__link61], or a timer from
+[`Context::start_timer`][__link62], which needs no mailbox space. Between two actors
 that send to each other, let at least one of them use `try_tell`.
-
-## Receive loops
-
-An actor can also be an async closure that reads its own [`Inbox`][__link56]. Spawn
-it with [`ActorSystem::spawn_with`][__link57] or [`ActorBuilder::spawn_with`][__link58]. A
-protocol with several steps then reads as straight-line code. The closure
-can keep worker-local state, such as an `Rc`, across an `.await`. The actor
-ends when the closure returns.
-
-```rust
-use enactor::{ActorRef, ActorSystem, Context, Inbox};
-use performables::sync::channel;
-
-let system = ActorSystem::new(&cx);
-let (sum_tx, sum_rx) = channel::oneshot();
-
-// This actor adds the first three numbers it gets, then ends.
-let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-    let mut sum = 0;
-    for _ in 0..3 {
-        let Ok(value) = inbox.recv().await else { return };
-        sum += value;
-    }
-    let _ = sum_tx.send(sum);
-});
-
-for value in [1, 2, 3] {
-    adder.tell(value).await?;
-}
-assert_eq!(sum_rx.await?, 6);
-```
 
 ## Testing
 
 Run actor tests with `#[arty::test]`, which gives the test an Arty task
-context for [`ActorSystem::new`][__link59]. Methods that take a deadline also take a
-[`Clock`][__link60]. In tests, pass a clock from the
-[`ClockControl`][__link61]
+context for [`ActorSystem::new`][__link63]. Methods that take a deadline also take a
+[`Clock`][__link64]. In tests, pass a clock from the
+[`ClockControl`][__link65]
 type of `tick` (feature `test-util`) to move time forward without a real wait.
 
 Timers use the clock of the Arty runtime. If an `#[arty::test]` function
@@ -300,16 +310,14 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 
 ## Examples
 
-* [`enactor_ping_pong`][__link62]
+* [`enactor_ping_pong`][__link66]
   asks one actor for an answer, then drains it.
-* [`enactor_counter`][__link63]
+* [`enactor_counter`][__link67]
   changes actor state with tells, then reads the state back.
-* [`enactor_worker_pool`][__link64]
+* [`enactor_worker_pool`][__link68]
   uses a router actor that sends each request to the next of two worker actors.
-* [`enactor_supervisor`][__link65]
+* [`enactor_supervisor`][__link69]
   starts a new worker actor after the old one panics.
-* [`enactor_handshake`][__link66]
-  runs a protocol with two steps as a receive loop.
 
 
 <hr/>
@@ -317,71 +325,74 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbMjU7t8PiyAkbPVGyWsK5Y90bsEvAKsqRuHQbwjkF9sE0gb1hZIOCZGFydHllMC44LjCCZ2VuYWN0b3JlMC4yLjCCZHRpY2tmMC4xMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbeCniPCBXIpYbPaJSTGJifX4bB6sqr0vMkw4b3JSG787c0LVhZIOCZGFydHllMC44LjCCZ2VuYWN0b3JlMC4yLjCCZHRpY2tmMC4xMS4w
  [__link0]: https://crates.io/crates/arty/0.8.0
  [__link1]: https://docs.rs/enactor/0.2.0/enactor/?search=Actor
- [__link10]: https://docs.rs/enactor/0.2.0/enactor/?search=Inbox
- [__link11]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorExit
+ [__link10]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorExit
+ [__link11]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorEvent
  [__link12]: https://docs.rs/enactor/0.2.0/enactor/?search=TellError
  [__link13]: https://docs.rs/enactor/0.2.0/enactor/?search=TryTellError
  [__link14]: https://docs.rs/enactor/0.2.0/enactor/?search=AskError
  [__link15]: https://docs.rs/enactor/0.2.0/enactor/?search=CompletionTimeoutError
- [__link16]: https://docs.rs/enactor/0.2.0/enactor/?search=RecvError
- [__link17]: https://docs.rs/enactor/0.2.0/enactor/?search=TryRecvError
- [__link18]: https://docs.rs/enactor/0.2.0/enactor/?search=Inbox
- [__link19]: https://docs.rs/enactor/0.2.0/enactor/?search=Reply
+ [__link16]: https://docs.rs/enactor/0.2.0/enactor/?search=Reply
+ [__link17]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::tell
+ [__link18]: macro@tell
+ [__link19]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::tell_owned
  [__link2]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem
- [__link20]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::tell
- [__link21]: macro@tell
- [__link22]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::tell_owned
- [__link23]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::try_tell
- [__link24]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask
- [__link25]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask_with
- [__link26]: macro@ask
- [__link27]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask_timeout
- [__link28]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask_with_timeout
- [__link29]: macro@ask_timeout
+ [__link20]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::try_tell
+ [__link21]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask
+ [__link22]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask_with
+ [__link23]: macro@ask
+ [__link24]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask_timeout
+ [__link25]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::ask_with_timeout
+ [__link26]: macro@ask_timeout
+ [__link27]: https://docs.rs/enactor/0.2.0/enactor/?search=Reply::send
+ [__link28]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::tell
+ [__link29]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::with_capacity
  [__link3]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef
- [__link30]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::tell
- [__link31]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::with_capacity
- [__link32]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::capacity
- [__link33]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::start_timer
- [__link34]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::start_interval
- [__link35]: https://docs.rs/enactor/0.2.0/enactor/?search=TimerHandle::cancel
- [__link36]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::spawn
- [__link37]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::bind
- [__link38]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::thread
- [__link39]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor::thread
+ [__link30]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::capacity
+ [__link31]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::start_timer
+ [__link32]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::start_interval
+ [__link33]: https://docs.rs/enactor/0.2.0/enactor/?search=TimerHandle::cancel
+ [__link34]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::spawn
+ [__link35]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::bind
+ [__link36]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::thread
+ [__link37]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor::thread
+ [__link38]: https://docs.rs/arty/0.8.0/arty/?search=runtime::RuntimeControl::workers
+ [__link39]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::thread
  [__link4]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor
- [__link40]: https://docs.rs/arty/0.8.0/arty/?search=runtime::RuntimeControl::workers
- [__link41]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::system
- [__link42]: https://docs.rs/arty/0.8.0/arty/?search=runtime::hook::TaskSpawn
- [__link43]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem
- [__link44]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::stop
- [__link45]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::stop
- [__link46]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::drain
- [__link47]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::drain
- [__link48]: https://docs.rs/enactor/0.2.0/enactor/?search=Actor::on_shutdown
- [__link49]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor::wait_for_completion
+ [__link40]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::system
+ [__link41]: https://docs.rs/arty/0.8.0/arty/?search=runtime::hook::TaskSpawn
+ [__link42]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::spawn
+ [__link43]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::spawn_with
+ [__link44]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::spawn_with
+ [__link45]: https://docs.rs/arty/0.8.0/arty/?search=task::Scheduler::spawn_at
+ [__link46]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem
+ [__link47]: https://docs.rs/enactor/0.2.0/enactor/?search=Actor::on_start
+ [__link48]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::stop
+ [__link49]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::stop
  [__link5]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder
- [__link50]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor::exit
- [__link51]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::monitor
- [__link52]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorExit
- [__link53]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::actor_ref
- [__link54]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::try_tell
- [__link55]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::start_timer
- [__link56]: https://docs.rs/enactor/0.2.0/enactor/?search=Inbox
- [__link57]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::spawn_with
- [__link58]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::spawn_with
- [__link59]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::new
+ [__link50]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::drain
+ [__link51]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::drain
+ [__link52]: https://docs.rs/enactor/0.2.0/enactor/?search=Actor::on_shutdown
+ [__link53]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor::wait_for_completion
+ [__link54]: https://docs.rs/enactor/0.2.0/enactor/?search=SpawnedActor::exit
+ [__link55]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::monitor
+ [__link56]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorExit
+ [__link57]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorBuilder::supervisor
+ [__link58]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorEvent
+ [__link59]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorExit
  [__link6]: https://docs.rs/enactor/0.2.0/enactor/?search=Context
- [__link60]: https://docs.rs/tick/0.11.0/tick/?search=Clock
- [__link61]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
- [__link62]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
- [__link63]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
- [__link64]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
- [__link65]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
- [__link66]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_handshake.rs
+ [__link60]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::actor_ref
+ [__link61]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorRef::try_tell
+ [__link62]: https://docs.rs/enactor/0.2.0/enactor/?search=Context::start_timer
+ [__link63]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorSystem::new
+ [__link64]: https://docs.rs/tick/0.11.0/tick/?search=Clock
+ [__link65]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
+ [__link66]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
+ [__link67]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
+ [__link68]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
+ [__link69]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
  [__link7]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorId
  [__link8]: https://docs.rs/enactor/0.2.0/enactor/?search=TimerHandle
  [__link9]: https://docs.rs/enactor/0.2.0/enactor/?search=Reply

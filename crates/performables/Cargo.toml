@@ -64,6 +64,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
+bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
 futures-core = { workspace = true }
 futures-sink = { workspace = true }

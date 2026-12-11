@@ -6,8 +6,8 @@
 //! A [`Context`](crate::Context) starts a timer and sends it to the inbox of
 //! its actor. The inbox keeps its timers in one map, ordered by deadline, and
 //! waits on one [`Delay`] for the earliest deadline. It polls its timers in
-//! [`Inbox::recv`](crate::Inbox::recv), after the control queue and before the
-//! mailbox. No timer runs as a task of its own.
+//! `Inbox::recv`, after the control queue and before the mailbox. No timer
+//! runs as a task of its own.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};

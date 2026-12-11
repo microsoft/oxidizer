@@ -1,12 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/favicon.ico")]
 
 //! Typed actors for the [Arty](arty) thread-per-core runtime.
+//!
+//! An actor is a task that owns its state and handles one message at a time.
+//! Other code changes that state only by sending the actor a message, so the
+//! state needs no lock.
 //!
 //! # Quick start
 //!
@@ -54,10 +57,6 @@
 //!
 //! # Purpose
 //!
-//! An actor is a task that owns its state and handles one message at a time.
-//! Other code changes that state only by sending the actor a message, so the
-//! state needs no lock.
-//!
 //! Arty runs each task on one worker thread for the whole life of the task.
 //! Enactor runs each actor as one Arty task. This crate adds the parts that a
 //! plain task and a channel do not give you:
@@ -66,7 +65,8 @@
 //! - Request and reply ("ask") without a hand-made reply channel.
 //! - Stop and drain requests that do not wait behind a full mailbox.
 //! - Timers that send messages to their own actor and end with it.
-//! - A report of how each actor ended, which a supervisor actor can receive.
+//! - A report of how each actor started and ended, which a supervisor actor
+//!   can receive.
 //!
 //! # Overview
 //!
@@ -78,14 +78,15 @@
 //!   Clones of a handle share the same mailbox.
 //! - [`SpawnedActor`] is the handle that a builder spawn returns. It also
 //!   knows the worker thread of the actor and can wait for the actor to end.
-//! - [`ActorBuilder`] sets the worker thread, the mailbox capacity, or an extra
-//!   message stream before a spawn.
+//! - [`ActorBuilder`] sets the worker thread, the mailbox capacity, an extra
+//!   message stream, or a supervisor before a spawn.
 //! - [`Context`] gives a handler its own handle, its [`ActorId`], the actor
 //!   system for child actors, timers, and stop and drain requests.
 //! - [`TimerHandle`] cancels a timer.
 //! - [`Reply`] sends one answer back to an ask.
-//! - [`Inbox`] is the mailbox that a receive-loop actor reads.
 //! - [`ActorExit`] tells how an actor ended.
+//! - [`ActorEvent`] is a start or end event that an actor sends to its
+//!   supervisor.
 //!
 //! ## Errors
 //!
@@ -94,7 +95,6 @@
 //!   closed. It gives the message back.
 //! - [`AskError`]: an ask failed. Its methods tell you why.
 //! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
-//! - [`RecvError`] and [`TryRecvError`]: an [`Inbox`] has no message to give.
 //!
 //! # Messages
 //!
@@ -113,8 +113,9 @@
 //! | Ask with a deadline | [`ActorRef::ask_timeout`], [`ActorRef::ask_with_timeout`], or [`ask_timeout!`](macro@ask_timeout) |
 //!
 //! One deadline covers the wait for mailbox space and the wait for the answer.
-//! If the deadline passes after the mailbox took the request, the actor still
-//! handles it and the answer is dropped.
+//! A timeout does not cancel a request that the mailbox already took, so the
+//! actor can still handle it. If it does, [`Reply::send`] returns the answer
+//! in its error.
 //!
 //! # Mailbox and control queue
 //!
@@ -129,6 +130,10 @@
 //! [`ActorSystem::with_capacity`] sets the capacity for every later spawn
 //! from that system. [`ActorBuilder::capacity`] sets it for one spawn.
 //!
+//! A busy actor does not keep its worker to itself. Between two messages, it
+//! lets the other tasks on its worker run from time to time, even when its
+//! next message is ready.
+//!
 //! The mailbox and the control queue are channels from `performables`. To
 //! record their activity as Seismograph telemetry, turn on the `seismograph`
 //! feature of `performables` in your own `Cargo.toml`. Enactor has no feature
@@ -138,8 +143,11 @@
 //!
 //! [`Context::start_timer`] sends the actor a message once, after a delay.
 //! [`Context::start_interval`] sends the actor a new message every period.
-//! The clock of the Arty runtime measures the time. A delay or a period of less
-//! than 1 millisecond counts as 1 millisecond.
+//! Each period starts when the actor next waits for a message after it gets
+//! the previous timer message. A slow handler therefore delays the next timer
+//! message, and timer messages do not pile up. The clock of the Arty runtime
+//! measures the time. A delay or a period of less than 1 millisecond counts as
+//! 1 millisecond.
 //!
 //! A timer message does not use mailbox space. The actor gets it after stop
 //! and drain requests and before mailbox messages. After a timer message, a
@@ -158,9 +166,12 @@
 //! can trade messages without a cross-thread wake-up, or a worker from Arty's
 //! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
 //! spread actors over the workers.
+//! After you call [`ActorBuilder::thread`], use `spawn_with` to create the
+//! actor on its worker. The builder no longer has a `spawn` method, even if
+//! you select the worker that the system is bound to.
 //!
-//! Inside a handler, [`Context::system`] spawns child actors. A child that is
-//! spawned without a thread runs on the worker of its parent.
+//! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
+//! same worker as its parent. See [`Context::system`].
 //!
 //! Arty records the source location of each `spawn` or `spawn_with` call for
 //! the actor task, including calls through a builder or to another worker.
@@ -168,16 +179,27 @@
 //! spawn call site, not an internal Enactor line.
 //! Wrappers around these methods must use `#[track_caller]` to preserve their caller's location.
 //!
-//! An actor value moves to its worker as it is: Enactor relocates only its own
-//! context. Create state that belongs to a worker, such as Arty I/O, on that
-//! worker. Start an Arty task there with `spawn_at`, which relocates the task
-//! context and the [`ActorSystem`] that you pass to it, and spawn the actor
-//! from that task:
+//! [`ActorSystem::spawn`] moves the actor value to its worker as it is, so the
+//! actor must be `Send`. Arty does not relocate the actor. Enactor relocates
+//! only its own context. To create the actor on its worker, use
+//! [`ActorSystem::spawn_with`] or [`ActorBuilder::spawn_with`]. They take data
+//! and a plain function, `make`. Inside the actor task, on the worker of the
+//! actor, `make` creates the actor from the data. The actor need not be
+//! `Send`. Use them for state that cannot move between threads, such as an
+//! `Rc`, or for state that belongs to one worker, such as Arty I/O.
+//!
+//! When the actor goes to another worker, Arty relocates the data to that
+//! worker before `make` runs. Arty does the same with the data of
+//! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). `make` is a
+//! function, not a closure, so it cannot capture state. A closure could
+//! capture state that Arty does not relocate. With data and a function,
+//! everything that reaches the other worker is in the data, and Arty
+//! relocates it. To reach the state of the worker in `make`, put a clone of
+//! the Arty task context or of an [`ActorSystem`] in the data:
 //!
 //! ```
 //! use arty::task::Context as TaskContext;
-//! use enactor::{Actor, ActorRef, ActorSystem, Context};
-//! use thread_aware::{Unaware, unaware};
+//! use enactor::{Actor, ActorSystem, Context};
 //!
 //! /// State that must be created on the worker that uses it.
 //! struct Socket;
@@ -196,26 +218,28 @@
 //!     async fn handle(&mut self, _request: u32, _ctx: &mut Context<u32>) {}
 //! }
 //!
-//! // Runs on the destination worker, where Arty relocated `cx` and `system`.
-//! async fn start_client((cx, system): (TaskContext, ActorSystem)) -> Unaware<ActorRef<u32>> {
-//!     unaware(system.spawn(Client(Socket::open(&cx))))
+//! #[arty::main]
+//! async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//!     let worker = cx
+//!         .control()
+//!         .workers()
+//!         .last()
+//!         .expect("an Arty runtime has at least one worker");
+//!     // Arty relocates the task context to `worker`, and `make` runs there.
+//!     let client = ActorSystem::new(&cx)
+//!         .builder()
+//!         .thread(worker)
+//!         .spawn_with(cx.clone(), |cx| Client(Socket::open(&cx)));
+//!     client.tell(1).await?;
+//!     Ok(())
 //! }
-//!
-//! # #[arty::main]
-//! # async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let system = ActorSystem::new(&cx);
-//! let worker = cx.control().workers().last().expect("an Arty runtime has at least one worker");
-//! let client = cx
-//!     .scheduler()
-//!     .spawn_at(&worker, (cx.clone(), system), start_client)
-//!     .await?
-//!     .into_inner();
-//! client.tell(1).await?;
-//! # Ok(())
-//! # }
 //! ```
 //!
 //! # Lifecycle and supervision
+//!
+//! Before its first message, an actor runs [`Actor::on_start`] on its worker.
+//! The hook can start timers, or it can stop or drain the actor before any
+//! message.
 //!
 //! An actor ends in one of these ways:
 //!
@@ -223,7 +247,8 @@
 //!   message. Messages still in the mailbox are dropped.
 //! - [`ActorRef::drain`] or [`Context::drain`] closes the mailbox, lets the
 //!   actor handle every message already in it, then ends it.
-//! - A handler panics.
+//! - The actor panics: in a handler, in `on_start`, or in the `make` function
+//!   of `spawn_with`.
 //! - The Arty runtime shuts down.
 //!
 //! After a stop or a drain, the actor runs [`Actor::on_shutdown`] to finish
@@ -236,6 +261,14 @@
 //! panic.
 //! The monitor task records the source location of the `monitor` call.
 //!
+//! [`ActorBuilder::supervisor`] sets a supervisor before the spawn. The new
+//! actor then sends it an [`ActorEvent`] when it starts and when it ends.
+//! `Started` comes after `on_start` and before the first message. `Ended`
+//! carries the same [`ActorExit`] that `monitor` sends. Use `monitor` for an
+//! actor that already runs, and `supervisor` to also learn when an actor
+//! starts. The task that sends `Ended` records the source location of the
+//! spawn call.
+//!
 //! # Waits that never end
 //!
 //! An actor handles one message at a time, and it reads stop and drain requests
@@ -247,45 +280,13 @@
 //! - A handler that tells its own actor while its own mailbox is full.
 //! - Two handlers of two actors that tell each other while both mailboxes are
 //!   full.
+//! - A handler that spawns an actor with its own actor as supervisor, then
+//!   waits for the new actor while its own mailbox is full. The new actor
+//!   handles no message before its `Started` event finds mailbox space.
 //!
 //! To send to your own actor, use [`ActorRef::try_tell`], or a timer from
 //! [`Context::start_timer`], which needs no mailbox space. Between two actors
 //! that send to each other, let at least one of them use `try_tell`.
-//!
-//! # Receive loops
-//!
-//! An actor can also be an async closure that reads its own [`Inbox`]. Spawn
-//! it with [`ActorSystem::spawn_with`] or [`ActorBuilder::spawn_with`]. A
-//! protocol with several steps then reads as straight-line code. The closure
-//! can keep worker-local state, such as an `Rc`, across an `.await`. The actor
-//! ends when the closure returns.
-//!
-//! ```
-//! use enactor::{ActorRef, ActorSystem, Context, Inbox};
-//! use performables::sync::channel;
-//!
-//! # #[arty::main]
-//! # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let system = ActorSystem::new(&cx);
-//! let (sum_tx, sum_rx) = channel::oneshot();
-//!
-//! // This actor adds the first three numbers it gets, then ends.
-//! let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-//!     let mut sum = 0;
-//!     for _ in 0..3 {
-//!         let Ok(value) = inbox.recv().await else { return };
-//!         sum += value;
-//!     }
-//!     let _ = sum_tx.send(sum);
-//! });
-//!
-//! for value in [1, 2, 3] {
-//!     adder.tell(value).await?;
-//! }
-//! assert_eq!(sum_rx.await?, 6);
-//! # Ok(())
-//! # }
-//! ```
 //!
 //! # Testing
 //!
@@ -309,8 +310,6 @@
 //!   uses a router actor that sends each request to the next of two worker actors.
 //! - [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
 //!   starts a new worker actor after the old one panics.
-//! - [`enactor_handshake`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_handshake.rs)
-//!   runs a protocol with two steps as a receive loop.
 
 extern crate self as enactor;
 
@@ -322,18 +321,18 @@ mod macros;
 mod message;
 mod reply;
 mod spawn;
+mod supervisor;
 mod system;
 mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
-pub use error::{AskError, CompletionTimeoutError, RecvError, TellError, TryRecvError};
-pub use exit::ActorExit;
-pub use inbox::Inbox;
+pub use error::{AskError, CompletionTimeoutError, TellError};
+pub use exit::{ActorEvent, ActorExit};
 #[doc(inline)]
 pub use message::Message;
 #[doc(inline)]
 pub use reply::Reply;
-pub use spawn::{ActorBuilder, NoStream, SpawnedActor, WithStream};
+pub use spawn::{ActorBuilder, NoStream, NoThread, SpawnedActor, WithStream, WithThread};
 pub use system::ActorSystem;
 pub use timer::TimerHandle;

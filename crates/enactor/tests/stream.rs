@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context};
-use flume as mpsc;
 use futures::stream;
+use performables::sync::channel;
 
 use crate::support::yield_now;
 
 #[derive(Debug)]
 struct SinkActor {
-    tx: mpsc::Sender<u32>,
+    tx: channel::Sender<u32>,
 }
 
 impl Actor for SinkActor {
@@ -30,7 +30,7 @@ impl Actor for SinkActor {
 #[arty::test]
 async fn stream_merges_channel_and_stream(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (tx, rx) = mpsc::bounded(8);
+    let (tx, rx) = channel::bounded(8);
     let actor: ActorRef<u32> = system
         .builder()
         .stream(stream::iter([10_u32, 20, 30]))
@@ -57,7 +57,7 @@ async fn stream_merges_channel_and_stream(cx: TaskContext) {
 #[arty::test]
 async fn stream_delivers_all_stream_items(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (tx, rx) = mpsc::bounded(8);
+    let (tx, rx) = channel::bounded(8);
     let actor: ActorRef<u32> = system.builder().stream(stream::iter(0_u32..5)).spawn(SinkActor { tx }).into();
 
     // With no channel traffic, every stream item still reaches the handler.
@@ -74,7 +74,7 @@ async fn stream_delivers_all_stream_items(cx: TaskContext) {
 #[arty::test]
 async fn empty_stream_actor(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (tx, rx) = mpsc::bounded(8);
+    let (tx, rx) = channel::bounded(8);
     let actor: ActorRef<u32> = system.builder().stream(stream::empty::<u32>()).spawn(SinkActor { tx }).into();
 
     // The stream ends immediately; the actor still serves its mailbox.

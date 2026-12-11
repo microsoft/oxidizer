@@ -12,10 +12,12 @@
 //! A bounded channel allocates room for messages only as they queue up. An
 //! actor that gets few messages then keeps a small mailbox.
 
+use std::num::NonZeroUsize;
 use std::task::{Context as TaskContext, Poll};
 
 use futures::FutureExt;
 use performables::sync::channel;
+use performables::sync::channel::{Receiver as PerformablesReceiver, Sender as PerformablesSender};
 
 /// A message rejected because the channel is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,22 +41,13 @@ pub(crate) enum TryRecvKind {
     Closed,
 }
 
-impl TryRecvKind {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Empty => "empty",
-            Self::Closed => "closed",
-        }
-    }
-}
-
 /// Sends values through a channel.
 #[derive(Debug)]
-pub(crate) struct Sender<T>(channel::Sender<T>);
+pub(crate) struct Sender<T>(PerformablesSender<T>);
 
 /// Receives values from a channel.
 #[derive(Debug)]
-pub(crate) struct Receiver<T>(channel::Receiver<T>);
+pub(crate) struct Receiver<T>(PerformablesReceiver<T>);
 
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
@@ -102,7 +95,7 @@ impl<T> Sender<T> {
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
         // `false` means that the channel was already closed.
-        let _ = self.0.close();
+        _ = self.0.close();
     }
 }
 
@@ -123,8 +116,10 @@ impl<T> Receiver<T> {
         })
     }
 
-    /// Polls for the next value. While the channel is empty, the task of `cx`
-    /// gets a wake-up when a value arrives or the channel closes.
+    /// Polls for the next value.
+    ///
+    /// While the channel is empty, the task of `cx` gets a wake-up when a value
+    /// arrives or the channel closes.
     ///
     /// Returns `None` once the channel is closed and exhausted.
     pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<T>> {
@@ -134,13 +129,13 @@ impl<T> Receiver<T> {
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
         // `false` means that the channel was already closed.
-        let _ = self.0.close();
+        _ = self.0.close();
     }
 }
 
 /// Creates a bounded channel that allocates room for messages as they queue up.
-pub(crate) fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    let (tx, rx) = channel::bounded_lazy(capacity);
+pub(crate) fn bounded<T>(capacity: NonZeroUsize) -> (Sender<T>, Receiver<T>) {
+    let (tx, rx) = channel::bounded_lazy(capacity.get());
     (Sender(tx), Receiver(rx))
 }
 
@@ -152,6 +147,7 @@ pub(crate) fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -160,18 +156,22 @@ mod tests {
     use super::{SendError, TryRecvKind, TrySendError, bounded};
 
     /// Records whether a waker was woken.
+    ///
+    /// `Wake` needs a type that threads can share, so the flag is atomic. The
+    /// channel calls the waker on the test thread before its call returns,
+    /// and the flag guards no other data, so `Relaxed` is enough.
     #[derive(Default)]
     struct WakeFlag(AtomicBool);
 
     impl Wake for WakeFlag {
         fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.store(true, Ordering::Relaxed);
         }
     }
 
     #[test]
     fn close_wakes_a_waiting_send_and_returns_its_value() {
-        let (tx, _rx) = bounded::<u32>(1);
+        let (tx, _rx) = bounded::<u32>(NonZeroUsize::MIN);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -181,13 +181,13 @@ mod tests {
 
         tx.close();
 
-        assert!(flag.0.load(Ordering::SeqCst), "a close must wake a waiting send");
+        assert!(flag.0.load(Ordering::Relaxed), "a close must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Err(SendError(2))));
     }
 
     #[test]
     fn receive_wakes_a_waiting_send() {
-        let (tx, mut rx) = bounded::<u32>(1);
+        let (tx, mut rx) = bounded::<u32>(NonZeroUsize::MIN);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -197,14 +197,14 @@ mod tests {
 
         assert_eq!(rx.poll_recv(&mut Context::from_waker(Waker::noop())), Poll::Ready(Some(1)));
 
-        assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
+        assert!(flag.0.load(Ordering::Relaxed), "a receive must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
         assert_eq!(rx.try_recv(), Ok(2));
     }
 
     #[test]
     fn try_send_tells_a_full_channel_from_a_closed_one() {
-        let (tx, rx) = bounded::<u32>(1);
+        let (tx, rx) = bounded::<u32>(NonZeroUsize::MIN);
         tx.try_send(1).unwrap();
 
         assert_eq!(tx.try_send(2), Err(TrySendError::Full(2)));
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn close_marks_the_sender_closed_and_keeps_buffered_values() {
-        let (tx, rx) = bounded::<u32>(2);
+        let (tx, rx) = bounded::<u32>(NonZeroUsize::new(2).unwrap());
         tx.try_send(1).unwrap();
         assert!(!tx.is_closed());
 
@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn try_recv_tells_an_empty_channel_from_a_closed_one() {
-        let (tx, rx) = bounded::<u32>(1);
+        let (tx, rx) = bounded::<u32>(NonZeroUsize::MIN);
 
         assert_eq!(rx.try_recv(), Err(TryRecvKind::Empty));
         tx.close();
