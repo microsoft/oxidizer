@@ -149,12 +149,12 @@ if (-not $sshPrivateKeyFileWasProvided) {
 
 # Resolve script-relative paths once.
 $ScriptDir       = $PSScriptRoot
-$BicepDir        = Join-Path $ScriptDir 'bicep'
-$ScriptsDir      = Join-Path $ScriptDir 'scripts'
+$LibDir          = Join-Path $ScriptDir 'lib'
+$BicepDir        = Join-Path $LibDir 'bicep'
 $BicepKvBootstrap = Join-Path $BicepDir 'kv-bootstrap.bicep'
 $BicepMain        = Join-Path $BicepDir 'main.bicep'
-$CloudInitPath   = Join-Path $ScriptsDir 'cloud-init-linux.yaml'
-$WindowsInstaller = Join-Path $ScriptsDir 'Install-AppsWindows.ps1'
+$CloudInitPath   = Join-Path $LibDir 'cloud-init-linux.yaml'
+$WindowsInstaller = Join-Path $LibDir 'Install-AppsWindows.ps1'
 
 # These counts define the supported environment topology. They are passed to
 # Bicep and also generate the exact names used to credit existing VM quota.
@@ -1100,7 +1100,7 @@ Invoke-BicepDeployment `
         tags                    = @{
             Environment = 'NonProd'
             Purpose     = 'LoadTesting'
-            ManagedBy   = 'load_testing/environment/manual/deploy.ps1'
+            ManagedBy   = 'load_testing/cloud-manual/deploy.ps1'
         }
     } | Out-Null
 
@@ -1189,17 +1189,20 @@ if ($linuxFirstBootFailure) {
     else {
         'Deallocation was requested for every VM to stop billing.'
     }
+    $connectScript = Join-Path $PSScriptRoot 'Connect-Vm.ps1'
     throw @"
 Linux first-boot failed on one or more VMs. $vmDisposition Start an affected
-host with pwsh -File scripts\Connect-Vm.ps1 -VmName <name> to inspect its logs.
+host with pwsh -File "$connectScript" -VmName <name> to inspect its logs.
 
 $linuxFirstBootFailure
 "@
 }
 
+$connectScript = Join-Path $PSScriptRoot 'Connect-Vm.ps1'
+$stopScript = Join-Path $PSScriptRoot 'Stop-Vm.ps1'
 Write-Host ''
 Write-Host 'Next steps:' -ForegroundColor Green
 Write-Host '  - Start a VM and open a Bastion session:'
-Write-Host '      pwsh -File scripts\Connect-Vm.ps1 -VmName lin-1'
+Write-Host "      pwsh -File `"$connectScript`" -VmName lin-1"
 Write-Host '  - Stop a VM after use to save cost:'
-Write-Host '      pwsh -File scripts\Stop-Vm.ps1 -VmName lin-1'
+Write-Host "      pwsh -File `"$stopScript`" -VmName lin-1"

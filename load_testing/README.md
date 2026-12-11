@@ -70,7 +70,7 @@ The `validation` preset exercises the hello-world, request-response, and streami
 
 ## Manual Azure environment
 
-The `environment/manual` directory contains scripts and Bicep files for a persistent manual Azure test environment. See `environment/manual/README.md`.
+The `cloud-manual` directory contains scripts and Bicep files for a persistent manual Azure test environment. See `cloud-manual/README.md`.
 
 ## Development checks
 

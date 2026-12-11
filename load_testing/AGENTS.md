@@ -24,4 +24,4 @@ Do not add `load_testing` back to a nested Cargo workspace. The root workspace d
 
 Use `client.ps1 -OutputDir <path>` for each isolated invocation. Do not depend on the default results directory when a caller may repeat a warm run.
 
-The manual Azure environment lives under `load_testing/environment/manual`. Keep organization-specific subscription IDs, tenant IDs, group names, domains, and account addresses out of that directory.
+The manual Azure environment lives under `load_testing/cloud-manual`. Keep organization-specific subscription IDs, tenant IDs, group names, domains, and account addresses out of that directory.

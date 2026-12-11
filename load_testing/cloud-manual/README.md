@@ -13,7 +13,7 @@ Install Azure CLI, PowerShell, and an OpenSSH client. Sign in with `az login`. T
 Run the deployment from the repository root:
 
 ```powershell
-pwsh -NoProfile -File .\load_testing\environment\manual\deploy.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-manual\deploy.ps1 `
     -SubscriptionId <subscription-id> `
     -OperatorsGroupName <group-name> `
     -ResourceGroupName <resource-group> `
@@ -29,7 +29,7 @@ Use `-VmSku <sku>` to select another VM size. Use `-NoDeallocate` to leave the V
 Start a VM and open Azure Bastion tunnels:
 
 ```powershell
-pwsh -NoProfile -File .\load_testing\environment\manual\scripts\Connect-Vm.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-manual\Connect-Vm.ps1 `
     -SubscriptionId <subscription-id> `
     -ResourceGroupName <resource-group> `
     -NamePrefix loadtest `
@@ -41,7 +41,7 @@ Use `win-1` to connect to a Windows VM. The script prints the SSH or RDP command
 Retrieve the SSH key or Windows password:
 
 ```powershell
-pwsh -NoProfile -File .\load_testing\environment\manual\scripts\Get-Credentials.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-manual\Get-Credentials.ps1 `
     -SubscriptionId <subscription-id> `
     -ResourceGroupName <resource-group> `
     -NamePrefix loadtest
@@ -52,7 +52,7 @@ pwsh -NoProfile -File .\load_testing\environment\manual\scripts\Get-Credentials.
 Deallocate one or more VMs after a test:
 
 ```powershell
-pwsh -NoProfile -File .\load_testing\environment\manual\scripts\Stop-Vm.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-manual\Stop-Vm.ps1 `
     -SubscriptionId <subscription-id> `
     -ResourceGroupName <resource-group> `
     -NamePrefix loadtest `
@@ -64,7 +64,7 @@ pwsh -NoProfile -File .\load_testing\environment\manual\scripts\Stop-Vm.ps1 `
 Read the resource group and VM states without changing any resources:
 
 ```powershell
-pwsh -NoProfile -File .\load_testing\environment\manual\status.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-manual\status.ps1 `
     -SubscriptionId <subscription-id> `
     -ResourceGroupName <resource-group> `
     -NamePrefix loadtest
@@ -75,7 +75,7 @@ pwsh -NoProfile -File .\load_testing\environment\manual\status.ps1 `
 Delete the resource group:
 
 ```powershell
-pwsh -NoProfile -File .\load_testing\environment\manual\teardown.ps1 `
+pwsh -NoProfile -File .\load_testing\cloud-manual\teardown.ps1 `
     -SubscriptionId <subscription-id> `
     -ResourceGroupName <resource-group> `
     -NamePrefix loadtest
