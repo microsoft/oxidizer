@@ -434,15 +434,6 @@ impl<T, A: Allocator> Pool<T, A> {
     /// No ordinary `Arc` to the allocation is exposed before it is pinned,
     /// matching [`alloc::sync::Arc::pin`]. Pinning requires `A: 'static`.
     ///
-    /// ```compile_fail
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::Pool;
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let _ = pool.alloc_arc_pin(1);
-    /// ```
-    ///
     /// # Panics
     /// Panics if allocation fails.
     #[inline]
@@ -625,15 +616,6 @@ impl<T, A: Allocator> Pool<T, A> {
     ///
     /// No ordinary `Rc` to the allocation is exposed before it is pinned,
     /// matching [`alloc::rc::Rc::pin`]. Pinning requires `A: 'static`.
-    ///
-    /// ```compile_fail
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::Pool;
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let _ = pool.alloc_rc_pin(1);
-    /// ```
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -1484,3 +1466,26 @@ pub(crate) unsafe fn occupy_local<T>(slot: NonNull<SlotCell<T>>, value: T) {
 pub(crate) fn allocation_failed(err: AllocError) -> ! {
     panic!("plurality: {err}");
 }
+
+/// Preserves the allocator lifetime requirement for pinned pool allocations.
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::Pool;
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let _ = pool.alloc_arc_pin(1);
+/// ```
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::Pool;
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let _ = pool.alloc_rc_pin(1);
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct PoolPinRequiresStaticAllocator;

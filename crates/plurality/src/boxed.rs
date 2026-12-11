@@ -106,28 +106,6 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// Converts this unique owner into a pinned owner.
     ///
     /// Pinning requires `A: 'static`.
-    ///
-    /// ```compile_fail
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::{Box, Pool};
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let value = pool.alloc_box(1);
-    /// let _ = Box::into_pin(value);
-    /// ```
-    ///
-    /// [`Pin::from`](core::pin::Pin::from) has the same requirement:
-    ///
-    /// ```compile_fail
-    /// use core::pin::Pin;
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::Pool;
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let _ = Pin::from(pool.alloc_box(1));
-    /// ```
     #[must_use]
     #[inline]
     pub fn into_pin(this: Self) -> Pin<Self>
@@ -180,16 +158,6 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// `!Unpin` value is unavailable. This is useful for repeatedly polling a
     /// pooled `Future` without consuming the handle. Pinning requires
     /// `A: 'static`.
-    ///
-    /// ```compile_fail
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::Pool;
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let mut value = pool.alloc_box(1);
-    /// let _ = value.as_pin_mut();
-    /// ```
     #[must_use]
     #[inline]
     pub fn as_pin_mut(&mut self) -> Pin<&mut T>
@@ -240,20 +208,6 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
     ///
     /// # Safety
     /// The value must have been fully initialized before calling.
-    ///
-    /// ```compile_fail
-    /// use core::pin::Pin;
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::{Box, Pool};
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let mut value = pool.alloc_uninit_box();
-    /// value.write(1);
-    /// let pinned = Pin::new(value);
-    /// // SAFETY: the value was initialized above.
-    /// let _ = unsafe { Box::assume_init_pin(pinned) };
-    /// ```
     #[must_use]
     pub unsafe fn assume_init_pin(this: Pin<Self>) -> Pin<Box<T, A>>
     where
@@ -297,3 +251,52 @@ impl<T: ?Sized, A: Allocator> Drop for Box<T, A> {
 
 impl_handle_common_unsized!(Box);
 impl_handle_mut_unsized!(Box);
+
+/// Preserves the allocator lifetime requirement for pinned box operations.
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Box, Pool};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let value = pool.alloc_box(1);
+/// let _ = Box::into_pin(value);
+/// ```
+///
+/// ```compile_fail
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::Pool;
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let _ = Pin::from(pool.alloc_box(1));
+/// ```
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::Pool;
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let mut value = pool.alloc_box(1);
+/// let _ = value.as_pin_mut();
+/// ```
+///
+/// ```compile_fail
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Box, Pool};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let mut value = pool.alloc_uninit_box();
+/// value.write(1);
+/// let pinned = Pin::new(value);
+/// // SAFETY: the value was initialized above.
+/// let _ = unsafe { Box::assume_init_pin(pinned) };
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct BoxPinRequiresStaticAllocator;

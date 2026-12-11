@@ -99,18 +99,6 @@ impl<T, A: Allocator> Arc<T, A> {
     ///
     /// The allocation stays fixed and no ordinary owner is exposed. Pinning
     /// requires `A: 'static`.
-    ///
-    /// ```compile_fail
-    /// use core::fmt::Debug;
-    /// use core::pin::Pin;
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::{Arc, Pool, coerce};
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let pinned = Pin::new(pool.alloc_arc(1));
-    /// let _: Pin<Arc<dyn Debug, _>> = Arc::unsize_pin(pinned, coerce!(dyn Debug));
-    /// ```
     #[must_use]
     pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Arc<U, A>>
     where
@@ -249,3 +237,20 @@ fn arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
     assert!(requested);
     assert_eq!(*value, 19);
 }
+
+/// Preserves the allocator lifetime requirement for pinned unsized `Arc` owners.
+///
+/// ```compile_fail
+/// use core::fmt::Debug;
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Arc, Pool, coerce};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let pinned = Pin::new(pool.alloc_arc(1));
+/// let _: Pin<Arc<dyn Debug, _>> = Arc::unsize_pin(pinned, coerce!(dyn Debug));
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct ArcPinRequiresStaticAllocator;

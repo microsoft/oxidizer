@@ -166,18 +166,6 @@ impl<T, A: Allocator> Rc<T, A> {
     ///
     /// The allocation stays fixed and no ordinary owner is exposed. Pinning
     /// requires `A: 'static`.
-    ///
-    /// ```compile_fail
-    /// use core::fmt::Debug;
-    /// use core::pin::Pin;
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::{Pool, Rc, coerce};
-    ///
-    /// let allocator = Global;
-    /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-    /// let pinned = Pin::new(pool.alloc_rc(1));
-    /// let _: Pin<Rc<dyn Debug, _>> = Rc::unsize_pin(pinned, coerce!(dyn Debug));
-    /// ```
     #[must_use]
     pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Rc<U, A>>
     where
@@ -320,3 +308,20 @@ fn rc_clone_checks_the_actual_increment_result_at_the_overflow_boundary() {
     assert!(requested);
     assert_eq!(*value, 17);
 }
+
+/// Preserves the allocator lifetime requirement for pinned unsized `Rc` owners.
+///
+/// ```compile_fail
+/// use core::fmt::Debug;
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Pool, Rc, coerce};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// let pinned = Pin::new(pool.alloc_rc(1));
+/// let _: Pin<Rc<dyn Debug, _>> = Rc::unsize_pin(pinned, coerce!(dyn Debug));
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct RcPinRequiresStaticAllocator;
