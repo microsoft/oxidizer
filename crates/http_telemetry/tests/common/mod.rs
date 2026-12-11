@@ -297,6 +297,13 @@ pub(crate) fn capture_sink() -> (Sink, Capture) {
     (sink_with(&capture), capture)
 }
 
+/// A sink that captures every event except the deltas of `http.server.active_requests`, and writes each classified
+/// value with its data class, as [`tagging_engine`] does.
+pub(crate) fn tagging_capture_sink() -> (Sink, Capture) {
+    let capture = Capture::with_engine(|name| name != ACTIVE, tagging_engine());
+    (sink_with(&capture), capture)
+}
+
 /// A sink whose three processors capture the complete events of both sides. The first prints each value, the second
 /// erases it, and the third tags it with its data class.
 pub(crate) fn printing_erasing_and_tagging_sink() -> (Sink, [Capture; 3]) {

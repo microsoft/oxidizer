@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 //! The store of the text that the client and the server layers keep from their setup and from the updates of their
-//! configuration: field names and media types.
+//! configuration: field names, media types and data classes.
 
 use std::collections::BTreeSet;
 
+use data_privacy::DataClass;
 use parking_lot::Mutex;
 
 /// Each text stays in memory until the process ends, so this set must get only text from the setup of a layer or from
@@ -20,6 +21,15 @@ pub(crate) fn intern(name: &str) -> &'static str {
     let name: &'static str = String::from(name).leak();
     interned.insert(name);
     name
+}
+
+pub(crate) fn intern_data_class(data_class: &DataClass) -> DataClass {
+    DataClass::new(intern(data_class.taxonomy()), intern(data_class.name()))
+}
+
+#[cfg(test)]
+pub(crate) fn is_interned(text: &str) -> bool {
+    INTERNED.lock().contains(text)
 }
 
 #[cfg(test)]

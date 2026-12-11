@@ -240,7 +240,21 @@ impl<S> Layer<S> for TelemetryLayer<Server> {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr;
+    use std::sync::Arc;
+
+    use routerama::{RouteHit, RouteTable};
+
     use super::{DEFAULT_BODY_SIZE_LIMIT, Server, ServerConfig};
+    use crate::interner::intern;
+
+    struct NoRoutes;
+
+    impl RouteTable for NoRoutes {
+        fn match_route<'p>(&self, _method: &str, _path: &'p str) -> Option<RouteHit<'_, 'p>> {
+            None
+        }
+    }
 
     #[test]
     fn server_debug_output_names_its_type() {
@@ -248,5 +262,20 @@ mod tests {
             format!("{:?}", Server::new(&ServerConfig::default(), None, DEFAULT_BODY_SIZE_LIMIT)),
             "http_telemetry::server::layer::Server { .. }"
         );
+    }
+
+    #[test]
+    fn route_parameter_keeps_a_data_class_from_a_file_with_interned_text() {
+        let mut config = ServerConfig::default();
+        config
+            .route_parameter_data_classes
+            .insert("book".to_owned(), serde_json::from_str(r#""loaded/route""#).unwrap());
+
+        let route_fields = Server::new(&config, Some(Arc::new(NoRoutes)), DEFAULT_BODY_SIZE_LIMIT)
+            .route_fields
+            .unwrap();
+
+        let data_class = &route_fields.parameters[0].data_class;
+        assert!(ptr::eq(data_class.taxonomy(), intern("loaded")) && ptr::eq(data_class.name(), intern("route")));
     }
 }

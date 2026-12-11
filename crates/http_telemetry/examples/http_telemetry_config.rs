@@ -18,7 +18,7 @@
 #[path = "support/print.rs"]
 mod print;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -39,7 +39,8 @@ const PUBLIC: DataClass = DataClass::new("example", "public");
 
 fn main() {
     // The example changes a copy of the file, not the file in the repository.
-    let path = std::env::temp_dir().join("http_telemetry_config.json");
+    let folder = tempfile::tempdir().expect("the temporary folder is writable");
+    let path = folder.path().join("http_telemetry_config.json");
     fs::write(&path, include_str!("http_telemetry_config.json")).expect("the temporary folder is writable");
 
     let sink = Sink::builder("config")
@@ -57,9 +58,11 @@ fn main() {
             .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         async move { Ok::<_, HttpError>(response) }
     });
-    let (layer, handle) = Telemetry::server(sink).config(&read_config(&path)).config_handle();
+    let text = fs::read_to_string(&path).expect("the example wrote the file");
+    let config: ServerConfig = serde_json::from_str(&text).expect("the file holds a valid configuration");
+    let (layer, handle) = Telemetry::server(sink).config(&config).config_handle();
     let service = (layer, handler).into_service();
-    let updated = watch(path.clone(), handle);
+    let updated = watch(path.clone(), text, handle);
 
     send_requests(&service, &body_builder);
     println!("The middleware emitted no event for GET /health/live, because the configuration excludes /health/.\n");
@@ -71,18 +74,15 @@ fn main() {
     send_requests(&service, &body_builder);
 }
 
-fn read_config(path: &Path) -> ServerConfig {
-    let text = fs::read_to_string(path).expect("the example wrote the file");
-    serde_json::from_str(&text).expect("the file holds a valid configuration")
-}
-
-fn watch(path: PathBuf, handle: ConfigHandle<Server>) -> Receiver<()> {
+fn watch(path: PathBuf, mut applied: String, handle: ConfigHandle<Server>) -> Receiver<()> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut applied = fs::read_to_string(&path).expect("the example wrote the file");
         loop {
             thread::sleep(Duration::from_millis(50));
-            let text = fs::read_to_string(&path).expect("the example wrote the file");
+            // `main` deletes the folder of the file when it returns, and this thread can still run then.
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
             // A file that is only partly written is not valid JSON yet, so the watcher reads it again later.
             if text != applied
                 && let Ok(config) = serde_json::from_str::<ServerConfig>(&text)

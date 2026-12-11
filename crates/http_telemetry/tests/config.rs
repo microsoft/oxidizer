@@ -8,15 +8,19 @@
 mod common;
 
 use std::error::Error;
-use std::task::Poll;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Waker};
 use std::thread;
 
 use common::{Captured, Echoing, FAILING, Failing, PUBLIC, REQUEST_ID, client, poll_frame, read_to_end, server};
 use http::header::RETRY_AFTER;
 use http::{HeaderValue, StatusCode};
-use http_extensions::HttpRequest;
+use http_extensions::{HttpRequest, HttpResponse};
 use http_telemetry::{BodyLoggingConfig, ClientConfig, ConfigHandle, MediaType, ServerConfig, Telemetry, TelemetryLayer};
-use layered::Layer;
+use layered::{Layer, Service};
 use observed::Sink;
 use ohno::ErrorLabel;
 use templated_uri::BasePath;
@@ -46,7 +50,7 @@ fn events_of<R>(build: impl FnOnce(Sink) -> TelemetryLayer<R>) -> Vec<Captured>
 where
     TelemetryLayer<R>: Layer<Echoing, Service = Telemetry<Echoing>> + Layer<Failing, Service = Telemetry<Failing>>,
 {
-    let (sink, capture) = common::capture_sink();
+    let (sink, capture) = common::tagging_capture_sink();
     let layer = build(sink);
     read_to_end(&layer.layer(Echoing(StatusCode::OK)), json_with_headers());
     read_to_end(
@@ -166,7 +170,7 @@ fn request_events<R>(build: impl FnOnce(Sink) -> TelemetryLayer<R>) -> Vec<Captu
 where
     TelemetryLayer<R>: Layer<Echoing, Service = Telemetry<Echoing>>,
 {
-    let (sink, capture) = common::capture_sink();
+    let (sink, capture) = common::tagging_capture_sink();
     read_to_end(&build(sink).layer(Echoing(StatusCode::OK)), json_with_headers());
     capture.events()
 }
@@ -178,7 +182,7 @@ where
     R: Clone,
     TelemetryLayer<R>: Layer<Echoing, Service = Telemetry<Echoing>>,
 {
-    let (sink, capture) = common::capture_sink();
+    let (sink, capture) = common::tagging_capture_sink();
     let (layer, handle) = build(sink).config_handle();
     let service = layer.layer(Echoing(StatusCode::OK));
     read_to_end(&service, json_with_headers());
@@ -218,29 +222,91 @@ fn update_from_another_thread_changes_the_requests_that_start_after_it() {
     );
 }
 
-#[test]
-fn server_request_keeps_the_configuration_that_it_read() {
-    let mut config = ServerConfig::default();
-    config.log_response_bodies = Some(json_bodies());
-    let (sink, capture) = common::capture_sink();
-    let (layer, handle) = server(sink).config(&config).config_handle();
+/// Responds as [`Echoing`] does, once the flag is set. Until then, the future of the response is pending.
+struct EchoingWhenAllowed(Arc<AtomicBool>);
 
-    let mut body = common::send(&layer.layer(Echoing(StatusCode::OK)), json_with_headers())
-        .unwrap()
-        .into_body();
-    handle.update(&ServerConfig::default());
+impl Service<HttpRequest> for EchoingWhenAllowed {
+    type Out = http_extensions::Result<HttpResponse>;
+
+    fn execute(&self, input: HttpRequest) -> impl Future<Output = Self::Out> + Send {
+        let allowed = Arc::clone(&self.0);
+        async move {
+            poll_fn(|_| {
+                if allowed.load(Ordering::Relaxed) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            Echoing(StatusCode::OK).execute(input).await
+        }
+    }
+}
+
+/// The events of one [`json_with_headers`] request through the layer of `build`. `update` gets the handle of the layer
+/// after the request starts and before the handler responds.
+fn events_of_update_before_the_response<R>(
+    build: impl FnOnce(Sink) -> TelemetryLayer<R>,
+    update: impl FnOnce(&ConfigHandle<R>),
+) -> Vec<Captured>
+where
+    TelemetryLayer<R>: Layer<EchoingWhenAllowed, Service = Telemetry<EchoingWhenAllowed>>,
+{
+    let (sink, capture) = common::tagging_capture_sink();
+    let (layer, handle) = build(sink).config_handle();
+    let allowed = Arc::new(AtomicBool::new(false));
+    let service = layer.layer(EchoingWhenAllowed(Arc::clone(&allowed)));
+    let mut context = Context::from_waker(Waker::noop());
+    let mut response = pin!(service.execute(json_with_headers()));
+
+    assert!(response.as_mut().poll(&mut context).is_pending());
+    update(&handle);
+    allowed.store(true, Ordering::Relaxed);
+    let Poll::Ready(response) = response.poll(&mut context) else {
+        unreachable!("the handler responds once it is allowed to");
+    };
+    let mut body = response.unwrap().into_body();
     while let Poll::Ready(Some(frame)) = poll_frame(&mut body) {
         drop(frame);
     }
+    capture.events()
+}
 
-    assert_eq!(capture.events(), request_events(|sink| server(sink).config(&config)));
+#[test]
+fn request_keeps_the_configuration_that_it_read() {
+    let mut server_config = ServerConfig::default();
+    server_config.response_header_data_classes.insert(REQUEST_ID, PUBLIC);
+    server_config.log_response_bodies = Some(json_bodies());
+    let mut client_config = ClientConfig::default();
+    client_config.response_header_data_classes.insert(REQUEST_ID, PUBLIC);
+    client_config.log_response_bodies = Some(json_bodies());
+
+    let updated = (
+        events_of_update_before_the_response(
+            |sink| server(sink).config(&server_config),
+            |handle| handle.update(&ServerConfig::default()),
+        ),
+        events_of_update_before_the_response(
+            |sink| client(sink).config(&client_config),
+            |handle| handle.update(&ClientConfig::default()),
+        ),
+    );
+
+    assert_eq!(
+        updated,
+        (
+            request_events(|sink| server(sink).config(&server_config)),
+            request_events(|sink| client(sink).config(&client_config)),
+        )
+    );
 }
 
 #[test]
 fn layer_its_clones_their_services_and_the_handle_share_one_configuration() {
     let mut config = ServerConfig::default();
     config.log_request_bodies = Some(json_bodies());
-    let (sink, capture) = common::capture_sink();
+    let (sink, capture) = common::tagging_capture_sink();
     let (layer, handle) = server(sink).config_handle();
     let from_clone = layer
         .clone()
@@ -266,7 +332,7 @@ fn layer_its_clones_their_services_and_the_handle_share_one_configuration() {
 fn second_config_handle_updates_the_same_configuration() {
     let mut config = ServerConfig::default();
     config.request_header_data_classes.insert(REQUEST_ID, PUBLIC);
-    let (sink, capture) = common::capture_sink();
+    let (sink, capture) = common::tagging_capture_sink();
     let (layer, _first) = server(sink).config_handle();
     let service = layer.layer(Echoing(StatusCode::OK));
     let (_layer, second) = layer.config_handle();
@@ -279,7 +345,7 @@ fn second_config_handle_updates_the_same_configuration() {
 
 #[test]
 fn clone_of_a_layer_without_a_handle_does_not_change_the_layer() {
-    let (sink, capture) = common::capture_sink();
+    let (sink, capture) = common::tagging_capture_sink();
     let layer = server(sink);
     let service = layer.layer(Echoing(StatusCode::OK));
     let _clone = layer.clone().request_header_data_classes([(REQUEST_ID, PUBLIC)]);
@@ -323,6 +389,8 @@ fn config_handle_debug_output_names_its_type() {
 
 #[cfg(feature = "serde")]
 mod json {
+    use std::collections::HashMap;
+
     use common::{CLIENT_COMPLETE, CLIENT_ERROR, COMPLETE, ERROR, SECRET};
 
     use super::*;
@@ -406,6 +474,7 @@ mod json {
         let errors = [
             r#"{"request_header_data_classes": {"x request id": "test/public"}}"#,
             r#"{"request_header_data_classes": {"x-request-id": "public"}}"#,
+            r#"{"request_header_data_classes": ["x-request-id"]}"#,
             r#"{"log_request_bodies": {"media_types": ["json"], "data_class": "test/public"}}"#,
             r#"{"log_request_bodies": {"media_types": [1], "data_class": "test/public"}}"#,
         ]
@@ -414,11 +483,26 @@ mod json {
         assert_eq!(
             errors,
             [
-                "'x request id' is not a header name at line 1 column 64",
+                "'x request id' is not a header name at line 1 column 63",
                 "expecting taxonomy/name format at line 1 column 57",
+                "invalid type: sequence, expected a map from header names to data classes at line 1 column 32",
                 "'json' is not a media type at line 1 column 47",
                 "invalid type: integer `1`, expected a string at line 1 column 41",
             ]
+        );
+    }
+
+    #[test]
+    fn last_entry_for_a_header_applies_in_any_letter_case() {
+        let data_classes = [
+            r#"{"request_header_data_classes": {"X-Request-Id": "test/secret", "x-request-id": "test/public"}}"#,
+            r#"{"request_header_data_classes": {"x-request-id": "test/public", "X-REQUEST-ID": "test/secret"}}"#,
+        ]
+        .map(|json| serde_json::from_str::<ServerConfig>(json).unwrap().request_header_data_classes);
+
+        assert_eq!(
+            data_classes,
+            [HashMap::from([(REQUEST_ID, PUBLIC)]), HashMap::from([(REQUEST_ID, SECRET)])]
         );
     }
 

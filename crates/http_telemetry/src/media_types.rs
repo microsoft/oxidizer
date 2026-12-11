@@ -21,8 +21,9 @@ pub struct MediaTypeError {
 
 /// A media type whose bodies a layer logs, such as `application/json`.
 ///
-/// It names one type and one subtype, so `json` and `text/*` are not media types. With the feature `serde`, it is
-/// written and read as text, and text that is not a media type fails to load.
+/// It names one type and one subtype, so `json` and `text/*` are not media types. It keeps no parameters, so
+/// `application/json; charset=utf-8` gives the media type `application/json`. With the feature `serde`, it is written
+/// and read as text, and text that is not a media type fails to load.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MediaType(MediaRange<'static>);
 
@@ -33,9 +34,10 @@ impl MediaType {
     ///
     /// Returns an error if `text` is not a media type, such as `json` or `text/*`.
     pub fn new(text: impl AsRef<str>) -> Result<Self, MediaTypeError> {
-        let text = intern(text.as_ref());
+        let text = text.as_ref();
         media_range(text)
             .filter(|range| range.kind() == MediaRangeKind::Exact)
+            .and_then(|range| media_range(intern(&range.to_string())))
             .map(Self)
             .ok_or_else(|| MediaTypeError::new(text))
     }
@@ -106,4 +108,21 @@ fn media_range(text: &str) -> Option<MediaRange<'_>> {
     let essence = text.split_once(';').map_or(text, |(essence, _)| essence);
     // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "The characters to trim are a set, so their order is not observable.")]
     MediaRange::parse(essence.trim_matches([' ', '\t'])).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interner::is_interned;
+
+    #[test]
+    fn new_keeps_only_the_type_and_the_subtype_of_valid_text() {
+        MediaType::new("application/x-kept; charset=utf-8").unwrap();
+        MediaType::new("x-rejected").unwrap_err();
+
+        assert_eq!(
+            ["application/x-kept", "application/x-kept; charset=utf-8", "x-rejected"].map(is_interned),
+            [true, false, false]
+        );
+    }
 }

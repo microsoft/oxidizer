@@ -2697,6 +2697,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "templated_uri",
  "tick",
  "tokio",

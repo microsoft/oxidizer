@@ -33,14 +33,14 @@ impl<R> ConfigHandle<R> {
 }
 
 impl ConfigHandle<Server> {
-    /// Replaces the configuration with `config`, as [`TelemetryLayer::config`](crate::TelemetryLayer::config) does.
+    /// Replaces the configuration with `config`, as the method `config` of a server layer does.
     pub fn update(&self, config: &ServerConfig) {
         self.options.store(Arc::new(self.options.load().configured(config)));
     }
 }
 
 impl ConfigHandle<Client> {
-    /// Replaces the configuration with `config`, as [`TelemetryLayer::config`](crate::TelemetryLayer::config) does.
+    /// Replaces the configuration with `config`, as the method `config` of a client layer does.
     pub fn update(&self, config: &ClientConfig) {
         self.options.store(Arc::new(self.options.load().configured(config)));
     }
@@ -54,10 +54,11 @@ impl<R> fmt::Debug for ConfigHandle<R> {
 
 /// The configuration of a server layer.
 ///
-/// Each field sets the option of the layer method with the same name. Apply the configuration with
-/// [`TelemetryLayer::config`](crate::TelemetryLayer::config). With the feature `serde`, a service can read it from a
+/// Each field sets the option of the layer method with the same name. Apply the configuration with the method `config`
+/// of a server [`TelemetryLayer`](crate::TelemetryLayer). With the feature `serde`, a service can read it from a
 /// file. A field that the file does not name keeps its default, which is the option of
-/// [`Telemetry::server`](crate::Telemetry::server).
+/// [`Telemetry::server`](crate::Telemetry::server). If the file names a header more than once, also in a different
+/// letter case, its last entry applies.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(any(feature = "serde", test), derive(serde::Serialize, serde::Deserialize), serde(default))]
 #[non_exhaustive]
@@ -76,16 +77,18 @@ pub struct ServerConfig {
     pub log_request_bodies: Option<BodyLoggingConfig>,
     /// The response bodies to log. With `None`, no response body is logged.
     pub log_response_bodies: Option<BodyLoggingConfig>,
-    /// Whether the middleware logs the message of each error as `exception.message`.
+    /// Whether the middleware logs the message of each error as `exception.message`. The middleware does not redact
+    /// the message, so the logs can contain personal data from it.
     pub log_exception_messages: bool,
 }
 
 /// The configuration of a client layer.
 ///
-/// Each field sets the option of the layer method with the same name. Apply the configuration with
-/// [`TelemetryLayer::config`](crate::TelemetryLayer::config). With the feature `serde`, a service can read it from a
+/// Each field sets the option of the layer method with the same name. Apply the configuration with the method `config`
+/// of a client [`TelemetryLayer`](crate::TelemetryLayer). With the feature `serde`, a service can read it from a
 /// file. A field that the file does not name keeps its default, which is the option of
-/// [`Telemetry::client`](crate::Telemetry::client).
+/// [`Telemetry::client`](crate::Telemetry::client). If the file names a header more than once, also in a different
+/// letter case, its last entry applies.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(any(feature = "serde", test), derive(serde::Serialize, serde::Deserialize), serde(default))]
 #[non_exhaustive]
@@ -100,7 +103,8 @@ pub struct ClientConfig {
     pub log_request_bodies: Option<BodyLoggingConfig>,
     /// The response bodies to log. With `None`, no response body is logged.
     pub log_response_bodies: Option<BodyLoggingConfig>,
-    /// Whether the middleware logs the message of each error as `exception.message`.
+    /// Whether the middleware logs the message of each error as `exception.message`. The middleware does not redact
+    /// the message, so the logs can contain personal data from it.
     pub log_exception_messages: bool,
 }
 
@@ -111,7 +115,9 @@ pub struct ClientConfig {
 #[cfg_attr(any(feature = "serde", test), derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct BodyLoggingConfig {
-    /// The media types of the bodies to log.
+    /// The media types of the bodies to log. If the list is not empty, the middleware also logs all `text/*`,
+    /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
+    /// types cover.
     pub media_types: Vec<MediaType>,
     /// The data class of the bodies, for redaction.
     pub data_class: DataClass,
@@ -140,23 +146,39 @@ pub(crate) fn body_options(bodies: Option<&BodyLoggingConfig>) -> (MediaTypes, O
 #[cfg(any(feature = "serde", test))]
 mod header_names {
     use std::collections::HashMap;
+    use std::fmt;
 
     use data_privacy::DataClass;
     use http::HeaderName;
-    use serde::de::Error;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::de::{Error, MapAccess, Visitor};
+    use serde::{Deserializer, Serializer};
 
     pub(super) fn serialize<S: Serializer>(data_classes: &HashMap<HeaderName, DataClass>, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(data_classes.iter().map(|(name, data_class)| (name.as_str(), data_class)))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashMap<HeaderName, DataClass>, D::Error> {
-        HashMap::<String, DataClass>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(name, data_class)| match HeaderName::from_bytes(name.as_bytes()) {
-                Ok(name) => Ok((name, data_class)),
-                Err(_) => Err(D::Error::custom(format!("'{name}' is not a header name"))),
-            })
-            .collect()
+        deserializer.deserialize_map(DataClasses)
+    }
+
+    struct DataClasses;
+
+    impl<'de> Visitor<'de> for DataClasses {
+        type Value = HashMap<HeaderName, DataClass>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map from header names to data classes")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut data_classes = HashMap::new();
+            while let Some((name, data_class)) = map.next_entry::<String, DataClass>()? {
+                let Ok(header) = HeaderName::from_bytes(name.as_bytes()) else {
+                    return Err(A::Error::custom(format!("'{name}' is not a header name")));
+                };
+                data_classes.insert(header, data_class);
+            }
+            Ok(data_classes)
+        }
     }
 }
