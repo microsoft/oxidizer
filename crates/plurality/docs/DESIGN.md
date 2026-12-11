@@ -104,9 +104,9 @@ invariants:
    slot and is dropped on the caller's own thread. Thread mobility for pooled
    values belongs to the handles, which carry their own bounds.
 8. **Pinning follows retained ownership.** Bound owners are not pinnable;
-   unique detached owners retain their slots independently, and shared pinning
-   is established only during fresh construction before an ordinary alias can
-   escape.
+   pinning requires a `'static` allocator, unique detached owners retain their
+   slots independently, and shared pinning is established only during fresh
+   construction before an ordinary alias can escape.
 9. **Slot geometry is a pure function of the value's layout.** The allocating
    pool and the reclaiming handle derive the slot stride and the offsets of the
    counter and index from the same formula over size and alignment, which is
