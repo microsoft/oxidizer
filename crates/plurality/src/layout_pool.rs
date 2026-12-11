@@ -22,22 +22,20 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use crate::atomic::Ordering::{Acquire, Relaxed, Release};
-use crate::atomic::{AtomicU32, AtomicUsize, fence};
 use crate::error::AllocError;
 use crate::geometry::{RuntimeGeometry, SlotGeometry};
-use crate::pool::{PoolCore, PoolInner, publish_address, teardown, teardown_erased};
-use crate::slot::{FREE_END, MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS, SlotCell};
+use crate::pool::{AtomicCore, PoolCore, PoolCoreOps, PoolInner, publish_address, teardown};
+use crate::slot::{MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS, SlotCell};
 
 /// A pool serving one fixed value [`Layout`].
 ///
 /// One pointer wide, and holding one unit of its own pool-level reference
 /// count.
-pub(crate) struct LayoutPool<A: Allocator> {
-    inner: NonNull<PoolInner<A, RuntimeGeometry>>,
+pub(crate) struct LayoutPool<A: Allocator, C: PoolCoreOps> {
+    inner: NonNull<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>,
 }
 
-impl<A: Allocator> LayoutPool<A> {
+impl<A: Allocator, C: PoolCoreOps> LayoutPool<A, C> {
     /// Builds a pool serving `layout`.
     ///
     /// `chunk_size` is rounded up to a power of two and then **clamped** so
@@ -53,33 +51,29 @@ impl<A: Allocator> LayoutPool<A> {
     /// supply the pool's metadata block, or if `layout` is so large that not
     /// even a one-slot chunk of it has a representable [`Layout`].
     pub(crate) fn new(layout: Layout, chunk_size: u32, max_chunks: Option<u32>, allocator: A) -> Result<Self, AllocError> {
-        let geometry = RuntimeGeometry::new(layout);
+        let geometry = RuntimeGeometry::<C::SlotLink>::new(layout);
         let (chunk_size, chunk_layout) = clamp_chunk_size(geometry, chunk_size).ok_or(AllocError::ALLOCATOR_FAILED)?;
         let max_chunks = clamp_max_chunks(chunk_size, max_chunks);
 
         let inner = PoolInner {
             core: PoolCore {
-                free_head: AtomicU32::new(FREE_END),
-                pool_refcount: AtomicUsize::new(1),
-                teardown: teardown_erased::<A, RuntimeGeometry>,
+                ops: C::new(crate::pool::teardown_erased::<A, RuntimeGeometry<C::SlotLink>, C>),
+                teardown: crate::pool::teardown_erased::<A, RuntimeGeometry<C::SlotLink>, C>,
             },
             me: NonNull::dangling(),
             chunk_size,
             shift: chunk_size.trailing_zeros(),
             mask: chunk_size - 1,
             max_chunks: Some(max_chunks),
-            chunks_allocated: AtomicU32::new(0),
-            #[cfg(any(test, feature = "stats"))]
-            bytes_allocated: AtomicUsize::new(0),
             chunk_layout,
             directory: UnsafeCell::new(Vec::new()),
             allocator,
             geometry,
         };
 
-        let meta = Layout::new::<PoolInner<A, RuntimeGeometry>>();
+        let meta = Layout::new::<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>();
         // SAFETY: `PoolInner` is never zero-sized (it contains `PoolCore`).
-        let raw = unsafe { global_alloc(meta) }.cast::<PoolInner<A, RuntimeGeometry>>();
+        let raw = unsafe { global_alloc(meta) }.cast::<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>();
         let Some(raw) = NonNull::new(raw) else {
             return Err(AllocError::ALLOCATOR_FAILED);
         };
@@ -92,7 +86,7 @@ impl<A: Allocator> LayoutPool<A> {
     }
 
     #[inline]
-    fn inner(&self) -> &PoolInner<A, RuntimeGeometry> {
+    fn inner(&self) -> &PoolInner<A, RuntimeGeometry<C::SlotLink>, C> {
         // SAFETY: `inner` is valid while this `LayoutPool` holds a pool refcount.
         unsafe { self.inner.as_ref() }
     }
@@ -105,16 +99,15 @@ impl<A: Allocator> LayoutPool<A> {
     /// is heap-allocated and never moves, and because layout pools are never
     /// retired. Ref: docs/implementation/multi-pool.md, "Reentrancy".
     #[inline]
-    pub(crate) fn as_ref(&self) -> LayoutPoolRef<A> {
+    pub(crate) fn as_ref(&self) -> LayoutPoolRef<A, C> {
         LayoutPoolRef { inner: self.inner }
     }
 }
 
-impl<A: Allocator> Drop for LayoutPool<A> {
+impl<A: Allocator, C: PoolCoreOps> Drop for LayoutPool<A, C> {
     fn drop(&mut self) {
         let inner = self.inner();
-        if inner.core.pool_refcount.fetch_sub(1, Release) == 1 {
-            fence(Acquire);
+        if inner.core.ops.release_pool_ref() {
             // SAFETY: a zero refcount grants exclusive ownership of the inner.
             unsafe { teardown(self.inner) };
         }
@@ -127,11 +120,11 @@ impl<A: Allocator> Drop for LayoutPool<A> {
 /// owns the pool is borrowed, and layout pools are never retired.
 ///
 /// [`MultiPool`]: crate::MultiPool
-pub(crate) struct LayoutPoolRef<A: Allocator> {
-    inner: NonNull<PoolInner<A, RuntimeGeometry>>,
+pub(crate) struct LayoutPoolRef<A: Allocator, C: PoolCoreOps> {
+    inner: NonNull<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>,
 }
 
-impl<A: Allocator> Clone for LayoutPoolRef<A> {
+impl<A: Allocator, C: PoolCoreOps> Clone for LayoutPoolRef<A, C> {
     // Required by `Copy`, which is how the view is actually passed around.
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn clone(&self) -> Self {
@@ -139,18 +132,18 @@ impl<A: Allocator> Clone for LayoutPoolRef<A> {
     }
 }
 
-impl<A: Allocator> Copy for LayoutPoolRef<A> {}
+impl<A: Allocator, C: PoolCoreOps> Copy for LayoutPoolRef<A, C> {}
 
-impl<A: Allocator> LayoutPoolRef<A> {
+impl<A: Allocator, C: PoolCoreOps> LayoutPoolRef<A, C> {
     /// The pool's shared core, through which handles are constructed.
     #[inline]
-    pub(crate) fn core(&self) -> &PoolCore {
+    pub(crate) fn core(&self) -> &PoolCore<C> {
         // SAFETY: the owning `LayoutPool` outlives every view of it.
         unsafe { &self.inner.as_ref().core }
     }
 
     #[inline]
-    fn inner(&self) -> &PoolInner<A, RuntimeGeometry> {
+    fn inner(&self) -> &PoolInner<A, RuntimeGeometry<C::SlotLink>, C> {
         // SAFETY: the owning `LayoutPool` outlives every view of it.
         unsafe { self.inner.as_ref() }
     }
@@ -172,21 +165,21 @@ impl<A: Allocator> LayoutPoolRef<A> {
     /// Number of chunks allocated so far.
     #[inline]
     pub(crate) fn chunks_allocated(self) -> u32 {
-        self.inner().chunks_allocated.load(Relaxed)
+        self.inner().core.ops.chunks_allocated()
     }
 
     /// Total bytes taken from the pool's allocator over its lifetime.
     #[cfg(any(test, feature = "stats"))]
     #[inline]
     pub(crate) fn bytes_allocated(self) -> u64 {
-        self.inner().bytes_allocated.load(Relaxed) as u64
+        self.inner().core.ops.bytes_allocated() as u64
     }
 
     /// Live refcounted allocations (`Box`/`Arc`/`Rc`), excluding `Alloc`.
     #[inline]
     pub(crate) fn len(self) -> u64 {
         // pool_refcount = 1 (the owning `LayoutPool`) + live refcounted allocations.
-        self.inner().core.pool_refcount.load(Relaxed).saturating_sub(1) as u64
+        self.inner().core.ops.pool_refcount().saturating_sub(1) as u64
     }
 
     /// Pops a free slot, growing the pool if necessary.
@@ -199,16 +192,16 @@ impl<A: Allocator> LayoutPoolRef<A> {
     /// # Errors
     /// Returns [`AllocError`] if allocation fails.
     #[inline]
-    pub(crate) unsafe fn alloc_slot<T>(self) -> Result<NonNull<SlotCell<T>>, AllocError> {
+    pub(crate) unsafe fn alloc_slot<T>(self) -> Result<NonNull<SlotCell<T, C::SlotLink>>, AllocError> {
         // SAFETY: the owning `LayoutPool` outlives every view of it.
         let inner = unsafe { self.inner.as_ref() };
         debug_assert_eq!(
-            crate::geometry::routing_key(Layout::new::<T>()),
+            crate::geometry::routing_key::<C::SlotLink>(Layout::new::<T>()),
             inner.geometry.layout(),
             "layout pool served a mismatched type"
         );
         match inner.alloc_slot() {
-            Ok(slot) => Ok(slot.cast::<SlotCell<T>>()),
+            Ok(slot) => Ok(slot.cast::<SlotCell<T, C::SlotLink>>()),
             Err(err) => Err(err),
         }
     }
@@ -217,13 +210,16 @@ impl<A: Allocator> LayoutPoolRef<A> {
 // SAFETY: identical to `Pool`'s argument — all cross-thread state is atomic,
 // the directory is reached only from the single allocator thread, and the pool
 // object owns no values. Ref: docs/DESIGN.md, invariant 7.
-unsafe impl<A: Allocator + Send> Send for LayoutPool<A> {}
+unsafe impl<A: Allocator + Send> Send for LayoutPool<A, AtomicCore> {}
 
 /// Rounds `chunk_size` up to a power of two, then halves it until a chunk of
 /// that many slots has a representable [`Layout`]. Returns the effective slot
 /// count together with that layout, or `None` when not even a one-slot chunk
 /// can be laid out.
-fn clamp_chunk_size(geometry: RuntimeGeometry, chunk_size: u32) -> Option<(u32, Layout)> {
+fn clamp_chunk_size<S>(geometry: RuntimeGeometry<S>, chunk_size: u32) -> Option<(u32, Layout)>
+where
+    RuntimeGeometry<S>: SlotGeometry<S>,
+{
     // #[gamma::skip(literal.int_decrement, reason = "next_power_of_two maps both zero and one to one, so lowering this clamp floor to zero preserves the slot count.")]
     let mut slots = chunk_size.clamp(1, MAX_CHUNK_SIZE_SLOTS).next_power_of_two();
     loop {
@@ -251,8 +247,11 @@ fn clamp_chunk_size(geometry: RuntimeGeometry, chunk_size: u32) -> Option<(u32, 
 /// The slot count [`LayoutPool::new`] would settle on for `layout`, without
 /// building a pool. Lets the multi pool report effective sizing for a layout it
 /// has not yet seen. Zero for a layout no chunk can hold.
-pub(crate) fn effective_chunk_size(layout: Layout, requested: u32) -> u32 {
-    clamp_chunk_size(RuntimeGeometry::new(layout), requested).map_or(0, |(slots, _)| slots)
+pub(crate) fn effective_chunk_size<S>(layout: Layout, requested: u32) -> u32
+where
+    RuntimeGeometry<S>: SlotGeometry<S>,
+{
+    clamp_chunk_size(RuntimeGeometry::<S>::new(layout), requested).map_or(0, |(slots, _)| slots)
 }
 
 /// The chunk cap [`LayoutPool::new`] would settle on, without building a pool.
@@ -299,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_layout_leaving_no_room_for_a_chunk_has_no_pool() {
-        let Err(error) = LayoutPool::new(unpoolable_layout(), 64, None, Global) else {
+        let Err(error) = LayoutPool::<Global, AtomicCore>::new(unpoolable_layout(), 64, None, Global) else {
             panic!("no chunk of this layout fits");
         };
         assert!(error.is_allocator_failure());
@@ -307,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_layout_leaving_no_room_for_a_chunk_reports_no_sizing() {
-        assert_eq!(effective_chunk_size(unpoolable_layout(), 64), 0);
+        assert_eq!(effective_chunk_size::<crate::atomic::AtomicU32>(unpoolable_layout(), 64), 0);
         assert_eq!(effective_max_chunks(0, None), 0);
         assert_eq!(effective_max_chunks(0, Some(8)), 0);
     }
@@ -316,6 +315,6 @@ mod tests {
     fn a_layout_leaving_room_for_one_slot_is_clamped_to_it() {
         // Half the address space per value: a chunk holds exactly one slot.
         let layout = Layout::from_size_align(1 << (usize::BITS - 2), 1).unwrap();
-        assert_eq!(effective_chunk_size(layout, 64), 1);
+        assert_eq!(effective_chunk_size::<crate::atomic::AtomicU32>(layout, 64), 1);
     }
 }

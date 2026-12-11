@@ -9,11 +9,11 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::atomic::{AtomicU32, AtomicUsize};
+use crate::atomic::AtomicU32;
 use crate::chunk::chunk_layout;
 use crate::geometry::TypedGeometry;
-use crate::pool::{Pool, PoolCore, PoolInner, publish_address, teardown_erased};
-use crate::slot::{FREE_END, MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS};
+use crate::pool::{AtomicCore, Pool, PoolCore, PoolCoreOps, PoolInner, publish_address, teardown_erased};
+use crate::slot::{MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS};
 
 /// Default number of slots per chunk.
 const DEFAULT_CHUNK_SIZE: u32 = 32;
@@ -116,26 +116,22 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
                 "chunk_size * max_chunks exceeds the addressable slot/refcount ceiling"
             );
         }
-        let layout = chunk_layout::<T>(chunk_size as usize).expect("chunk layout overflow");
+        let layout = chunk_layout::<T, AtomicU32>(chunk_size as usize).expect("chunk layout overflow");
 
         let inner = PoolInner {
             core: PoolCore {
-                free_head: AtomicU32::new(FREE_END),
-                pool_refcount: AtomicUsize::new(1),
-                teardown: teardown_erased::<A, TypedGeometry<T>>,
+                ops: AtomicCore::new(teardown_erased::<A, TypedGeometry<T, AtomicU32>, AtomicCore>),
+                teardown: teardown_erased::<A, TypedGeometry<T, AtomicU32>, AtomicCore>,
             },
             me: NonNull::dangling(),
             chunk_size,
             shift: chunk_size.trailing_zeros(),
             mask: chunk_size - 1,
             max_chunks: self.max_chunks,
-            chunks_allocated: AtomicU32::new(0),
-            #[cfg(any(test, feature = "stats"))]
-            bytes_allocated: AtomicUsize::new(0),
             chunk_layout: layout,
             directory: UnsafeCell::new(Vec::new()),
             allocator: self.allocator,
-            geometry: TypedGeometry::<T>::new(),
+            geometry: TypedGeometry::<T, AtomicU32>::new(),
         };
         let raw = AllocBox::into_raw(AllocBox::new(inner));
         let inner = NonNull::new(raw).expect("Box::into_raw never returns a null pointer");

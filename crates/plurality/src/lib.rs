@@ -42,6 +42,22 @@
 //! on the layouts and effective chunk sizes. Prefer a general allocator for
 //! long-lived values or an arena when values can all be reclaimed together.
 //!
+//! # Pool variants
+//!
+//! | Capability | `Pool` / `MultiPool` | `LocalPool` / `LocalMultiPool` |
+//! |---|---|---|
+//! | Thread affinity | Pool moves between threads; handles define value affinity | Pool and handles stay on one thread |
+//! | Owned handles | `Box`, `Rc`, `Arc` | `LocalBox`, `LocalRc` |
+//! | Borrowed handle | `Alloc` | `LocalAlloc` |
+//! | Pool bookkeeping | Atomics and fences permit concurrent detached frees | `Cell` state with no atomics or fences |
+//! | Allocator bound | Thread-safe pool handles use allocator thread-safety where needed | Any `Allocator`; `LocalMultiPool` requires `Clone` |
+//!
+//! Local detached handles may outlive their pool on the same thread. `len`,
+//! `is_empty`, and `available` describe live detached allocations: a cloned
+//! `LocalRc` does not increase the count, and `LocalAlloc` is excluded.
+//! `PoolStats` instead reports cumulative chunks and bytes, including chunks
+//! grown for `LocalAlloc`.
+//!
 //! # Performance
 //!
 //! See [`PERF.md`](https://github.com/microsoft/oxidizer/blob/main/crates/plurality/docs/PERF.md)
@@ -160,6 +176,12 @@ mod directory;
 mod error;
 mod geometry;
 mod layout_pool;
+mod local_alloc;
+mod local_box;
+mod local_multi_builder;
+mod local_multi_pool;
+mod local_pool;
+mod local_rc;
 mod multi_builder;
 mod multi_pool;
 mod pool;
@@ -178,6 +200,12 @@ pub use boxed::Box;
 pub use builder::PoolBuilder;
 pub use coerce::Coercion;
 pub use error::AllocError;
+pub use local_alloc::LocalAlloc;
+pub use local_box::LocalBox;
+pub use local_multi_builder::LocalMultiPoolBuilder;
+pub use local_multi_pool::LocalMultiPool;
+pub use local_pool::{LocalPool, LocalPoolBuilder};
+pub use local_rc::LocalRc;
 pub use multi_builder::MultiPoolBuilder;
 pub use multi_pool::MultiPool;
 pub use pool::Pool;

@@ -8,8 +8,9 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::atomic::AtomicU32;
 use crate::common::{impl_handle_common, impl_handle_mut};
-use crate::pool::{Pool, drop_and_free_local};
+use crate::pool::{AtomicCore, Pool, drop_and_free_local};
 use crate::slot::SlotCell;
 
 /// A unique, owning handle to a value in a [`Pool`](crate::Pool) that **borrows**
@@ -26,7 +27,7 @@ use crate::slot::SlotCell;
 /// `Alloc` cannot be pinned because forgetting it may end the pool borrow
 /// without keeping the backing storage alive.
 pub struct Alloc<'pool, T, A: Allocator = Global> {
-    slot: NonNull<SlotCell<T>>,
+    slot: NonNull<SlotCell<T, AtomicU32>>,
     // Ties the handle to the pool borrow (so it can't outlive the pool) and, via
     // `&Pool` being `!Send`/`!Sync`, keeps the handle on one thread.
     _pool: PhantomData<&'pool Pool<T, A>>,
@@ -42,7 +43,7 @@ impl<T: core::panic::UnwindSafe, A: Allocator> core::panic::UnwindSafe for Alloc
 
 impl<T, A: Allocator> Alloc<'_, T, A> {
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) fn from_slot(slot: NonNull<SlotCell<T, AtomicU32>>) -> Self {
         Self { slot, _pool: PhantomData }
     }
 }
@@ -54,7 +55,7 @@ impl<'pool, T, A: Allocator> Alloc<'pool, MaybeUninit<T>, A> {
     /// The value must have been fully initialized before calling.
     #[must_use]
     pub unsafe fn assume_init(self) -> Alloc<'pool, T, A> {
-        let slot = self.slot.cast::<SlotCell<T>>();
+        let slot = self.slot.cast::<SlotCell<T, AtomicU32>>();
         // Don't run the uninit handle's destructor; transfer the slot as-is.
         forget(self);
         Alloc::from_slot(slot)
@@ -84,7 +85,7 @@ impl<T, A: Allocator> Drop for Alloc<'_, T, A> {
     fn drop(&mut self) {
         // SAFETY: unique owner of the occupied slot. No `pool_refcount` work —
         // the `'pool` borrow proves the pool is alive.
-        unsafe { drop_and_free_local::<T>(self.slot) };
+        unsafe { drop_and_free_local::<T, AtomicCore>(self.slot) };
     }
 }
 

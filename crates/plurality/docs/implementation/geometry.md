@@ -84,12 +84,11 @@ only together, and their consistency is exactly what it is asking the geometry
 for.
 
 The first five methods answer with numbers. The last two are the addressing
-directions built on them, and they are where the two providers differ. Both
-have default bodies that multiply the stride, which is what `RuntimeGeometry`
-uses. `TypedGeometry<T>` overrides them with typed pointer arithmetic over
-`SlotCell<T>`, so the typed path emits an indexed address rather than a
-multiply — the reason the typed pool's instruction count is unchanged by having
-a provider at all.
+directions built on them. Both have default bodies that multiply the stride,
+which `RuntimeGeometry` uses for both directions and `TypedGeometry<T>` uses
+for `header_of` so the compiler can fuse the negative-stride multiply-add on
+targets like ARM64. `TypedGeometry<T>` overrides `slot_at` with typed pointer
+arithmetic over `SlotCell<T>`, so forward indexing emits a scaled address.
 
 `TypedGeometry<T>` is zero-sized. Its methods return the formulas above over
 `size_of::<T>()` and `align_of::<T>()`, so every geometry expression on the

@@ -13,6 +13,28 @@ type, routing each one to the internal pool that serves its memory layout.
 Both hand out the same handles and rest on the same chunk, slot, and free-list
 machinery; the multi pool adds a layout directory in front of it.
 
+## Single-threaded variants
+
+`LocalPool` and `LocalMultiPool` provide the same slot and ownership model as
+`Pool` and `MultiPool` for one thread. Their `LocalBox`, `LocalRc`, and
+`LocalAlloc` handles are `!Send + !Sync`. Detached `LocalBox` and `LocalRc`
+handles may outlive the pool; `LocalAlloc` borrows the pool. There is no local
+counterpart to `Arc` because cross-thread sharing conflicts with the local
+contract.
+
+Local pools accept any allocator that implements `Allocator`. A local multi
+pool additionally requires `Clone`, because each layout pool receives a clone
+of its allocator. The allocator and pooled values do not need thread-safety
+bounds.
+
+Local occupancy reports detached allocations. `len`, `is_empty`, and
+`available` count a `LocalBox` or the one slot owned by each `LocalRc` group.
+Cloning a `LocalRc` does not increase those counts. A live `LocalAlloc` is
+excluded from them.
+
+`PoolStats` is a different view. It reports cumulative allocated chunks and
+bytes, including chunks grown to serve `LocalAlloc` handles.
+
 It occupies a deliberate niche between three neighbours:
 
 - Unlike a **bump/arena** allocator, individual objects can be freed

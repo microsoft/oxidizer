@@ -17,7 +17,7 @@ use allocator_api2::alloc::{Allocator, Global};
 use crate::atomic::AtomicU32;
 use crate::coerce::{self, Coercion};
 use crate::common::impl_handle_common_unsized;
-use crate::pool::{drop_and_free_val, refcount_ptr};
+use crate::pool::{AtomicCore, drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
 
 /// A shared, **non-atomically** reference-counted handle to a value in a
@@ -125,7 +125,7 @@ unsafe fn read_count(refcount: *mut AtomicU32) -> u32 {
 
 impl<T, A: Allocator> Rc<T, A> {
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) fn from_slot(slot: NonNull<SlotCell<T, AtomicU32>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot address.
             slot: slot.cast::<T>(),
@@ -219,7 +219,7 @@ impl<T: ?Sized, A: Allocator> Rc<T, A> {
     )]
     pub fn get_mut(this: &mut Self) -> Option<&mut T> {
         // SAFETY: occupied slot; `Rc` is single-threaded.
-        let unique = unsafe { read_count(refcount_ptr(this.slot)) == 1 };
+        let unique = unsafe { read_count(refcount_ptr::<T, AtomicU32>(this.slot)) == 1 };
         // SAFETY: a unique handle, so `&mut` to the slot value is exclusive.
         unique.then(|| unsafe { this.slot.as_mut() })
     }
@@ -259,7 +259,7 @@ impl<T: ?Sized, A: Allocator> Clone for Rc<T, A> {
     fn clone(&self) -> Self {
         // SAFETY: `Rc` is `!Send + !Sync`, so this occupied slot's refcount is
         // exclusive to this thread; the non-atomic increment is sound.
-        let old = unsafe { inc_count(refcount_ptr(self.slot)) };
+        let old = unsafe { inc_count(refcount_ptr::<T, AtomicU32>(self.slot)) };
         check_refcount_overflow(old);
         Self::from_value(self.slot)
     }
@@ -279,14 +279,14 @@ impl<T: ?Sized, A: Allocator> Drop for Rc<T, A> {
     #[inline]
     fn drop(&mut self) {
         // SAFETY: exclusive single-thread access; non-atomic decrement is sound.
-        let prev = unsafe { dec_count(refcount_ptr(self.slot)) };
+        let prev = unsafe { dec_count(refcount_ptr::<T, AtomicU32>(self.slot)) };
         if prev != 1 {
             return;
         }
         // SAFETY: last reference — drop the value once, then return the slot.
         // `free_slot` publishes the link with an atomic `Release`, so the next
         // (atomic) reader sees a coherent slot.
-        unsafe { drop_and_free_val::<T>(self.slot) };
+        unsafe { drop_and_free_val::<T, AtomicCore>(self.slot) };
     }
 }
 
@@ -301,7 +301,7 @@ fn rc_clone_checks_the_actual_increment_result_at_the_overflow_boundary() {
     let value = pool.alloc_rc(17);
     // SAFETY: this test is the sole owner and restores the artificial count
     // before the initialized slot's ordinary destructor can run.
-    let count = unsafe { &*refcount_ptr(value.slot) };
+    let count = unsafe { &*refcount_ptr::<_, AtomicU32>(value.slot) };
     count.store(i32::MAX as u32, Relaxed);
     let requested = crate::test_hooks::abort_was_requested(|| drop(value.clone()));
     count.store(1, Relaxed);

@@ -48,6 +48,22 @@ Slots are reused without a chunk-allocation call. `max_chunks` bounds a
 on the layouts and effective chunk sizes. Prefer a general allocator for
 long-lived values or an arena when values can all be reclaimed together.
 
+## Pool variants
+
+|Capability|`Pool` / `MultiPool`|`LocalPool` / `LocalMultiPool`|
+|----------|--------------------|------------------------------|
+|Thread affinity|Pool moves between threads; handles define value affinity|Pool and handles stay on one thread|
+|Owned handles|`Box`, `Rc`, `Arc`|`LocalBox`, `LocalRc`|
+|Borrowed handle|`Alloc`|`LocalAlloc`|
+|Pool bookkeeping|Atomics and fences permit concurrent detached frees|`Cell` state with no atomics or fences|
+|Allocator bound|Thread-safe pool handles use allocator thread-safety where needed|Any `Allocator`; `LocalMultiPool` requires `Clone`|
+
+Local detached handles may outlive their pool on the same thread. `len`,
+`is_empty`, and `available` describe live detached allocations: a cloned
+`LocalRc` does not increase the count, and `LocalAlloc` is excluded.
+`PoolStats` instead reports cumulative chunks and bytes, including chunks
+grown for `LocalAlloc`.
+
 ## Performance
 
 See [`PERF.md`][__link14]
@@ -157,7 +173,7 @@ Runnable programs covering larger scenarios:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/plurality">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbbdeMU7IMMGYbOQEy8TTZ9ZgbRc-RXf2PBOgbI0s5F2a98nFhZIGCaXBsdXJhbGl0eWUwLjIuNg
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbUuWM5_19Zycbwq-Jb0GoBGAbJKG0SlTJ9GUbUVMvHEDgASRhZIGCaXBsdXJhbGl0eWUwLjIuNg
  [__link0]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
  [__link1]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link10]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool

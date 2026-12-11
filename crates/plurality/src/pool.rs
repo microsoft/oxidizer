@@ -10,8 +10,9 @@ use alloc::boxed::Box as AllocBox;
 use alloc::vec::Vec;
 use core::alloc::Layout;
 use core::any::type_name;
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use core::fmt;
+use core::marker::PhantomData;
 use core::mem::{MaybeUninit, needs_drop};
 use core::pin::Pin;
 use core::ptr::{NonNull, drop_in_place};
@@ -33,14 +34,289 @@ use crate::rc::Rc;
 use crate::slot::{FREE_END, MAX_POOL_SLOTS, SlotCell};
 use crate::sync::Arc;
 
-/// Shared, refcounted state behind a [`Pool`]. Outlives the `Pool` handle when
-/// smart pointers are still alive.
+/// Operations that distinguish the thread-safe and single-threaded pool cores.
+pub(crate) trait PoolCoreOps: Sized {
+    type SlotLink;
+
+    fn slot_link_new(value: u32) -> Self::SlotLink;
+    /// # Safety
+    /// `slot_link` must be a valid initialized slot link.
+    unsafe fn slot_link_get(slot_link: *mut Self::SlotLink) -> u32;
+    /// # Safety
+    /// `slot_link` must be a valid initialized slot link.
+    unsafe fn slot_link_set(slot_link: *mut Self::SlotLink, value: u32);
+    fn new(teardown: unsafe fn(NonNull<PoolCore<Self>>)) -> Self;
+    fn pop_free(&self, resolve: impl Fn(u32) -> (NonNull<u8>, u32)) -> Option<NonNull<u8>>;
+    /// # Safety
+    /// `slot_link` must address a free slot link owned by this core.
+    unsafe fn push_free(&self, slot_link: *mut Self::SlotLink, global: u32);
+    /// # Safety
+    /// `last_link` must address the final link of a private chunk chain.
+    unsafe fn splice_chain(&self, last_link: *mut Self::SlotLink, base_index: u32);
+    fn pool_refcount(&self) -> usize;
+    fn bump_pool_ref(&self);
+    fn release_pool_ref(&self) -> bool;
+    fn chunks_allocated(&self) -> u32;
+    fn set_chunks_allocated(&self, count: u32);
+    #[cfg(any(test, feature = "stats"))]
+    fn add_bytes_allocated(&self, bytes: usize);
+    #[cfg(any(test, feature = "stats"))]
+    fn bytes_allocated(&self) -> usize;
+    fn acquire_chunks_allocated(&self) -> u32;
+}
+
+/// Atomic pool-bookkeeping operations used by [`Pool`].
+pub(crate) struct AtomicCore {
+    free_head: AtomicU32,
+    pool_refcount: AtomicUsize,
+    chunks_allocated: AtomicU32,
+    #[cfg(any(test, feature = "stats"))]
+    bytes_allocated: AtomicUsize,
+}
+
+/// Non-atomic pool-bookkeeping operations used by [`crate::LocalPool`].
+pub(crate) struct LocalCore {
+    free_head: Cell<u32>,
+    pool_refcount: Cell<usize>,
+    chunks_allocated: Cell<u32>,
+    #[cfg(any(test, feature = "stats"))]
+    bytes_allocated: Cell<usize>,
+}
+
+impl PoolCoreOps for AtomicCore {
+    type SlotLink = AtomicU32;
+
+    #[inline]
+    fn slot_link_new(value: u32) -> Self::SlotLink {
+        AtomicU32::new(value)
+    }
+
+    #[inline]
+    unsafe fn slot_link_get(slot_link: *mut Self::SlotLink) -> u32 {
+        // SAFETY: the caller addresses an initialized atomic.
+        unsafe { (*slot_link).load(Relaxed) }
+    }
+
+    #[inline]
+    unsafe fn slot_link_set(slot_link: *mut Self::SlotLink, value: u32) {
+        // SAFETY: the caller addresses an initialized atomic.
+        unsafe { (*slot_link).store(value, Relaxed) };
+    }
+
+    #[inline]
+    fn new(teardown: unsafe fn(NonNull<PoolCore<Self>>)) -> Self {
+        let _ = teardown;
+        Self {
+            free_head: AtomicU32::new(FREE_END),
+            pool_refcount: AtomicUsize::new(1),
+            chunks_allocated: AtomicU32::new(0),
+            #[cfg(any(test, feature = "stats"))]
+            bytes_allocated: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    fn pop_free(&self, resolve: impl Fn(u32) -> (NonNull<u8>, u32)) -> Option<NonNull<u8>> {
+        loop {
+            let head = self.free_head.load(Acquire);
+            if head == FREE_END {
+                return None;
+            }
+            let (slot, next) = resolve(head);
+            if self.free_head.compare_exchange_weak(head, next, AcqRel, Acquire).is_ok() {
+                return Some(slot);
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn push_free(&self, slot_link: *mut Self::SlotLink, global: u32) {
+        loop {
+            let head = self.free_head.load(Relaxed);
+            // SAFETY: the caller owns the free slot.
+            unsafe { (*slot_link).store(head, Relaxed) };
+            if self.free_head.compare_exchange_weak(head, global, Release, Relaxed).is_ok() {
+                return;
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn splice_chain(&self, last_link: *mut Self::SlotLink, base_index: u32) {
+        loop {
+            let head = self.free_head.load(Acquire);
+            // SAFETY: the caller owns the private chain.
+            unsafe { (*last_link).store(head, Relaxed) };
+            if self.free_head.compare_exchange_weak(head, base_index, AcqRel, Acquire).is_ok() {
+                return;
+            }
+        }
+    }
+
+    #[inline]
+    fn pool_refcount(&self) -> usize {
+        self.pool_refcount.load(Relaxed)
+    }
+
+    #[inline]
+    fn bump_pool_ref(&self) {
+        _ = self.pool_refcount.fetch_add(1, Relaxed);
+    }
+
+    #[inline]
+    fn release_pool_ref(&self) -> bool {
+        if self.pool_refcount.fetch_sub(1, Release) == 1 {
+            fence(Acquire);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    fn chunks_allocated(&self) -> u32 {
+        self.chunks_allocated.load(Relaxed)
+    }
+
+    #[inline]
+    fn set_chunks_allocated(&self, count: u32) {
+        self.chunks_allocated.store(count, Release);
+    }
+
+    #[cfg(any(test, feature = "stats"))]
+    #[inline]
+    fn add_bytes_allocated(&self, bytes: usize) {
+        self.bytes_allocated.fetch_add(bytes, Relaxed);
+    }
+
+    #[cfg(any(test, feature = "stats"))]
+    #[inline]
+    fn bytes_allocated(&self) -> usize {
+        self.bytes_allocated.load(Relaxed)
+    }
+
+    #[inline]
+    fn acquire_chunks_allocated(&self) -> u32 {
+        self.chunks_allocated.load(Acquire)
+    }
+}
+
+impl PoolCoreOps for LocalCore {
+    type SlotLink = Cell<u32>;
+
+    #[inline]
+    fn slot_link_new(value: u32) -> Self::SlotLink {
+        Cell::new(value)
+    }
+
+    #[inline]
+    unsafe fn slot_link_get(slot_link: *mut Self::SlotLink) -> u32 {
+        // SAFETY: the caller addresses an initialized cell.
+        unsafe { (*slot_link).get() }
+    }
+
+    #[inline]
+    unsafe fn slot_link_set(slot_link: *mut Self::SlotLink, value: u32) {
+        // SAFETY: the caller addresses an initialized cell.
+        unsafe { (*slot_link).set(value) };
+    }
+
+    #[inline]
+    fn new(teardown: unsafe fn(NonNull<PoolCore<Self>>)) -> Self {
+        let _ = teardown;
+        Self {
+            free_head: Cell::new(FREE_END),
+            pool_refcount: Cell::new(1),
+            chunks_allocated: Cell::new(0),
+            #[cfg(any(test, feature = "stats"))]
+            bytes_allocated: Cell::new(0),
+        }
+    }
+
+    #[inline]
+    fn pop_free(&self, resolve: impl Fn(u32) -> (NonNull<u8>, u32)) -> Option<NonNull<u8>> {
+        let head = self.free_head.get();
+        if head == FREE_END {
+            return None;
+        }
+        let (slot, next) = resolve(head);
+        self.free_head.set(next);
+        Some(slot)
+    }
+
+    #[inline]
+    unsafe fn push_free(&self, slot_link: *mut Self::SlotLink, global: u32) {
+        // SAFETY: the caller owns the free slot.
+        unsafe { (*slot_link).set(self.free_head.get()) };
+        self.free_head.set(global);
+    }
+
+    #[inline]
+    unsafe fn splice_chain(&self, last_link: *mut Self::SlotLink, base_index: u32) {
+        // SAFETY: the caller owns the private chain.
+        unsafe { (*last_link).set(self.free_head.get()) };
+        self.free_head.set(base_index);
+    }
+
+    #[inline]
+    fn pool_refcount(&self) -> usize {
+        self.pool_refcount.get()
+    }
+
+    #[inline]
+    fn bump_pool_ref(&self) {
+        self.pool_refcount.set(
+            self.pool_refcount
+                .get()
+                .checked_add(1)
+                .expect("guarded by addressable-slot ceiling"),
+        );
+    }
+
+    #[inline]
+    fn release_pool_ref(&self) -> bool {
+        let count = self.pool_refcount.get();
+        self.pool_refcount.set(count - 1);
+        count == 1
+    }
+
+    #[inline]
+    fn chunks_allocated(&self) -> u32 {
+        self.chunks_allocated.get()
+    }
+
+    #[inline]
+    fn set_chunks_allocated(&self, count: u32) {
+        self.chunks_allocated.set(count);
+    }
+
+    #[cfg(any(test, feature = "stats"))]
+    #[inline]
+    fn add_bytes_allocated(&self, bytes: usize) {
+        self.bytes_allocated.set(
+            self.bytes_allocated
+                .get()
+                .checked_add(bytes)
+                .expect("allocated address space bounds bytes"),
+        );
+    }
+
+    #[cfg(any(test, feature = "stats"))]
+    #[inline]
+    fn bytes_allocated(&self) -> usize {
+        self.bytes_allocated.get()
+    }
+
+    #[inline]
+    fn acquire_chunks_allocated(&self) -> u32 {
+        self.chunks_allocated.get()
+    }
+}
+
+/// Shared, refcounted state behind a pool.
 #[repr(C)]
-pub(crate) struct PoolCore {
-    /// Head of the embedded global free list (`FREE_END` = empty / must grow).
-    pub(crate) free_head: AtomicU32,
-    /// `1` for the live `Pool` handle plus one per live refcounted allocation.
-    pub(crate) pool_refcount: AtomicUsize,
+pub(crate) struct PoolCore<C: PoolCoreOps> {
+    pub(crate) ops: C,
     /// Returns the core to its concrete `PoolInner<A, G>` type for teardown.
     pub(crate) teardown: unsafe fn(NonNull<Self>),
 }
@@ -92,8 +368,8 @@ mod growth_tests {
 /// Chunk memory is managed without ever reading or dropping value storage, so
 /// the body has no use for the element type beyond its layout.
 #[repr(C)]
-pub(crate) struct PoolInner<A, G> {
-    pub(crate) core: PoolCore,
+pub(crate) struct PoolInner<A, G, C: PoolCoreOps> {
+    pub(crate) core: PoolCore<C>,
     /// This pool's own address, captured from the pointer its allocation was
     /// created with.
     ///
@@ -102,7 +378,7 @@ pub(crate) struct PoolInner<A, G> {
     /// be derived from a `&self` borrow — such a pointer only permits reads and
     /// interior-mutable writes, and freeing through it is undefined behaviour.
     /// Ref: docs/implementation/pool-body.md, "Pointer recovery".
-    pub(crate) me: NonNull<PoolCore>,
+    pub(crate) me: NonNull<PoolCore<C>>,
     /// Slots per chunk (a power of two).
     pub(crate) chunk_size: u32,
     /// `log2(chunk_size)`.
@@ -111,13 +387,6 @@ pub(crate) struct PoolInner<A, G> {
     pub(crate) mask: u32,
     /// Optional cap on the number of chunks.
     pub(crate) max_chunks: Option<u32>,
-    /// Number of chunks allocated so far.
-    pub(crate) chunks_allocated: AtomicU32,
-    /// Total bytes allocated from the underlying allocator over the pool's
-    /// lifetime. Present, and accounted, only under the `stats` feature so a
-    /// pool built without it carries no tracking state or overhead.
-    #[cfg(any(test, feature = "stats"))]
-    pub(crate) bytes_allocated: AtomicUsize,
     /// Memory layout of one chunk (fixed, since `chunk_size` is fixed).
     pub(crate) chunk_layout: Layout,
     /// `chunk_index -> chunk base`. Written only on the allocator thread; read
@@ -139,7 +408,7 @@ pub(crate) struct PoolInner<A, G> {
 /// be dropped from any thread; `Alloc` and `Rc` are `!Send` and stay on the
 /// allocating thread.
 pub struct Pool<T, A: Allocator = Global> {
-    inner: NonNull<PoolInner<A, TypedGeometry<T>>>,
+    inner: NonNull<PoolInner<A, TypedGeometry<T, AtomicU32>, AtomicCore>>,
 }
 
 #[cfg(test)]
@@ -148,7 +417,10 @@ fn builder_stores_exact_two_slot_layout_and_accepts_slot_index_ceiling() {
     extern crate std;
 
     let pool = Pool::<u64>::builder().chunk_size(2).max_chunks(u32::MAX / 2).build();
-    assert_eq!(pool.inner().chunk_layout, TypedGeometry::<u64>::new().chunk_layout(2).unwrap());
+    assert_eq!(
+        pool.inner().chunk_layout,
+        TypedGeometry::<u64, AtomicU32>::new().chunk_layout(2).unwrap()
+    );
     assert_eq!(pool.max_chunks(), Some(u32::MAX / 2));
     std::panic::catch_unwind(|| Pool::<u64>::builder().chunk_size(2).max_chunks(u32::MAX / 2 + 1).build()).unwrap_err();
 }
@@ -209,12 +481,12 @@ impl<T> Default for Pool<T, Global> {
 }
 
 impl<T, A: Allocator> Pool<T, A> {
-    pub(crate) fn from_inner(inner: NonNull<PoolInner<A, TypedGeometry<T>>>) -> Self {
+    pub(crate) fn from_inner(inner: NonNull<PoolInner<A, TypedGeometry<T, AtomicU32>, AtomicCore>>) -> Self {
         Self { inner }
     }
 
     #[inline]
-    fn inner(&self) -> &PoolInner<A, TypedGeometry<T>> {
+    fn inner(&self) -> &PoolInner<A, TypedGeometry<T, AtomicU32>, AtomicCore> {
         // SAFETY: `inner` is valid while this `Pool` holds a pool refcount.
         unsafe { self.inner.as_ref() }
     }
@@ -234,7 +506,7 @@ impl<T, A: Allocator> Pool<T, A> {
     /// Number of chunks allocated so far.
     #[must_use]
     pub fn chunks_allocated(&self) -> u32 {
-        self.inner().chunks_allocated.load(Relaxed)
+        self.inner().core.ops.chunks_allocated()
     }
 
     /// Snapshot of the pool's allocation statistics.
@@ -264,8 +536,8 @@ impl<T, A: Allocator> Pool<T, A> {
     pub fn stats(&self) -> PoolStats {
         let inner = self.inner();
         PoolStats {
-            total_chunks_allocated: u64::from(inner.chunks_allocated.load(Relaxed)),
-            total_bytes_allocated: inner.bytes_allocated.load(Relaxed) as u64,
+            total_chunks_allocated: u64::from(inner.core.ops.chunks_allocated()),
+            total_bytes_allocated: inner.core.ops.bytes_allocated() as u64,
         }
     }
 
@@ -288,7 +560,7 @@ impl<T, A: Allocator> Pool<T, A> {
     #[must_use]
     pub fn len(&self) -> u64 {
         // pool_refcount = 1 (the Pool handle) + live refcounted allocations.
-        self.inner().core.pool_refcount.load(Relaxed).saturating_sub(1) as u64
+        self.inner().core.ops.pool_refcount().saturating_sub(1) as u64
     }
 
     /// `true` if there are no live refcounted allocations (`Alloc` handles are
@@ -706,7 +978,7 @@ impl<T, A: Allocator> Pool<T, A> {
                 // A `Box` never reads the slot refcount, so (like `Alloc`) only
                 // the pool refcount needs bumping here.
                 self.bump_pool_ref();
-                Ok(Box::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+                Ok(Box::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
             }
             Err(err) => Err(err),
         }
@@ -742,7 +1014,7 @@ impl<T, A: Allocator> Pool<T, A> {
             Ok(slot) => {
                 // SAFETY: freshly popped; mark occupied without writing a value.
                 unsafe { self.mark_occupied(slot) };
-                Ok(Arc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+                Ok(Arc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
             }
             Err(err) => Err(err),
         }
@@ -772,7 +1044,7 @@ impl<T, A: Allocator> Pool<T, A> {
                 // An `Alloc` never reads the slot refcount (`push_free`
                 // overwrites it on drop), so skip initializing it and
                 // `pool_refcount`.
-                Ok(Alloc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+                Ok(Alloc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
             }
             Err(err) => Err(err),
         }
@@ -801,7 +1073,7 @@ impl<T, A: Allocator> Pool<T, A> {
             Ok(slot) => {
                 // SAFETY: freshly popped; mark occupied without writing a value.
                 unsafe { self.mark_occupied(slot) };
-                Ok(Rc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>>>()))
+                Ok(Rc::from_slot(slot.cast::<SlotCell<MaybeUninit<T>, AtomicU32>>()))
             }
             Err(err) => Err(err),
         }
@@ -816,7 +1088,7 @@ impl<T, A: Allocator> Pool<T, A> {
     /// `slot` must have just been popped off the free list (no other reference
     /// to it exists).
     #[inline]
-    unsafe fn occupy(&self, slot: NonNull<SlotCell<T>>, value: T) {
+    unsafe fn occupy(&self, slot: NonNull<SlotCell<T, AtomicU32>>, value: T) {
         // SAFETY: exclusive ownership of the freshly popped slot.
         unsafe { self.inner().core.occupy(slot, value) };
     }
@@ -827,7 +1099,7 @@ impl<T, A: Allocator> Pool<T, A> {
     /// # Safety
     /// `slot` must have just been popped off the free list.
     #[inline]
-    unsafe fn occupy_box(&self, slot: NonNull<SlotCell<T>>, value: T) {
+    unsafe fn occupy_box(&self, slot: NonNull<SlotCell<T, AtomicU32>>, value: T) {
         // SAFETY: exclusive ownership of the freshly popped slot.
         unsafe { self.inner().core.occupy_box(slot, value) };
     }
@@ -838,7 +1110,7 @@ impl<T, A: Allocator> Pool<T, A> {
     /// # Safety
     /// `slot` must have just been popped off the free list.
     #[inline]
-    unsafe fn mark_occupied(&self, slot: NonNull<SlotCell<T>>) {
+    unsafe fn mark_occupied(&self, slot: NonNull<SlotCell<T, AtomicU32>>) {
         // SAFETY: exclusive ownership of the freshly popped slot.
         unsafe { self.inner().core.mark_occupied(slot) };
     }
@@ -853,15 +1125,19 @@ impl<T, A: Allocator> Pool<T, A> {
     /// Pops a free slot, growing the pool if necessary. Returns `Err` only if
     /// allocation fails (see [`AllocError`] for the cause).
     #[inline]
-    fn alloc_slot(&self) -> Result<NonNull<SlotCell<T>>, AllocError> {
+    fn alloc_slot(&self) -> Result<NonNull<SlotCell<T, AtomicU32>>, AllocError> {
         match self.inner().alloc_slot() {
-            Ok(slot) => Ok(slot.cast::<SlotCell<T>>()),
+            Ok(slot) => Ok(slot.cast::<SlotCell<T, AtomicU32>>()),
             Err(err) => Err(err),
         }
     }
 }
 
-impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
+impl<A: Allocator, G, C> PoolInner<A, G, C>
+where
+    G: SlotGeometry<C::SlotLink>,
+    C: PoolCoreOps,
+{
     /// Pops a free slot, growing the pool if necessary. Returns the slot's
     /// address, which is also its value's address. Returns `Err` only if the
     /// allocation fails (see [`AllocError`] for the cause).
@@ -898,22 +1174,13 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
     /// Pops a free slot, or returns `None` if the free list is empty.
     #[inline]
     fn pop_free(&self) -> Option<NonNull<u8>> {
-        let geometry = self.geometry;
-        loop {
-            let head = self.core.free_head.load(Acquire);
-            if head == FREE_END {
-                return None;
-            }
-            // SAFETY: `head` is a valid global index currently on the free list.
+        self.core.ops.pop_free(|head| {
+            // SAFETY: the core only supplies a live free-list index.
             let slot = unsafe { self.slot_for_global(head) };
-            // SAFETY: a free slot's refcount field holds the next-free link.
-            let next = unsafe { (*refcount_of(geometry, slot)).load(Relaxed) };
-            if
-            // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            self.core.free_head.compare_exchange_weak(head, next, AcqRel, Acquire).is_ok() {
-                return Some(slot);
-            }
-        }
+            // SAFETY: a free slot's link is initialized.
+            let next = unsafe { C::slot_link_get(refcount_of(self.geometry, slot)) };
+            (slot, next)
+        })
     }
 
     /// Returns a pointer to a slot's reference count.
@@ -921,9 +1188,9 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
     /// # Safety
     /// `slot` must address a live slot of this pool.
     #[inline]
-    unsafe fn refcount_at(&self, slot: NonNull<u8>) -> *mut AtomicU32 {
+    unsafe fn refcount_at(&self, slot: NonNull<u8>) -> *mut C::SlotLink {
         // SAFETY: the caller guarantees `slot` belongs to this pool.
-        unsafe { refcount_of(self.geometry, slot) }
+        unsafe { refcount_of::<G, C::SlotLink>(self.geometry, slot) }
     }
 
     /// Maps a global slot index to its slot pointer via the directory. Only
@@ -973,7 +1240,7 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
         // Cap = the user's `max_chunks`, or for an unbounded pool the chunk count
         // that keeps every global index below the `FREE_END` sentinel.
         let cap = growth_chunk_cap(self.max_chunks, n);
-        if u64::from(self.chunks_allocated.load(Relaxed)) >= cap {
+        if u64::from(self.core.ops.chunks_allocated()) >= cap {
             return Err(AllocError::CAPACITY_EXHAUSTED);
         }
 
@@ -1003,7 +1270,7 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
         // nested `grow` may have consumed. Without this the pool would overshoot
         // by the reentry depth, and an unbounded pool could derive slot indices
         // that reach the `FREE_END` sentinel.
-        let chunks = self.chunks_allocated.load(Relaxed);
+        let chunks = self.core.ops.chunks_allocated();
         if u64::from(chunks) >= cap {
             // SAFETY: `ptr` is the fresh allocation above, never published.
             return unsafe { self.discard_chunk(ptr, AllocError::CAPACITY_EXHAUSTED) };
@@ -1029,24 +1296,24 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
             ptr.as_ptr().write(ChunkHeader {
                 // Carries the provenance the pool allocation was created with,
                 // so that a handle outliving the pool can free it.
-                pool: self.me,
+                pool: self.me.cast(),
                 base_index,
                 chunk_index: chunks,
             });
             for i in 0..n {
                 let slot = self.geometry.slot_at(ptr, i as usize);
-                self.refcount_at(slot).write(AtomicU32::new(base_index + i + 1));
+                self.refcount_at(slot).write(C::slot_link_new(base_index + i + 1));
                 self.index_at(slot).write(i);
             }
             // Pushes into the capacity reserved above, so it neither allocates
             // nor panics and needs no guard against a partial publication.
             (&mut *self.directory.get()).push(ptr);
         }
-        self.chunks_allocated.store(chunks + 1, Release);
+        self.core.ops.set_chunks_allocated(chunks + 1);
         // `Relaxed` suffices: the counter is only read via `stats()`, never to
         // establish a happens-before relationship.
         #[cfg(any(test, feature = "stats"))]
-        self.bytes_allocated.fetch_add(self.chunk_layout.size(), Relaxed);
+        self.core.ops.add_bytes_allocated(self.chunk_layout.size());
 
         // Splice the free slots (base_index+1 .. base_index+n-1) onto the head;
         // slot `base_index` is returned to the caller.
@@ -1056,7 +1323,7 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
             // SAFETY: `last` is the new chunk's (still-private) final slot.
             unsafe {
                 // #[gamma::skip(call_result.default, reason = "splice_chain returns unit; default_after preserves its free-list updates.")]
-                splice_chain(self.refcount_at(last), &self.core.free_head, base_index + 1);
+                self.core.ops.splice_chain(self.refcount_at(last), base_index + 1);
             };
         }
         // SAFETY: slot 0 of the new chunk; never published, so exclusively ours.
@@ -1084,46 +1351,20 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
 ///
 /// The CAS-retry branch is excluded from coverage: it only fires when a
 /// concurrent free races this otherwise single-threaded splice.
-///
-/// # Safety
-/// `last_link` must be a valid, properly aligned pointer to the reference-count
-/// link field of the final slot of a fully-initialized, not-yet-published chunk,
-/// and must remain valid for the duration of the call. `base_index` must be the
-/// global slot index at which that chunk's free chain begins.
-#[cfg_attr(coverage_nightly, coverage(off))]
-unsafe fn splice_chain(last_link: *mut AtomicU32, free_head: &AtomicU32, base_index: u32) {
-    loop {
-        let head = free_head.load(Acquire);
-        // SAFETY: the new chain is private until the CAS publishes it.
-        unsafe { (*last_link).store(head, Relaxed) };
-        if
-        // #[gamma::skip(cond.always_false, cond.negate, result.is_ok_to_is_err, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        free_head.compare_exchange_weak(head, base_index, AcqRel, Acquire).is_ok() {
-            // #[gamma::skip(loop.break_to_continue, loop.delete_break, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            break;
-        }
-    }
-}
-
 /// Returns a raw pointer to a slot's refcount, given the slot's address.
 ///
 /// # Safety
 /// `slot` must address a live slot laid out by `geometry`.
 #[inline]
-#[expect(
-    clippy::cast_ptr_alignment,
-    reason = "the refcount sits at its natural `AtomicU32` alignment within the `#[repr(C)]` slot"
-)]
-unsafe fn refcount_of<G: SlotGeometry>(geometry: G, slot: NonNull<u8>) -> *mut AtomicU32 {
+unsafe fn refcount_of<G: SlotGeometry<S>, S>(geometry: G, slot: NonNull<u8>) -> *mut S {
     // SAFETY: the refcount follows the value within the slot.
-    unsafe { slot.as_ptr().add(geometry.refcount_offset()).cast::<AtomicU32>() }
+    unsafe { slot.as_ptr().add(geometry.refcount_offset()).cast::<S>() }
 }
 
 impl<T, A: Allocator> Drop for Pool<T, A> {
     fn drop(&mut self) {
         let inner = self.inner();
-        if inner.core.pool_refcount.fetch_sub(1, Release) == 1 {
-            fence(Acquire);
+        if inner.core.ops.release_pool_ref() {
             // SAFETY: a zero refcount grants exclusive ownership of the inner.
             // #[gamma::skip(call_result.default, reason = "teardown returns unit; default_after preserves all deallocation effects.")]
             unsafe { teardown(self.inner) };
@@ -1143,25 +1384,16 @@ impl<T, A: Allocator> Drop for Pool<T, A> {
 /// `!Send`; its weak-CAS retry cannot be forced without a spurious failure.
 #[inline]
 #[cfg_attr(coverage_nightly, coverage(off))]
-unsafe fn push_free<T>(slot: NonNull<SlotCell<T>>) -> NonNull<PoolCore> {
+unsafe fn push_free<T, C: PoolCoreOps>(slot: NonNull<SlotCell<T, C::SlotLink>>) -> NonNull<PoolCore<C>> {
     // SAFETY: recovery is valid for any live slot from this crate.
     unsafe {
         let index = (*slot.as_ptr()).index;
-        let header = TypedGeometry::<T>::new().header_of(slot.cast::<u8>(), index);
-        let pool = (*header.as_ptr()).pool;
+        let header = TypedGeometry::<T, C::SlotLink>::new().header_of(slot.cast::<u8>(), index);
+        let pool = (*header.as_ptr()).pool.cast::<PoolCore<C>>();
         let global = (*header.as_ptr()).base_index + index;
         let inner = pool.as_ref();
 
-        loop {
-            let head = inner.free_head.load(Relaxed);
-            (*slot.as_ptr()).refcount.store(head, Relaxed);
-            if
-            // #[gamma::skip(cond.always_false, cond.negate, result.is_ok_to_is_err, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            inner.free_head.compare_exchange_weak(head, global, Release, Relaxed).is_ok() {
-                // #[gamma::skip(loop.break_to_continue, loop.delete_break, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                break;
-            }
-        }
+        inner.ops.push_free(&raw mut (*slot.as_ptr()).refcount, global);
         pool
     }
 }
@@ -1173,37 +1405,38 @@ unsafe fn push_free<T>(slot: NonNull<SlotCell<T>>) -> NonNull<PoolCore> {
 /// # Safety
 /// `slot` must be an occupied slot whose value has already been dropped.
 #[inline]
-unsafe fn free_slot_local<T>(slot: NonNull<SlotCell<T>>) {
+unsafe fn free_slot_local<T, C: PoolCoreOps>(slot: NonNull<SlotCell<T, C::SlotLink>>) {
     // SAFETY: recovery is valid for any live slot from this crate.
     unsafe {
-        let _ = push_free::<T>(slot);
+        _ = push_free::<T, C>(slot);
     }
 }
 
-struct ErasedSlotGuard {
+struct ErasedSlotGuard<C: PoolCoreOps> {
     value: NonNull<u8>,
     size: usize,
     align: usize,
+    marker: PhantomData<C>,
 }
 
-impl Drop for ErasedSlotGuard {
+impl<C: PoolCoreOps> Drop for ErasedSlotGuard<C> {
     fn drop(&mut self) {
         // SAFETY: this guard is created only for the final owner of an occupied
         // slot and runs after normal or unwinding destruction of its value.
         // #[gamma::skip(call_result.default, reason = "free_slot_erased returns unit; default_after preserves slot reclamation.")]
-        unsafe { free_slot_erased(self.value, self.size, self.align) };
+        unsafe { free_slot_erased::<C>(self.value, self.size, self.align) };
     }
 }
 
-struct LocalSlotGuard<T> {
-    slot: NonNull<SlotCell<T>>,
+struct LocalSlotGuard<T, C: PoolCoreOps> {
+    slot: NonNull<SlotCell<T, C::SlotLink>>,
 }
 
-impl<T> Drop for LocalSlotGuard<T> {
+impl<T, C: PoolCoreOps> Drop for LocalSlotGuard<T, C> {
     fn drop(&mut self) {
         // SAFETY: this guard is created only for the unique local owner and runs
         // after normal or unwinding destruction of its value.
-        unsafe { free_slot_local::<T>(self.slot) };
+        unsafe { free_slot_local::<T, C>(self.slot) };
     }
 }
 
@@ -1220,7 +1453,7 @@ impl<T> Drop for LocalSlotGuard<T> {
 /// `value` must point at the initialized value of an occupied slot whose last
 /// handle is being released; the value must not be accessed afterwards.
 #[inline]
-pub(crate) unsafe fn drop_and_free_val<T: ?Sized>(value: NonNull<T>) {
+pub(crate) unsafe fn drop_and_free_val<T: ?Sized, C: PoolCoreOps>(value: NonNull<T>) {
     // SAFETY: `value` refers to an occupied, initialized slot (caller contract).
     unsafe {
         // Read the pointer metadata (size/align) before running the destructor.
@@ -1229,13 +1462,14 @@ pub(crate) unsafe fn drop_and_free_val<T: ?Sized>(value: NonNull<T>) {
         // #[gamma::skip(cond.always_false, reason = "For a type without drop glue, drop_in_place is a no-op and the guard calls the same free_slot_erased function.")]
         if !needs_drop::<T>() {
             // #[gamma::skip(call_result.default, reason = "free_slot_erased returns unit; default_after preserves slot reclamation.")]
-            free_slot_erased(value.cast::<u8>(), size, align);
+            free_slot_erased::<C>(value.cast::<u8>(), size, align);
             return;
         }
-        let guard = ErasedSlotGuard {
+        let guard = ErasedSlotGuard::<C> {
             value: value.cast::<u8>(),
             size,
             align,
+            marker: PhantomData,
         };
         drop_in_place(value.as_ptr());
         drop(guard);
@@ -1257,8 +1491,8 @@ pub(crate) unsafe fn drop_and_free_val<T: ?Sized>(value: NonNull<T>) {
     clippy::cast_ptr_alignment,
     reason = "the reconstructed `SlotCell` fields sit at their natural alignments within the chunk allocation by construction"
 )]
-unsafe fn free_slot_erased(value: NonNull<u8>, size: usize, align: usize) {
-    let geometry = RuntimeGeometry::new(
+unsafe fn free_slot_erased<C: PoolCoreOps>(value: NonNull<u8>, size: usize, align: usize) {
+    let geometry = RuntimeGeometry::<C::SlotLink>::new(
         // SAFETY: the caller guarantees these are a live value's true size and
         // alignment, which therefore already satisfy the `Layout` invariants.
         unsafe { Layout::from_size_align_unchecked(size, align) },
@@ -1270,24 +1504,14 @@ unsafe fn free_slot_erased(value: NonNull<u8>, size: usize, align: usize) {
     unsafe {
         let base = value.as_ptr();
         let index = base.add(geometry.index_offset()).cast::<u32>().read();
-        let refcount = &*base.add(geometry.refcount_offset()).cast::<AtomicU32>();
+        let refcount = base.add(geometry.refcount_offset()).cast::<C::SlotLink>();
         let header = geometry.header_of(value, index).as_ref();
-        let pool = header.pool;
+        let pool = header.pool.cast::<PoolCore<C>>();
         let global = header.base_index + index;
         let inner = pool.as_ref();
 
-        loop {
-            let head = inner.free_head.load(Relaxed);
-            refcount.store(head, Relaxed);
-            if
-            // #[gamma::skip(cond.always_false, cond.negate, result.is_ok_to_is_err, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            inner.free_head.compare_exchange_weak(head, global, Release, Relaxed).is_ok() {
-                // #[gamma::skip(loop.break_to_continue, loop.delete_break, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                break;
-            }
-        }
-        if inner.pool_refcount.fetch_sub(1, Release) == 1 {
-            fence(Acquire);
+        inner.ops.push_free(refcount, global);
+        if inner.ops.release_pool_ref() {
             (inner.teardown)(pool);
         }
     }
@@ -1302,19 +1526,15 @@ unsafe fn free_slot_erased(value: NonNull<u8>, size: usize, align: usize) {
 /// # Safety
 /// `value` must point at the (valid, occupied) value of a live slot.
 #[inline]
-#[expect(
-    clippy::cast_ptr_alignment,
-    reason = "the refcount follows the value at its natural `AtomicU32` alignment within the `#[repr(C)]` slot"
-)]
-pub(crate) unsafe fn refcount_ptr<T: ?Sized>(value: NonNull<T>) -> *mut AtomicU32 {
+pub(crate) unsafe fn refcount_ptr<T: ?Sized, S>(value: NonNull<T>) -> *mut S {
     // SAFETY: `value` is field 0 of the slot, so the refcount follows it.
     // `value.as_ref()` forms a `&T` to the slot's value, which the caller
     // guarantees is a valid, live value for the duration of this call;
     // `size_of_val` then reads only the pointer metadata (length or vtable),
     // not the value's bytes.
     unsafe {
-        let refcount_off = geometry::refcount_offset(size_of_val(value.as_ref()));
-        value.as_ptr().cast::<u8>().add(refcount_off).cast::<AtomicU32>()
+        let refcount_off = geometry::refcount_offset::<S>(size_of_val(value.as_ref()));
+        value.as_ptr().cast::<u8>().add(refcount_off).cast::<S>()
     }
 }
 
@@ -1325,10 +1545,10 @@ pub(crate) unsafe fn refcount_ptr<T: ?Sized>(value: NonNull<T>) -> *mut AtomicU3
 /// `slot` must be an occupied, initialized slot whose `Alloc` handle is being
 /// dropped; its value must not be accessed afterwards.
 #[inline]
-pub(crate) unsafe fn drop_and_free_local<T>(slot: NonNull<SlotCell<T>>) {
+pub(crate) unsafe fn drop_and_free_local<T, C: PoolCoreOps>(slot: NonNull<SlotCell<T, C::SlotLink>>) {
     // SAFETY: the `Alloc`'s owner is dropping an occupied slot (caller contract).
     unsafe {
-        let guard = LocalSlotGuard { slot };
+        let guard = LocalSlotGuard::<T, C> { slot };
         SlotCell::drop_value(slot);
         drop(guard);
     }
@@ -1340,14 +1560,14 @@ pub(crate) unsafe fn drop_and_free_local<T>(slot: NonNull<SlotCell<T>>) {
 /// The pool refcount must have just reached zero; the pool is quiescent.
 #[cold]
 #[inline(never)]
-pub(crate) unsafe fn teardown<A: Allocator, G: SlotGeometry>(pool: NonNull<PoolInner<A, G>>) {
+pub(crate) unsafe fn teardown<A: Allocator, G: SlotGeometry<C::SlotLink>, C: PoolCoreOps>(pool: NonNull<PoolInner<A, G, C>>) {
     // SAFETY: exclusive ownership; chunks were allocated with `chunk_layout`.
     unsafe {
         let inner = pool.as_ref();
         let layout = inner.chunk_layout;
         // Acquire the directory publication from `grow`; relaxed pool-refcount
         // increments do not make it visible to a different teardown thread.
-        let _ = inner.chunks_allocated.load(Acquire);
+        _ = inner.core.ops.acquire_chunks_allocated();
         // Re-borrowed per chunk so that no directory borrow is live across the
         // `deallocate` call below, keeping the crate's rule that control never
         // leaves the pool while a directory is borrowed. The length is sampled
@@ -1363,7 +1583,7 @@ pub(crate) unsafe fn teardown<A: Allocator, G: SlotGeometry>(pool: NonNull<PoolI
             #[cfg(loom)]
             for i in 0..inner.chunk_size {
                 let slot = inner.geometry.slot_at(chunk, i as usize);
-                drop_in_place(refcount_of(inner.geometry, slot));
+                drop_in_place(refcount_of::<G, C::SlotLink>(inner.geometry, slot));
             }
 
             inner.allocator.deallocate(chunk.cast::<u8>(), layout);
@@ -1377,10 +1597,10 @@ pub(crate) unsafe fn teardown<A: Allocator, G: SlotGeometry>(pool: NonNull<PoolI
 /// # Safety
 /// `core` must be the first field of a live `PoolInner<A, G>` whose refcount
 /// just reached zero.
-pub(crate) unsafe fn teardown_erased<A: Allocator, G: SlotGeometry>(core: NonNull<PoolCore>) {
+pub(crate) unsafe fn teardown_erased<A: Allocator, G: SlotGeometry<C::SlotLink>, C: PoolCoreOps>(core: NonNull<PoolCore<C>>) {
     // SAFETY: `PoolInner` is `#[repr(C)]` with `core` as its first field, and
     // this monomorphized callback was stored by that exact pool allocation.
-    unsafe { teardown::<A, G>(core.cast::<PoolInner<A, G>>()) };
+    unsafe { teardown::<A, G, C>(core.cast::<PoolInner<A, G, C>>()) };
 }
 
 /// Records a freshly allocated pool's own address in its metadata.
@@ -1389,14 +1609,14 @@ pub(crate) unsafe fn teardown_erased<A: Allocator, G: SlotGeometry>(core: NonNul
 /// `raw` must address an initialized `PoolInner` that nothing has borrowed yet,
 /// and must carry provenance over the whole pool allocation — it is the pointer
 /// teardown eventually frees.
-pub(crate) unsafe fn publish_address<A: Allocator, G: SlotGeometry>(raw: NonNull<PoolInner<A, G>>) {
+pub(crate) unsafe fn publish_address<A: Allocator, G: SlotGeometry<C::SlotLink>, C: PoolCoreOps>(raw: NonNull<PoolInner<A, G, C>>) {
     // SAFETY: the caller guarantees an initialized, unshared pool allocation.
     // `PoolInner` is `#[repr(C)]` with `core` first, so the cast addresses the
     // core without changing the pointer's provenance.
-    unsafe { (*raw.as_ptr()).me = raw.cast::<PoolCore>() };
+    unsafe { (*raw.as_ptr()).me = raw.cast::<PoolCore<C>>() };
 }
 
-impl PoolCore {
+impl<C: PoolCoreOps> PoolCore<C> {
     /// Writes `value` into a freshly popped slot, marks it occupied, and bumps
     /// the pool refcount.
     ///
@@ -1404,7 +1624,7 @@ impl PoolCore {
     /// `slot` must have just been popped off this pool's free list (no other
     /// reference to it exists) and must be laid out for `T`.
     #[inline]
-    pub(crate) unsafe fn occupy<T>(&self, slot: NonNull<SlotCell<T>>, value: T) {
+    pub(crate) unsafe fn occupy<T>(&self, slot: NonNull<SlotCell<T, C::SlotLink>>, value: T) {
         // SAFETY: exclusive ownership of the freshly popped slot.
         unsafe {
             self.mark_occupied(slot);
@@ -1418,7 +1638,7 @@ impl PoolCore {
     /// # Safety
     /// As for [`occupy`](Self::occupy).
     #[inline]
-    pub(crate) unsafe fn occupy_box<T>(&self, slot: NonNull<SlotCell<T>>, value: T) {
+    pub(crate) unsafe fn occupy_box<T>(&self, slot: NonNull<SlotCell<T, C::SlotLink>>, value: T) {
         self.bump_pool_ref();
         // SAFETY: exclusive ownership of the freshly popped slot.
         unsafe { SlotCell::write_value(slot, value) };
@@ -1430,9 +1650,9 @@ impl PoolCore {
     /// # Safety
     /// As for [`occupy`](Self::occupy).
     #[inline]
-    pub(crate) unsafe fn mark_occupied<T>(&self, slot: NonNull<SlotCell<T>>) {
+    pub(crate) unsafe fn mark_occupied<T>(&self, slot: NonNull<SlotCell<T, C::SlotLink>>) {
         // SAFETY: exclusive ownership of the freshly popped slot.
-        unsafe { (*slot.as_ptr()).refcount.store(1, Relaxed) };
+        unsafe { C::slot_link_set(&raw mut (*slot.as_ptr()).refcount, 1) };
         self.bump_pool_ref();
     }
 
@@ -1440,7 +1660,7 @@ impl PoolCore {
     /// (`Box`/`Arc`/`Rc`).
     #[inline]
     pub(crate) fn bump_pool_ref(&self) {
-        let _ = self.pool_refcount.fetch_add(1, Relaxed);
+        self.ops.bump_pool_ref();
     }
 }
 
@@ -1452,7 +1672,7 @@ impl PoolCore {
 /// `slot` must have just been popped off a pool's free list and be laid out
 /// for `T`.
 #[inline]
-pub(crate) unsafe fn occupy_local<T>(slot: NonNull<SlotCell<T>>, value: T) {
+pub(crate) unsafe fn occupy_local<T, S>(slot: NonNull<SlotCell<T, S>>, value: T) {
     // SAFETY: exclusive ownership of the freshly popped slot.
     unsafe { SlotCell::write_value(slot, value) };
 }
