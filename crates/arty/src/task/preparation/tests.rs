@@ -32,7 +32,7 @@ where
     let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
     let (handle, result_tx) = result_pool.handle();
     let factory = RemoteFutureFactory::new(move |cx, tasks| {
-        register_factory(tasks, cx, identity, None, None, future_factory, result_tx);
+        register_factory(tasks, cx, identity, None, None, (future_factory, result_tx));
     });
     (factory, handle)
 }

@@ -402,7 +402,7 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.submit_remote(worker, future_factory, identity, JoinHandlePool::handle, |result_tx, _| result_tx)
+        self.submit_remote(worker, future_factory, identity, JoinHandlePool::handle)
     }
 
     /// Submits a remote task whose result relocates from the worker that runs it.
@@ -417,33 +417,24 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        self.submit_remote(
-            worker,
-            future_factory,
-            identity,
-            JoinHandlePool::relocating_handle,
-            |result_tx, cx: &Context| result_tx.located(cx.thread().clone()),
-        )
+        self.submit_remote(worker, future_factory, identity, JoinHandlePool::relocating_handle)
     }
 
     /// Packs `future_factory` into a remote factory and sends it to `worker` or the thread pool.
     ///
-    /// `rent` creates the join handle and its sender. `complete` turns that sender into the
-    /// task completion on the worker that builds the future.
-    fn submit_remote<FF, F, Tx, T>(
+    /// `rent` creates the join handle and its completion target.
+    fn submit_remote<FF, F, T>(
         &self,
         worker: Option<&WorkerRef>,
         future_factory: FF,
         identity: TaskIdentity,
-        rent: impl FnOnce(&JoinHandlePool) -> (JoinHandle<F::Output>, Tx),
-        complete: impl FnOnce(Tx, &Context) -> T + Send + 'static,
+        rent: impl FnOnce(&JoinHandlePool) -> (JoinHandle<F::Output>, T),
     ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
-        Tx: Send + 'static,
-        T: TaskCompletion<F::Output>,
+        T: TaskCompletion<F::Output> + Send,
     {
         if let Some(handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
             return handle;
@@ -455,12 +446,10 @@ impl DispatcherCore {
             Err(error) => return JoinHandle::shutdown(self.fail(error.into_runtime_error())),
         };
         let (handle, result_tx) = rent(&self.remote_results);
-        // Uninvoked disposal drops captures in order of first use, so `future_factory` drops before
-        // `result_tx` notifies the join handle.
-        let future_factory = RemoteFutureFactory::new(move |cx, tasks| {
-            let observers = observers.map(|observers| observers.relocate_to(cx.thread()));
-            register_factory(tasks, cx, identity, monitoring, observers, future_factory, complete(result_tx, cx));
-        });
+        // Capture the tuple as a whole: cancellation drops its factory before its sender notifies the joiner.
+        let submission = (future_factory, result_tx);
+        let future_factory =
+            RemoteFutureFactory::new(move |cx, tasks| register_factory(tasks, cx, identity, monitoring, observers, submission));
         match worker {
             Some(worker) => {
                 // A worker can close its channel before this send if shutdown already

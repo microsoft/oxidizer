@@ -53,21 +53,27 @@ fn queued_remote_factory_drop_panic_does_not_interrupt_shutdown() {
 }
 
 #[test]
-fn remote_factory_capture_drop_panic_is_a_join_error() {
+fn local_and_queued_factory_capture_drop_panics_are_join_errors() {
     let runtime = runtime();
     let drops = Arc::new(AtomicUsize::new(0));
-    let remote_capture = CaptureDropPanic(Arc::clone(&drops));
+    let local_capture = CaptureDropPanic(Arc::clone(&drops));
+    let queued_capture = CaptureDropPanic(Arc::clone(&drops));
     runtime
         .scheduler()
         .block_on(async move |cx| {
-            let remote = cx.scheduler().spawn(move |_| {
-                drop(remote_capture);
+            let local = cx.scheduler().spawn(move |_| {
+                drop(local_capture);
                 std::future::ready(())
             });
-            assert!(remote.await.unwrap_err().is_panic());
+            let queued = cx.scheduler().spawn_anywhere(Unaware(queued_capture), |Unaware(capture)| {
+                drop(capture);
+                std::future::ready(())
+            });
+            assert!(local.await.unwrap_err().is_panic());
+            assert!(queued.await.unwrap_err().is_panic());
             assert_eq!(cx.scheduler().spawn(async |_| 7).await.unwrap(), 7);
         })
         .unwrap();
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
     runtime.stop().unwrap();
 }

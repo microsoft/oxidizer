@@ -10,14 +10,14 @@ mod blocking;
 mod cleanup;
 mod remote;
 
-use arty_executor::{PanicAction, ShutdownCause, TaskBuilder, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet};
+use arty_executor::{PanicAction, ShutdownCause, TaskCompletion, TaskPanicPayload, TaskSet};
 pub(crate) use blocking::{BlockingJob, prepare_blocking};
 pub(crate) use cleanup::discard_panicking_drop;
 pub(crate) use remote::RemoteFutureFactory;
 use seismograph_runtime::asynchronous::Task as MonitoringTask;
 use seismograph_runtime::{TaskIdentity, TaskOutcome, TaskProperties};
 
-use crate::runtime::hook::PollObservers;
+use crate::runtime::hook::TaskObservers;
 use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::task::Context;
 
@@ -41,7 +41,7 @@ pub(crate) fn start_async_monitoring<F: Future>(
 
 /// Builds a task future on the current worker and registers it with `tasks`.
 ///
-/// A panic in `future_factory` completes the task as panicked and applies the runtime panic policy.
+/// A factory panic completes the task as panicked and applies the runtime panic policy.
 /// Shutdown that starts after admission needs no check here: a stopping executor rejects the
 /// future, and a stopping worker cancels it before its first poll.
 pub(crate) fn register_factory<FF, F, T>(
@@ -49,22 +49,36 @@ pub(crate) fn register_factory<FF, F, T>(
     context: &Context,
     identity: TaskIdentity,
     monitoring: Option<MonitoringTask>,
-    observers: Option<PollObservers>,
-    future_factory: FF,
-    completion: T,
+    observers: Option<TaskObservers>,
+    (future_factory, completion): (FF, T),
 ) where
     FF: FnOnce(Context) -> F,
     F: Future + 'static,
     F::Output: 'static,
     T: TaskCompletion<F::Output>,
 {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context.clone()))) {
-        Ok(future) => register_future(tasks, identity, future, observers, monitoring, completion),
+    let observers = observers.map(|observers| observers.relocate_to(context.thread()));
+    let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future_factory(context.clone()))) {
+        Ok(future) => future,
         Err(panic) => {
             drop(observers);
             let (panic, cause) = resolve_factory_panic(panic, monitoring, context);
             completion.panicked(panic, cause);
+            return;
         }
+    };
+
+    let mut task = tasks.task(identity, future);
+    if let Some(monitoring) = monitoring {
+        task = task.monitor(monitoring);
+    }
+    let Some(observers) = observers else {
+        task.register(completion);
+        return;
+    };
+    match observers.into_single() {
+        Ok(observer) => task.observe(observer).register(completion),
+        Err(observers) => task.observe(observers).register(completion),
     }
 }
 
@@ -88,42 +102,6 @@ fn resolve_factory_panic(
         LocalWorker::begin_executor_shutdown(dispatcher, cause.clone());
     }
     (panic, cause)
-}
-
-fn register_future<F, T>(
-    tasks: &TaskSet,
-    identity: TaskIdentity,
-    future: F,
-    observers: Option<PollObservers>,
-    monitoring: Option<MonitoringTask>,
-    completion: T,
-) where
-    F: Future + 'static,
-    F::Output: 'static,
-    T: TaskCompletion<F::Output>,
-{
-    let task = tasks.task(identity, future);
-    let Some(observers) = observers else {
-        register_task(task, monitoring, completion);
-        return;
-    };
-    match observers.into_single() {
-        Ok(observer) => register_task(task.observe(observer), monitoring, completion),
-        Err(observers) => register_task(task.observe(observers), monitoring, completion),
-    }
-}
-
-fn register_task<F, I>(task: TaskBuilder<'_, F, I>, monitoring: Option<MonitoringTask>, completion: impl TaskCompletion<F::Output>)
-where
-    F: Future + 'static,
-    F::Output: 'static,
-    I: TaskObserver,
-{
-    if let Some(monitoring) = monitoring {
-        task.monitor(monitoring).register(completion);
-    } else {
-        task.register(completion);
-    }
 }
 
 #[cfg(test)]

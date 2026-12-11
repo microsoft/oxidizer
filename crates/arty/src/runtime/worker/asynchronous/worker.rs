@@ -1734,11 +1734,13 @@ mod tests {
             identity,
             None,
             None,
-            move |_| async move {
-                assert_eq!(tasks.current(), Some(identity));
-                completed.set(true);
-            },
-            DiscardCompletion,
+            (
+                move |_| async move {
+                    assert_eq!(tasks.current(), Some(identity));
+                    completed.set(true);
+                },
+                DiscardCompletion,
+            ),
         );
         seismograph::recorder::without_recording(|| {
             worker.prepare_cycle();

@@ -56,18 +56,10 @@ pub(crate) struct RemoteFutureFactory(#[debug(skip)] PoolBox<dyn ErasedFactory>)
 
 impl RemoteFutureFactory {
     pub(crate) fn new(factory: impl FnOnce(&Context, &TaskSet) + Send + 'static) -> Self {
-        let mut factory = Some(PendingFactory { factory: Some(factory) });
-        let mut allocate = |pool: &MultiPool| {
-            let factory = factory
-                .take()
-                .expect("either the thread pool or the fallback pool consumes the factory once");
-            PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn ErasedFactory))
-        };
-        Self(
-            FUTURE_FACTORIES
-                .try_with(&mut allocate)
-                .unwrap_or_else(|_| allocate(&MultiPool::new())),
-        )
+        let allocate = |pool: &MultiPool| pool.alloc_box(PendingFactory { factory: None });
+        let mut slot = FUTURE_FACTORIES.try_with(allocate).unwrap_or_else(|_| allocate(&MultiPool::new()));
+        slot.factory = Some(factory);
+        Self(PoolBox::unsize(slot, coerce!(dyn ErasedFactory)))
     }
 
     pub(crate) fn register(mut self, cx: &Context, tasks: &TaskSet) {

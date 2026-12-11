@@ -212,14 +212,14 @@ impl LocalWorker {
             let monitoring = start_async_monitoring::<F>(dispatcher.monitoring(), identity, || tasks.current());
             let observers = if current.has_spawn_hooks.get() {
                 match Self::execute_spawn_hooks(context.thread().clone(), identity) {
-                    Ok(observers) => observers.map(|observers| observers.relocate_to(context.thread())),
+                    Ok(observers) => observers,
                     Err(error) => return Ok(JoinHandle::shutdown(dispatcher.core().fail(error.into_runtime_error()))),
                 }
             } else {
                 None
             };
             let (handle, result_tx) = current.results.handle();
-            register_factory(tasks, context, identity, monitoring, observers, future_factory, result_tx);
+            register_factory(tasks, context, identity, monitoring, observers, (future_factory, result_tx));
             if !tasks.is_executing() {
                 worker.waker.wake_by_ref();
             }

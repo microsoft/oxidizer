@@ -45,7 +45,7 @@ pub(crate) use local_hook::{LocalHook, LocalHookGuard, LocalHookStorage};
 pub(crate) use registry::{HookRegistration, RegisterHook, registration};
 pub(crate) use retained_hooks::RetainedHooks;
 pub use task_panic::TaskPanic;
-pub(crate) use task_spawn::{PollObservers, TaskObservers};
+pub(crate) use task_spawn::TaskObservers;
 pub use task_spawn::{TaskObserver, TaskSpawn};
 pub use worker_run::WorkerRun;
 

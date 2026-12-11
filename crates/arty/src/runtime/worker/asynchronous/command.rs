@@ -108,7 +108,7 @@ mod tests {
         let (join, result_tx) = result_pool.handle::<i32>();
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
         let factory = RemoteFutureFactory::new(move |cx, tasks| {
-            crate::task::preparation::register_factory(tasks, cx, identity, None, None, |_| std::future::ready(42), result_tx);
+            crate::task::preparation::register_factory(tasks, cx, identity, None, None, (|_| std::future::ready(42), result_tx));
         });
         let mut join = pin!(join);
         let wake = Arc::new(PanicWake(AtomicBool::new(false)));

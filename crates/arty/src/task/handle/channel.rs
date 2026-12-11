@@ -7,6 +7,7 @@ use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_tas
 use events_once::{EventLake, PooledSender};
 use thread_aware::{Thread, ThreadAware};
 
+use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::runtime::{Shutdown, ShutdownState};
 use crate::task::{JoinError, JoinHandle};
 
@@ -44,14 +45,14 @@ impl JoinHandlePool {
     ///
     /// The join handle relocates the result from that worker when an Arty
     /// worker receives it.
-    pub(crate) fn relocating_handle<R: ThreadAware + 'static>(&self) -> (JoinHandle<R>, Sender<Located<R>>) {
+    pub(crate) fn relocating_handle<R: ThreadAware + 'static>(&self) -> (JoinHandle<R>, LocatedSender<R>) {
         let (tx, rx) = self.events.rent();
         (
             JoinHandle::relocating(rx, self.shutdown.clone()),
-            Sender {
+            LocatedSender(Sender {
                 tx: Some(tx),
                 shutdown: self.shutdown.clone(),
-            },
+            }),
         )
     }
 }
@@ -62,34 +63,24 @@ pub(crate) struct Located<R> {
     pub(crate) source: Thread,
 }
 
-impl<R: Send + 'static> Sender<Located<R>> {
-    /// Returns a completion that records `source` as the worker that produces the result.
-    pub(crate) const fn located(self, source: Thread) -> LocatedSender<R> {
-        LocatedSender { sender: self, source }
-    }
-}
-
 /// Adapts executor completion into a result channel that records the producing worker.
 #[derive(derive_more::Debug)]
-pub(crate) struct LocatedSender<R: Send + 'static> {
-    sender: Sender<Located<R>>,
-    source: Thread,
-}
+pub(crate) struct LocatedSender<R: Send + 'static>(Sender<Located<R>>);
 
 impl<R: Send + 'static> TaskCompletion<R> for LocatedSender<R> {
     fn completed(self, result: R) {
-        self.sender.completed(Located {
+        self.0.completed(Located {
             value: result,
-            source: self.source,
+            source: LocalWorker::current_thread().expect("only a worker polling its executor can complete a relocating task"),
         });
     }
 
     fn panicked(self, panic: TaskPanicPayload, cause: Option<ShutdownCause>) {
-        self.sender.panicked(panic, cause);
+        self.0.panicked(panic, cause);
     }
 
     fn cancelled(self, cause: ShutdownCause) {
-        self.sender.cancelled(cause);
+        self.0.cancelled(cause);
     }
 }
 
@@ -355,18 +346,15 @@ mod tests {
 
     #[test]
     fn a_located_sender_forwards_panic_causes_and_cancellations() {
-        let thread = thread_aware::ThreadBuilder::default().build(std::thread::current().id());
         let shutdown = Shutdown::default();
         let (panicked, sender) = JoinHandlePool::new(shutdown.clone()).relocating_handle::<u32>();
-        sender
-            .located(thread.clone())
-            .panicked(Box::new(42_u32), Some(ShutdownCause::default()));
+        sender.panicked(Box::new(42_u32), Some(ShutdownCause::default()));
 
         assert!(panicked.join().unwrap_err().is_panic());
         assert_eq!(shutdown.state(), crate::runtime::ShutdownState::Started);
 
         let (cancelled, sender) = JoinHandlePool::new(Shutdown::default()).relocating_handle::<u32>();
-        sender.located(thread).cancelled(ShutdownCause::default());
+        sender.cancelled(ShutdownCause::default());
 
         assert!(cancelled.join().unwrap_err().is_shutdown());
     }

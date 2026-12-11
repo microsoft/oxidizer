@@ -379,13 +379,38 @@ fn dropping_a_worker_that_never_ran_cancels_its_tasks_and_the_runtime_keeps_runn
 
 #[test]
 fn a_submission_that_a_detaching_worker_discards_stays_cancelled_after_the_runtime_stops() {
+    struct OnCancel {
+        capture: std::sync::Weak<()>,
+        saw_capture_drop: AtomicBool,
+    }
+
+    impl std::task::Wake for OnCancel {
+        fn wake(self: Arc<Self>) {
+            self.saw_capture_drop.store(self.capture.upgrade().is_none(), Ordering::Relaxed);
+        }
+    }
+
     let (runtime, registry) = attachable_runtime();
     let worker = registry.attach_worker().unwrap();
     let scheduler = worker.context().scheduler().clone();
+    let capture = Arc::new(());
+    let on_cancel = Arc::new(OnCancel {
+        capture: Arc::downgrade(&capture),
+        saw_capture_drop: AtomicBool::new(false),
+    });
     // A submission from another thread waits for this thread to drive the worker.
-    let queued = thread::spawn(move || scheduler.spawn(async |_| ())).join().unwrap();
+    let mut queued = thread::spawn(move || scheduler.spawn(move |_| async move { drop(capture) }))
+        .join()
+        .unwrap();
+    let waker = Waker::from(Arc::clone(&on_cancel));
+    assert!(
+        std::pin::Pin::new(&mut queued)
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
 
     drop(worker);
+    assert!(on_cancel.saw_capture_drop.load(Ordering::Relaxed));
     runtime.stop().unwrap();
 
     let error = queued.join().unwrap_err();
