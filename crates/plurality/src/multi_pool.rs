@@ -781,15 +781,6 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// No ordinary `Arc` to the allocation is exposed before it is pinned,
     /// matching [`alloc::sync::Arc::pin`]. Pinning requires `A: 'static`.
     ///
-    /// ```compile_fail
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::MultiPool;
-    ///
-    /// let allocator = Global;
-    /// let pool = MultiPool::builder().allocator(&allocator).build();
-    /// let _ = pool.alloc_arc_pin(1_u32);
-    /// ```
-    ///
     /// # Panics
     /// Panics if allocation fails.
     #[inline]
@@ -971,15 +962,6 @@ impl<A: Allocator + Clone> MultiPool<A> {
     ///
     /// No ordinary `Rc` to the allocation is exposed before it is pinned,
     /// matching [`alloc::rc::Rc::pin`]. Pinning requires `A: 'static`.
-    ///
-    /// ```compile_fail
-    /// use allocator_api2::alloc::Global;
-    /// use plurality::MultiPool;
-    ///
-    /// let allocator = Global;
-    /// let pool = MultiPool::builder().allocator(&allocator).build();
-    /// let _ = pool.alloc_rc_pin(1_u32);
-    /// ```
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -1182,3 +1164,26 @@ impl<A: Allocator + Clone> MultiPool<A> {
         })
     }
 }
+
+/// Preserves the allocator lifetime requirement for pinned multi-pool allocations.
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::MultiPool;
+///
+/// let allocator = Global;
+/// let pool = MultiPool::builder().allocator(&allocator).build();
+/// let _ = pool.alloc_arc_pin(1_u32);
+/// ```
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::MultiPool;
+///
+/// let allocator = Global;
+/// let pool = MultiPool::builder().allocator(&allocator).build();
+/// let _ = pool.alloc_rc_pin(1_u32);
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct MultiPoolPinRequiresStaticAllocator;
