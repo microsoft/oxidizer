@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use testing_aids::TEST_TIMEOUT;
+use thread_aware::Unaware;
 
 use crate::runtime_support::runtime;
 use crate::support::JoinHandleExt as _;
@@ -45,7 +46,9 @@ fn abandoned_remote_factory_payload_drop_is_contained() {
     runtime
         .scheduler()
         .block_on(async move |cx| {
-            let join = cx.scheduler().spawn(move |_| -> std::future::Ready<()> { panic_any(payload) });
+            let join = cx
+                .scheduler()
+                .spawn_anywhere(Unaware(payload), |Unaware(payload)| -> std::future::Ready<()> { panic_any(payload) });
             drop(join);
         })
         .unwrap();

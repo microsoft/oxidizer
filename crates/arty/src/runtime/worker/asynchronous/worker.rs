@@ -304,6 +304,9 @@ impl Worker {
         if self.run_hooks_changed.get() {
             return CycleAction::Rewrap;
         }
+        if matches!(self.shutdown.state(), ShutdownState::Started) {
+            return CycleAction::Shutdown;
+        }
 
         let spawn_batch_exhausted = matches!(self.process_spawn_commands(), BatchProgress::LimitReached);
         let jobs_exhausted = self.take_jobs() == JOBS_PER_CYCLE;
@@ -346,8 +349,12 @@ impl Worker {
         } else if
         // #[gamma::skip(cond.always_false, relational.gt_to_lt, literal.int_increment, tag = "timeout", reason = "A worker that ignores the jobs it took sleeps while their tasks wait, so the test run hangs.")]
         self.take_jobs() > 0 {
-            // Before the worker sleeps, the thread pool can give it more work.
-            CycleAction::Poll
+            if matches!(self.shutdown.state(), ShutdownState::Started) {
+                CycleAction::Shutdown
+            } else {
+                // Before the worker sleeps, the thread pool can give it more work.
+                CycleAction::Poll
+            }
         } else if RuntimeDriverHost::has_primary_current() {
             CycleAction::WaitForIo(next_timer)
         } else {
@@ -407,6 +414,9 @@ impl Worker {
     /// The worker asks until the pool has no task for it, or until it took
     /// `JOBS_PER_CYCLE` tasks.
     fn take_jobs(&self) -> usize {
+        if matches!(self.shutdown.state(), ShutdownState::Started) {
+            return 0;
+        }
         let ReadyWorkerState { context, .. } = self
             .state
             .as_ref()
@@ -421,6 +431,9 @@ impl Worker {
             job.start(context, &self.tasks);
             // #[gamma::skip(stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Without the count, a pool that keeps receiving tasks keeps the worker in this loop, so the test run hangs.")]
             taken = taken.saturating_add(1);
+            if matches!(self.shutdown.state(), ShutdownState::Started) {
+                break;
+            }
         }
         taken
     }
@@ -441,11 +454,14 @@ impl Worker {
             return BatchProgress::Drained;
         };
 
-        // Registration does not invoke user factories. If shutdown starts during
-        // this batch, prepare_cycle stops before polling the registered tasks.
+        // Registration can invoke user factories to materialize futures. If shutdown starts
+        // during this batch, prepare_cycle stops before polling newly registered tasks.
         let mut processed = 0_usize;
         for SpawnCommand { future_factory } in std::iter::from_fn(|| commands.spawn_receiver().try_recv().ok()).take(COMMANDS_PER_CYCLE) {
-            future_factory.into_inner().register(context.clone(), &self.tasks);
+            if matches!(self.shutdown.state(), ShutdownState::Started) {
+                return BatchProgress::Drained;
+            }
+            future_factory.register(context, &self.tasks);
             processed = processed.saturating_add(1);
             if !commands.system_receiver().is_empty() {
                 return BatchProgress::LimitReached;
@@ -947,7 +963,7 @@ mod tests {
     use super::*;
     use crate::runtime::dispatch::DispatcherCore;
     use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
-    use crate::runtime::worker::asynchronous::{QueuedFactory, QueuedIoAccess};
+    use crate::runtime::worker::asynchronous::QueuedIoAccess;
     use crate::task::preparation::RemoteFutureFactory;
 
     fn test_blocking_worker() -> (Arc<blocking::Worker>, Shutdown) {
@@ -973,7 +989,8 @@ mod tests {
         let core = worker_context(worker).dispatcher().core();
         (0..count)
             .map(|_| {
-                core.place_relocating(
+                core.spawn_remote_relocating(
+                    None,
                     |_| async {},
                     seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
                 )
@@ -1013,14 +1030,14 @@ mod tests {
     trait TestTaskSetExt {
         fn add_test<F>(&self, future: F)
         where
-            F: IntoFuture + 'static,
+            F: Future + 'static,
             F::Output: 'static;
     }
 
     impl TestTaskSetExt for TaskSet {
         fn add_test<F>(&self, future: F)
         where
-            F: IntoFuture + 'static,
+            F: Future + 'static,
             F::Output: 'static,
         {
             self.task(
@@ -1078,12 +1095,10 @@ mod tests {
     }
 
     fn enqueue(factory: RemoteFutureFactory) -> SpawnCommand {
-        SpawnCommand {
-            future_factory: QueuedFactory::new(factory),
-        }
+        SpawnCommand { future_factory: factory }
     }
 
-    fn test_factory(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
+    fn test_factory(factory: impl FnOnce(&Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
         RemoteFutureFactory::new(factory)
     }
 
@@ -1620,8 +1635,8 @@ mod tests {
         }
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_on_worker(
-            &endpoint,
+        let join = dispatcher.spawn_remote(
+            Some(&endpoint),
             |_| std::future::ready(()),
             seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
         );
@@ -1732,16 +1747,16 @@ mod tests {
         let completed = std::rc::Rc::clone(&polled);
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
         let tasks = worker.tasks.clone();
-        crate::task::preparation::SpawnOptions::new(worker_context(&worker).dispatcher().monitoring(), identity, || {
-            crate::task::preparation::SpawnOptions::context(0, None)
-        })
-        .register(
-            worker_context(&worker).thread(),
-            &worker.tasks,
-            async move {
+        crate::task::preparation::register_remote_factory(
+            identity,
+            None,
+            None,
+            move |_| async move {
                 assert_eq!(tasks.current(), Some(identity));
                 completed.set(true);
             },
+            worker_context(&worker),
+            &worker.tasks,
             DiscardCompletion,
         );
         seismograph::recorder::without_recording(|| {
@@ -2097,7 +2112,7 @@ mod tests {
         let (inner_completed_tx, inner_completed_rx) = Event::boxed();
         commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_: Context, tasks: &TaskSet| {
+            .send(enqueue(test_factory(move |_: &Context, tasks: &TaskSet| {
                 tasks.add_test(async move {
                     inner_completed_tx.send(());
                 });
@@ -2157,7 +2172,7 @@ mod tests {
             commands
                 .spawn_sender()
                 .send(enqueue(test_factory({
-                    move |_: Context, tasks: &TaskSet| {
+                    move |_: &Context, tasks: &TaskSet| {
                         tasks.add_test(async move {
                             inner_completed_tx.send(());
                         });
@@ -2197,7 +2212,7 @@ mod tests {
         worker.tasks.add_test(async move { initial_completed_tx.send(()) });
         commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_: Context, tasks: &TaskSet| {
+            .send(enqueue(test_factory(move |_: &Context, tasks: &TaskSet| {
                 tasks.add_test(async move {
                     spawned_completed_tx.send(());
                 });
@@ -2245,7 +2260,7 @@ mod tests {
         // The channel can already be closed because the worker is shutting down.
         let _ = commands
             .spawn_sender()
-            .send(enqueue(test_factory(move |_: Context, tasks: &TaskSet| {
+            .send(enqueue(test_factory(move |_: &Context, tasks: &TaskSet| {
                 tasks.add_test(async move {
                     completed_tx.send(14);
                 });
@@ -2411,8 +2426,8 @@ mod tests {
         let invoked = Arc::new(AtomicBool::new(false));
         let dispatcher = worker_context(&worker).dispatcher();
         let endpoint = dispatcher.worker(worker_context(&worker).thread().id()).unwrap();
-        let join = dispatcher.spawn_on_worker(
-            &endpoint,
+        let join = dispatcher.spawn_remote(
+            Some(&endpoint),
             {
                 let invoked = Arc::clone(&invoked);
                 move |_| {

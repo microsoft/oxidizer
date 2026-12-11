@@ -6,6 +6,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use thread_aware::Unaware;
+
 use crate::runtime_support::runtime;
 use crate::support::JoinHandleExt as _;
 
@@ -33,11 +35,14 @@ fn queued_remote_factory_drop_panic_does_not_interrupt_shutdown() {
     let queued = runtime
         .scheduler()
         .block_on(async move |cx| {
-            let queued = cx.scheduler().spawn(move |_| {
-                captured_invoked.fetch_add(1, Ordering::SeqCst);
-                drop(capture);
-                std::future::ready(())
-            });
+            let queued = cx.scheduler().spawn_anywhere(
+                Unaware((capture, captured_invoked)),
+                |Unaware((capture, captured_invoked))| {
+                    captured_invoked.fetch_add(1, Ordering::SeqCst);
+                    drop(capture);
+                    std::future::ready(())
+                },
+            );
             cx.control().shutdown();
             queued
         })

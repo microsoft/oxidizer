@@ -2,22 +2,24 @@
 // Licensed under the MIT License.
 
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use arty_executor::{Shutdown as ExecutorShutdown, ShutdownCause, TaskSet};
+use arty_executor::{Shutdown as ExecutorShutdown, ShutdownCause, TaskCompletion, TaskSet};
 use seismograph_runtime::TaskIdentity;
 use thread_aware::Thread;
 
 use crate::io::RuntimeDriverHost;
-use crate::runtime::dispatch::DispatcherClient;
+use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::hook::{
-    self, ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, TaskObservers, TaskPanic, TaskSpawn, WorkerRun,
+    self, ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, PollObservers, TaskObservers, TaskPanic, TaskSpawn,
+    WorkerRun,
 };
 use crate::runtime::worker::{self, WorkerMarker};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{DeferredTaskFactory, SpawnOptions};
+use crate::task::preparation::{discard_panicking_drop, register_future, resolve_factory_panic, start_async_monitoring};
 
 thread_local! {
     static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
@@ -190,6 +192,21 @@ impl LocalWorker {
 
     pub(crate) fn with_scheduler<R>(f: impl FnOnce(Option<&SchedulerContext>) -> R) -> R {
         Self::with_current(|current| f(current.and_then(|current| current.scheduler.as_ref())))
+    }
+
+    pub(crate) fn try_spawn<FF, F>(worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> Result<JoinHandle<F::Output>, FF>
+    where
+        FF: FnOnce(Context) -> F,
+        F: Future + 'static,
+        F::Output: Send + 'static,
+    {
+        Self::with_scheduler(|current| {
+            let Some(current) = current.filter(|current| performables::arc::Arc::ptr_eq(current.worker(), worker)) else {
+                // Another worker, or a later attachment of the same thread.
+                return Err(future_factory);
+            };
+            Ok(current.spawn(future_factory, identity))
+        })
     }
 
     pub(crate) fn begin_executor_shutdown(dispatcher: &DispatcherClient, cause: ShutdownCause) {
@@ -428,39 +445,61 @@ impl SchedulerContext {
         &self.tasks
     }
 
-    pub(crate) fn spawn<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
+    fn spawn<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
     where
-        FF: FnOnce(Context) -> F + Send + 'static,
+        FF: FnOnce(Context) -> F,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        if self.has_spawn_hooks.get() {
-            return self.spawn_observed(future_factory, options);
+        let monitoring = start_async_monitoring::<F>(self.context.dispatcher().monitoring(), identity, || self.tasks.current());
+        let observers = if self.has_spawn_hooks.get() {
+            match self.execute_spawn_hooks(identity) {
+                Ok(observers) => observers,
+                Err(handle) => {
+                    discard_panicking_drop(future_factory);
+                    return handle;
+                }
+            }
+        } else {
+            None
+        };
+
+        let future = match catch_unwind(AssertUnwindSafe(|| future_factory(self.context.clone()))) {
+            Ok(future) => future,
+            Err(panic) => {
+                drop(observers);
+                let (panic, cause) = resolve_factory_panic(panic, monitoring, &self.context);
+                let (handle, result_tx) = self.results.handle();
+                result_tx.panicked(panic, cause);
+                return handle;
+            }
+        };
+
+        if let Some(cause) = self.context.dispatcher().shutdown().cause() {
+            discard_panicking_drop(future);
+            drop(observers);
+            return JoinHandle::shutdown(cause);
         }
 
         let (handle, result_tx) = self.results.handle();
-        let inner = DeferredTaskFactory::new(future_factory, self.context.clone());
-        options.register(&self.thread, &self.tasks, inner, result_tx);
+        register_future(&self.tasks, identity, future, observers, monitoring, result_tx);
+        if !self.tasks.is_executing() {
+            self.context.scheduler().worker().waker.wake_by_ref();
+        }
         handle
     }
 
     #[cold]
-    fn spawn_observed<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        let identity = options.identity();
+    fn execute_spawn_hooks<R: Send + 'static>(&self, identity: TaskIdentity) -> Result<Option<PollObservers>, JoinHandle<R>> {
         let observers = match LocalWorker::execute_spawn_hooks(&self.thread, identity) {
             Ok(observers) => observers,
             // The runtime stops with the error of the hook, and the task does not start.
-            Err(error) => return JoinHandle::shutdown(self.context.dispatcher().core().fail(error.into_runtime_error())),
+            Err(error) => return Err(JoinHandle::shutdown(self.context.dispatcher().core().fail(error.into_runtime_error()))),
         };
-        let (handle, result_tx) = self.results.handle();
-        let inner = DeferredTaskFactory::new(future_factory, self.context.clone());
-        options.observed_by(observers).register(&self.thread, &self.tasks, inner, result_tx);
-        handle
+        if let Some(cause) = self.context.dispatcher().shutdown().cause() {
+            return Err(JoinHandle::shutdown(cause));
+        }
+        Ok(observers.map(|observers| observers.relocate_to(&self.thread)))
     }
 }
 
@@ -599,13 +638,13 @@ mod tests {
             );
 
             let identity = || TaskIdentity::from_location(std::panic::Location::caller());
-            let _task = core.spawn_at_worker_relocating(&destination_worker, |_| async {}, identity());
+            let _task = core.spawn_remote_relocating(Some(&destination_worker), |_| async {}, identity());
             let queued = destination_rx.spawn_receiver().try_recv().is_ok();
             // A task for the current worker also goes through its queue.
-            let _task = core.spawn_at_worker_relocating(&source_worker, |_| async {}, identity());
+            let _task = core.spawn_remote_relocating(Some(&source_worker), |_| async {}, identity());
             let queued_to_current_worker = source_rx.spawn_receiver().try_recv().is_ok();
             // A placed task goes to the thread pool, not to a queue.
-            let _task = core.place_relocating(|_| async {}, identity());
+            let _task = core.spawn_remote_relocating(None, |_| async {}, identity());
             let placed_in_the_pool = source_rx.spawn_receiver().try_recv().is_err() && destination_rx.spawn_receiver().try_recv().is_err();
 
             LocalWorker::clear_scheduler();
@@ -755,7 +794,7 @@ mod tests {
                 Vec::new(),
             );
 
-            let mut join = std::pin::pin!(core.place_relocating(|_| async { 42 }, identity()));
+            let mut join = std::pin::pin!(core.spawn_remote_relocating(None, |_| async { 42 }, identity()));
             let placed_without_a_command = command_rx.spawn_receiver().try_recv().is_err() && !executor.has_tasks();
             jobs.next().unwrap().start(&context, &executor.tasks());
             _ = executor.execute_cycle();
@@ -771,7 +810,7 @@ mod tests {
                     Poll::Ready(Err(error)) if error.is_cancelled()
                 );
             shutdown.begin(ShutdownCause::default());
-            let mut rejected = std::pin::pin!(core.place_relocating(|_| async { 11 }, identity()));
+            let mut rejected = std::pin::pin!(core.spawn_remote_relocating(None, |_| async { 11 }, identity()));
             let rejected_after_shutdown = matches!(
                 rejected.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())),
                 Poll::Ready(Err(error)) if error.is_shutdown()
@@ -818,12 +857,7 @@ mod tests {
             None,
             std::sync::Arc::new(SharedPool::new(Box::new(QueuePool(std::sync::Arc::clone(&jobs))))),
         );
-        let options = crate::task::preparation::SpawnOptions::new(
-            core.monitoring(),
-            TaskIdentity::from_location(std::panic::Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(0, None),
-        );
-        let join = core.place(|_| async { 9 }, options);
+        let join = core.spawn_remote(None, |_| async { 9 }, TaskIdentity::from_location(std::panic::Location::caller()));
         (join, jobs.next().unwrap())
     }
     thread_local! {

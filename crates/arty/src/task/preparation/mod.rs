@@ -4,19 +4,107 @@
 //! Task preparation and execution wrappers.
 //!
 //! Submission code owns admission decisions. These helpers construct executable
-//! payloads and their result channels without deciding whether work is accepted.
+//! payloads and register futures into an executor task set.
 
 mod blocking;
 mod cleanup;
-mod deferred_task;
 mod remote;
-mod spawn_options;
+
+use arty_executor::{PanicAction, ShutdownCause, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet};
+use seismograph_runtime::asynchronous::Task as MonitoringTask;
+use seismograph_runtime::{TaskIdentity, TaskOutcome, TaskProperties};
 
 pub(crate) use blocking::{BlockingJob, prepare_blocking};
 pub(crate) use cleanup::discard_panicking_drop;
-pub(crate) use deferred_task::DeferredTaskFactory;
-pub(crate) use remote::{RemoteFutureFactory, prepare_remote, prepare_remote_relocating};
-pub(crate) use spawn_options::SpawnOptions;
+pub(crate) use remote::{RemoteFutureFactory, register_remote_factory};
+
+use crate::runtime::hook::PollObservers;
+use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::task::Context;
+
+pub(crate) fn task_properties(body_size: usize, parent: Option<TaskIdentity>) -> TaskProperties {
+    let mut properties = TaskProperties::new().body_size(body_size);
+    if let Some(parent) = parent {
+        properties = properties.parent(parent.id());
+    }
+    properties
+}
+
+pub(crate) fn start_async_monitoring<F: Future>(
+    runtime: &seismograph_runtime::Runtime,
+    identity: TaskIdentity,
+    parent: impl FnOnce() -> Option<TaskIdentity>,
+) -> Option<MonitoringTask> {
+    let mut task = runtime.async_task(identity)?;
+    task.spawned(|| task_properties(size_of::<F>(), parent()));
+    Some(task)
+}
+
+#[cold]
+pub(crate) fn resolve_factory_panic(
+    panic: TaskPanicPayload,
+    monitoring: Option<MonitoringTask>,
+    context: &Context,
+) -> (TaskPanicPayload, Option<ShutdownCause>) {
+    if let Some(mut task) = monitoring {
+        task.complete(TaskOutcome::Panicked);
+    }
+    let (action, panic) = LocalWorker::on_panic(panic);
+    let cause = if action == PanicAction::Shutdown {
+        let cause = context.dispatcher().stop(ShutdownCause::panic(panic.as_ref()));
+        LocalWorker::begin_executor_shutdown(context.dispatcher(), cause.clone());
+        Some(cause)
+    } else if let Some(cause) = context.dispatcher().shutdown().cause() {
+        LocalWorker::begin_executor_shutdown(context.dispatcher(), cause.clone());
+        Some(cause)
+    } else {
+        None
+    };
+    (panic, cause)
+}
+
+pub(crate) fn register_future<F, T>(
+    tasks: &TaskSet,
+    identity: TaskIdentity,
+    future: F,
+    observers: Option<PollObservers>,
+    monitoring: Option<MonitoringTask>,
+    completion: T,
+) where
+    F: Future + 'static,
+    F::Output: 'static,
+    T: TaskCompletion<F::Output>,
+{
+    let Some(observers) = observers else {
+        register_with_observer(tasks, identity, future, (), monitoring, completion);
+        return;
+    };
+    match observers.into_single() {
+        Ok(observer) => register_with_observer(tasks, identity, future, observer, monitoring, completion),
+        Err(observers) => register_with_observer(tasks, identity, future, observers, monitoring, completion),
+    }
+}
+
+fn register_with_observer<F, T, I>(
+    tasks: &TaskSet,
+    identity: TaskIdentity,
+    future: F,
+    observer: I,
+    monitoring: Option<MonitoringTask>,
+    completion: T,
+) where
+    F: Future + 'static,
+    F::Output: 'static,
+    T: TaskCompletion<F::Output>,
+    I: TaskObserver,
+{
+    let task = tasks.task(identity, future).observe(observer);
+    if let Some(monitoring) = monitoring {
+        task.monitor(monitoring).register(completion);
+    } else {
+        task.register(completion);
+    }
+}
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.

@@ -172,6 +172,38 @@ fn default_factory_panic_cancels_pending_work() {
 }
 
 #[test]
+fn default_factory_panic_wakes_and_stops_sibling_workers() {
+    let runtime = runtime_builder(2, PanicResponse::Shutdown).build().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (scheduler, first, second) = runtime
+        .scheduler()
+        .block_on(async |cx| {
+            let first = cx.thread().clone();
+            let second = cx.control().workers().find(|worker| worker.id() != first.id()).unwrap();
+            (cx.scheduler().clone(), first, second)
+        })
+        .unwrap();
+
+    // Park a pending task on the second worker, then panic a factory on the first worker.
+    let sibling = scheduler.spawn_at(&second, Unaware(started_tx), |Unaware(started)| async move {
+        started.send(()).unwrap();
+        pending::<()>().await;
+    });
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    let panicking = scheduler.spawn_at(&first, (), |()| -> Ready<()> { std::panic::panic_any("sibling factory panic") });
+
+    assert!(panicking.join().unwrap_err().is_panic());
+    let cancelled = sibling.join().unwrap_err();
+    assert!(cancelled.is_shutdown());
+    assert_eq!(cancelled.shutdown_cause(), Some(ShutdownCause::Panic));
+    assert_eq!(
+        shutdown_cause(&runtime.stop().unwrap_err()).inner().to_string(),
+        "runtime shutdown was caused by a task panic: sibling factory panic"
+    );
+}
+
+#[test]
 fn panic_completion_records_its_cause_before_waking_the_joiner() {
     assert_panic_cause_precedes_join_notification(true);
 }

@@ -131,17 +131,44 @@ fn shutdown_rejects_a_direct_worker_submission_before_factory_invocation() {
     runtime
         .scheduler()
         .block_on(move |cx| async move {
+            cx.control().shutdown();
+            let rejected = cx.scheduler().spawn(move |_| {
+                factory_invoked.store(true, Ordering::Release);
+                async {}
+            });
+            assert!(rejected.await.unwrap_err().is_shutdown());
+        })
+        .unwrap();
+    runtime.stop().unwrap();
+
+    assert!(!invoked.load(Ordering::Acquire));
+}
+
+#[test]
+fn shutdown_cancels_a_direct_worker_submission_before_poll() {
+    let runtime = runtime();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let polled = Arc::new(AtomicBool::new(false));
+    let factory_invoked = Arc::clone(&invoked);
+    let future_polled = Arc::clone(&polled);
+
+    runtime
+        .scheduler()
+        .block_on(move |cx| async move {
             let control = cx.control().clone();
             drop(cx.scheduler().spawn(move |_| {
                 factory_invoked.store(true, Ordering::Release);
-                async {}
+                async move {
+                    future_polled.store(true, Ordering::Release);
+                }
             }));
             control.shutdown();
         })
         .unwrap();
     runtime.stop().unwrap();
 
-    assert!(!invoked.load(Ordering::Acquire));
+    assert!(invoked.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
 }
 
 #[test]
@@ -169,20 +196,24 @@ fn shutdown_rejects_blocking_work_before_worker_teardown() {
 }
 
 #[test]
-fn shutdown_between_same_worker_tasks_skips_later_factory() {
+fn shutdown_between_same_worker_tasks_skips_later_poll() {
     let runtime = runtime();
     let invoked = Arc::new(AtomicBool::new(false));
+    let polled = Arc::new(AtomicBool::new(false));
     let (stopper, skipped) = runtime
         .scheduler()
         .block_on({
             let invoked = Arc::clone(&invoked);
+            let polled = Arc::clone(&polled);
             move |cx| async move {
                 let stopper = cx.scheduler().spawn(async |cx| {
                     cx.control().shutdown();
                 });
                 let skipped = cx.scheduler().spawn(move |_| {
                     invoked.store(true, Ordering::Release);
-                    async {}
+                    async move {
+                        polled.store(true, Ordering::Release);
+                    }
                 });
                 (stopper, skipped)
             }
@@ -195,7 +226,8 @@ fn shutdown_between_same_worker_tasks_skips_later_factory() {
     assert_eq!(error.shutdown_cause(), Some(ShutdownCause::Requested));
     assert!(error.source().is_none());
     runtime.stop().unwrap();
-    assert!(!invoked.load(Ordering::Acquire));
+    assert!(invoked.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
 }
 
 #[test]
@@ -232,20 +264,24 @@ fn current_worker_stop_cancels_an_awakened_task_before_repolling() {
 }
 
 #[test]
-fn shutdown_between_remote_tasks_skips_later_factory() {
+fn shutdown_between_remote_tasks_skips_later_poll() {
     let runtime = runtime();
     let invoked = Arc::new(AtomicBool::new(false));
+    let polled = Arc::new(AtomicBool::new(false));
     let (stopper, skipped) = runtime
         .scheduler()
         .block_on({
             let invoked = Arc::clone(&invoked);
+            let polled = Arc::clone(&polled);
             move |cx| async move {
                 let stopper = cx.scheduler().spawn_anywhere(cx.clone(), |cx| async move {
                     cx.control().shutdown();
                 });
-                let skipped = cx.scheduler().spawn_anywhere(Unaware(invoked), |Unaware(invoked)| {
+                let skipped = cx.scheduler().spawn_anywhere(Unaware((invoked, polled)), |Unaware((invoked, polled))| {
                     invoked.store(true, Ordering::Release);
-                    async {}
+                    async move {
+                        polled.store(true, Ordering::Release);
+                    }
                 });
                 (stopper, skipped)
             }
@@ -253,13 +289,16 @@ fn shutdown_between_remote_tasks_skips_later_factory() {
         .unwrap();
 
     stopper.join().unwrap();
-    assert!(skipped.join().unwrap_err().is_shutdown());
+    let error = skipped.join().unwrap_err();
+    assert!(error.is_shutdown());
+    assert_eq!(error.shutdown_cause(), Some(ShutdownCause::Requested));
     runtime.stop().unwrap();
-    assert!(!invoked.load(Ordering::Acquire));
+    assert!(invoked.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
 }
 
 #[test]
-fn external_shutdown_skips_registered_deferred_factory_after_blocked_poll() {
+fn external_shutdown_after_registration_keeps_ready_task() {
     let runtime = runtime();
     let control = support::runtime_control(&runtime);
     let invoked = Arc::new(AtomicBool::new(false));
@@ -294,8 +333,8 @@ fn external_shutdown_skips_registered_deferred_factory_after_blocked_poll() {
     release_tx.send(()).unwrap();
 
     blocker.join().unwrap();
-    assert!(skipped.join().unwrap_err().is_shutdown());
-    assert!(!invoked.load(Ordering::Acquire));
+    skipped.join().unwrap();
+    assert!(invoked.load(Ordering::Acquire));
     runtime.stop().unwrap();
 }
 
@@ -480,12 +519,9 @@ fn shutdown_discards_queued_async_factories_before_invocation() {
         .scheduler()
         .block_on(async |cx| {
             let invoked = Arc::new(AtomicBool::new(false));
-            let queued = cx.scheduler().spawn({
-                let invoked = Arc::clone(&invoked);
-                move |_| {
-                    invoked.store(true, Ordering::Relaxed);
-                    ready(())
-                }
+            let queued = cx.scheduler().spawn_anywhere(Unaware(Arc::clone(&invoked)), |Unaware(invoked)| {
+                invoked.store(true, Ordering::Relaxed);
+                ready(())
             });
             cx.control().shutdown();
             (queued, invoked)

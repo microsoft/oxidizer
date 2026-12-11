@@ -89,36 +89,10 @@ impl Scheduler {
             return join_handle;
         }
         let identity = TaskIdentity::from_location(Location::caller());
-        let future_factory = match self.spawn_on_current_worker(future_factory, identity) {
-            Ok(join_handle) => return join_handle,
-            Err(future_factory) => future_factory,
-        };
-        self.dispatcher.spawn_on_worker(&self.binding.worker, future_factory, identity)
-    }
-
-    fn spawn_on_current_worker<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> Result<JoinHandle<F::Output>, FF>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        asynchronous::LocalWorker::with_scheduler(|current| {
-            let Some(current) = current else {
-                return Err(future_factory);
-            };
-            if !performables::arc::Arc::ptr_eq(current.worker(), &self.binding.worker) {
-                // Another worker, or a later attachment of the same thread.
-                return Err(future_factory);
-            }
-            let options = crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
-                crate::task::preparation::SpawnOptions::future_context(&future_factory, current.tasks().current())
-            });
-            let handle = current.spawn(future_factory, options);
-            if !current.tasks().is_executing() {
-                self.binding.worker.waker.wake_by_ref();
-            }
-            Ok(handle)
-        })
+        match asynchronous::LocalWorker::try_spawn(&self.binding.worker, future_factory, identity) {
+            Ok(join_handle) => join_handle,
+            Err(future_factory) => self.dispatcher.spawn_remote(Some(&self.binding.worker), future_factory, identity),
+        }
     }
 
     /// Spawns a task on a worker that the thread pool chooses, and relocates `data` and the result.
@@ -149,7 +123,8 @@ impl Scheduler {
         R: ThreadAware + 'static,
     {
         let source = self.binding.thread.clone();
-        self.dispatcher.place_relocating(
+        self.dispatcher.spawn_remote_relocating(
+            None,
             move |cx| {
                 let mut data = data;
                 data.relocate(Some(&source), cx.thread());
@@ -199,7 +174,9 @@ impl Scheduler {
             f(data)
         };
         self.dispatcher.with_worker(destination, |worker| match worker {
-            Some(worker) => self.dispatcher.spawn_at_worker_relocating(worker, future_factory, identity),
+            Some(worker) => self
+                .dispatcher
+                .spawn_remote_relocating(Some(worker), future_factory, identity),
             None => JoinHandle::invalid_destination(),
         })
     }

@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::mem;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::task::Waker;
 use std::thread::ThreadId;
@@ -142,19 +143,16 @@ impl ExecutorShared {
         monitoring: Option<seismograph_runtime::asynchronous::Task>,
         completion: T,
     ) where
-        F: IntoFuture + 'static,
+        F: Future + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
         I: TaskObserver,
     {
-        let mut monitoring = monitoring;
         if self.shutdown().is_triggered() {
-            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
-            return;
-        }
-        let future = future.into_future();
-        if self.shutdown().is_triggered() {
-            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(future))) {
+                crate::discard_task_panic_payload(panic);
+            }
+            Self::reject_task::<F::Output, _, _>(observer, monitoring, completion, self.shutdown().cause());
             return;
         }
         if let Some(monitoring) = monitoring {
@@ -228,8 +226,6 @@ impl Drop for CurrentTask<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use super::*;
 
     #[test]

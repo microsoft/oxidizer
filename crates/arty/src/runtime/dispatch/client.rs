@@ -67,39 +67,25 @@ impl DispatcherClient {
         self.core.shutdown()
     }
 
-    /// Submits to a previously resolved worker without discarding destination affinity.
-    pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        self.core.spawn_on_worker(worker, future_factory, identity)
-    }
-
-    /// Gives a task to the thread pool.
-    pub(crate) fn place<FF, F>(&self, future_factory: FF, options: crate::task::preparation::SpawnOptions) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        self.core.place(future_factory, options)
-    }
-
-    /// Gives a task to the thread pool, and relocates its result.
-    pub(crate) fn place_relocating<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: ThreadAware + 'static,
-    {
-        self.core.place_relocating(future_factory, identity)
-    }
-
-    pub(crate) fn spawn_at_worker_relocating<FF, F>(
+    /// Submits a remote task to `worker`, or to the thread pool when `worker` is `None`.
+    pub(crate) fn spawn_remote<FF, F>(
         &self,
-        worker: &WorkerRef,
+        worker: Option<&WorkerRef>,
+        future_factory: FF,
+        identity: TaskIdentity,
+    ) -> JoinHandle<F::Output>
+    where
+        FF: FnOnce(Context) -> F + Send + 'static,
+        F: Future + 'static,
+        F::Output: Send + 'static,
+    {
+        self.core.spawn_remote(worker, future_factory, identity)
+    }
+
+    /// Submits a remote task whose result relocates from the worker that runs it.
+    pub(crate) fn spawn_remote_relocating<FF, F>(
+        &self,
+        worker: Option<&WorkerRef>,
         future_factory: FF,
         identity: TaskIdentity,
     ) -> JoinHandle<F::Output>
@@ -108,7 +94,7 @@ impl DispatcherClient {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        self.core.spawn_at_worker_relocating(worker, future_factory, identity)
+        self.core.spawn_remote_relocating(worker, future_factory, identity)
     }
 
     pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
@@ -399,11 +385,11 @@ mod tests {
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
         let first = client.worker(threads[0].id()).unwrap();
-        drop(client.spawn_at_worker_relocating(&first, |_| async {}, identity));
+        drop(client.spawn_remote_relocating(Some(&first), |_| async {}, identity));
         first_rx.spawn_receiver().try_recv().unwrap();
 
         let second = client.worker(threads[1].id()).unwrap();
-        drop(client.spawn_at_worker_relocating(&second, |_| async {}, identity));
+        drop(client.spawn_remote_relocating(Some(&second), |_| async {}, identity));
         second_rx.spawn_receiver().try_recv().unwrap();
         seismograph::recorder(seismograph::recorder::Configuration::default());
     }

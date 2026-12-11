@@ -3,15 +3,12 @@
 
 //! Commands and queued work sent to an asynchronous worker.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-use arty_executor::discard_task_panic_payload;
 use performables::sync::channel;
 use thread_aware::Thread;
 
 use crate::runtime::hook::HookRegistration;
 use crate::task::Context;
-use crate::task::preparation::RemoteFutureFactory;
+use crate::task::preparation::{RemoteFutureFactory, discard_panicking_drop};
 
 pub(crate) type IoAccess = Box<dyn FnOnce(&Context) + Send>;
 
@@ -35,21 +32,11 @@ impl<T> QueuedClosure<T> {
 
 impl<T> Drop for QueuedClosure<T> {
     fn drop(&mut self) {
-        let Some(closure) = self.inner.take() else {
-            return;
-        };
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(closure))) {
-            discard_task_panic_payload(panic);
+        if let Some(closure) = self.inner.take() {
+            discard_panicking_drop(closure);
         }
     }
 }
-
-/// Owns a complete submission closure until the destination worker registers it.
-///
-/// The closure includes every unregistered capture, such as the user's factory and its result
-/// sender. Captured endpoints retain their own disposal guards for paths that do not pass through
-/// this wrapper.
-pub(crate) type QueuedFactory = QueuedClosure<RemoteFutureFactory>;
 
 /// Owns a synchronous I/O access closure until the destination worker invokes it.
 pub(crate) type QueuedIoAccess = QueuedClosure<IoAccess>;
@@ -61,7 +48,7 @@ pub(crate) type QueuedIoAccess = QueuedClosure<IoAccess>;
 #[derive(derive_more::Debug)]
 pub(crate) struct SpawnCommand {
     #[debug(skip)]
-    pub(crate) future_factory: QueuedFactory,
+    pub(crate) future_factory: RemoteFutureFactory,
 }
 
 /// System work processed before task submissions in each worker cycle.
@@ -140,20 +127,8 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
 
     use arty_executor::Executor;
-    use thread_aware::ThreadBuilder;
 
     use super::*;
-    use crate::runtime::dispatch::DispatcherClient;
-
-    fn spawn_options(future_size: usize) -> crate::task::preparation::SpawnOptions {
-        let thread = ThreadBuilder::default().build(std::thread::current().id());
-        let dispatcher = DispatcherClient::for_test(&thread);
-        crate::task::preparation::SpawnOptions::new(
-            dispatcher.monitoring(),
-            seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(future_size, None),
-        )
-    }
 
     #[test]
     fn private_commands_keep_distinct_debug_labels() {
@@ -168,7 +143,6 @@ mod tests {
             "AccessIo"
         );
     }
-    use crate::task::preparation::prepare_remote;
 
     struct PanicWake(AtomicBool);
 
@@ -209,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_factory_into_inner_returns_the_factory() {
+    fn remote_factory_registers_on_the_worker() {
         let runtime = crate::runtime::Runtime::builder()
             .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
             .build()
@@ -222,26 +196,34 @@ mod tests {
             factory_invoked.store(true, Ordering::Release);
         });
 
-        QueuedFactory::new(factory).into_inner().register(context, &executor.tasks());
+        factory.register(&context, &executor.tasks());
 
         assert!(invoked.load(Ordering::Acquire));
         runtime.stop().unwrap();
     }
 
     #[test]
-    fn queued_factory_disposal_contains_join_notification_panic() {
+    fn remote_factory_disposal_contains_join_notification_panic() {
         let result_pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
-        let (factory, join) = prepare_remote(
-            &result_pool,
-            |_| std::future::ready(42),
-            spawn_options(size_of::<std::future::Ready<i32>>()),
-        );
+        let (join, result_tx) = result_pool.handle::<i32>();
+        let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
+        let factory = RemoteFutureFactory::new(move |cx, tasks| {
+            crate::task::preparation::register_remote_factory(
+                identity,
+                None,
+                None,
+                |_| std::future::ready(42),
+                cx,
+                tasks,
+                result_tx,
+            );
+        });
         let mut join = pin!(join);
         let wake = Arc::new(PanicWake(AtomicBool::new(false)));
         let waker = Waker::from(Arc::clone(&wake));
         assert!(join.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
 
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(QueuedFactory::new(factory)))).unwrap();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(factory))).unwrap();
 
         let Poll::Ready(Err(error)) = join.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("discarded queued task must report cancellation");
@@ -251,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_factory_disposal_contains_captured_destructor_panic() {
+    fn remote_factory_disposal_contains_captured_destructor_panic() {
         let drops = Arc::new(AtomicUsize::new(0));
         let capture = PanicOnDrop(Arc::clone(&drops));
         let factory = RemoteFutureFactory::new(move |_, _| {
@@ -259,7 +241,7 @@ mod tests {
         });
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(QueuedFactory::new(factory));
+            drop(factory);
         }));
 
         result.unwrap();

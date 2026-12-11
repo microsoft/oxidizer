@@ -13,7 +13,6 @@ use seismograph_runtime::TaskIdentity;
 use crate::core::ThreadAware;
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
-use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::task::{Context, JoinHandle};
 
 type BoxedFutureFactory<'a, R> = Box<dyn (FnOnce(Context) -> LocalBoxFuture<'a, R>) + 'a + Send>;
@@ -35,16 +34,16 @@ struct ScopedStorage<T> {
 }
 
 impl<FF> ScopedStorage<FF> {
-    fn into_future<F>(self, cx: Context) -> ScopedStorage<impl Future<Output = F::Output>>
+    fn into_future<F>(self, cx: Context) -> ScopedStorage<F>
     where
         FF: FnOnce(Context) -> F,
         F: Future,
     {
-        let Self { inner, completion } = self;
-        ScopedStorage {
-            inner: async move { inner(cx).await },
-            completion,
-        }
+        // Keep `completion` alive until `(self.inner)(cx)` finishes or unwinds, so
+        // caller-borrowing factory captures always drop before `ScopedJoin` unblocks.
+        let completion = self.completion;
+        let inner = (self.inner)(cx);
+        ScopedStorage { inner, completion }
     }
 }
 
@@ -117,12 +116,9 @@ impl RuntimeScheduler {
         // is destroyed. The final sender is dropped after those fields, including on
         // cancellation or panic. Receiving the result alone is not a destruction guarantee.
         let factory = unsafe { std::mem::transmute::<BoxedFutureFactory<'a, R>, BoxedFutureFactory<'static, R>>(factory) };
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::future_context(&factory, None),
-        );
-        let task = self.dispatcher.place(factory, options);
+        let task = self
+            .dispatcher
+            .spawn_remote(None, factory, TaskIdentity::from_location(Location::caller()));
         futures::executor::block_on(task).map_err(Error::new)
     }
 
@@ -154,12 +150,8 @@ impl RuntimeScheduler {
             data.relocate(None, cx.thread());
             future_factory(cx, data)
         };
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::future_context(&future_factory, LocalWorker::current_task()),
-        );
-        self.dispatcher.place(future_factory, options)
+        self.dispatcher
+            .spawn_remote(None, future_factory, TaskIdentity::from_location(Location::caller()))
     }
 
     /// Runs a blocking function on the runtime's blocking pool.
