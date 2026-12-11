@@ -60,6 +60,25 @@ packaged contents.
 
 Pull request titles must follow [Conventional Commits](https://www.conventionalcommits.org/) naming, e.g. `feat(bytesbuf): add new metric` or `fix(cachet): correct eviction logic`.
 
+This repository squash-merges pull requests and uses the pull request title as
+the commit subject. The release script generates changelog entries from commit
+subjects for each package directory with `git log --pretty=format:%s`.
+
+For a commit-derived changelog entry, mark a breaking change with `!` before
+the `:` in the pull request title, for example `feat(api)!: ...`. A
+`BREAKING CHANGE:` footer in the pull request or commit body does not mark the
+generated entry as breaking.
+
+For eligible commit types, the optional `(scope)` in the title does not limit
+which packages receive the breaking entry. The entry appears in a package's
+changelog if the commit changes that package's directory and falls within its
+release range. The script still omits ignored commit types such as `test`,
+even when the title includes `!`.
+
+These rules apply only to commit-derived changelog entries. The release planner
+handles version increments and dependency cascades separately. See
+[docs/releasing.md](docs/releasing.md).
+
 ## Convenience constructors and default values
 
 Convenience constructors and `Default` implementations exist for examples, demos, and

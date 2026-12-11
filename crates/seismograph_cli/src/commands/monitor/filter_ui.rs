@@ -339,15 +339,7 @@ impl App {
         let Some(popup) = &self.filters.popup else {
             return;
         };
-        let area = frame.area();
-        let width = area.width.min(100);
-        let height = area.height.min(17);
-        let area = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
+        let area = super::table_ui::centered_rect(frame.area(), 100, 17);
         let block = Block::default()
             .title(" Stack filters - whole records ")
             .title_bottom(" F1 help | Tab/up/down fields | Enter apply | Esc cancel ")
@@ -422,17 +414,15 @@ fn visible_tail(value: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
     use seismograph::recorder::thread::ThreadId;
-    use seismograph::snapshot::DecodedSnapshot;
+    use seismograph::snapshot::{DecodedSnapshot, Symbol};
     use seismograph_protocol::message::RecordingConfiguration;
     use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
-    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
 
     use super::super::app::MonitorTab;
     use super::super::test_ui::buffer_text;
@@ -507,35 +497,26 @@ mod tests {
                 .call_stack(vec![Address::new(id)])
             })
             .collect();
-        let addresses = [(1, "app::work"), (2, "noise::work")]
+        let symbols = [(1, "app::work"), (2, "noise::work")]
             .into_iter()
             .map(|(address, symbol)| {
-                AddressLookup::from_fields(AddressLookupFields {
-                    address,
-                    symbol: Some(symbol.into()),
-                    filename: None,
-                    line: None,
-                    column: None,
-                })
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(symbol.into());
+                value
             })
             .collect();
-        let index = Arc::new(FilterIndex::new(
-            {
-                let mut updated = DecodedSnapshot::default();
-                updated.events = {
-                    let mut updated = Events::default();
-                    updated.total_events = 2;
-                    updated.events = events;
-                    updated
-                };
+        let mut capture = super::super::snapshot::prepare({
+            let mut updated = DecodedSnapshot::default();
+            updated.events = {
+                let mut updated = Events::default();
+                updated.total_events = 2;
+                updated.events = events;
                 updated
-            },
-            None,
-            None,
-            addresses,
-            HashSet::new(),
-        ));
-        let mut capture = index.render(&FilterSpec::default());
+            };
+            updated.symbols = symbols;
+            updated
+        })
+        .unwrap();
         capture.captured_at = Some(SystemTime::UNIX_EPOCH);
         capture.captured_instant = Some(Instant::now());
         capture

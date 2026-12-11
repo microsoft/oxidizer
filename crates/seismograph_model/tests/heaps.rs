@@ -442,3 +442,55 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
     assert!(malformed.to_string().contains("invalid allocator source payload"));
     assert!(std::error::Error::source(&malformed).is_some());
 }
+
+#[test]
+fn runtime_source_validation_and_unknown_sources_preserve_sibling_heaps() {
+    let runtime_source = |data: Vec<u8>| {
+        SourceSnapshot::new(
+            seismograph_runtime::snapshot::source::ID,
+            "runtime",
+            seismograph_runtime::snapshot::source::SCHEMA_VERSION,
+        )
+        .data(data)
+    };
+    let empty_runtime_payload = || seismograph_runtime::snapshot::encode(&seismograph_runtime::snapshot::Snapshot::new()).unwrap();
+
+    let unsupported = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![SourceSnapshot::new(seismograph_runtime::snapshot::source::ID, "runtime", u16::MAX)];
+        value
+    })
+    .unwrap_err();
+    assert!(unsupported.to_string().contains("unsupported runtime source schema 65535"));
+
+    let valid_runtime = runtime_source(empty_runtime_payload());
+    let duplicate = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![valid_runtime.clone(), valid_runtime.clone()];
+        value
+    })
+    .unwrap_err();
+    assert!(
+        duplicate
+            .to_string()
+            .contains("multiple runtime sources make the capture ambiguous")
+    );
+
+    let malformed = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![runtime_source(Vec::new())];
+        value
+    })
+    .unwrap_err();
+    assert!(malformed.to_string().contains("invalid runtime source payload"));
+
+    let unknown = SourceSnapshot::new(seismograph::snapshot::SourceId::new(42), "unknown", 0);
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![valid_runtime, unknown, source_snapshot(source::ID, &native_snapshot())];
+        value
+    })
+    .unwrap();
+    assert!(model.heaps().native().is_some());
+    assert!(model.heaps().mimalloc().is_none());
+}

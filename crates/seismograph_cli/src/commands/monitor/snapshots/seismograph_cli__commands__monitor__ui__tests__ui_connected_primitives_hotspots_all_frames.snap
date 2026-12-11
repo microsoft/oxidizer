@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui_tests.rs
+expression: rendered
+---
+120x24
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Primitive Types · 1-2 of 2 · 5 retained primitive · 10 source accepted · 1 overwritten ──────────────────────────────┐
+│Type                        Events        Objects   Contentions▼                                                      │
+│Mutex                            2              1              1                                                      │
+│Arc                              3              1              0                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 1-3 of 3 ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Operation                           Events▼      Objects      Threads     Hotspots                                    │
+│Clone                                     1            1            1            1                                    │
+│Deref                                     1            1            1            1                                    │
+│Final drop                                1            1            1            1                                    │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 1-1 of 1 ───────────────────────────────┐┌ Stack Trace · all frames · app::free (free.rs:30) ─────────────┐
+│     Events▼ Location                               ││Location: not captured                                          │
+└────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.29.4] - 2026-12-09
+
+- Update test coverage and inherited `jiff` dependency requirement.
+- Update the local requirement for `observed_utils` from `^0.7.0` to `^0.8.0`.
+
 ## [0.29.3] - 2026-11-24
 
 - Update Jiff and Observed formatting utility requirements.

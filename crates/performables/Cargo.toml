@@ -3,7 +3,7 @@
 
 [package]
 name = "performables"
-version = "0.5.0"
+version = "0.6.0"
 description = "Performance-oriented ownership and asynchronous synchronization primitives."
 readme = "README.md"
 keywords = ["async", "concurrency", "synchronization", "telemetry"]
@@ -24,6 +24,8 @@ min-lines-percent = 99.8
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
+    "futures_core::stream::Stream",
+    "futures_sink::Sink",
     "serde_core::de::Deserialize",
     "serde_core::ser::Serialize",
     "thread_aware_core::thread::NumaNode",
@@ -31,8 +33,15 @@ allowed_external_types = [
     "thread_aware_core::thread_aware::ThreadAware",
 ]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
+# Implements `futures_sink::Sink` for queue senders.
+futures-sink = ["dep:futures-sink"]
+# Implements `futures_core::Stream` for queue receivers.
+futures-stream = ["dep:futures-core"]
 # Marker feature selecting the Loom model-checking test target. The model itself
 # is compiled under `--cfg loom` by `just anvil-loom`.
 loom = []
@@ -41,6 +50,8 @@ serde = ["dep:serde"]
 
 [dependencies]
 derive_more = { workspace = true, features = ["debug"] }
+futures-core = { workspace = true, optional = true }
+futures-sink = { workspace = true, optional = true }
 seismograph = { workspace = true, optional = true }
 serde = { workspace = true, features = ["std"], optional = true }
 thread_aware_core = { workspace = true, features = ["std"] }
@@ -54,6 +65,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 criterion = { workspace = true }
+futures-core = { workspace = true }
+futures-sink = { workspace = true }
 many_cpus = { workspace = true }
 metabench = { path = "../metabench" }
 seismograph = { path = "../seismograph", features = ["test-util"] }
@@ -97,6 +110,11 @@ name = "seismograph_monitor"
 required-features = ["seismograph"]
 
 [[test]]
+name = "channel_futures"
+path = "tests/channel_futures.rs"
+required-features = ["futures-sink", "futures-stream"]
+
+[[test]]
 name = "loom_arc_affinity"
 path = "tests/loom_arc_affinity.rs"
 required-features = ["loom"]
@@ -105,6 +123,16 @@ required-features = ["loom"]
 name = "loom_sync_primitives"
 path = "tests/loom_sync_primitives.rs"
 required-features = ["loom"]
+
+[[test]]
+name = "loom_semaphore"
+path = "tests/loom_semaphore.rs"
+required-features = ["loom"]
+
+[[test]]
+name = "atomic_waker_telemetry"
+path = "tests/atomic_waker_telemetry.rs"
+required-features = ["seismograph"]
 
 [[test]]
 name = "mutex_telemetry"
@@ -166,6 +194,11 @@ required-features = ["serde"]
 [[test]]
 name = "sync"
 required-features = ["serde", "seismograph"]
+
+[[test]]
+name = "semaphore_telemetry"
+path = "tests/semaphore_telemetry.rs"
+required-features = ["seismograph"]
 
 # >>> anvil-managed: anvil-lints
 [lints]
