@@ -6,8 +6,6 @@
 
 //! Public behavior tests for local arena-aware Serde.
 
-mod common;
-
 use multitude::de::{DeserializationLimits, LocalDeserializeIn};
 use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
 #[derive(Debug, PartialEq, LocalDeserializeIn)]
@@ -211,9 +209,9 @@ fn json_helpers_enforce_limits_reuse_storage_and_stream_values() {
 
 #[test]
 fn local_deserialize_in_accepts_non_send_allocator() {
-    let allocator = common::FailingAllocator::new(8);
+    let allocator = multitude_testing::FailingAllocator::new(8);
     let arena = LocalArena::new_in(allocator);
-    let value: Record<LocalBox<str, common::FailingAllocator>> =
+    let value: Record<LocalBox<str, multitude_testing::FailingAllocator>> =
         arena.deserialize_json(r#"{"renamed":"thread-affine","ordinary":"std"}"#).unwrap();
     assert_eq!(value.value.as_str(), "thread-affine");
 }

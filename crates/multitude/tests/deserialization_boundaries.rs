@@ -13,8 +13,6 @@ use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ReplayError;
 
-mod common;
-
 #[test]
 fn integer_widths_and_all_boundaries() {
     let arena = Arena::new();
@@ -401,7 +399,7 @@ fn limits_boundaries_and_error_sources() {
 
 #[test]
 fn deserialization_failure_is_returned() {
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let arena = Arena::new_in(multitude_testing::FailingAllocator::new(0));
     for input in [r#""owned""#, "[1]", r#"{"key":true}"#] {
         expect_error(arena.deserialize_json::<Value<_>, _>(input));
     }

@@ -7,8 +7,6 @@
 #![allow(clippy::std_instead_of_core, reason = "tests use std for thread/sync primitives")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use core::cmp::Ordering;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::thread;

@@ -8,8 +8,6 @@ use std::mem::MaybeUninit;
 
 use multitude::Arena;
 
-mod common;
-
 #[cfg(feature = "stats")]
 #[test]
 fn unallocated_arena_reports_zero_for_every_counter_and_live_gauge() {
@@ -156,7 +154,7 @@ fn prefixed_utf16_reserves_every_unit_and_aligns_after_an_odd_cursor() {
 #[cfg(all(feature = "utf16", feature = "stats"))]
 #[test]
 fn prefixed_utf16_oversized_cutover_uses_prefix_and_every_unit() {
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         let arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4097).build();
         let text = "a".repeat(2045);
@@ -218,7 +216,7 @@ fn allocator_alignment_changes_relocate_and_zero_shrink_releases_ownership() {
 
     use allocator_api2::alloc::Allocator;
 
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         let arena = Arena::new_in(tracker.clone());
         let allocator = &arena;
@@ -420,8 +418,8 @@ fn utf16_drain_includes_surrogate_range_endpoints() {
 
 #[test]
 fn fallible_collection_operations_propagate_exhaustion() {
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
-    let other_arena = Arena::new_in(common::FailingAllocator::new(1));
+    let arena = Arena::new_in(multitude_testing::FailingAllocator::new(0));
+    let other_arena = Arena::new_in(multitude_testing::FailingAllocator::new(1));
     arena.try_alloc_string_from_utf8_lossy([0xff, b'a']).unwrap_err();
     arena.try_alloc_box(()).unwrap_err();
     let oversized = "x".repeat(100_000);
@@ -467,7 +465,7 @@ fn json_errors_retain_successful_callback_prefix_and_reject_trailing_input() {
     assert!(error.as_json_error().to_string().contains("trailing characters"));
     let error = arena.deserialize_json::<multitude::Rc<[u32]>, _>(r#"[7,"wrong"]"#).unwrap_err();
     assert!(error.to_string().contains("invalid type"));
-    let failing = Arena::new_in(common::FailingAllocator::new(0));
+    let failing = Arena::new_in(multitude_testing::FailingAllocator::new(0));
     let mut values = failing.alloc_vec::<u32>();
     let mut deserializer = serde_json::Deserializer::from_str("[7]");
     values.deserialize_reusing(&mut deserializer).unwrap_err();
@@ -476,7 +474,7 @@ fn json_errors_retain_successful_callback_prefix_and_reject_trailing_input() {
 
 #[test]
 fn exhausted_allocator_still_allows_zero_copy_split() {
-    let allocator = common::FailingAllocator::new(1);
+    let allocator = multitude_testing::FailingAllocator::new(1);
     let arena = Arena::new_in(allocator);
     let mut values = arena.alloc_vec_with_capacity(3);
     values.extend([7_u32, 11, 19]);
@@ -494,7 +492,9 @@ fn exhausted_allocator_still_allows_zero_copy_split() {
 fn lossy_string_suffix_growth_failure_is_returned() {
     let mut input = vec![0xff; 1500];
     input.extend(std::iter::repeat_n(b'a', 3500));
-    let arena = Arena::builder_in(common::FailingAllocator::new(1)).max_normal_alloc(4096).build();
+    let arena = Arena::builder_in(multitude_testing::FailingAllocator::new(1))
+        .max_normal_alloc(4096)
+        .build();
     arena.try_alloc_string_from_utf8_lossy(&input).unwrap_err();
     #[cfg(feature = "stats")]
     assert_eq!(arena.stats().oversized_chunks_allocated, 1);

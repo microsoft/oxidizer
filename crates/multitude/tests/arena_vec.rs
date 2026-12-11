@@ -11,8 +11,6 @@
 #![allow(dead_code, reason = "test-local structs with unused fields")]
 #![allow(clippy::panic_in_result_fn, reason = "tests deliberately trigger panics")]
 
-mod common;
-
 use core::cmp::Ordering;
 
 use multitude::Arena;
@@ -104,7 +102,7 @@ fn traits_compile() {
     assert_ne!(a, c);
     assert_eq!(a.cmp(&c), Ordering::Less);
     assert_eq!(a.partial_cmp(&c), Some(Ordering::Less));
-    assert_eq!(common::hash_of(&a), common::hash_of(&b));
+    assert_eq!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
 }
 
 #[test]
@@ -141,7 +139,7 @@ fn try_with_capacity_in_zero_does_not_allocate() {
 
 #[test]
 fn try_push_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut v: Vec<u32, _> = arena.alloc_vec();
     let _ = v.try_push(1).unwrap_err();
@@ -149,7 +147,7 @@ fn try_push_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_reserve_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut v: Vec<u32, _> = arena.alloc_vec();
     let _ = v.try_reserve(16).unwrap_err();
@@ -157,7 +155,7 @@ fn try_reserve_returns_err_on_alloc_failure() {
 
 #[test]
 fn try_with_capacity_in_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let result: Result<Vec<u32, _>, _> = arena.try_alloc_vec_with_capacity(16);
     let _ = result.unwrap_err();
@@ -385,7 +383,7 @@ fn try_reserve_exact_succeeds() {
 
 #[test]
 fn try_reserve_exact_returns_err_on_alloc_failure() {
-    let alloc = common::FailingAllocator::new(0);
+    let alloc = multitude_testing::FailingAllocator::new(0);
     let arena = Arena::new_in(alloc);
     let mut v: Vec<u32, _> = arena.alloc_vec();
     let _ = v.try_reserve_exact(16).unwrap_err();
@@ -1495,9 +1493,6 @@ mod growth_and_ownership {
 
     use multitude::Arena;
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     #[derive(Clone, Debug)]
     struct Tracked {
         val: u32,
@@ -1915,8 +1910,7 @@ mod vec_freeze_try_into_arc_slice {
     #![allow(clippy::needless_borrows_for_generic_args, reason = "tests prefer explicit borrows")]
     #![allow(clippy::redundant_slicing, reason = "tests prefer explicit slicing")]
     use multitude::Arena;
-
-    use crate::common::SyncFailingAllocator;
+    use multitude_testing::SendFailingAllocator;
 
     #[test]
     fn try_into_arc_ok() {
@@ -1931,7 +1925,7 @@ mod vec_freeze_try_into_arc_slice {
 
     #[test]
     fn try_into_arc_err_on_failing_allocator() {
-        let a = Arena::new_in(SyncFailingAllocator::new(1));
+        let a = Arena::new_in(SendFailingAllocator::new(1));
         // Fill most of the first chunk, then split: the tail has no freeze
         // prefix of its own, so freezing it into an `Arc` (a copy of equal
         // size) must acquire a second chunk, which the failing allocator
@@ -2055,8 +2049,7 @@ mod vec_mutate_extras {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use multitude::Arena;
-
-    use crate::common::FailingAllocator;
+    use multitude_testing::FailingAllocator;
 
     #[test]
     fn insert_panics_on_failing_allocator() {

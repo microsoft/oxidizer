@@ -6,8 +6,6 @@
 #![cfg(feature = "bytemuck")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use std::thread;
 
 use bytemuck::Zeroable;
@@ -228,9 +226,7 @@ mod allocation_failures {
     #![allow(clippy::assertions_on_result_states, reason = "tests assert error returns directly")]
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common::{self, FailingAllocator, SendFailingAllocator};
+    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     #[should_panic(expected = "bytemuck: arena allocation failed")]

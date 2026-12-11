@@ -7,8 +7,6 @@
 //! access; dedicated tests cover the underlying unsafe paths under Miri.
 #![cfg(not(miri))]
 
-mod common;
-
 mod bolero_local_arena {
     #![allow(clippy::std_instead_of_core, reason = "Bolero fuzz test uses host collections")]
     #![allow(clippy::std_instead_of_alloc, reason = "Bolero fuzz test uses host collections")]
@@ -147,9 +145,6 @@ mod bolero_lifecycle {
 
     use bolero::TypeGenerator;
     use multitude::{Arc, Arena, Box as ArenaBox};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     /// Counter shared between the test driver and every [`Tracker`].
     /// A fresh pair is allocated per iteration so concurrent runs don't
@@ -749,9 +744,6 @@ mod bolero_panic_safety {
 
     use bolero::TypeGenerator;
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     type Counter = StdArc<AtomicUsize>;
 
