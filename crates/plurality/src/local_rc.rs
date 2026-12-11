@@ -52,9 +52,16 @@ impl<T, A: Allocator> LocalRc<T, A> {
     }
 
     /// Erases a pinned handle while preserving its pinning guarantee.
+    ///
+    /// Pinning requires `A: 'static`.
     #[must_use]
-    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<LocalRc<U, A>> {
+    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<LocalRc<U, A>>
+    where
+        A: 'static,
+    {
         // SAFETY: no ordinary handle escapes before the erased handle is pinned.
+        // `A: 'static` guarantees the backing allocator cannot reclaim storage
+        // while a forgotten handle retains its pool claim.
         unsafe {
             let owner = Pin::into_inner_unchecked(this);
             LocalRc::into_pin_fresh(Self::unsize(owner, coercion))
@@ -77,8 +84,12 @@ impl<T: ?Sized, A: Allocator> LocalRc<T, A> {
     /// # Safety
     /// No ordinary unpinned alias may exist.
     #[inline]
-    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self> {
-        // SAFETY: required by the caller contract.
+    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self>
+    where
+        A: 'static,
+    {
+        // SAFETY: required by the caller contract. A `'static` allocator cannot
+        // be reclaimed while a forgotten pin retains its pool claim.
         unsafe { Pin::new_unchecked(this) }
     }
 

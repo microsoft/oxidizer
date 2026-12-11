@@ -198,12 +198,18 @@ impl<T, A: Allocator> LocalBox<MaybeUninit<T>, A> {
 
     /// Converts a pinned, uninitialized box into a pinned, initialized one.
     ///
+    /// Pinning requires `A: 'static`.
+    ///
     /// # Safety
     /// The value must have been fully initialized before calling.
     #[must_use]
-    pub unsafe fn assume_init_pin(this: Pin<Self>) -> Pin<LocalBox<T, A>> {
+    pub unsafe fn assume_init_pin(this: Pin<Self>) -> Pin<LocalBox<T, A>>
+    where
+        A: 'static,
+    {
         // SAFETY: the caller guarantees the value is initialized; the slot
-        // address is unchanged, so re-pinning is sound.
+        // address is unchanged, so re-pinning is sound. A `'static` allocator
+        // cannot be reclaimed while a forgotten pin retains its pool claim.
         unsafe {
             let inner = Pin::into_inner_unchecked(this);
             Pin::new_unchecked(inner.assume_init())
