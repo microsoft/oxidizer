@@ -4399,11 +4399,16 @@ dependencies = [
  "mimalloc",
  "object-pool",
  "opool",
+ "plurality_testing",
  "sharded-slab",
  "slab",
  "slotmap",
  "static_assertions",
 ]
+
+[[package]]
+name = "plurality_testing"
+version = "0.0.0"
 
 [[package]]
 name = "portable-atomic"
