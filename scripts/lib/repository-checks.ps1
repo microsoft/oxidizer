@@ -7,7 +7,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Converts Anvil's affected-package Cargo selection into package names.
+# Converts Anvil's affected package file into package names.
 # The parser fails on unknown forms so a changed Anvil output cannot silently
 # remove repository checks.
 function ConvertFrom-RepositoryCheckImpact {
@@ -19,38 +19,15 @@ function ConvertFrom-RepositoryCheckImpact {
     )
 
     $tokens = @($Selection -split '\s+' | Where-Object { $_ })
-    if ($tokens.Count -eq 1 -and $tokens[0] -eq '--workspace') {
-        return [pscustomobject]@{
-            SelectAll = $true
-            Packages = [string[]]@()
-        }
-    }
-    if ($tokens.Count -eq 1 -and $tokens[0] -eq '--skip') {
-        return [pscustomobject]@{
-            SelectAll = $false
-            Packages = [string[]]@()
-        }
-    }
-    if ($tokens.Count -eq 0) {
-        throw 'Anvil returned an empty affected-package selection.'
-    }
-
     $packages = [System.Collections.Generic.List[string]]::new()
-    for ($index = 0; $index -lt $tokens.Count; $index += 2) {
-        if ($tokens[$index] -ne '--package' -or $index + 1 -ge $tokens.Count) {
-            throw "Anvil returned an unsupported affected-package selection: $Selection"
-        }
-
-        $specification = $tokens[$index + 1]
-        $separator = $specification.LastIndexOf('@')
-        if ($separator -le 0 -or $separator -eq $specification.Length - 1) {
+    foreach ($specification in $tokens) {
+        if ($specification -notmatch '^([A-Za-z0-9_-]+)@([^@\s]+)$') {
             throw "Anvil returned an invalid package specification: $specification"
         }
-        $packages.Add($specification.Substring(0, $separator))
+        $packages.Add($Matches[1])
     }
 
     [pscustomobject]@{
-        SelectAll = $false
         Packages = [string[]]$packages
     }
 }
@@ -65,10 +42,6 @@ function Test-RepositoryCheckPackage {
         [Parameter(Mandatory)]
         [string[]]$Package
     )
-
-    if ($Impact.SelectAll) {
-        return $true
-    }
 
     $impactedPackages = [System.Collections.Generic.HashSet[string]]::new(
         [System.StringComparer]::Ordinal
@@ -107,9 +80,8 @@ function Get-RepositoryCheckSelection {
     $releaseInput = @(
         $ChangedPath | Where-Object {
             $_ -eq 'justfile' -or
-            $_ -like 'justfiles/*' -or
+            $_ -like '.anvil/*' -or
             $_ -eq '.cargo/config.toml' -or
-            $_ -like '.github/actions/anvil-setup/*' -or
             $_ -eq '.github/workflows/repository-checks.yml' -or
             $_ -eq 'Cargo.toml' -or
             $_ -eq 'Cargo.lock' -or
