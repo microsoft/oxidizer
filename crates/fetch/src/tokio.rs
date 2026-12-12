@@ -12,8 +12,7 @@
 use anyspawn::Spawner;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch_hyper::HyperTransportBuilder;
-use fetch_options::{SocketOptions, TransportOptions};
-use fetch_tls::{TlsBackend, TlsBackendBuilder};
+use fetch_options::SocketOptions;
 use http::uri::Scheme;
 use http_extensions::{HttpError, Result};
 #[cfg(not(test))]
@@ -29,7 +28,6 @@ use tower_service::Service as _;
 use crate::custom::{CustomContext, CustomDeps, Isolation};
 use crate::error_labels::LABEL_SCHEME_NOT_ALLOWED;
 use crate::handlers::TransportHandler;
-use crate::tls::TlsOptions;
 use crate::{HttpClient, HttpClientBuilder};
 
 #[cfg(test)]
@@ -86,7 +84,8 @@ impl Default for TokioDeps {
 /// Options specific to the Tokio transport.
 ///
 /// These options control the `TCP` sockets that the bundled transport opens. They are separate
-/// from [`TransportOptions`] because a transport that does not own sockets cannot apply them.
+/// from [`TransportOptions`](fetch_options::TransportOptions) because a transport that does not
+/// own sockets cannot apply them.
 ///
 /// Pass an instance to [`HttpClient::builder_tokio_with_options`] to apply it.
 ///
@@ -330,50 +329,13 @@ fn io_error_kind(mut error: &(dyn std::error::Error + 'static)) -> std::io::Erro
 }
 
 fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOptions) -> fetch_hyper::HyperTransport {
-    let tls_backend = build_tls_backend(&cx.options, cx.tls);
+    let tls_backend = crate::tls::build_tls_backend(&cx.options, cx.tls);
     let connector = TokioConnector::new(options.socket);
 
     HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.body_builder, cx.options, cx.sink)
         .pool_index(cx.pool_index)
         .client_attributes(cx.runtime, cx.transport, cx.client_name)
         .build(tls_backend)
-}
-
-/// Builds a [`TlsBackend`] from the client [`TlsOptions`].
-///
-/// With `rustls`, the backend uses aws-lc-rs and the platform trust store. rustls is the default.
-/// If only `native-tls` is enabled, native TLS is the default.
-fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend {
-    let mut builder = TlsBackendBuilder::new();
-    if !options.supported_http_versions.is_empty() {
-        builder = builder.supported_http_versions(&options.supported_http_versions);
-    }
-
-    #[cfg(any(feature = "rustls", test))]
-    let builder = {
-        // rustls uses aws-lc-rs by default.
-        let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = std::sync::Arc::new(
-            rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
-                .expect("the platform certificate verifier must initialize with the aws-lc-rs crypto provider"),
-        );
-        // configure_rustls makes rustls the default backend.
-        builder.configure_rustls(provider, verifier)
-    };
-
-    #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
-    let builder = with_native_tls_default(builder);
-
-    // Transport build is infallible, so invalid TlsOptions are a programming error reported
-    // during client construction.
-    builder
-        .build_backend(tls)
-        .expect("TLS backend construction must succeed for the configured TlsOptions")
-}
-
-#[cfg(any(test, all(feature = "native-tls", not(feature = "rustls"))))]
-fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
-    builder.defaults_to_native_tls()
 }
 
 #[cfg(test)]
@@ -392,15 +354,6 @@ mod tests {
     use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
 
     static_assertions::assert_impl_all!(super::TokioDeps: Default);
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
-    fn native_tls_default_is_used_when_no_backend_is_explicit() {
-        let builder = super::with_native_tls_default(super::TlsBackendBuilder::new());
-        let backend = builder.build_backend(super::TlsOptions::default()).unwrap();
-
-        assert!(matches!(backend, super::TlsBackend::NativeTls(_)));
-    }
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and socket option forwarding")]
@@ -431,7 +384,7 @@ mod tests {
         for versions in [vec![http::Version::HTTP_2], vec![http::Version::HTTP_11]] {
             let mut options = fetch_options::TransportOptions::default();
             options.supported_http_versions = versions.clone();
-            let backend = super::build_tls_backend(&options, crate::tls::TlsOptions::default());
+            let backend = crate::tls::build_tls_backend(&options, crate::tls::TlsOptions::default());
             let fetch_tls::TlsBackend::Rustls(config) = backend else {
                 panic!("unit-test configuration selects rustls");
             };
@@ -640,7 +593,7 @@ mod tests {
         options.supported_http_versions = Vec::new();
 
         // Skip the empty list.
-        let _backend = super::build_tls_backend(&options, TlsOptions::default());
+        let _backend = crate::tls::build_tls_backend(&options, TlsOptions::default());
     }
 
     /// Dials `127.0.0.1:port` over `http` through a [`TokioConnector`] configured with `options`.

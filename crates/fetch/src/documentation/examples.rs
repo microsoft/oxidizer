@@ -18,6 +18,7 @@
 //!
 //! | Example | Description |
 //! |---------|-------------|
+//! | [`fetch_arty`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_arty.rs) | Sends a GET request on Arty. |
 //! | [`fetch_tokio`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_tokio.rs) | Sends GET requests on Tokio, including one from a spawned task. |
 //! | [`fetch_decompression`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_decompression.rs) | Enables gzip response decompression with a fake transport. |
 //! | [`fetch_json`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_json.rs) | Deserializes a JSON response into a borrowed struct with [`fetch_json_ref`](crate::HttpRequestBuilder::fetch_json_ref) against a fake handler. |
