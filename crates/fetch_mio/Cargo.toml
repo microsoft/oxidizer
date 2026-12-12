@@ -106,3 +106,7 @@ harness = false
 name = "fetch_mio_connector_path"
 harness = false
 required-features = ["benchmark"]
+
+[[bench]]
+name = "fetch_mio_loopback"
+harness = false
