@@ -1,0 +1,184 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Measures reads from a real loopback fetch Mio stream.
+
+#![allow(missing_docs, reason = "benchmark code")]
+#![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
+
+use std::hint::black_box;
+use std::io::{self, Write as _};
+use std::net::{Shutdown, TcpListener, TcpStream as StdTcpStream};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+use std::thread;
+use std::time::Duration;
+
+use arty::runtime::{Runtime, ThreadPool};
+use arty_mio::{MioContext, MioOptions};
+use criterion::{BenchmarkId, Criterion};
+use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
+use hyper::rt::{Read as _, ReadBuf};
+use layered::Service as _;
+use templated_uri::BaseUri;
+
+const GROUP: &str = "fetch_mio_read_path/read";
+/// Represents a small caller buffer commonly used by simple stream consumers.
+const LOW_CAPACITY: usize = 1_024;
+/// Represents the large buffer used to expose the full-buffer zeroing cost.
+const HIGH_CAPACITY: usize = 65_536;
+const CASES: [(&str, usize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
+
+/// Owns one real loopback stream and its reusable read destination.
+struct ReadState {
+    /// Runs the connector and stream registration on one Arty worker.
+    runtime: Option<Runtime>,
+    /// Performs the real production Hyper read path.
+    stream: Option<MioStream>,
+    /// Supplies or withholds bytes on the peer side of the loopback connection.
+    peer: StdTcpStream,
+    /// Receives initialized bytes from the production stream.
+    destination: Box<[u8]>,
+}
+
+impl ReadState {
+    fn new(capacity: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || listener.accept().unwrap().0);
+        let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
+        let uri: BaseUri = format!("http://{address}/").parse().unwrap();
+        let stream = runtime
+            .scheduler()
+            .block_on(async move |context| {
+                let connector = MioConnector::new(
+                    context.io().context::<MioContext>(&MioOptions::default()),
+                    context.scheduler().clone(),
+                    context.clock().clone(),
+                    MioConnectorOptions::default(),
+                );
+                connector.execute(uri).await
+            })
+            .unwrap()
+            .unwrap();
+        let peer = server.join().unwrap();
+
+        Self {
+            runtime: Some(runtime),
+            stream: Some(stream),
+            peer,
+            destination: vec![0; capacity].into_boxed_slice(),
+        }
+    }
+
+    /// Polls the real Mio stream once with the reusable destination buffer.
+    fn poll_read(&mut self) -> Poll<io::Result<usize>> {
+        let mut destination = ReadBuf::new(&mut self.destination);
+        Pin::new(self.stream.as_mut().unwrap())
+            .poll_read(&mut Context::from_waker(Waker::noop()), destination.unfilled())
+            .map(|result| result.map(|()| destination.filled().len()))
+    }
+
+    /// Makes one byte available before the next small-read measurement.
+    fn prefill(&mut self) {
+        self.peer.write_all(&[42]).unwrap();
+    }
+
+    /// Waits until the peer's byte becomes readable through the production stream.
+    fn read_one(&mut self) -> Poll<io::Result<usize>> {
+        self.prefill();
+        loop {
+            let result = self.poll_read();
+            if result.is_ready() {
+                return result;
+            }
+            thread::yield_now();
+        }
+    }
+}
+
+impl Drop for ReadState {
+    fn drop(&mut self) {
+        self.stream.take();
+        _ = self.peer.shutdown(Shutdown::Both);
+        if let Some(runtime) = self.runtime.take() {
+            runtime.stop().unwrap();
+        }
+    }
+}
+
+#[metabench::benchmark(SMALL_READ, GROUP, "small_read")]
+#[bench::low(Box::new(ReadState::new(LOW_CAPACITY)))]
+#[bench::high(Box::new(ReadState::new(HIGH_CAPACITY)))]
+fn small_read(mut state: Box<ReadState>) -> (Poll<io::Result<usize>>, Box<ReadState>) {
+    let result = state.read_one();
+    assert!(matches!(&result, Poll::Ready(Ok(1))));
+    (result, state)
+}
+
+#[metabench::benchmark(WOULD_BLOCK, GROUP, "would_block")]
+#[bench::low(Box::new(ReadState::new(LOW_CAPACITY)))]
+#[bench::high(Box::new(ReadState::new(HIGH_CAPACITY)))]
+fn would_block(mut state: Box<ReadState>) -> (Poll<io::Result<usize>>, Box<ReadState>) {
+    let result = state.poll_read();
+    assert!(matches!(&result, Poll::Pending));
+    (result, state)
+}
+
+fn time_small_reads(state: &mut ReadState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        state.prefill();
+        loop {
+            let start = std::time::Instant::now();
+            let result = state.poll_read();
+            let poll_elapsed = start.elapsed();
+            if matches!(&result, Poll::Pending) {
+                thread::yield_now();
+                continue;
+            }
+
+            elapsed += poll_elapsed;
+            assert!(matches!(&result, Poll::Ready(Ok(1))));
+            _ = black_box(result);
+            break;
+        }
+    }
+    elapsed
+}
+
+fn time_would_block_reads(state: &mut ReadState, iterations: u64) -> Duration {
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        let result = state.poll_read();
+        assert!(matches!(&result, Poll::Pending));
+        _ = black_box(result);
+    }
+    start.elapsed()
+}
+
+fn criterion_benchmarks(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group(GROUP);
+
+    for (case, capacity) in CASES {
+        let mut state = ReadState::new(capacity);
+        group.bench_function(BenchmarkId::new(SMALL_READ.benchmark_name(), case), |bencher| {
+            bencher.iter_custom(|iterations| time_small_reads(black_box(&mut state), iterations));
+        });
+        drop(state);
+
+        let mut state = ReadState::new(capacity);
+        group.bench_function(BenchmarkId::new(WOULD_BLOCK.benchmark_name(), case), |bencher| {
+            bencher.iter_custom(|iterations| time_would_block_reads(black_box(&mut state), iterations));
+        });
+        drop(state);
+    }
+
+    group.finish();
+}
+
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [SMALL_READ, WOULD_BLOCK],
+    allocator = std::alloc::System,
+);

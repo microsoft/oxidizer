@@ -132,6 +132,7 @@ fastrand = { version = "2.3.0", default-features = false, features = ["std"] }
 fetch = { path = "crates/fetch", default-features = false, version = "0.23.0" }
 fetch_azure = { path = "crates/fetch_azure", default-features = false, version = "0.13.0" }
 fetch_hyper = { path = "crates/fetch_hyper", default-features = false, version = "0.14.0" }
+fetch_mio = { path = "crates/fetch_mio", default-features = false, version = "0.1.0" }
 fetch_options = { path = "crates/fetch_options", default-features = false, version = "0.2.7" }
 fetch_tls = { path = "crates/fetch_tls", default-features = false, version = "0.5.3" }
 fetch_winhttp = { path = "crates/fetch_winhttp", default-features = false, version = "0.8.0" }
@@ -282,6 +283,7 @@ sharded-slab = { version = "0.1.7", default-features = false }
 slab = { version = "0.4.12", default-features = false }
 slotmap = { version = "1.1.1", default-features = false }
 smallvec = { version = "1.15.2", default-features = false }
+socket2 = { version = "0.6.5", default-features = false, features = ["all"] }
 static_assertions = { version = "1.1.0", default-features = false }
 string-interner = { version = "0.20.0", default-features = false }
 string_cache = { version = "0.11.0", default-features = false }
