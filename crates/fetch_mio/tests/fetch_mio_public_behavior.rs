@@ -8,7 +8,7 @@
 testing_aids::init_tracing!();
 
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{TcpListener, ToSocketAddrs as _};
 use std::sync::Arc;
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -92,6 +92,25 @@ async fn connector_accepts_http_loopback(context: Context) {
 
     let stream = connector(&context, SocketOptions::default())
         .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
+        .await
+        .unwrap();
+    drop(stream);
+    server.join().unwrap();
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn connector_resolves_localhost_hostname(context: Context) {
+    assert!(("localhost", 0).to_socket_addrs().unwrap().next().is_some());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(stream);
+    });
+
+    let stream = connector(&context, SocketOptions::default())
+        .execute(format!("http://localhost:{port}/").parse().unwrap())
         .await
         .unwrap();
     drop(stream);
