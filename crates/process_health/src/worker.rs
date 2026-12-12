@@ -380,13 +380,14 @@ mod tests {
         }
         for &fail in if cfg!(panic = "unwind") { &[false, true][..] } else { &[false][..] } {
             let (sink, processor) = test_emitter(TEST_ID);
-            let (sender, _receiver) = mpsc::channel();
+            let (sender, receiver) = mpsc::channel();
             let spawned = thread::spawn(move || {
                 if fail {
                     panic_any(FailedJoin);
                 }
             });
             drop(Worker::from_spawn(sender, Arc::new(Status::new()), Ok(spawned), sink));
+            assert!(matches!(receiver.try_recv(), Ok(Work::Stop)));
             assert!(processor.events().is_empty());
         }
     }

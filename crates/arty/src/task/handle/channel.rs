@@ -130,9 +130,8 @@ impl<R: Send + 'static> TaskCompletion<R> for Sender<R> {
             self.publish(Err(JoinError::cancelled()));
             return;
         }
+        // Drop publishes the authoritative shutdown error after the cause is set.
         self.shutdown.begin(cause);
-        let error = JoinError::shutdown(self.shutdown.error());
-        self.publish(Err(error));
     }
 }
 

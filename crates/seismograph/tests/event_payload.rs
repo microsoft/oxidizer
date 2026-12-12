@@ -80,6 +80,7 @@ fn typed_payloads_round_trip_without_explicit_variant_wrappers() {
             event(4, EventKind::Reallocation, resize),
             event(5, EventKind::RuntimeCreated, runtime),
             event(6, EventKind::IoReadStarted, io),
+            event(7, EventKind::CacheHit, NumericEvent::new(ObjectId::new(29)).value(47)),
         ]);
     let snapshot = DecodedSnapshot::new()
         .capture_duration(Duration::from_nanos(123))

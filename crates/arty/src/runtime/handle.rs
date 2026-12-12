@@ -251,6 +251,18 @@ mod tests {
     use crate::task::JoinError;
 
     #[test]
+    fn external_stop_disarms_drop_shutdown_before_waiting() {
+        let mut runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(0)).build().unwrap();
+
+        runtime
+            .stop_with(false, |runtime| {
+                assert!(!runtime.shutdown_on_drop);
+                runtime.wait()
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn authoritative_shutdown_failure_precedes_later_failures() {
         let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(0)).build().unwrap();
         let dispatcher = runtime.scheduler().dispatcher.clone();

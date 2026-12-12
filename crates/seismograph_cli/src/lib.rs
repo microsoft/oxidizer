@@ -89,6 +89,7 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
         Err(error) => {
             let code = error.exit_code();
             let _ = error.print();
+            // #[gamma::skip(fallback.unwrap_or_to_default, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "Clap returns only exit codes zero and two, so conversion to u8 always succeeds.")]
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }
     };
@@ -129,6 +130,12 @@ mod tests {
     use clap::Parser as _;
 
     use super::Cli;
+
+    #[test]
+    fn successful_and_failed_commands_return_distinct_exit_codes() {
+        assert_eq!(super::exit_code(Ok(()), "seismograph"), 0);
+        assert_eq!(super::exit_code(Err("command failed".into()), "seismograph"), 2);
+    }
 
     #[test]
     fn diagnostics_use_the_executable_stem_not_a_command_argument() {

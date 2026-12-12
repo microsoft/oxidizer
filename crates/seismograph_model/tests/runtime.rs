@@ -291,6 +291,25 @@ fn first_location_wins_and_blocking_terminal_events_set_kind_and_state() {
 }
 
 #[test]
+fn a_retained_poll_finish_identifies_an_async_task_without_earlier_events() {
+    let model = Model::from_snapshot(snapshot(vec![runtime_event(
+        1,
+        2,
+        20,
+        1,
+        EventKind::TaskPollFinished,
+        Some(1),
+        7,
+        17,
+        10,
+        0,
+    )]))
+    .unwrap();
+
+    assert_eq!(task(&model, 7).kind(), &TaskKind::Asynchronous);
+}
+
+#[test]
 fn spawn_and_poll_on_one_thread_share_one_worker_group() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 1, 1, EventKind::TaskSpawned, None, 7, 0, 17, 0),

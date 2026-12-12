@@ -335,6 +335,20 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
 }
 
 #[test]
+fn nonconsecutive_events_share_the_same_captured_stack() {
+    let payload = EventPayload::Object(ObjectId::new(1));
+    let model = model_from_events(vec![
+        event(1, 1, 1, EventKind::MutexAccess, payload, &[0x1000]),
+        event(1, 2, 2, EventKind::MutexAccess, payload, &[0x2000]),
+        event(1, 3, 3, EventKind::MutexAccess, payload, &[0x1000]),
+    ]);
+    let events = model.capture().events();
+    let stack_ids = events.iter().map(|event| event.call_site().stack_id().unwrap()).collect::<Vec<_>>();
+    assert_eq!(stack_ids[0], stack_ids[2]);
+    assert_ne!(stack_ids[0], stack_ids[1]);
+}
+
+#[test]
 fn interval_queries_are_half_open_chronological_and_deduplicate_by_event_identity() {
     let duplicate = EventPayload::Object(ObjectId::new(5));
     let mut snapshot = snapshot_from_events(vec![

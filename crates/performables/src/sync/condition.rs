@@ -277,6 +277,7 @@ impl Condvar<Async> {
     /// Wakes all waiting tasks and threads.
     #[track_caller]
     pub fn notify_all(&self) {
+        // #[gamma::skip(literal.int_increment, tag = "boundary-unreachable", reason = "Waiters only compare generation values for equality. Adding two instead of one cannot appear unchanged before at least 2^63 notifications between samples.")]
         self.raw.generation.fetch_add(1, Ordering::Release);
         self.record(EventKind::CondvarNotify);
         self.raw.waiters.wake_all();

@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/task_events_model_ui.rs
+expression: buffer_text(&compact)
+---
+74x6
+┌ Poll operations · 1-2 of 2 ────────────────────────────────────────────┐
+│Operation                  Since previous            Object Location    │
+│Mutex contention                        -              0x11 not captured│
+│Arc clone                 77777h46m40.00s              0x22 not captured│
+│                                                                        │
+└────────────────────────────────────────────────────────────────────────┘

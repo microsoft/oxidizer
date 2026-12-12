@@ -117,6 +117,7 @@ pub(super) fn aligned_details(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
             .flatten()
         })
         .max()
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Without a caption, no row uses the fallback width to align text.")]
         .unwrap_or(0);
     lines
         .into_iter()
@@ -167,7 +168,9 @@ fn draw_detail_lines(
     chart_height: u16,
 ) -> Rect {
     let paragraph = Paragraph::new(aligned_details(lines)).wrap(Wrap { trim: false });
-    let line_count = paragraph.line_count(area.width.saturating_sub(2));
+    let mut block = table_ui::focused_block(title, focused);
+    let line_count = paragraph.line_count(block.inner(area).width);
+    // #[gamma::skip(expr.decrement, tag = "equivalent", reason = "On overflow, adding both borders saturates either fallback to the same height.")]
     let height = u16::try_from(line_count).unwrap_or(u16::MAX).saturating_add(2);
     let summary_height = if chart_height == 0 {
         area.height
@@ -175,12 +178,12 @@ fn draw_detail_lines(
         height.min(area.height.saturating_sub(chart_height))
     };
     let [summary, chart] = Layout::vertical([Constraint::Length(summary_height), Constraint::Min(0)]).areas(area);
-    let visible = usize::from(summary.height.saturating_sub(2));
+    let visible = usize::from(block.inner(summary).height);
     let scroll = scroll.min(line_count.saturating_sub(visible));
-    let mut block = table_ui::focused_block(title, focused);
     if line_count > visible {
         block = block.title_bottom(format!(" line {}/{} ", scroll + 1, line_count));
     }
+    // #[gamma::skip(expr.decrement, literal.int_increment, tag = "equivalent", reason = "Navigation bounds vertical scroll to u16, and Ratatui ignores horizontal scroll for wrapped paragraphs.")]
     frame.render_widget(
         paragraph.scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)).block(block),
         summary,
@@ -189,26 +192,30 @@ fn draw_detail_lines(
 }
 
 pub(super) fn draw_histogram_pair(frame: &mut ratatui::Frame<'_>, area: Rect, left: (&str, &[u64]), right: (&str, &[u64])) {
-    let [left_area, right_area] = Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(area);
+    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "Both columns always have the same weight. Ratatui divides the space equally even when both weights are zero.")]
+    let [left_area, right_area] = Layout::horizontal([Constraint::Fill(1); 2]).areas(area);
     draw_histogram(frame, left_area, left.0, left.1);
     draw_histogram(frame, right_area, right.0, right.1);
 }
 
 pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: &str, samples: &[u64]) {
+    // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Rendering a chart into an empty rectangle changes no cells; skipping the guard only costs work.")]
     if area.is_empty() {
         return;
     }
+    let inner_width = area.width.saturating_sub(2);
     let mean = (!samples.is_empty()).then(|| {
         let total = samples.iter().fold(0_u128, |total, sample| total + u128::from(*sample));
-        u64::try_from(total / u128::try_from(samples.len()).expect("nonempty sample count fits in u128")).unwrap_or(u64::MAX)
+        u64::try_from(total / u128::try_from(samples.len()).expect("usize fits in u128"))
+            .expect("the mean cannot exceed the largest u64 sample")
     });
-    let count = format_count(u64::try_from(samples.len()).unwrap_or(u64::MAX));
+    let count = format_count(u64::try_from(samples.len()).expect("usize fits in u64 on supported targets"));
     let minimum = duration(samples.iter().copied().min());
     let mean = duration(mean);
     let maximum = duration(samples.iter().copied().max());
     let full_metadata = format!(" n={count} · min {minimum} · mean {mean} · max {maximum} ");
     let compact_metadata = format!(" n{count} {minimum}/{mean}/{maximum} ");
-    let metadata = if u16::try_from(full_metadata.chars().count()).unwrap_or(u16::MAX) <= area.width.saturating_sub(2) {
+    let metadata = if full_metadata.chars().count() <= usize::from(inner_width) {
         full_metadata
     } else {
         compact_metadata
@@ -222,7 +229,7 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
         );
         return;
     }
-    let count = usize::from(area.width.saturating_sub(2) / 9).clamp(1, 12);
+    let count = usize::from(inner_width / 9).max(1);
     let bins = populated_histogram(samples, count);
     let labels = format_histogram_durations(&bins.iter().map(|bin| bin.lower).collect::<Vec<_>>());
     let bar_width = labels
@@ -230,7 +237,7 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
         .map(|label| label.chars().count())
         .max()
         .and_then(|width| u16::try_from(width).ok())
-        .unwrap_or(5)
+        .expect("a nonempty histogram has duration labels that fit in u16")
         .max(5);
     let bars = bins
         .iter()
@@ -248,7 +255,12 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
             .data(BarGroup::default().bars(&bars))
             .bar_width(bar_width)
             .bar_gap(1)
-            .max(bins.iter().map(|bin| bin.count).max().unwrap_or(1)),
+            .max(
+                bins.iter()
+                    .map(|bin| bin.count)
+                    .max()
+                    .expect("nonempty samples produce a populated bin"),
+            ),
         area,
     );
 }
@@ -257,9 +269,132 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::text::Span;
 
     use super::super::super::test_ui::buffer_text;
     use super::*;
+
+    #[test]
+    fn missing_task_type_details_identify_each_worker_kind() {
+        let mut terminal = Terminal::new(TestBackend::new(88, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [left, right] = Layout::horizontal([Constraint::Fill(1); 2]).areas(frame.area());
+                draw_async_statistics(frame, left, None, false, 0);
+                draw_blocking_statistics(frame, right, None, GroupHistogram::Primary, false, 0);
+            })
+            .unwrap();
+        insta::assert_snapshot!("runtime_group_details_unavailable", buffer_text(&terminal));
+    }
+
+    #[test]
+    fn detail_alignment_preserves_headings_and_indented_locations() {
+        let heading = Line::from(vec![
+            Span::styled("Asynchronous task type: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("example"),
+        ]);
+        let location = Line::from("  src/very_long_module.rs:25:1");
+        let aligned = aligned_details(vec![
+            heading.clone(),
+            location.clone(),
+            Line::from("Runs: 7"),
+            Line::from("Completed: 5"),
+        ]);
+
+        assert_eq!(aligned, [heading, location, Line::from("Runs     : 7"), Line::from("Completed: 5")]);
+    }
+
+    #[test]
+    fn details_use_requested_scroll_and_focus_without_reserving_chart_space() {
+        let mut terminal = Terminal::new(TestBackend::new(32, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_details(
+                    frame,
+                    frame.area(),
+                    (1..=6).map(|row| Line::from(format!("Row {row}: {row}"))).collect(),
+                    " Details ".into(),
+                    true,
+                    2,
+                );
+            })
+            .unwrap();
+        insta::assert_snapshot!("runtime_details_focused_and_scrolled", buffer_text(&terminal));
+        let focused_border = terminal.backend().buffer()[(0, 0)].fg;
+
+        terminal
+            .draw(|frame| {
+                draw_details(frame, frame.area(), vec![Line::from("Row 1: 1")], " Details ".into(), false, 0);
+            })
+            .unwrap();
+        assert_ne!(focused_border, terminal.backend().buffer()[(0, 0)].fg);
+    }
+
+    #[test]
+    fn histogram_adapts_bins_and_metadata_to_terminal_width() {
+        let samples: Vec<_> = (1..=48).map(|sample| sample * 1_003).collect();
+        for (width, name) in [(10, "runtime_histogram_one_bin"), (160, "runtime_histogram_capped_bins")] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 7)).unwrap();
+            terminal
+                .draw(|frame| draw_histogram(frame, frame.area(), "Time", &samples))
+                .unwrap();
+            insta::assert_snapshot!(name, buffer_text(&terminal));
+            assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::DarkGray);
+        }
+    }
+
+    #[test]
+    fn histogram_bin_count_reserves_both_borders() {
+        let samples: Vec<_> = (1..=48).map(|sample| sample * 1_003).collect();
+        for (width, name) in [(19, "runtime_histogram_before_second_bin"), (20, "runtime_histogram_second_bin")] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 7)).unwrap();
+            terminal
+                .draw(|frame| draw_histogram(frame, frame.area(), "Time", &samples))
+                .unwrap();
+            insta::assert_snapshot!(name, buffer_text(&terminal));
+        }
+    }
+
+    #[test]
+    fn long_summary_reserves_room_for_two_histograms() {
+        let mut terminal = Terminal::new(TestBackend::new(54, 18)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = draw_summary(
+                    frame,
+                    frame.area(),
+                    (1..=16).map(|row| Line::from(format!("Worker {row}: ready"))).collect(),
+                    " Workers ".into(),
+                    false,
+                    0,
+                );
+                draw_histogram_pair(frame, area, ("Run", &[1, 2, 12, 12]), ("Wait", &[20, 21, 21, 30]));
+            })
+            .unwrap();
+        insta::assert_snapshot!("runtime_summary_with_histogram_pair", buffer_text(&terminal));
+    }
+
+    #[test]
+    fn histogram_metadata_uses_the_compact_form_until_the_full_form_fits() {
+        let full = " n=0 · min - · mean - · max - ";
+        let width = u16::try_from(full.chars().count()).unwrap();
+        for (width, expected) in [(width + 1, " n0 -/-/- "), (width + 2, full)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
+            terminal.draw(|frame| draw_histogram(frame, frame.area(), "Time", &[])).unwrap();
+            assert!(buffer_text(&terminal).contains(expected));
+            assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::DarkGray);
+        }
+    }
+
+    #[test]
+    fn histogram_columns_fit_the_longest_duration_label() {
+        let samples = [1, 18_017_000_000_000, 30_817_000_000_010];
+        let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+        terminal
+            .draw(|frame| draw_histogram(frame, frame.area(), "Time", &samples))
+            .unwrap();
+        insta::assert_snapshot!("runtime_histogram_unequal_label_widths", buffer_text(&terminal));
+    }
 
     #[test]
     fn async_group_details_render_completed_samples_and_location_fallbacks() {

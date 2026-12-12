@@ -430,6 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn submitting_to_a_slot_wakes_the_worker_unless_it_submitted_the_task_itself() {
+        use thread_aware::ThreadBuilder;
+
+        use crate::runtime::worker::asynchronous::QueuedFactory;
+        use crate::task::preparation::RemoteFutureFactory;
+
+        let placement = Placement::new();
+        let slots = placement.create(1).unwrap();
+        let notifications = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&notifications));
+        slots[0].waker.set(waker.clone()).unwrap();
+
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        let job = || RemoteTask::new(QueuedFactory::new(RemoteFutureFactory::new(|_, _| ())), thread.owner().clone());
+        placement.submit_remote(job());
+        assert_eq!(notifications.0.load(Ordering::Relaxed), 1);
+
+        let _slot = CurrentSlot::enter(&slots, 0, &waker);
+        assert!(placement.next().is_some());
+        placement.submit_remote(job());
+        assert!(placement.next().is_some());
+        assert_eq!(notifications.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn a_count_repeats_processors_in_id_order() {
         let ids: Vec<_> = AsyncWorkers::Count(10)
             .placements(&fake_processors(4))

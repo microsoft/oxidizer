@@ -72,8 +72,11 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
         snapshot: Some(capture),
     };
     app.allocation_view.stack_scroll = 9;
+    assert!(!app.handle_key_with_modifiers(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    assert!(app.task_search_popup.is_none());
     app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     assert!(app.task_search_popup.as_ref().unwrap().allocation_address);
+    assert!(!app.handle_key(KeyCode::Char('q')));
 
     for character in "0x1ag".chars() {
         app.handle_key(KeyCode::Char(character));
@@ -109,6 +112,11 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
     let error = app.task_search_popup.as_ref().unwrap().error.as_deref().unwrap();
     assert!(error.starts_with("Enter a decimal address or a hexadecimal address with 0x:"));
     insta::assert_snapshot!("allocation_address_search_invalid", render(&app));
+    app.handle_key(KeyCode::Backspace);
+    let popup = app.task_search_popup.as_ref().unwrap();
+    assert_eq!((popup.task_id.as_str(), popup.error.as_deref()), ("0", None));
+    app.handle_key(KeyCode::Esc);
+    assert!(app.task_search_popup.is_none());
 
     app.task_search_popup = Some(TaskSearchPopup::default());
     for character in "1aXx".chars() {
@@ -163,6 +171,10 @@ fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
 }
 
 fn runtime_task_capture() -> Box<CapturedSnapshot> {
+    runtime_task_capture_with_worker(false)
+}
+
+fn runtime_task_capture_with_worker(blocking: bool) -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
     use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
@@ -182,12 +194,21 @@ fn runtime_task_capture() -> Box<CapturedSnapshot> {
         )
         .timestamp(EventTimestamp::from_ticks(sequence * 10))
     };
-    let events = vec![
-        event(1, EventKind::WorkerStarted, 1),
-        event(2, EventKind::TaskSpawned, 0),
-        event(3, EventKind::TaskPollStarted, 0),
-        event(4, EventKind::TaskPollFinished, 10),
-    ];
+    let events = if blocking {
+        vec![
+            event(1, EventKind::WorkerStarted, 2),
+            event(2, EventKind::BlockingTaskSpawned, 0),
+            event(3, EventKind::BlockingTaskStarted, 0),
+            event(4, EventKind::BlockingTaskCompleted, 10),
+        ]
+    } else {
+        vec![
+            event(1, EventKind::WorkerStarted, 1),
+            event(2, EventKind::TaskSpawned, 0),
+            event(3, EventKind::TaskPollStarted, 0),
+            event(4, EventKind::TaskPollFinished, 10),
+        ]
+    };
     super::super::snapshot::prepare({
         let mut value = seismograph::snapshot::DecodedSnapshot::new();
         value.events = {
@@ -206,37 +227,214 @@ fn runtime_task_capture() -> Box<CapturedSnapshot> {
 fn runtime_switching_requires_multiple_runtimes_and_resets_drilldown_state() {
     let one = runtime_capture(&[1]);
     let two = runtime_capture(&[1, 2]);
-    let mut view = RuntimeViewState {
+    let before_switch = RuntimeViewState {
         runtime_selected: 0,
         section: RuntimeSectionFocus::GroupTasks,
         asynchronous_selected: 4,
         blocking_selected: 5,
+        asynchronous_task_selected: 2,
+        blocking_task_selected: 3,
+        group_selected_explicitly: true,
         task_selected: 6,
+        task_selected_explicitly: true,
         selected_poll: Some((1, 1, 0)),
         activity_scroll: 7,
         detail_mode: RuntimeDetailMode::Events,
+        events: TaskEventsViewState {
+            event_selected: 2,
+            stack_scroll: 3,
+            stack_horizontal_scroll: 4,
+            stack_filter: AllocationStackFilter::All,
+        },
         ..RuntimeViewState::new()
     };
 
+    let mut view = before_switch;
     assert!(!handle_runtime_key(KeyCode::Char('['), &mut view, Some(&one)));
     assert!(!handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&one)));
     assert_eq!(view.runtime_selected, 0);
+    let cleared_drilldown = RuntimeViewState {
+        detail_mode: RuntimeDetailMode::Events,
+        events: TaskEventsViewState {
+            stack_filter: AllocationStackFilter::All,
+            ..TaskEventsViewState::new()
+        },
+        ..RuntimeViewState::new()
+    };
     assert!(handle_runtime_key(KeyCode::Char(']'), &mut view, Some(&two)));
-    assert_eq!(view.runtime_selected, 1);
     assert_eq!(
-        (
-            view.section,
-            view.asynchronous_selected,
-            view.blocking_selected,
-            view.task_selected,
-            view.selected_poll,
-            view.activity_scroll,
-            view.detail_mode,
-        ),
-        (RuntimeSectionFocus::Workers, 0, 0, 0, None, 0, RuntimeDetailMode::Events)
+        view,
+        RuntimeViewState {
+            runtime_selected: 1,
+            ..cleared_drilldown
+        }
     );
     assert!(handle_runtime_key(KeyCode::Char('['), &mut view, Some(&two)));
-    assert_eq!(view.runtime_selected, 0);
+    assert_eq!(view, cleared_drilldown);
+    let three = runtime_capture(&[1, 2, 3]);
+    view = RuntimeViewState {
+        runtime_selected: 2,
+        ..before_switch
+    };
+    assert!(handle_runtime_key(KeyCode::Char('['), &mut view, Some(&three)));
+    assert_eq!(
+        view,
+        RuntimeViewState {
+            runtime_selected: 1,
+            ..cleared_drilldown
+        }
+    );
+}
+
+#[test]
+fn selecting_a_runtime_worker_discards_drilldown_state_for_the_old_worker() {
+    let capture = runtime_capture(&[1, 1, 1]);
+    let previous = RuntimeViewState {
+        asynchronous_selected: 1,
+        blocking_selected: 2,
+        asynchronous_task_selected: 3,
+        blocking_task_selected: 4,
+        group_selected_explicitly: true,
+        task_selected: 5,
+        task_selected_explicitly: true,
+        selected_poll: Some((1, 7, 0)),
+        activity_scroll: 8,
+        detail_mode: RuntimeDetailMode::Events,
+        events: TaskEventsViewState {
+            event_selected: 6,
+            stack_scroll: 7,
+            stack_horizontal_scroll: 9,
+            stack_filter: AllocationStackFilter::All,
+        },
+        ..RuntimeViewState::new()
+    };
+
+    for (key, start, worker) in [
+        (KeyCode::Up, 2, 1),
+        (KeyCode::Down, 1, 2),
+        (KeyCode::Home, 1, 0),
+        (KeyCode::End, 1, 2),
+    ] {
+        let mut view = RuntimeViewState {
+            asynchronous_selected: start,
+            ..previous
+        };
+        assert!(handle_runtime_key(key, &mut view, Some(&capture)));
+        assert_eq!(
+            view,
+            RuntimeViewState {
+                asynchronous_selected: worker,
+                blocking_selected: 2,
+                events: TaskEventsViewState {
+                    stack_filter: AllocationStackFilter::All,
+                    ..TaskEventsViewState::new()
+                },
+                ..RuntimeViewState::new()
+            },
+            "{key:?}"
+        );
+    }
+
+    let mut view = previous;
+    assert!(handle_runtime_key(KeyCode::Char('b'), &mut view, Some(&capture)));
+    assert_eq!(view.focus, RuntimeWorkersFocus::Blocking);
+    assert!(!view.group_selected_explicitly);
+    assert!(view.selected_poll.is_none());
+    view = RuntimeViewState {
+        focus: RuntimeWorkersFocus::Blocking,
+        ..previous
+    };
+    assert!(handle_runtime_key(KeyCode::Char('a'), &mut view, Some(&capture)));
+    assert_eq!(view.focus, RuntimeWorkersFocus::Asynchronous);
+    assert!(!view.group_selected_explicitly);
+    assert!(view.selected_poll.is_none());
+}
+
+#[test]
+fn runtime_group_navigation_only_selects_a_group_when_one_exists() {
+    let capture = runtime_task_capture();
+    for (snapshot, has_group) in [(None, false), (Some(capture.as_ref()), true)] {
+        let previous = RuntimeViewState {
+            section: RuntimeSectionFocus::TaskTypes,
+            group_selected_explicitly: !has_group,
+            task_selected: 3,
+            task_selected_explicitly: true,
+            selected_poll: Some((1, 7, 0)),
+            activity_scroll: 8,
+            detail_mode: RuntimeDetailMode::Polls,
+            ..RuntimeViewState::new()
+        };
+        for key in [KeyCode::Up, KeyCode::Down, KeyCode::Home, KeyCode::End] {
+            let mut view = previous;
+            assert!(handle_runtime_key(key, &mut view, snapshot));
+            assert_eq!(
+                view,
+                RuntimeViewState {
+                    group_selected_explicitly: has_group,
+                    task_selected_explicitly: false,
+                    activity_scroll: 0,
+                    detail_mode: RuntimeDetailMode::Group,
+                    ..previous
+                },
+                "{key:?}, group exists: {has_group}"
+            );
+        }
+
+        let mut view = previous;
+        assert!(handle_runtime_key(KeyCode::Enter, &mut view, snapshot));
+        assert_eq!(
+            view,
+            RuntimeViewState {
+                section: RuntimeSectionFocus::GroupTasks,
+                group_selected_explicitly: has_group,
+                task_selected: 0,
+                task_selected_explicitly: false,
+                selected_poll: None,
+                activity_scroll: 0,
+                detail_mode: RuntimeDetailMode::Group,
+                ..previous
+            }
+        );
+    }
+}
+
+#[test]
+fn opening_a_runtime_task_discards_the_poll_from_the_previous_task() {
+    let capture = runtime_task_capture();
+    for (key, snapshot, opens_task) in [
+        (KeyCode::Enter, Some(capture.as_ref()), true),
+        (KeyCode::Enter, None, false),
+        (KeyCode::Up, Some(capture.as_ref()), true),
+        (KeyCode::Up, None, false),
+        (KeyCode::Down, Some(capture.as_ref()), true),
+        (KeyCode::Down, None, false),
+        (KeyCode::Home, Some(capture.as_ref()), true),
+        (KeyCode::Home, None, false),
+        (KeyCode::End, Some(capture.as_ref()), true),
+        (KeyCode::End, None, false),
+    ] {
+        let selected_poll = Some((1, 8, 2));
+        let mut view = RuntimeViewState {
+            section: RuntimeSectionFocus::GroupTasks,
+            selected_poll,
+            activity_scroll: 8,
+            detail_mode: RuntimeDetailMode::Events,
+            ..RuntimeViewState::new()
+        };
+        assert!(handle_runtime_key(key, &mut view, snapshot));
+        let expected = if opens_task {
+            (true, None, RuntimeDetailMode::Task)
+        } else {
+            (false, selected_poll, RuntimeDetailMode::Events)
+        };
+        assert_eq!(
+            (view.task_selected_explicitly, view.selected_poll, view.detail_mode),
+            expected,
+            "{key:?}, snapshot exists: {}",
+            snapshot.is_some()
+        );
+        assert_eq!(view.activity_scroll, 0);
+    }
 }
 
 #[test]
@@ -848,6 +1046,22 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
 
     view.poll_sort = TaskPollSort::Order;
     view.poll_descending = false;
+    assert!(handle_task_polls_key(KeyCode::Up, &mut view, &task));
+    assert_eq!(view.selected_poll(3, 7), Some(0));
+    assert_eq!(view.selected_poll(4, 7), None);
+    assert_eq!(view.selected_poll(3, 8), None);
+    assert_eq!(view.selected_poll(4, 8), None);
+    assert!(handle_task_polls_key(KeyCode::End, &mut view, &task));
+    assert_eq!(view.selected_poll(3, 7), Some(2));
+    assert!(handle_task_polls_key(KeyCode::Down, &mut view, &task));
+    assert_eq!(view.selected_poll(3, 7), Some(2));
+    view.events.event_selected = 3;
+    assert!(handle_task_polls_key(KeyCode::Up, &mut view, &task));
+    assert_eq!(view.selected_poll(3, 7), Some(1));
+    assert_eq!(view.events.event_selected, 0);
+    view.selected_poll = None;
+    assert!(handle_task_polls_key(KeyCode::Down, &mut view, &task));
+    assert_eq!(view.selected_poll(3, 7), Some(0));
     assert!(handle_task_polls_key(KeyCode::PageUp, &mut view, &task));
     assert_eq!(view.selected_poll, Some((3, 7, 0)));
     assert!(handle_task_polls_key(KeyCode::PageDown, &mut view, &task));
@@ -874,8 +1088,18 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
     assert!(handle_task_polls_key(KeyCode::Backspace, &mut view, &task));
     assert_eq!((view.detail_mode, view.selected_poll), (RuntimeDetailMode::Task, None));
     assert_eq!(view.events, TaskEventsViewState::new());
+    let empty = RuntimeTaskSummary::default();
+    let unchanged = view;
+    assert!(!handle_task_polls_key(KeyCode::Char('r'), &mut view, &empty));
+    assert_eq!(view, unchanged);
+}
 
-    let many = RuntimeTaskSummary {
+#[test]
+fn paging_down_without_a_selected_poll_advances_one_page() {
+    use super::super::runtime::RuntimeTaskSummary;
+    use super::super::runtime_timeline::{ExecutionMetrics, Interval, PollExecution};
+
+    let task = RuntimeTaskSummary {
         task_id: 8,
         runtime_id: 3,
         metrics: ExecutionMetrics {
@@ -893,11 +1117,11 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
         },
         ..RuntimeTaskSummary::default()
     };
-    view.detail_mode = RuntimeDetailMode::Polls;
-    view.poll_sort = TaskPollSort::Order;
-    view.poll_descending = false;
-    view.selected_poll = None;
-    assert!(handle_task_polls_key(KeyCode::PageDown, &mut view, &many));
+    let mut view = RuntimeViewState {
+        detail_mode: RuntimeDetailMode::Polls,
+        ..RuntimeViewState::new()
+    };
+    assert!(handle_task_polls_key(KeyCode::PageDown, &mut view, &task));
     assert_eq!(view.selected_poll, Some((3, 8, super::super::grid::PAGE_SIZE)));
 }
 
@@ -930,6 +1154,64 @@ fn runtime_task_keys_are_consumed_before_top_level_tab_navigation() {
         }
     ));
     assert_eq!(app.runtime_view.activity_scroll, 1);
+    assert!(!app.handle_key(KeyCode::Left));
+    assert_eq!(app.runtime_view.activity_scroll, 0);
+    app.runtime_view.activity_scroll = 3;
+    assert!(!app.handle_key(KeyCode::Left));
+    assert_eq!(app.runtime_view.activity_scroll, 2);
+}
+
+#[test]
+fn runtime_without_a_task_does_not_consume_detail_navigation() {
+    let mut view = RuntimeViewState {
+        detail_mode: RuntimeDetailMode::Task,
+        activity_scroll: 3,
+        ..RuntimeViewState::new()
+    };
+    assert!(!handle_runtime_task_key(KeyCode::Left, KeyModifiers::NONE, &mut view, None));
+    assert_eq!(view.activity_scroll, 3);
+}
+
+#[test]
+fn histogram_toggle_does_not_act_on_an_individual_blocking_task() {
+    let capture = runtime_task_capture_with_worker(true);
+    let mut view = RuntimeViewState {
+        focus: RuntimeWorkersFocus::Blocking,
+        detail_mode: RuntimeDetailMode::Task,
+        group_selected_explicitly: true,
+        task_selected_explicitly: true,
+        ..RuntimeViewState::new()
+    };
+    assert!(super::super::runtime_model_ui::detail_task(&capture, view).is_some());
+
+    assert!(!handle_runtime_task_key(
+        KeyCode::Char('t'),
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
+    assert_eq!(view.group_histogram, GroupHistogram::Primary);
+}
+
+#[test]
+fn task_search_reports_when_the_capture_disappears() {
+    let mut app = connected_app(MonitorTab::RuntimeTask);
+    let Screen::Connected { snapshot, .. } = &mut app.screen else {
+        unreachable!();
+    };
+    *snapshot = Some(runtime_task_capture());
+    app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
+    let Screen::Connected { snapshot, .. } = &mut app.screen else {
+        unreachable!();
+    };
+    *snapshot = None;
+    app.handle_key(KeyCode::Char('7'));
+    app.handle_key(KeyCode::Enter);
+
+    assert_eq!(
+        app.task_search_popup.unwrap().error.as_deref(),
+        Some("No runtime snapshot is loaded.")
+    );
 }
 
 #[test]
@@ -955,6 +1237,12 @@ fn runtime_task_drilldown_moves_between_task_polls_and_events() {
     ));
     assert_eq!(view.detail_mode, RuntimeDetailMode::Polls);
     assert_eq!(view.selected_poll, Some((1, 7, 0)));
+    assert!(handle_runtime_task_key(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+        &mut view,
+        Some(&capture)
+    ));
 
     assert!(handle_runtime_task_key(
         KeyCode::Char('e'),
@@ -1054,6 +1342,108 @@ fn runtime_task_drilldown_moves_between_task_polls_and_events() {
 }
 
 #[test]
+fn group_shortcut_only_returns_to_a_selected_group_and_toggles_the_blocking_histogram() {
+    let press = |view: &mut RuntimeViewState| handle_runtime_task_key(KeyCode::Char('g'), KeyModifiers::NONE, view, None);
+    for focus in [RuntimeWorkersFocus::Asynchronous, RuntimeWorkersFocus::Blocking] {
+        let mut view = RuntimeViewState {
+            focus,
+            detail_mode: RuntimeDetailMode::Task,
+            activity_scroll: 9,
+            ..RuntimeViewState::new()
+        };
+        let original = view;
+        assert!(!press(&mut view));
+        assert_eq!(view, original);
+
+        view.group_selected_explicitly = true;
+        assert!(press(&mut view));
+        assert_eq!(view.detail_mode, RuntimeDetailMode::Group);
+        assert_eq!(view.activity_scroll, 0);
+        assert_eq!(
+            view.group_histogram == original.group_histogram,
+            focus == RuntimeWorkersFocus::Asynchronous
+        );
+        assert!(press(&mut view));
+        assert_eq!(view.group_histogram, original.group_histogram);
+    }
+}
+
+#[test]
+fn runtime_group_detail_scroll_is_bounded_and_can_scroll_a_page() {
+    let mut view = RuntimeViewState {
+        detail_mode: RuntimeDetailMode::Group,
+        group_selected_explicitly: true,
+        ..RuntimeViewState::new()
+    };
+    for (key, expected) in [
+        (KeyCode::Left, 0),
+        (KeyCode::PageUp, 0),
+        (KeyCode::Right, 1),
+        (KeyCode::PageDown, 6),
+        (KeyCode::PageUp, 1),
+        (KeyCode::Left, 0),
+    ] {
+        assert!(handle_runtime_task_key(key, KeyModifiers::NONE, &mut view, None));
+        assert_eq!(view.activity_scroll, expected);
+    }
+
+    let limit = usize::from(u16::MAX);
+    for key in [KeyCode::Right, KeyCode::PageDown] {
+        view.activity_scroll = limit;
+        assert!(handle_runtime_task_key(key, KeyModifiers::NONE, &mut view, None));
+        assert_eq!(view.activity_scroll, limit);
+    }
+    for (mode, focus) in [
+        (RuntimeDetailMode::Group, RuntimeWorkersFocus::Asynchronous),
+        (RuntimeDetailMode::Polls, RuntimeWorkersFocus::Blocking),
+    ] {
+        view.detail_mode = mode;
+        view.focus = focus;
+        let unchanged = view;
+        assert!(!handle_runtime_task_key(KeyCode::Char('t'), KeyModifiers::NONE, &mut view, None));
+        assert_eq!(view, unchanged);
+    }
+}
+
+#[test]
+fn applying_a_filter_clears_heap_runtime_and_hotspot_selections() {
+    let mut app = connected_app(MonitorTab::Heaps);
+    app.heap_view.native.selected_owner = Some(12);
+    app.heap_view.mimalloc.selected_owner = Some(13);
+    app.runtime_view.asynchronous_selected = 2;
+    app.runtime_view.asynchronous_task_selected = 3;
+    app.runtime_view.group_selected_explicitly = true;
+    app.runtime_view.selected_poll = Some((1, 7, 0));
+    app.hotspot_view.selected = 4;
+
+    app.reset_filtered_views();
+
+    assert_eq!(app.heap_view.native.selected_owner, None);
+    assert_eq!(app.heap_view.mimalloc.selected_owner, None);
+    assert_eq!(app.runtime_view, RuntimeViewState::new());
+    assert_eq!(app.hotspot_view.selected, 0);
+}
+
+#[test]
+fn stack_navigation_moves_one_line_and_filtering_returns_to_the_top() {
+    let mut allocation = AllocationViewState::new();
+    let mut primitive = PrimitiveViewState::new();
+    let mut thread = ThreadViewState::new();
+    for (key, expected) in [(KeyCode::PageDown, 1), (KeyCode::PageDown, 2), (KeyCode::PageUp, 1)] {
+        assert!(handle_allocation_key(key, &mut allocation, None));
+        assert!(handle_primitive_key(key, &mut primitive, None));
+        assert!(handle_thread_key(key, &mut thread, None));
+        assert_eq!(
+            [allocation.stack_scroll, primitive.stack_scroll, thread.stack_scroll],
+            [expected; 3]
+        );
+    }
+
+    assert!(handle_thread_key(KeyCode::Char('f'), &mut thread, None));
+    assert_eq!(thread.stack_scroll, 0);
+}
+
+#[test]
 fn hotspot_navigation_uses_the_loaded_report_count() {
     use std::sync::OnceLock;
 
@@ -1079,6 +1469,14 @@ fn hotspot_navigation_uses_the_loaded_report_count() {
 
     assert!(handle_hotspot_key(KeyCode::Down, &mut view, Some(&capture)));
     assert_eq!(view.selected, 1);
+    for key in ['[', ']'] {
+        assert!(handle_hotspot_key(KeyCode::Char(key), &mut view, Some(&capture)));
+        assert_eq!(view.selected, 0);
+        assert!(handle_hotspot_key(KeyCode::Down, &mut view, Some(&capture)));
+    }
+    let descending = view.descending;
+    assert!(handle_hotspot_key(KeyCode::Char('r'), &mut view, Some(&capture)));
+    assert_eq!((view.selected, view.descending), (0, !descending));
 }
 
 #[test]
@@ -1292,6 +1690,7 @@ fn runtime_keys_switch_worker_category_and_section() {
     let original = RuntimeViewState::new();
     let mut unchanged = original;
     assert!(!handle_runtime_key(KeyCode::Tab, &mut unchanged, None));
+    assert!(!handle_runtime_key(KeyCode::Backspace, &mut unchanged, None));
     assert_eq!(unchanged, original);
 }
 
@@ -2432,8 +2831,17 @@ fn runtime_details_scroll_beyond_histogram_bins_and_keep_group_selection() {
     assert_eq!(view.activity_scroll, 10);
     assert!(handle_runtime_key(KeyCode::PageDown, &mut view, None));
     assert_eq!(view.activity_scroll, 15);
+    assert!(handle_runtime_key(KeyCode::PageUp, &mut view, None));
+    assert_eq!(view.activity_scroll, 10);
+    view.activity_scroll = usize::from(u16::MAX);
+    assert!(handle_runtime_key(KeyCode::PageDown, &mut view, None));
+    assert_eq!(view.activity_scroll, usize::from(u16::MAX));
     assert!(handle_runtime_key(KeyCode::Up, &mut view, None));
     assert_eq!(view.activity_scroll, 0);
+    assert!(handle_runtime_key(KeyCode::Char('t'), &mut view, None));
+    assert_eq!(view.group_histogram, GroupHistogram::Primary);
+    view.focus = RuntimeWorkersFocus::Asynchronous;
+    assert!(!handle_runtime_key(KeyCode::Char('t'), &mut view, None));
     view.detail_mode = RuntimeDetailMode::Task;
     view.focus = RuntimeWorkersFocus::Blocking;
     assert!(!handle_runtime_key(KeyCode::Char('t'), &mut view, None));
@@ -2783,8 +3191,10 @@ fn capture_replaces_pending_activity_and_only_stop_marks_recording_unknown() {
             app.handle_key(KeyCode::Char('d'));
         }
 
+        app.status = "previous capture status".into();
         app.handle_key(KeyCode::Char('s'));
 
+        assert!(app.status.is_empty());
         assert!(app.snapshot_error.is_none());
         assert!(app.capture_is_current());
         assert!(matches!(app.capture_step, Some(CaptureStep::Capture)));
@@ -3417,6 +3827,18 @@ fn backend_keys_switch_only_when_both_allocator_sources_are_available() {
     assert_eq!(view.backend, AllocatorBackend::Mimalloc);
     assert!(handle_heap_key(KeyCode::Down, &mut view, Some(&capture), 100));
     assert_eq!(view.mimalloc.root, 1);
+    let owner = view.mimalloc.selected_owner.unwrap();
+    assert!(handle_heap_key(KeyCode::Enter, &mut view, Some(&capture), 100));
+    let mut next = crate::mimalloc_view::fixture::snapshot();
+    let seismograph_rallocator::snapshot::BackendState::Mimalloc(state) = &mut next.backend else {
+        unreachable!();
+    };
+    state.owners.retain(|candidate| candidate.id != owner);
+    let changed = capture_with(vec![native.clone(), crate::mimalloc_view::fixture::source(&next)]);
+    view.refresh_native(&changed);
+    assert_eq!(view.backend, AllocatorBackend::Mimalloc);
+    assert_eq!(view.mimalloc, super::super::mimalloc_ui::Navigation::default());
+
     assert!(handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
     assert_eq!(view.backend, AllocatorBackend::Snmalloc);
 
@@ -3898,6 +4320,52 @@ fn failed_recording_write_schedules_authoritative_refresh() {
 }
 
 #[test]
+fn escape_returns_from_heap_details_before_disconnecting() {
+    let (io, _) = MonitorIo::new_mocked();
+    let mut app = connected_app(MonitorTab::Heaps);
+    app.io = io;
+    app.server_version = Some("previous server".into());
+    let (send, receiver) = unbounded();
+    app.statistics_receiver = Some(receiver);
+    let (_discovery_send, discovery_receiver) = unbounded();
+    app.discovery_receiver = Some(discovery_receiver);
+
+    assert!(!app.handle_key(KeyCode::Enter));
+    assert!(!app.handle_key(KeyCode::Esc));
+    assert!(matches!(
+        app.screen,
+        Screen::Connected {
+            tab: MonitorTab::Heaps,
+            ..
+        }
+    ));
+    assert!(app.statistics_receiver.is_some());
+
+    assert!(!app.handle_key(KeyCode::Esc));
+    assert!(matches!(app.screen, Screen::Browse));
+    assert!(app.server_version.is_none());
+    assert!(send.send(Ok(recorder_update_with_total(1))).is_err());
+}
+
+#[test]
+fn capture_and_clear_keys_do_not_replace_an_in_flight_capture() {
+    let (io, _) = MonitorIo::new_mocked();
+    let mut app = connected_app(MonitorTab::Info);
+    app.io = io;
+    let (send, receive) = unbounded();
+    app.capture_receiver = Some(receive);
+
+    for key in ['s', 'C'] {
+        assert!(!app.handle_key(KeyCode::Char(key)));
+        send.send(CaptureMessage::Progress(CaptureStep::Decode)).unwrap();
+        assert!(matches!(
+            app.capture_receiver.as_ref().unwrap().try_recv(),
+            Ok(CaptureMessage::Progress(CaptureStep::Decode))
+        ));
+    }
+}
+
+#[test]
 fn changing_instances_discards_queued_statistics() {
     let mut app = connected_app(MonitorTab::Info);
     app.instances.push(Instance {
@@ -3954,6 +4422,7 @@ fn connecting_starts_a_fresh_activity_view_and_refreshes_immediately() {
     assert!(app.recorder_statistics.is_none());
     assert!(app.activity_samples.is_empty());
     assert!(app.live_activity.samples.is_empty());
+    assert!(app.activity_observed_at.is_none());
     assert_eq!(app.info_thread_selected, 0);
     assert!(!app.recording_unknown);
     assert!(app.snapshot_error.is_none());
@@ -4794,12 +5263,12 @@ fn runtime_worker_detail_shortcut_and_task_search_status_enforce_preconditions()
 
     view.busy_period_selected = 2;
     view.cycle_selected = 3;
-    reset_runtime_selections(&mut view);
+    view.reset_runtime_selections();
     assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
 
     view.busy_period_selected = 2;
     view.cycle_selected = 3;
-    reset_runtime_group_selection(&mut view);
+    view.reset_runtime_group_selection();
     assert_eq!((view.busy_period_selected, view.cycle_selected), (0, 0));
 }
 
