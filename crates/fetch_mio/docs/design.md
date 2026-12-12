@@ -43,14 +43,16 @@ the responsibility of the layer above `fetch_mio` (such as `fetch_hyper`).
 
 ## Address resolution, Happy Eyeballs, and error reporting
 
-The connector resolves the endpoint host off Arty's async workers, deduplicates
-resolved addresses in first-seen order, and interleaves IPv4 and IPv6
-addresses. Whichever address family appears first in the resolver output takes
-precedence, while relative order within each family is preserved.
+The connector sends a numeric IPv4 or IPv6 endpoint directly to its exact
+`SocketAddr`. For hostnames, it resolves the endpoint host off Arty's async
+workers, deduplicates resolved addresses in first-seen order, and interleaves
+IPv4 and IPv6 addresses. Whichever address family appears first in the resolver
+output takes precedence, while relative order within each family is preserved.
 
-Connection attempts follow Happy Eyeballs:
+Connections with multiple resolved addresses follow Happy Eyeballs:
 
-- The connector launches the first address immediately.
+- The connector launches the first address immediately. A single resolved
+  address starts without the parallel race or a stagger timer.
 - While earlier attempts remain in flight, it starts the next address either
   immediately after an active attempt fails or once a short stagger delay
   elapses.

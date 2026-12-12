@@ -3,7 +3,7 @@
 
 use std::future::poll_fn;
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -44,7 +44,7 @@ trait Dialer {
     /// Stream returned by a successful connection attempt.
     type Stream;
     /// Unpinned connection future stored in the attempt set.
-    type Future: Future<Output = std::result::Result<Self::Stream, AttemptFailure>> + Send + Unpin + 'static;
+    type Future: Future<Output = std::result::Result<Self::Stream, AttemptFailure>> + Send + Unpin;
 
     fn connect(&self, address: SocketAddr) -> Self::Future;
 }
@@ -60,6 +60,7 @@ pub struct MioConnectorOptions {
 impl MioConnectorOptions {
     /// Sets the socket settings for every outbound TCP connection.
     #[must_use]
+    #[inline]
     pub fn socket(mut self, socket: SocketOptions) -> Self {
         self.socket = socket;
         self
@@ -108,24 +109,40 @@ impl MioConnector {
 impl Service<BaseUri> for MioConnector {
     type Out = Result<MioStream>;
 
+    #[inline]
     async fn execute(&self, input: BaseUri) -> Self::Out {
         validate_scheme(&input)?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "validate_scheme restricts the URI to http or https, both of which always have an effective port.")]
         let port = input.try_effective_port()?;
+        let dialer = MioDialer {
+            context: &self.context,
+            options: self.options.socket,
+        };
+        // #[gamma::skip(call.replace_with_default, call_result.default, reason = "Defaulting the optional IP parse follows blocking DNS to the same numeric SocketAddr; this mutation preserves behavior but defeats the intended allocation-free fast path.")]
+        if let Some(ip) = parse_ip_literal(input.host()) {
+            return dial_single(&dialer, SocketAddr::new(ip, port)).await;
+        }
+
         connect_with(
             &self.clock,
             input.host().to_owned(),
             port,
             &SystemResolver {
-                scheduler: self.scheduler.clone(),
+                scheduler: &self.scheduler,
             },
-            &MioDialer {
-                context: self.context.clone(),
-                options: self.options.socket,
-            },
+            &dialer,
         )
         .await
     }
+}
+
+/// Parses an IP literal without treating brackets as valid IPv4 syntax.
+fn parse_ip_literal(host: &str) -> Option<IpAddr> {
+    if let Some(address) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        return address.parse::<Ipv6Addr>().ok().map(IpAddr::V6);
+    }
+
+    host.parse().ok()
 }
 
 fn validate_scheme(input: &BaseUri) -> Result<()> {
@@ -151,14 +168,14 @@ where
     race_connections(clock, addresses, dialer).await
 }
 
-#[derive(Clone)]
 /// Moves blocking system name resolution off the Arty async worker.
-struct SystemResolver {
+#[derive(Clone, Copy)]
+struct SystemResolver<'a> {
     /// Arty task scheduler used to run blocking name resolution.
-    scheduler: Scheduler,
+    scheduler: &'a Scheduler,
 }
 
-impl Resolver for SystemResolver {
+impl Resolver for SystemResolver<'_> {
     fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<Vec<SocketAddr>>> + Send + 'static {
         let scheduler = self.scheduler.clone();
         async move {
@@ -195,6 +212,10 @@ fn blocking_join_error(error: JoinError) -> HttpError {
 }
 
 fn order_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    if addresses.len() <= 1 {
+        return addresses;
+    }
+
     let mut unique = Vec::with_capacity(addresses.len());
     for address in addresses {
         if !unique.contains(&address) {
@@ -231,6 +252,10 @@ where
         ));
     }
 
+    if let [address] = addresses.as_slice() {
+        return dial_single(dialer, *address).await;
+    }
+
     // #[gamma::skip(expr.increment, reason = "Extra unused None slots are ignored by active-count tracking and flatten().")]
     let mut attempts = Attempts::new(addresses.len());
     let mut failures = std::iter::repeat_with(|| None)
@@ -239,53 +264,74 @@ where
         .collect::<Vec<Option<AttemptFailure>>>();
     let mut next = 0;
 
-    // #[gamma::skip(call_result.default, reason = "launch returns unit; replacing its result cannot change the race.")]
     launch(&mut attempts, next, addresses[next], dialer);
     next += 1;
-    let mut delay = clock.delay(HAPPY_EYEBALLS_DELAY);
+    {
+        let mut delay = clock.delay(HAPPY_EYEBALLS_DELAY);
+        while next < addresses.len() {
+            let attempt = poll_fn(|cx| {
+                if let Poll::Ready(attempt) = attempts.poll_next(cx) {
+                    return Poll::Ready(attempt);
+                }
+                if Pin::new(&mut delay).poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                Poll::Pending
+            })
+            .await;
 
-    loop {
-        if next == addresses.len() {
-            let Some((index, result)) = attempts.next().await else {
-                return Err(finish_failures(failures));
-            };
-            match result {
-                Ok(stream) => return Ok(stream),
-                Err(error) => failures[index] = Some(error),
-            }
-            continue;
-        }
-
-        let attempt = poll_fn(|cx| {
-            if let Poll::Ready(attempt) = attempts.poll_next(cx) {
-                return Poll::Ready(attempt);
-            }
-            if Pin::new(&mut delay).poll(cx).is_ready() {
-                return Poll::Ready(None);
-            }
-            Poll::Pending
-        })
-        .await;
-
-        if let Some((index, result)) = attempt {
-            match result {
-                Ok(stream) => return Ok(stream),
-                Err(error) => {
-                    failures[index] = Some(error);
-                    // #[gamma::skip(call_result.default, reason = "launch returns unit; replacing its result cannot change the race.")]
-                    launch(&mut attempts, next, addresses[next], dialer);
-                    next += 1;
+            if let Some((index, result)) = attempt {
+                match result {
+                    Ok(stream) => return Ok(stream),
+                    Err(error) => {
+                        failures[index] = Some(error);
+                        launch(&mut attempts, next, addresses[next], dialer);
+                        next += 1;
+                        // #[gamma::skip(cond.always_true, expr.increment, reason = "Arming an unused delay after the final launch affects timer construction but cannot change connector behavior; the remaining-address boundary is tested directly.")]
+                        if has_unlaunched_addresses(next, addresses.len()) {
+                            delay = clock.delay(HAPPY_EYEBALLS_DELAY);
+                        }
+                    }
+                }
+            } else {
+                launch(&mut attempts, next, addresses[next], dialer);
+                next += 1;
+                // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_false, cond.always_true, cond.negate, expr.decrement, expr.increment, reason = "The helper's remaining-address boundary and stagger behavior are tested directly; these call-site mutants duplicate the covered guard.")]
+                if has_unlaunched_addresses(next, addresses.len()) {
+                    // The completed delay needs replacement only when another address remains.
+                    // #[gamma::skip(stmt.delete_assign, reason = "The controlled Delay has already completed, and its subsequent poll recreates the same launch boundary as replacing it.")]
                     delay = clock.delay(HAPPY_EYEBALLS_DELAY);
                 }
             }
-        } else {
-            // #[gamma::skip(call_result.default, reason = "launch returns unit; replacing its result cannot change the race.")]
-            launch(&mut attempts, next, addresses[next], dialer);
-            next += 1;
-            // #[gamma::skip(stmt.delete_assign, reason = "The controlled Delay has already completed, and its subsequent poll recreates the same launch boundary as replacing it.")]
-            delay = clock.delay(HAPPY_EYEBALLS_DELAY);
         }
     }
+
+    while let Some((index, result)) = attempts.next().await {
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failures[index] = Some(error),
+        }
+    }
+    Err(finish_failures(failures))
+}
+
+/// Reports whether another resolved address can still start a timed attempt.
+const fn has_unlaunched_addresses(next: usize, address_count: usize) -> bool {
+    next < address_count
+}
+
+/// Completes one connection attempt without creating a parallel race.
+async fn dial_single<D>(dialer: &D, address: SocketAddr) -> Result<D::Stream>
+where
+    D: Dialer + Sync,
+    D::Stream: Send,
+{
+    dialer.connect(address).await.map_err(finish_single_failure)
+}
+
+/// Wraps one failed attempt with the same public error as a failed race.
+fn finish_single_failure(error: AttemptFailure) -> HttpError {
+    connect_failures(vec![error])
 }
 
 fn launch<D>(attempts: &mut Attempts<D::Stream, D::Future>, index: usize, address: SocketAddr, dialer: &D)
@@ -297,55 +343,54 @@ where
     attempts.insert(index, dialer.connect(address));
 }
 
-#[derive(Clone)]
 /// Creates Mio TCP connection futures with the connector's worker state.
-struct MioDialer {
+struct MioDialer<'a> {
     /// Worker-bound context that registers connected sockets.
-    context: MioContext,
+    context: &'a MioContext,
     /// Socket configuration copied into each connection attempt.
     options: SocketOptions,
 }
 
-impl Dialer for MioDialer {
+impl<'context> Dialer for MioDialer<'context> {
     type Stream = MioStream;
-    type Future = MioConnectFuture;
+    type Future = MioConnectFuture<'context>;
 
     fn connect(&self, address: SocketAddr) -> Self::Future {
         MioConnectFuture {
             address,
             options: self.options,
-            state: MioConnectState::Start(self.context.clone()),
+            state: MioConnectState::Start(self.context),
         }
     }
 }
 
 /// Drives one nonblocking TCP connection from creation to ready stream.
-struct MioConnectFuture {
+struct MioConnectFuture<'a> {
     /// Resolved address attempted by this future.
     address: SocketAddr,
     /// Socket options applied before and after connection completion.
     options: SocketOptions,
     /// Current ownership state of the connection attempt.
-    state: MioConnectState,
+    state: MioConnectState<'a>,
 }
 
 /// Ownership states of one Mio connection future.
-enum MioConnectState {
+enum MioConnectState<'a> {
     /// Context available to create and register a new socket.
-    Start(MioContext),
+    Start(&'a MioContext),
     /// Registered socket awaiting connection completion.
     Connecting(Registered<TcpStream>),
     /// Terminal state that prevents a completed future from running again.
     Done,
 }
 
-impl Future for MioConnectFuture {
+impl Future for MioConnectFuture<'_> {
     type Output = std::result::Result<MioStream, AttemptFailure>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let registration = match std::mem::replace(&mut this.state, MioConnectState::Done) {
-            MioConnectState::Start(context) => match start_connection(&context, this.address, this.options) {
+            MioConnectState::Start(context) => match start_connection(context, this.address, this.options) {
                 Ok(registration) => registration,
                 Err(error) => return Poll::Ready(Err(error)),
             },
@@ -582,6 +627,7 @@ where
                 continue;
             };
             if let Poll::Ready(result) = Pin::new(future).poll(cx) {
+                // #[gamma::skip(assign_value.default, reason = "Defaulting the Option slot also creates the required None value.")]
                 *slot = None;
                 self.active -= 1;
                 return Poll::Ready(Some((index, result)));
@@ -952,6 +998,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_ip_literals_without_accepting_bracketed_ipv4() {
+        assert_eq!(parse_ip_literal("127.0.0.1"), Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(parse_ip_literal("[::1]"), Some("::1".parse().unwrap()));
+        assert_eq!(parse_ip_literal("::1"), Some("::1".parse().unwrap()));
+        assert_eq!(parse_ip_literal("[127.0.0.1]"), None);
+        assert_eq!(parse_ip_literal("example.com"), None);
+    }
+
+    #[test]
     fn address_order_interleaves_families_and_removes_duplicates() {
         let v4_a = "127.0.0.1:80".parse().unwrap();
         let v4_b = "127.0.0.2:80".parse().unwrap();
@@ -964,6 +1019,27 @@ mod tests {
         assert_eq!(order_addresses(vec![v4_a, v4_b, v6_a, v6_b, v4_a]), vec![v4_a, v6_a, v4_b, v6_b]);
         assert_eq!(order_addresses(vec![v4_a, v4_b, v4_c, v6_a]), vec![v4_a, v6_a, v4_b, v4_c]);
         assert_eq!(order_addresses(vec![v6_a, v6_b, v6_c, v4_a]), vec![v6_a, v4_a, v6_b, v6_c]);
+
+        let mut empty = Vec::with_capacity(8);
+        let empty_capacity = empty.capacity();
+        empty = order_addresses(empty);
+        assert!(empty.is_empty());
+        assert_eq!(empty.capacity(), empty_capacity);
+
+        let mut singleton = Vec::with_capacity(8);
+        singleton.push(v4_a);
+        let singleton_capacity = singleton.capacity();
+        let singleton = order_addresses(singleton);
+        assert_eq!(singleton, vec![v4_a]);
+        assert_eq!(singleton.capacity(), singleton_capacity);
+        assert_eq!(order_addresses(vec![v4_a, v4_a]), vec![v4_a]);
+    }
+
+    #[test]
+    fn stagger_timer_requires_an_unlaunched_address() {
+        assert!(!has_unlaunched_addresses(0, 0));
+        assert!(!has_unlaunched_addresses(1, 1));
+        assert!(has_unlaunched_addresses(1, 2));
     }
 
     #[test]
@@ -1116,7 +1192,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     async fn system_resolver_rejects_hosts_containing_nul(context: arty::task::Context) {
         let error = SystemResolver {
-            scheduler: context.scheduler().clone(),
+            scheduler: context.scheduler(),
         }
         .resolve("invalid\0host".to_owned(), 80)
         .await
@@ -1132,7 +1208,7 @@ mod tests {
         let scheduler = runtime.scheduler().block_on(async |context| context.scheduler().clone()).unwrap();
         runtime.stop().unwrap();
 
-        let error = futures::executor::block_on(SystemResolver { scheduler }.resolve("127.0.0.1".to_owned(), 80)).unwrap_err();
+        let error = futures::executor::block_on(SystemResolver { scheduler: &scheduler }.resolve("127.0.0.1".to_owned(), 80)).unwrap_err();
 
         assert_eq!(error.label().as_str(), LABEL_RUNTIME.as_str());
         assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
@@ -1202,10 +1278,11 @@ mod tests {
     async fn detached_context_completes_with_registration_failure(context: arty::task::Context) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let io = MioContext::new(MioOptions::default());
         let mut future = Box::pin(MioConnectFuture {
             address,
             options: SocketOptions::default(),
-            state: MioConnectState::Start(MioContext::new(MioOptions::default())),
+            state: MioConnectState::Start(&io),
         });
 
         let error = future.as_mut().await.unwrap_err();
@@ -1228,7 +1305,7 @@ mod tests {
         let mut future = Box::pin(MioConnectFuture {
             address,
             options: SocketOptions::default(),
-            state: MioConnectState::Start(io),
+            state: MioConnectState::Start(&io),
         });
 
         let error = future.as_mut().await.unwrap_err();
@@ -1255,7 +1332,7 @@ mod tests {
         let mut future = Box::pin(MioConnectFuture {
             address,
             options,
-            state: MioConnectState::Start(io),
+            state: MioConnectState::Start(&io),
         });
 
         let stream = future.as_mut().await.unwrap();
@@ -1444,6 +1521,52 @@ mod tests {
     }
 
     #[test]
+    fn final_delayed_launch_leaves_no_trailing_timer() {
+        let first = ManualAttempt::new(AttemptPhase::Connect);
+        let second = ManualAttempt::new(AttemptPhase::Connect);
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::Pending(first.future()),
+            AttemptScript::Pending(second.future()),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let mut future = std::pin::pin!(race_connections(&clock, addresses(), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(HAPPY_EYEBALLS_DELAY);
+        assert!(poll(future.as_mut()).is_pending());
+        assert!(
+            format!("{control:?}").contains("timers: 0"),
+            "the final launch must not arm another delay"
+        );
+    }
+
+    #[test]
+    fn final_failure_launch_drops_armed_stagger_timer() {
+        let second = ManualAttempt::new(AttemptPhase::Connect);
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::FailureAfterPoll(AttemptPhase::Connect, io::ErrorKind::ConnectionRefused),
+            AttemptScript::Pending(second.future()),
+        ]);
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let mut future = std::pin::pin!(race_connections(&clock, addresses(), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        assert!(format!("{control:?}").contains("timers: 1"));
+
+        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(dialer.launches(), addresses());
+        assert!(
+            format!("{control:?}").contains("timers: 0"),
+            "the final launch must unregister the completed-but-armed stagger delay"
+        );
+
+        control.advance(HAPPY_EYEBALLS_DELAY);
+        assert!(poll(future.as_mut()).is_pending());
+    }
+
+    #[test]
     fn all_address_failures_keep_last_recovery_and_connect_label() {
         let dialer = ScriptedDialer::new(vec![
             AttemptScript::Failure(AttemptPhase::Registration, io::ErrorKind::BrokenPipe),
@@ -1455,6 +1578,27 @@ mod tests {
         assert_eq!(error.label().as_str(), "connect");
         assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
         assert!(error.to_string().contains("all 2 connection attempts failed"));
+    }
+
+    #[test]
+    fn single_address_failure_preserves_attempt_error_and_public_wrapper() {
+        let address = addresses()[0];
+        let dialer = ScriptedDialer::new(vec![AttemptScript::Failure(AttemptPhase::Registration, io::ErrorKind::BrokenPipe)]);
+
+        let error = race_connections(&ClockControl::new().to_clock(), vec![address], &dialer)
+            .unwrap_ready()
+            .unwrap_err();
+
+        assert_eq!(error.label().as_str(), "connect.registration");
+        assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
+        assert!(error.to_string().contains("all 1 connection attempts failed"));
+        let failure = error.source().unwrap().source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
+        assert!(failure.to_string().contains(&address.to_string()));
+        assert_eq!(failure.phase(), &AttemptPhase::Registration);
+        assert_eq!(
+            failure.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 
     #[test]

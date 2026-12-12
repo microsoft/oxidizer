@@ -10,7 +10,7 @@ use std::hint::black_box;
 use criterion::{BatchSize, BenchmarkId, Criterion};
 use fetch_mio::benchmark::{Harness, Output, Scenario, run};
 
-const GROUP: &str = "connector_path/connect";
+const GROUP: &str = "fetch_mio_connector_path/connect";
 
 #[metabench::benchmark(ONE_ADDRESS, GROUP, "one_address")]
 #[bench::one(Harness::new(Scenario::OneAddress))]
@@ -61,7 +61,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
                     let output = run(harness);
                     black_box(output.launches());
                     black_box(output.succeeded());
-                    output.retain();
+                    output
                 },
                 BatchSize::PerIteration,
             );
