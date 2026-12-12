@@ -206,6 +206,11 @@ mod tests {
 
     #[cfg(all(any(target_os = "linux", target_os = "macos", target_os = "windows"), not(miri)))]
     #[test]
+    #[expect(clippy::allow_attributes, reason = "the cast lint does not fire on every supported toolchain")]
+    #[allow(
+        clippy::fn_to_numeric_cast_any,
+        reason = "native symbol lookup needs the address of this test function"
+    )]
     fn native_resolution_finds_a_function_in_the_current_binary() {
         let address = native_resolution_finds_a_function_in_the_current_binary as *const ();
         // Leave room for both Seismograph and backtrace to adjust the return address.
