@@ -34,6 +34,13 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
                 }
             )
         }
+        'coseva' {
+            $testArgs += @('--features', 'serde,index,derive,parallel', '--test', 'coseva_serde', '--test', 'coseva_index')
+            $requiredTests = @(
+                'deserializing_format_options_rejects_invalid_invariants: test',
+                'persisted_multibyte_separator_tails_are_rejected_without_multibyte_feature: test'
+            )
+        }
         'fetch' {
             @(
                 @{

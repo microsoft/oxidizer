@@ -1,0 +1,41 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "coseva_unsafe"
+description = "Internal SIMD and raw-memory building blocks of coseva. Not for direct use."
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/coseva_unsafe"
+rust-version.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/coseva_unsafe"
+keywords = ["csv", "simd"]
+categories = ["parser-implementations"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+# Temporarily excluded from routine Miri selection; see docs/runtime-analysis.md.
+[package.metadata.anvil.miri]
+exclude = true
+
+[package.metadata.release-plan]
+private-api = true
+
+[features]
+default = ["std"]
+std = []
+benchmarking = []
+private-test-util = ["std"]
+
+[dev-dependencies]
+loom.workspace = true
+static_assertions.workspace = true
+
+[lints]
+workspace = true

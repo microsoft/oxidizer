@@ -6,6 +6,13 @@
 # use Linux line endings.
 * text eol=lf
 
+# Fuzz seeds are raw input bytes, so their line endings must stay as written.
+crates/coseva/tests/__fuzz__/**/corpus/** -text -diff
+crates/coseva/src/__fuzz__/**/corpus/** -text -diff
+
+# Index fixtures bind to exact source bytes, including record-ending CRLFs.
+crates/coseva/tests/fixtures/index/** -text whitespace=cr-at-eol
+
 # Binary files often seen in our documentation.
 *.png filter=lfs diff=lfs merge=lfs -text
 *.jpg filter=lfs diff=lfs merge=lfs -text
