@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! A repeated single-valued `#[csv(...)]` key is rejected instead of silently\n//! keeping the last value.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(rename = \"first\", rename = \"second\")]\n    a: String,\n}\n"
+---
+::core::compile_error! {
+    "duplicate `rename` csv attribute; it may appear at most once"
+}
+
+span 28..34 in "    #[csv(rename = \"first\", rename = \"second\")]": "rename"

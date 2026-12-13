@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\nuse coseva::encoding::CsvEncode;\n\n#[derive(CsvEncode)]\nstruct Row;\n"
+---
+::core::compile_error! {
+    "CsvDecode/CsvEncode cannot be derived for unit structs"
+}
+
+span 10..11 in "struct Row;": ";"

@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! An alias that is another field's CSV name is rejected: the header\n//! `CsvEncode` writes for the type would bind that column to both fields.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(alias = \"state\")]\n    city: String,\n    state: String,\n}\n"
+---
+::core::compile_error! {
+    "the alias `state` of field `city` is already the CSV name of field `state`, so a column named `state` would bind to both fields; remove the alias"
+}
+
+span 18..25 in "    #[csv(alias = \"state\")]": "\"state\""

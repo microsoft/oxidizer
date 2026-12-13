@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! A repeated value-less flag such as `default` is rejected, not treated as\n//! idempotent.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(default, default)]\n    a: u32,\n}\n"
+---
+::core::compile_error! {
+    "duplicate `default` csv attribute; it may appear at most once"
+}
+
+span 19..26 in "    #[csv(default, default)]": "default"

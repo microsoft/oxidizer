@@ -1,0 +1,37 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "coseva_macros"
+description = "Derive macros for coseva typed row decoding and encoding."
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/coseva_macros"
+rust-version.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/coseva_macros"
+keywords = ["csv", "derive", "macro"]
+categories = ["encoding"]
+
+[package.metadata.release-plan]
+private-api = true
+
+[package.metadata.anvil.miri]
+exclude = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+coseva_macros_impl.workspace = true
+syn = { workspace = true, features = ["parsing", "printing", "proc-macro"] }
+
+[lints]
+workspace = true

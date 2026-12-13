@@ -217,6 +217,13 @@ Mutation runs keep watchdogs and stdout/file logging disabled.
 
 The `rallocator`, `seismograph_rallocator`, `http_headers`, and `http_headers_simd`
 crates remain outside mutation-testing scope on every runner architecture.
+The `coseva` crate family (`crates/coseva/**`, `crates/coseva_macros/**`,
+`crates/coseva_macros_impl/**`, `crates/coseva_tests/**`, and
+`crates/coseva_unsafe/**` in `gamma.toml`) is temporarily deferred from
+mutation testing because its size and runtime exceed monorepo CI budgets.
+Once the monorepo splits, restore mutation testing for the `coseva` family by
+validating its checks and replacing the broad package globs in `gamma.toml`
+with narrow, justified suppressions only where needed.
 Shared test fixtures and terminal presentation code retain their file exclusions.
 Ordinary tests, coverage, and runtime-analysis selection remain unchanged.
 Trait exclusions cover diagnostic formatting and redacted output.

@@ -36,4 +36,4 @@ warn-on-all-wildcard-imports = true
 # <<< anvil-managed: anvil-clippy
 
 # Product names used throughout this workspace.
-doc-valid-idents = ["OpenAPI", "WinHTTP", ".."]
+doc-valid-idents = ["MySQL", "OpenAPI", "PostgreSQL", "WinHTTP", ".."]

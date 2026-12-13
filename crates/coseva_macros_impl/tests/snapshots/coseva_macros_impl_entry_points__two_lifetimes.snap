@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! The derive borrows through a single row lifetime, so a second lifetime\n//! parameter has no meaning it could give.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Two<'a, 'b> {\n    a: &'a str,\n    b: &'b str,\n}\n"
+---
+::core::compile_error! {
+    "CsvDecode derive supports at most one lifetime parameter"
+}
+
+span 17..18 in "struct Two<'a, 'b> {": ">"

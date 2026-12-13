@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `alias` affects decoding only; `CsvEncode` rejects it because a column is\n//! written under a single name.\n\nuse coseva::encoding::CsvEncode;\n\n#[derive(CsvEncode)]\nstruct Row {\n    #[csv(alias = \"town\")]\n    city: String,\n}\n"
+---
+::core::compile_error! {
+    "`alias = \"town\"` applies to decoding only, because a column is encoded under a single name; use `rename` to choose it"
+}
+
+span 18..24 in "    #[csv(alias = \"town\")]": "\"town\""

@@ -10,6 +10,13 @@ exclude-files = [
     "crates/rest_over_grpc_examples/**",
     "crates/rest_over_grpc_tests/**",
     "crates/testing_aids/**",
+    # Coseva crate family: temporarily deferred due to monorepo size and CI runtime
+    # cost (per agreement with Martin K). Re-enable once the monorepo splits, then
+    # replace these broad package globs with narrow justified suppressions only where
+    # needed.
+    "crates/coseva/**",
+    "crates/coseva_macros_impl/**",
+    "crates/coseva_unsafe/**",
     # Keep the existing package exclusions.
     "crates/http_headers/**",
     "crates/http_headers_simd/**",

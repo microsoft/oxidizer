@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `format_with` must name a path; an arbitrary expression is rejected.\n\nuse coseva::encoding::CsvEncode;\n\n#[derive(CsvEncode)]\nstruct Row {\n    #[csv(format_with = \"1 + 1\")]\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "`format_with` expects a function path: expected identifier"
+}
+
+span 24..31 in "    #[csv(format_with = \"1 + 1\")]": "\"1 + 1\""

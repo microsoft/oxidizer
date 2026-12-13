@@ -94,7 +94,7 @@ function Get-RepositoryCheckSelection {
     $featureRegressionPackages = @()
     if ($OsFamily -eq 'linux') {
         $featureRegressionPackages = @(
-            @('compressors', 'fetch') |
+            @('compressors', 'coseva', 'fetch') |
                 Where-Object { Test-RepositoryCheckPackage -Impact $impact -Package $_ }
         )
     }

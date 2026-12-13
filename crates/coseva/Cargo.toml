@@ -1,0 +1,579 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "coseva"
+description = "High-performance comma separated value reader/writer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+# Explicit allowlist rather than workspace inheritance so maintainer-only
+# Markdown guides under `/docs/` (such as `TESTING.md` and `TODO.md`) stay out
+# of the published crate archive.
+include = [
+    "/src/**",
+    "!/src/__fuzz__/**",
+    "/build.rs",
+    "/tests/**",
+    "!/tests/__fuzz__/**",
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE*",
+]
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/coseva"
+rust-version.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/coseva"
+keywords = ["csv", "parser", "zero-copy", "simd"]
+categories = ["encoding", "parser-implementations"]
+autobenches = false
+autotests = false
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "bytesbuf::mem::memory::Memory",
+    "bytesbuf::view::BytesView",
+    "coseva_macros::CsvDecode",
+    "coseva_macros::CsvEncode",
+    "serde_core::de::Deserialize",
+    "serde_core::de::DeserializeOwned",
+    "serde_core::de::Error",
+    "serde_core::ser::Error",
+    "serde_core::ser::Serialize",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+# Temporarily excluded from routine Miri selection; see docs/runtime-analysis.md.
+[package.metadata.anvil.miri]
+exclude = true
+
+[features]
+default = ["std"]
+std = ["bytesbuf/std", "coseva_unsafe/std"]
+benchmarking = ["std", "coseva_unsafe/benchmarking"]
+derive = ["dep:coseva_macros"]
+index = ["std", "dep:same-file", "dep:xxhash-rust"]
+serde = ["std", "dep:serde", "compact_str?/serde"]
+compact_str = ["dep:compact_str"]
+# Delimiters and record terminators of more than one byte. Off by default
+# because the bytes they need live in every `FormatOptions` value, which costs
+# parser construction whether or not a dialect uses one.
+multibyte = []
+# Parsing a whole in-memory document across threads. Off by default because it
+# pays only when storage is already faster than a single-threaded parse, and it
+# brings threads into a crate that otherwise has none.
+parallel = ["std", "dep:many_cpus"]
+
+[dependencies]
+bytesbuf.workspace = true
+compact_str = { workspace = true, optional = true }
+coseva_macros = { workspace = true, optional = true }
+coseva_unsafe.workspace = true
+fast-float2.workspace = true
+itoa.workspace = true
+many_cpus = { workspace = true, optional = true }
+ryu.workspace = true
+same-file = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive", "std"] }
+xxhash-rust = { workspace = true, optional = true, features = ["xxh3"] }
+
+[dev-dependencies]
+bolero = { workspace = true, features = ["std"] }
+bolero-generator.workspace = true
+bytesbuf = { path = "../bytesbuf", default-features = false, features = ["test-util"] }
+compact_str = { workspace = true, features = ["serde"] }
+coseva_macros = { path = "../coseva_macros", default-features = false }
+coseva_unsafe = { path = "../coseva_unsafe", default-features = false, features = ["std", "benchmarking", "private-test-util"] }
+criterion = { workspace = true, features = ["default"] }
+csv.workspace = true
+csv-core.workspace = true
+gungraun = { workspace = true, features = ["default"] }
+loom.workspace = true
+macro_rules_attribute.workspace = true
+many_cpus.workspace = true
+memmap2.workspace = true
+metabench.workspace = true
+same-file.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+tempfile.workspace = true
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+# Every bench target is a `metabench::main!` binary, so the measuring engine is
+# chosen at run time: `cargo bench --bench NAME -- --gungraun` for Callgrind
+# instruction counts, `--criterion` for wall-clock time, `--allocations` for
+# allocation counts. `benches/support.rs` explains how one declaration feeds
+# all of them.
+
+# Instruction counts for reading one record through each front end, next to
+# `csv-core` doing the same work. Gated on instruction counts; its Criterion
+# mirror is for local wall-clock comparison only.
+[[bench]]
+name = "coseva_read_record"
+path = "benches/read_record.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "coseva_matrix"
+path = "benches/matrix.rs"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "coseva_matrix_byte_record"
+path = "benches/matrix_byte_record.rs"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "coseva_matrix_byte_record_io"
+path = "benches/matrix_byte_record_io.rs"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+# The `metrics` and `quoted` documents with tab and semicolon delimiters, beside
+# their comma originals, so a dialect's cost reads as a ratio.
+[[bench]]
+name = "coseva_delimiters"
+path = "benches/delimiters.rs"
+harness = false
+required-features = ["std"]
+
+# The owned-record counterparts, next to the `csv` crate. `csv-core` has no
+# record type and does not read, so it is the wrong peer for these.
+[[bench]]
+name = "coseva_byte_record"
+path = "benches/byte_record.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "coseva_text_record"
+path = "benches/text_record.rs"
+harness = false
+required-features = ["std"]
+
+# Rewriting an owned record field by field. Prices the equal-length short
+# circuit against the length-changing path, which is quadratic in field count.
+[[bench]]
+name = "coseva_set_field"
+path = "benches/set_field.rs"
+harness = false
+required-features = ["std"]
+
+# Deserializing two of six columns into a Serde struct, next to the `csv` crate,
+# borrowed and owned. Needs the `serde` layer, so it is gated on that feature.
+[[bench]]
+name = "coseva_deserialize"
+path = "benches/deserialize.rs"
+harness = false
+required-features = ["std", "serde"]
+
+# The same two columns and corpus as `deserialize`, but through coseva's own
+# `CsvDecode` derive rather than Serde. `csv` has no typed decoding, so its two
+# cases stay on Serde and are the same numbers `deserialize` reports for them.
+[[bench]]
+name = "coseva_decode"
+path = "benches/decode.rs"
+harness = false
+required-features = ["std", "derive", "serde", "compact_str"]
+
+# `decode` at a width where ignored columns dominate: a hundred columns, of
+# which a target names five. This is the shape projection was supposed to serve,
+# so it is the shape that has to justify its absence.
+[[bench]]
+name = "coseva_decode_wide"
+path = "benches/decode_wide.rs"
+harness = false
+required-features = ["std", "derive"]
+
+[[bench]]
+name = "coseva_width_sweep"
+path = "benches/width_sweep.rs"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "coseva_materialization"
+path = "benches/materialization.rs"
+harness = false
+required-features = ["std", "derive", "benchmarking"]
+
+[[bench]]
+name = "coseva_decode_into"
+path = "benches/decode_into.rs"
+harness = false
+required-features = ["std", "derive"]
+
+[[bench]]
+name = "coseva_fused_decode"
+path = "benches/fused_decode.rs"
+harness = false
+required-features = ["std", "derive"]
+
+[[bench]]
+name = "coseva_startup"
+path = "benches/startup.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "coseva_mapping"
+path = "benches/mapping.rs"
+harness = false
+required-features = ["std", "serde"]
+
+[[bench]]
+name = "coseva_encode"
+path = "benches/encode.rs"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "coseva_quoted"
+path = "benches/quoted.rs"
+harness = false
+required-features = ["std"]
+
+# The quoting predicate's two scans against each other at a fixed field width,
+# which is what makes `SIMD_QUOTING_SCAN_BYTES` re-derivable rather than
+# asserted in a comment.
+[[bench]]
+name = "coseva_needs_quotes"
+path = "benches/needs_quotes.rs"
+harness = false
+required-features = ["std", "benchmarking"]
+
+# Which runtime-selected kernel arm the profiled process reached, recorded from
+# inside it because the profiler emulates the CPU that answers `CPUID`.
+[[bench]]
+name = "coseva_dispatch"
+path = "benches/dispatch.rs"
+harness = false
+required-features = ["std", "benchmarking"]
+
+[[bench]]
+name = "coseva_tuning"
+path = "benches/tuning.rs"
+harness = false
+required-features = ["std", "benchmarking"]
+
+# Each serial phase of the parallel parser and the parallel index build, counted
+# alone, because Callgrind sums every thread of a parallel run into one total.
+[[bench]]
+name = "coseva_parallel_phases"
+path = "benches/parallel_phases.rs"
+harness = false
+required-features = ["std", "benchmarking", "parallel", "index"]
+
+[[bench]]
+name = "coseva_scaling"
+path = "benches/scaling.rs"
+harness = false
+required-features = ["std", "derive", "serde"]
+
+[[bench]]
+name = "coseva_window"
+path = "benches/window.rs"
+harness = false
+required-features = ["std", "multibyte"]
+
+[[bench]]
+name = "coseva_filter"
+path = "benches/filter.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "coseva_literal_search"
+path = "benches/literal_search.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "coseva_index"
+path = "benches/index.rs"
+harness = false
+required-features = ["std", "index", "derive"]
+
+[[bench]]
+name = "coseva_dialects"
+path = "benches/dialects.rs"
+harness = false
+required-features = ["std", "multibyte"]
+
+[[bench]]
+name = "coseva_from_bytes"
+path = "benches/from_bytes.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "coseva_bulk_decode"
+path = "benches/bulk_decode.rs"
+harness = false
+required-features = ["std", "derive"]
+
+[[test]]
+name = "coseva_auto_dispatch"
+path = "tests/auto_dispatch.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_compact_str"
+path = "tests/compact_str.rs"
+required-features = ["std", "derive", "compact_str"]
+
+[[test]]
+name = "coseva_consume"
+path = "tests/consume.rs"
+required-features = ["std", "derive", "serde"]
+
+[[test]]
+name = "coseva_python_escape"
+path = "tests/python_escape.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_parallel"
+path = "tests/parallel.rs"
+required-features = ["std", "parallel"]
+
+[[test]]
+name = "coseva_multibyte"
+path = "tests/multibyte.rs"
+required-features = ["std", "multibyte"]
+
+[[test]]
+name = "coseva_prescan_promptness"
+path = "tests/prescan_promptness.rs"
+required-features = ["std", "multibyte"]
+
+[[test]]
+name = "coseva_format_parity"
+path = "tests/format_parity.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_fused_decode"
+path = "tests/fused_decode.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_static_format"
+path = "tests/static_format.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_traits"
+path = "tests/traits.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_fuzz"
+path = "tests/fuzz.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_pairwise_matrix"
+path = "tests/pairwise_matrix.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_fuzz_index"
+path = "tests/fuzz_index.rs"
+required-features = ["index"]
+
+[[test]]
+name = "coseva_fuzz_differential"
+path = "tests/fuzz_differential.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_derive"
+path = "tests/derive.rs"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "coseva_serde"
+path = "tests/serde.rs"
+required-features = ["serde"]
+
+[[test]]
+name = "coseva_index"
+path = "tests/index.rs"
+required-features = ["index"]
+
+[[test]]
+name = "coseva_push"
+path = "tests/push.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_chunk"
+path = "tests/chunk.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_projection"
+path = "tests/projection.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_differential"
+path = "tests/differential.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_split_differential"
+path = "tests/split_differential.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_stream_invariants"
+path = "tests/stream_invariants.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_miri_unsafe"
+path = "tests/miri_unsafe.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_filter"
+path = "tests/filter.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_parser"
+path = "tests/parser.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_io"
+path = "tests/io.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_emitter"
+path = "tests/emitter.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_emitter_parity"
+path = "tests/emitter_parity.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_no_std"
+path = "tests/no_std.rs"
+
+[[test]]
+name = "coseva_line"
+path = "tests/line.rs"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "coseva_iter"
+path = "tests/iter.rs"
+required-features = ["std", "derive"]
+
+[[test]]
+name = "coseva_records"
+path = "tests/records.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_benchmark_api"
+path = "tests/benchmark_api.rs"
+required-features = ["benchmarking"]
+
+[[test]]
+name = "coseva_benchmark_parity"
+path = "tests/benchmark_parity.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_bom_matrix"
+path = "tests/bom_matrix.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_block_cache"
+path = "tests/block_cache.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_cpu_dispatch"
+path = "tests/cpu_dispatch.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_quoted_regressions"
+path = "tests/quoted_regressions.rs"
+required-features = ["std"]
+
+[[test]]
+name = "coseva_reference_corpora"
+path = "tests/reference_corpora.rs"
+required-features = ["std"]
+
+[[example]]
+name = "quickstart"
+required-features = ["std"]
+
+[[example]]
+name = "io"
+required-features = ["std"]
+
+[[example]]
+name = "dialects"
+required-features = ["std"]
+
+[[example]]
+name = "static_formats"
+required-features = ["std"]
+
+[[example]]
+name = "filtering"
+required-features = ["std"]
+
+[[example]]
+name = "projection"
+required-features = ["std"]
+
+[[example]]
+name = "errors"
+required-features = ["std"]
+
+[[example]]
+name = "push"
+required-features = ["std"]
+
+[[example]]
+name = "writing"
+required-features = ["std", "derive"]
+
+[[example]]
+name = "typed_decode"
+required-features = ["std", "derive"]
+
+[[example]]
+name = "split_and_append"
+required-features = ["std", "derive"]
+
+[[example]]
+name = "serde_roundtrip"
+required-features = ["std", "serde"]
+
+[[example]]
+name = "indexed"
+required-features = ["std", "index"]
+
+[lints]
+workspace = true

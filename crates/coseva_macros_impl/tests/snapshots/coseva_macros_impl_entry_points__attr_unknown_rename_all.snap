@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! An unknown `rename_all` rule is rejected and the accepted spellings are\n//! listed in the diagnostic.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\n#[csv(rename_all = \"SpongeCase\")]\nstruct Row {\n    first_name: String,\n}\n"
+---
+::core::compile_error! {
+    "unknown rename_all rule, expected one of: lowercase, UPPERCASE, PascalCase, camelCase, snake_case, SCREAMING_SNAKE_CASE, kebab-case, SCREAMING-KEBAB-CASE"
+}
+
+span 19..31 in "#[csv(rename_all = \"SpongeCase\")]": "\"SpongeCase\""

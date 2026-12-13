@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `rename` requires a string value.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(rename)]\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "expected `=`"
+}
+
+span 16..17 in "    #[csv(rename)]": ")"

@@ -36,9 +36,9 @@ continues to compile when selected packages depend on it, and its test suite
 continues to run natively and under `cargo careful` (except for any explicitly
 `#[cfg_attr(careful, ignore = ...)]` subprocess-spawning tests).
 
-Package-level exclusions enforce the absence of unsafe code with
-`#![forbid(unsafe_code)]`. `cachet` applies the prohibition to non-test builds
-because its test-only tracing initializer uses `ctor`, which carries an internal
+Packages excluded because they have no runtime `unsafe` code enforce that
+restriction with `#![forbid(unsafe_code)]`. `cachet` applies the prohibition to
+non-test builds because its test-only tracing initializer uses `ctor`, which carries an internal
 `allow(unsafe_code)` attribute. Its shipped library retains the prohibition.
 See [the tracing initialization rule](tracing-tests.md).
 
@@ -121,6 +121,17 @@ and validation combinations to native tests.
 
 The following package-level exclusions are intentional:
 
+- The `coseva` family (`coseva`, `coseva_unsafe`, `coseva_macros`,
+  `coseva_macros_impl`, and `coseva_tests`) is temporarily excluded from
+  routine Miri selection because its size and test runtime exceed monorepo CI
+  budgets (mirroring its temporary mutation-testing deferral, per agreement
+  with Martin K). Focused manual Miri runs (`miri_unsafe` across baseline
+  x86-64, AVX2/BMI2, and AArch64 NEON, plus targeted unsafe storage and
+  synchronization suites) validated the unsafe paths prior to landing, while
+  native tests, coverage, fuzzing, Loom concurrency tests, and scheduled
+  `cargo careful` remain enabled in CI. Once the monorepo splits, revisit this
+  exception and re-enable Miri starting with the bounded unsafe and
+  concurrency suites.
 - Code-generation and benchmark orchestration packages are covered through
   generated code in consuming crates or by native process-level tests.
 - `cachet` and `ohno` contain no runtime `unsafe` code. Their behavioral suites

@@ -1,0 +1,44 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "coseva_tests"
+description = "Consumer tests for coseva macros and renamed dependencies."
+version = "0.0.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+autotests = false
+
+# Temporarily excluded from routine Miri selection; see docs/runtime-analysis.md.
+[package.metadata.anvil.miri]
+exclude = true
+
+# This package contains integration tests but no production code.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[dev-dependencies]
+compact_str = { workspace = true }
+renamed_coseva = { package = "coseva", path = "../coseva", default-features = false, features = ["std", "derive", "index", "compact_str", "serde"] }
+tempfile.workspace = true
+
+[[test]]
+name = "coseva_tests_integration"
+path = "tests/integration.rs"
+
+[[test]]
+name = "coseva_tests_index_generate"
+path = "tests/coseva_tests_index_generate.rs"
+
+[[test]]
+name = "coseva_tests_compact_str_serde"
+path = "tests/coseva_tests_compact_str_serde.rs"
+
+[lints]
+workspace = true
