@@ -1,0 +1,25 @@
+---
+source: crates/coseva_macros_impl/src/tests.rs
+expression: encode(&input)
+---
+#[automatically_derived]
+impl ::coseva::encoding::CsvEncode for Row {
+    fn csv_encode<__V: ::coseva::encoding::EncodeVisitor + ?Sized>(
+        &self,
+        __visitor: &mut __V,
+    ) -> ::core::result::Result<(), ::coseva::Error> {
+        {
+            let __encoded = my::render(&self.value);
+            __visitor
+                .visit_field(
+                    0usize,
+                    "value",
+                    ::core::convert::AsRef::<[u8]>::as_ref(&__encoded),
+                )?;
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn field_names() -> &'static [&'static ::core::primitive::str] {
+        &["value"]
+    }
+}

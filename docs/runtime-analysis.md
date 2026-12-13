@@ -36,9 +36,9 @@ continues to compile when selected packages depend on it, and its test suite
 continues to run natively and under `cargo careful` (except for any explicitly
 `#[cfg_attr(careful, ignore = ...)]` subprocess-spawning tests).
 
-Package-level exclusions enforce the absence of unsafe code with
-`#![forbid(unsafe_code)]`. `cachet` applies the prohibition to non-test builds
-because its test-only tracing initializer uses `ctor`, which carries an internal
+Packages excluded because they have no runtime `unsafe` code enforce that
+restriction with `#![forbid(unsafe_code)]`. `cachet` applies the prohibition to
+non-test builds because its test-only tracing initializer uses `ctor`, which carries an internal
 `allow(unsafe_code)` attribute. Its shipped library retains the prohibition.
 See [the tracing initialization rule](tracing-tests.md).
 
@@ -121,6 +121,18 @@ and validation combinations to native tests.
 
 The following package-level exclusions are intentional:
 
+- The `coseva` family (`coseva`, `coseva_unsafe`, `coseva_macros`,
+  `coseva_macros_impl`, and `coseva_tests`) is excluded from Miri. The safe
+  layer (`coseva`) enforces `#![forbid(unsafe_code)]`, `coseva_macros` and
+  `coseva_macros_impl` are compile-time procedural-macro crates, and
+  `coseva_tests` is a safe integration suite. Runtime `unsafe` code is isolated
+  in `coseva_unsafe`, whose hot paths rely heavily on target-specific x86/x64
+  SIMD intrinsics (SSE2, AVX2, BMI1, BMI2, POPCNT) and AArch64 NEON intrinsics
+  dispatched via runtime CPU feature detection; Miri cannot interpret those
+  intrinsics and falls back to scalar paths under `cfg(miri)`, while
+  interpreting the family's large test suite exceeds CI runtime budgets. Native
+  tests, coverage, fuzzing, Loom concurrency tests, and scheduled `cargo
+  careful` remain enabled.
 - Code-generation and benchmark orchestration packages are covered through
   generated code in consuming crates or by native process-level tests.
 - `cachet` and `ohno` contain no runtime `unsafe` code. Their behavioral suites

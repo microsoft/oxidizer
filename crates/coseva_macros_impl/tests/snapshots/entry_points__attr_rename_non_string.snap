@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `rename` requires a *string* value, not an integer literal.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(rename = 7)]\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "expected string literal"
+}
+
+expected string literal
+source 228..229: "7"

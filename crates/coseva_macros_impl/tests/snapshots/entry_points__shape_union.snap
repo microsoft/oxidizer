@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! Unions are not a supported derive shape.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nunion Overlap {\n    a: u32,\n    b: f32,\n}\n"
+---
+::core::compile_error! {
+    "CsvDecode/CsvEncode cannot be derived for unions"
+}
+
+CsvDecode/CsvEncode cannot be derived for unions
+source 191..218: "{\n    a: u32,\n    b: f32,\n}"

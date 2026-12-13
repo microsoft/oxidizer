@@ -1,0 +1,67 @@
+---
+source: crates/coseva_macros_impl/src/tests.rs
+expression: decode(&input)
+---
+#[automatically_derived]
+impl<'__row> ::coseva::encoding::CsvDecode<'__row> for Row {
+    fn csv_decode<__R>(__record: &__R) -> ::core::result::Result<Self, ::coseva::Error>
+    where
+        __R: ::coseva::encoding::DecodeRecord<'__row> + ?Sized,
+    {
+        ::core::result::Result::Ok(Self {
+            first_name: <String as ::coseva::encoding::DecodeField<
+                '__row,
+            >>::decode_field_from_record(__record, 0usize, "FirstName")?,
+            zip_code: <String as ::coseva::encoding::DecodeField<
+                '__row,
+            >>::decode_field_from_record(__record, 1usize, "ZIP")?,
+        })
+    }
+    fn csv_decode_into<__R>(
+        &mut self,
+        __record: &__R,
+    ) -> ::core::result::Result<(), ::coseva::Error>
+    where
+        __R: ::coseva::encoding::DecodeRecord<'__row> + ?Sized,
+    {
+        <String as ::coseva::encoding::DecodeField<
+            '__row,
+        >>::decode_field_into_from_record(
+            &mut self.first_name,
+            __record,
+            0usize,
+            "FirstName",
+        )?;
+        <String as ::coseva::encoding::DecodeField<
+            '__row,
+        >>::decode_field_into_from_record(&mut self.zip_code, __record, 1usize, "ZIP")?;
+        ::core::result::Result::Ok(())
+    }
+    fn field_names() -> &'static [&'static ::core::primitive::str] {
+        &["FirstName", "ZIP"]
+    }
+    const FUSED_ARITY: ::core::option::Option<::core::primitive::usize> = ::core::option::Option::Some(
+        2usize,
+    );
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: left to its own judgement LLVM keeps this out of line and the caller pays a call per record, which costs more than the mapping indirection it replaces"
+    )]
+    #[inline(always)]
+    fn fused_decode(
+        __record: &::coseva::encoding::FusedFields<'__row>,
+    ) -> ::core::result::Result<Self, ::coseva::Error> {
+        <Self as ::coseva::encoding::CsvDecode<'__row>>::csv_decode(__record)
+    }
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: left to its own judgement LLVM keeps this out of line and the caller pays a call per record, which costs more than the mapping indirection it replaces"
+    )]
+    #[inline(always)]
+    fn fused_decode_into(
+        &mut self,
+        __record: &::coseva::encoding::FusedFields<'__row>,
+    ) -> ::core::result::Result<(), ::coseva::Error> {
+        <Self as ::coseva::encoding::CsvDecode<'__row>>::csv_decode_into(self, __record)
+    }
+}

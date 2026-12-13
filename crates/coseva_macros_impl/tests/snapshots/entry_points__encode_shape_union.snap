@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\nuse coseva::encoding::CsvEncode;\n\n#[derive(CsvEncode)]\nunion Row {\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "CsvDecode/CsvEncode cannot be derived for unions"
+}
+
+CsvDecode/CsvEncode cannot be derived for unions
+source 141..160: "{\n    value: u32,\n}"
