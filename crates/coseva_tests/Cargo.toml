@@ -1,0 +1,28 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "coseva_tests"
+description = "Consumer tests for coseva macros and renamed dependencies."
+version = "0.0.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+
+[package.metadata.anvil.miri]
+exclude = true
+
+# This package contains integration tests but no production code.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[dev-dependencies]
+renamed_coseva = { package = "coseva", path = "../coseva", default-features = false, features = ["std", "derive"] }
+
+[lints]
+workspace = true

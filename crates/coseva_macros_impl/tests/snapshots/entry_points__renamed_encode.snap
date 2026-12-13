@@ -1,0 +1,22 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+expression: "render_expansion(&derive_csv_encode(input, &root))"
+---
+#[automatically_derived]
+impl ::renamed::encoding::CsvEncode for Row {
+    fn csv_encode<__V: ::renamed::encoding::EncodeVisitor + ?Sized>(
+        &self,
+        __visitor: &mut __V,
+    ) -> ::core::result::Result<(), ::renamed::Error> {
+        <u32 as ::renamed::encoding::EncodeField>::encode_to(
+            &self.a,
+            0usize,
+            "a",
+            __visitor,
+        )?;
+        ::core::result::Result::Ok(())
+    }
+    fn field_names() -> &'static [&'static ::core::primitive::str] {
+        &["a"]
+    }
+}

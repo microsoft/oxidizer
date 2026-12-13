@@ -1,0 +1,10 @@
+---
+source: crates/coseva_macros_impl/tests/entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `parse_with` must name a path; an arbitrary expression is rejected.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(parse_with = \"1 + 1\")]\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "expected identifier"
+}
+
+expected identifier
+source 240..247: "\"1 + 1\""
