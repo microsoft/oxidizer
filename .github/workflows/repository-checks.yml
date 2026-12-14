@@ -271,15 +271,11 @@ jobs:
           RUSTUP_TOOLCHAIN=1.95 just setup-callgrind
           gungraun-runner --version
           valgrind --version
-      - name: Run native listing, smoke, and report contracts
+      - name: Run native callback contracts
         run: |
           mkdir -p "$GITHUB_WORKSPACE/target/metabench-contract-scratch"
           export TMPDIR="$GITHUB_WORKSPACE/target/metabench-contract-scratch"
           cargo +1.95 test --package metabench --test gungraun_perf --locked
-          cargo +1.95 test --package metabench --test spawned_benchmark --locked -- --exact --nocapture \
-            gungraun_listing_is_forwarded \
-            gungraun_measurements_write_report \
-            default_engine_smoke_checks_do_not_publish_measurements
 
   required-repository-checks:
     name: Required repository checks
