@@ -28,6 +28,11 @@ use crate::{HttpClient, HttpClientBuilder};
 ///
 /// It contains the clock, scheduler, I/O service, memory provider and `observed`
 /// sink.
+///
+/// Production services should create dependencies with [`from_context`][Self::from_context],
+/// supplying an application-owned memory provider and telemetry sink, and pass them to
+/// [`HttpClient::builder_arty`]. Converting directly from `&Context` is a convenience path for
+/// examples and demos that creates an instance-local [`GlobalPool`] and [`Sink::noop()`].
 #[derive(Debug, Clone, ThreadAware)]
 pub struct ArtyDeps {
     /// Clock for timing operations and timeouts.
@@ -73,6 +78,11 @@ impl ArtyDeps {
     }
 }
 
+/// Creates convenience dependencies for examples and demos.
+///
+/// This conversion creates an instance-local [`GlobalPool`] and uses [`Sink::noop()`]. For production
+/// services, pass application-owned memory and telemetry to [`ArtyDeps::from_context`], then pass
+/// those dependencies to [`HttpClient::builder_arty`].
 impl From<&Context> for ArtyDeps {
     fn from(context: &Context) -> Self {
         Self::from_context(context, GlobalPool::new(), Sink::noop())
@@ -82,8 +92,9 @@ impl From<&Context> for ArtyDeps {
 impl HttpClient {
     /// Creates an HTTP client builder for the Arty runtime.
     ///
-    /// Pass an Arty task context or explicit [`ArtyDeps`]. Enable the `arty`
-    /// feature and at least one TLS backend (`rustls` or `native-tls`).
+    /// Production services should pass dependencies from [`ArtyDeps::from_context`]. Pass an Arty
+    /// task context directly only for examples and demos. Enable the `arty` feature and at least one
+    /// TLS backend (`rustls` or `native-tls`).
     pub fn builder_arty(deps: impl Into<ArtyDeps>) -> HttpClientBuilder {
         let ArtyDeps {
             clock,
@@ -109,8 +120,10 @@ impl HttpClient {
 
     /// Creates an HTTP client for the Arty runtime.
     ///
-    /// Use [`builder_arty`](Self::builder_arty) when the client needs custom
-    /// Fetch settings.
+    /// This convenience constructor is for examples and demos. When given an `&Context`, it creates
+    /// an instance-local [`GlobalPool`] and uses [`Sink::noop()`]. Production services should use
+    /// [`builder_arty`](Self::builder_arty) with [`ArtyDeps::from_context`] and application-owned
+    /// dependencies.
     #[must_use]
     pub fn new_arty(deps: impl Into<ArtyDeps>) -> Self {
         Self::builder_arty(deps).build()

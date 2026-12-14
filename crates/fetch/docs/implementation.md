@@ -13,6 +13,17 @@ Production setup goes through `HttpClient::builder_tokio` with dependencies
 from `TokioDeps::new`. `TokioDeps::default`, `TokioDeps::with_clock`, and
 `HttpClient::new_tokio` only support short examples and demos and create their
 own provider.
+
+The Arty constructor copies `ArtyDeps::memory` into `CustomDeps`. It passes the `Scheduler` and
+`Io` services through `ArtyExtras` to the transport factory. The factory builds the Arty Hyper
+transport directly over `arty_mio` and `fetch_mio`. It does not use Tokio or Arty's Tokio
+compatibility runtime.
+Production setup goes through `HttpClient::builder_arty` with dependencies from
+`ArtyDeps::from_context`. `HttpClient::new_arty(&context)` only supports examples and demos:
+`From<&Context> for ArtyDeps` creates an instance-local global pool and a no-op telemetry sink.
+Passing an existing `ArtyDeps` to `HttpClient::new_arty` retains its caller-supplied memory
+provider and telemetry sink.
+
 Fake constructors copy `FakeDeps::memory`. The test-only default clones the
 shared provider from `HttpBodyBuilder::new_fake`.
 

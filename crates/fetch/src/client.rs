@@ -23,8 +23,17 @@ use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 
 /// Sends HTTP requests through a configurable transport.
 ///
-/// The bundled transport runs on Tokio. The [`custom`](crate::custom) module supports other
-/// runtimes and transports.
+/// Bundled transports are available for Tokio and Arty. The [`custom`](crate::custom) module
+/// supports other runtimes and transports.
+///
+/// `HttpClient::new_tokio()` is for examples and demos. Production services should use
+/// `TokioDeps::new` with application-owned memory and telemetry, then pass those dependencies to
+/// `HttpClient::builder_tokio`.
+///
+/// `HttpClient::new_arty(&context)` is also for examples and demos. The `From<&Context>` conversion
+/// creates an instance-local `GlobalPool` and uses `Sink::noop()`. Production services should use
+/// `ArtyDeps::from_context` with application-owned memory and telemetry, then pass those
+/// dependencies to `HttpClient::builder_arty`.
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport
 /// > [`Isolation`](crate::custom::Isolation) mode.

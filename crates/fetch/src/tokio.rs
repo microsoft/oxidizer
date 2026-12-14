@@ -142,8 +142,8 @@ impl HttpClient {
 
     /// Creates an HTTP client builder for Tokio with transport-specific options.
     ///
-    /// `options` contains settings that only this transport can apply. Shared settings remain on
-    /// [`HttpClientBuilder`].
+    /// `options` contains settings that only the Tokio builder exposes to callers. Shared settings
+    /// remain on [`HttpClientBuilder`].
     ///
     /// Available only when compiled with the `tokio` feature and a TLS backend
     /// (`rustls` and/or `native-tls`).

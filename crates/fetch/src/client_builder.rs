@@ -72,8 +72,8 @@ impl HttpClientBuilder {
     /// Allows insecure HTTP connections.
     ///
     /// The client permits only HTTPS by default. This method disables the HTTPS-only scheme
-    /// filter. The bundled Tokio transport still rejects schemes other than HTTP and HTTPS. A
-    /// custom transport must reject every scheme that it does not support.
+    /// filter. The bundled transports still reject schemes other than HTTP and HTTPS. A custom
+    /// transport must reject every scheme that it does not support.
     ///
     /// # Security
     ///
@@ -85,9 +85,8 @@ impl HttpClientBuilder {
 
     /// Sets the connection timeout duration.
     ///
-    /// Passes this timeout to the transport. The bundled Tokio transport applies it to name
-    /// resolution and connection attempts. A custom transport must apply it. The default is 30
-    /// seconds.
+    /// Passes this timeout to the transport. The bundled transports apply it to name resolution
+    /// and connection attempts. A custom transport must apply it. The default is 30 seconds.
     pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.options.transport.connect_timeout = timeout;
         self
