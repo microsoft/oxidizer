@@ -46,7 +46,6 @@ benchmark = ["tick/test-util"]
 anyspawn = { workspace = true, features = ["arty"] }
 arty = { workspace = true }
 arty_mio = { workspace = true }
-fetch_hyper = { workspace = true }
 fetch_options = { workspace = true }
 http_extensions = { workspace = true }
 layered = { workspace = true }
@@ -78,6 +77,7 @@ http_extensions = { path = "../http_extensions", features = ["test-util"] }
 metabench = { path = "../metabench", default-features = false }
 native-tls = { workspace = true, features = ["alpn"] }
 observed = { path = "../observed" }
+ohno = { workspace = true, features = ["app-err"] }
 rcgen = { workspace = true, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
 static_assertions = { workspace = true }

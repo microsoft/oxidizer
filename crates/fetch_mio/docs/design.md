@@ -3,8 +3,9 @@
 `fetch_mio` supplies the TCP transport layer that connects the Fetch stack to
 the Arty runtime via `arty_mio`. Given an endpoint URI, it validates the
 scheme, resolves hostnames without stalling Arty's async workers, establishes
-nonblocking TCP connections with Happy Eyeballs address fallback, and adapts
-the resulting socket into a Hyper-compatible async stream (`MioStream`).
+nonblocking TCP connections by starting resolved-address attempts at staggered
+intervals (Happy Eyeballs), and adapts the resulting socket into a
+Hyper-compatible async stream (`MioStream`).
 
 ## Concepts
 
@@ -22,14 +23,16 @@ the resulting socket into a Hyper-compatible async stream (`MioStream`).
 `MioConnector` is `Clone` to satisfy Hyper's service model and retains a clone
 of its `MioContext`. Callers should construct and invoke a connector on its
 intended Arty worker: new socket registrations prefer the calling worker's
-driver and fall back to the context's retained attachment when called from
-elsewhere.
+driver when the context finds one. Registration falls back to the retained
+attachment only when the calling thread has no matching driver in the context.
 
 `MioConnector` deliberately does not implement `ThreadAware`; this omission
 reflects a worker-scoped usage model rather than enforced thread affinity.
 Callers remain responsible for keeping connector usage on the intended worker.
-Once connected, a `MioStream` stays bound to the registration selected during
-its connection for its entire lifetime.
+Cloning a connector preserves that retained context. It neither retargets the
+clone nor moves existing registrations. Once connected, a `MioStream` stays
+bound to the registration selected during its connection for its entire
+lifetime.
 
 ## Scheme validation and TLS boundary
 
@@ -54,11 +57,13 @@ Connections with multiple resolved addresses follow Happy Eyeballs:
 - The connector launches the first address immediately. A single resolved
   address starts without the parallel race or a stagger timer.
 - While earlier attempts remain in flight, it starts the next address either
-  immediately after an active attempt fails or once a short stagger delay
-  elapses.
-- The first attempt to establish a connected stream wins immediately; all
-  remaining in-flight attempts are cancelled and dropped so no background dials
-  remain registered or race with the winning stream.
+  immediately after the connector observes an active attempt fail or once a
+  short stagger delay elapses.
+- The connector returns the first successful stream it observes. It polls active
+  futures in attempt order, so this is not a guarantee of wall-clock handshake
+  completion order. Before returning, the race drops its remaining dial
+  futures. This local drop does not guarantee when the peer observes
+  cancellation.
 
 If every address fails, the connector returns a single aggregate `HttpError`.
 Internally, the aggregate retains every attempt failure for diagnostics, while
@@ -85,11 +90,13 @@ writes), and `Connection` contracts:
   because `MioStream` performs no user-space output buffering; `poll_shutdown`
   shuts down the TCP write half.
 - Read and write readiness remain independent and hint-based, so a readiness
-  wakeup can still observe `WouldBlock` and re-register for future readiness.
+  notification is only a hint: if a read or write still returns `WouldBlock`,
+  the stream waits for readiness in that direction again.
 - Any operation that must consult a registration closed by driver shutdown
   returns `io::ErrorKind::BrokenPipe` with `RegistrationClosed` as its source.
-  Operations that require no socket access (such as `poll_flush` or
-  zero-capacity reads) can complete without consulting the registration.
+  `poll_flush` and reads with no available buffer space do not consult the
+  registration, so they can complete successfully without detecting a closed
+  driver registration.
 
 ## Layer boundaries
 
@@ -107,9 +114,10 @@ parsing, and connection pooling.
 - **Avoid head-of-line stalls across addresses**: interleave address families
   and stagger parallel attempts with Happy Eyeballs.
 - **React promptly to failures**: launch the next address immediately when an
-  active attempt fails rather than waiting out the stagger timer.
-- **Cancel losing attempts deterministically**: drop every losing dial as soon
-  as one socket connects so no orphaned registrations linger.
+  active attempt failure is observed rather than waiting out the stagger timer.
+- **Cancel losing attempts deterministically**: drop every remaining dial
+  future before returning the successful stream so no local dial futures
+  linger.
 - **Preserve native errors for recovery classification**: propagate underlying
   I/O and registration causes so higher layers can apply their retry policies.
 - **Keep raw TCP separate from TLS**: return an unencrypted TCP stream and

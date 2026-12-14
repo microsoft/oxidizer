@@ -10,9 +10,12 @@ stream adapter.
 `Scheduler`, a `tick::Clock`, and `MioConnectorOptions`—rather than reading
 globals or depending on the `fetch` facade. Constructing and invoking the
 connector on its intended worker allows `MioContext`'s current-worker lookup to
-select that worker's driver; if invoked from another thread, the context can
-still fall back to its retained attachment, so `fetch_mio` does not claim
-enforced thread affinity. Once connected, `MioStream` retains its
+select that worker's driver. If another thread calls the connector,
+`MioContext` uses that thread's active driver when it knows one and falls back
+to the retained attachment only when no matching driver is available.
+`fetch_mio` therefore does not claim enforced thread affinity. Cloning a
+connector preserves its retained context rather than retargeting worker
+placement. Once connected, `MioStream` retains its
 `Registered<TcpStream>` and stays bound to that worker until dropped.
 
 Internally, `connect_with` is parameterized over private `Resolver` and
@@ -34,6 +37,10 @@ borrows the connector's scheduler and clones it once when it offloads
 iterator produces `io::ErrorKind::AddrNotAvailable` (`NoSocketAddresses`)
 under `LABEL_DNS`.
 
+Dropping the connect future, or ending a caller's timeout while name resolution
+runs, stops the caller from waiting and prevents later TCP dialing. It does not
+cancel a blocking lookup that Arty has already submitted.
+
 Address preparation and connection racing distinguish distinct orderings:
 
 - **Resolver order**: the raw sequence returned by `ToSocketAddrs`.
@@ -43,6 +50,10 @@ Address preparation and connection racing distinguish distinct orderings:
 - **Completion order**: the nondeterministic wall-clock sequence in which
   concurrent dial futures resolve.
 
+The checked address type returned by a successful resolution requires at least
+one address, so the resolver boundary owns this invariant. `race_connections`
+can accept that type without repeating an empty-success validation.
+
 `order_addresses` returns inputs with zero or one address without allocating
 ordering buffers. `race_connections` also handles one address through
 `dial_single`, avoiding the `Attempts` and failure-slot collections and the
@@ -51,7 +62,9 @@ construct the same public `ConnectFailures` shape as the multi-address race.
 
 For multiple addresses, `race_connections` pre-allocates a
 `failures: Vec<Option<AttemptFailure>>` aligned to *attempt order*. Each failed
-attempt writes into its own attempt slot, and when all attempts fail,
+attempt writes into its own attempt slot. Future and failure slots follow the
+address list passed to the race; that list may already differ from raw resolver
+order. When all attempts fail,
 `ConnectFailures` selects the last populated slot in attempt order as its
 representative cause (attached via Ohno's `caused_by` so `Error::source()`
 reaches that `AttemptFailure` and its underlying `io::Error` or
@@ -86,16 +99,16 @@ does not create a trailing timer after launching the final address.
 Because `Attempts` owns every in-flight `MioConnectFuture`, and each future
 owns its `Registered<TcpStream>` inside `MioConnectState::Connecting`,
 returning `Ok(stream)` from `race_connections` synchronously drops `Attempts`
-and every losing future. Dropping each losing `Registered<TcpStream>`
-deregisters and closes its socket immediately, ensuring no background dials
-survive after the connector returns.
+and every remaining future. A dropped `Registered<TcpStream>` performs the
+local cleanup path for its registration and socket, so no losing dial futures
+survive after the connector returns. This does not promise when a remote peer
+observes cancellation.
 
 On every poll, `MioConnectFuture` moves its state out via
 `std::mem::replace(&mut this.state, MioConnectState::Done)` and restores
 `Connecting` only on `Poll::Pending`. This guarantees single ownership when
-transferring the registration into `MioStream` and makes any accidental
-repolling after completion fail deterministically with `CompletedDialPolled`
-(`RecoveryInfo::unavailable()`).
+transferring the registration into `MioStream`. Polling the private future
+again after it returns `Poll::Ready` violates the future lifecycle and panics.
 
 `MioDialer` borrows the connector's `MioContext`, and each
 `MioConnectFuture` borrows that context until its one connection attempt
@@ -109,9 +122,10 @@ Socket options are staged according to when the kernel can apply them:
 
 - `start_connection` opens a nonblocking `mio::net::TcpStream::connect`,
   applies `receive_buffer_size` and `send_buffer_size` via `socket2::SockRef`
-  *before* Mio registration (allowing buffer sizing to take effect before
-  handshake completion), and registers the socket with
-  `Interest::READABLE | Interest::WRITABLE`.
+  *before* Mio registration, and registers the socket with
+  `Interest::READABLE | Interest::WRITABLE`. This order starts the nonblocking
+  connection before setting the options. It does not guarantee that the options
+  affect TCP handshake-time negotiation.
 - `finish_connection` applies `TCP_NODELAY` only *after* connection completion
   is confirmed, targeting an established socket.
 
@@ -156,6 +170,8 @@ buffer, and `poll_read` similarly short-circuits when `buf.remaining() == 0`.
 Every operation that must consult `Registered<TcpStream>` maps
 `RegistrationClosed` into `io::Error::new(io::ErrorKind::BrokenPipe, error)`,
 preserving `RegistrationClosed` in the error source chain.
+`poll_flush` and zero-capacity reads can still complete without detecting a
+closed registration because those operations never consult it.
 
 ### Reading directly into `ReadBufCursor`
 
@@ -187,6 +203,13 @@ computes `seatbelt::RecoveryInfo` while the concrete causal error is in scope:
 
 This gives `fetch_hyper` and the Fetch stack the recovery fidelity they need to
 drive retry policies without embedding retry policy inside `fetch_mio`.
+
+## Scripted connection benchmark
+
+The connector benchmark harness runs in the normal unit-test build. It exercises
+scripted address ordering and stagger scheduling with a controlled clock and
+fake resolver and dialer. It does not measure operating-system DNS, TCP
+connection latency, or peer I/O.
 
 ## Independence from the Fetch facade
 

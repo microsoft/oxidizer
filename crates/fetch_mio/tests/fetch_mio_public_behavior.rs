@@ -7,65 +7,54 @@
 
 testing_aids::init_tracing!();
 
-use std::io::{Read as _, Write as _};
-use std::net::{TcpListener, ToSocketAddrs as _};
-use std::sync::Arc;
-use std::thread::ThreadId;
-use std::time::Duration;
+use std::error::Error;
+use std::future::poll_fn;
+use std::io::{self, IoSlice, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
+use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::pin::Pin;
+use std::sync::{Arc, mpsc};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use anyspawn::Spawner;
 use arty::task::Context;
-use arty_mio::{MioContext, MioOptions};
+use arty_io_core::{Cycle, Driver as _, DriverOptions, DriverRole, IoContext as _};
+use arty_mio::{MioContext, MioDriver, MioOptions, RegistrationClosed};
 use fetch_hyper::{HyperIo, HyperTransportBuilder};
 use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
 use fetch_options::{RequestFilter, SocketOptions, TransportOptions};
 use fetch_tls::TlsBackend;
 use http::StatusCode;
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
+use hyper::rt::{Read as _, ReadBuf, Write as _};
 use layered::Service as _;
 use observed::Sink;
 use ohno::Labeled as _;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use seatbelt::{Recovery as _, RecoveryKind};
+use socket2::{Domain, Socket, Type};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use templated_uri::BaseUri;
-use thread_aware::{Thread, ThreadAware};
+use thread_aware::{ThreadAware, ThreadBuilder};
+use tick::FutureExt as _;
 
 assert_impl_all!(MioConnector: Clone, Send, Sync);
-assert_impl_all!(MioConnectorOptions: Clone, Send, Sync, std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_impl_all!(MioConnectorOptions: Clone, Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioStream: Send, Unpin, HyperIo);
-assert_impl_all!(MioStream: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_impl_all!(MioStream: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioOptions: Clone, Send, Sync, Default);
 // The connector retains Arty's scheduler, whose externally coordinated runtime
 // state does not promise a consistent observable state across unwind.
-assert_not_impl_any!(MioConnector: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_not_impl_any!(MioConnector: UnwindSafe, RefUnwindSafe);
 assert_not_impl_any!(MioConnector: ThreadAware);
 assert_not_impl_any!(MioConnectorOptions: Copy);
 assert_not_impl_any!(MioOptions: Copy);
 assert_not_impl_any!(MioStream: ThreadAware);
 
-#[cfg(feature = "benchmark")]
-assert_impl_all!(
-    fetch_mio::benchmark::Scenario:
-        std::panic::UnwindSafe,
-        std::panic::RefUnwindSafe
-);
-#[cfg(feature = "benchmark")]
-// The controlled clock exposes timer and waker interior mutability. It cannot
-// promise that an unwind leaves externally coordinated timer state unchanged.
-assert_not_impl_any!(
-    fetch_mio::benchmark::Harness:
-        std::panic::UnwindSafe,
-        std::panic::RefUnwindSafe
-);
-#[cfg(feature = "benchmark")]
-// The output retains the controlled clock and an HttpError whose opaque causes
-// and attached request do not promise unwind safety.
-assert_not_impl_any!(
-    fetch_mio::benchmark::Output:
-        std::panic::UnwindSafe,
-        std::panic::RefUnwindSafe
-);
+/// Allows operating-system scheduling and socket notification work to settle.
+const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
@@ -85,7 +74,7 @@ async fn connector_rejects_unsupported_scheme(context: Context) {
 async fn connector_accepts_http_loopback(context: Context) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
+    let server = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         drop(stream);
     });
@@ -100,11 +89,37 @@ async fn connector_accepts_http_loopback(context: Context) {
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn refused_loopback_connection_completes_with_failure(context: Context) {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    let address = socket.local_addr().unwrap().as_socket().unwrap();
+
+    let error = connector(&context, SocketOptions::default())
+        .execute(format!("http://{address}/").parse().unwrap())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.label().as_str(), "connect");
+    assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
+    assert!(error_chain_contains_io_kind(&error, io::ErrorKind::ConnectionRefused));
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn configured_loopback_connection_completes(context: Context) {
+    let socket = SocketOptions::default().no_delay(true);
+    let (stream, peer) = connect_loopback(&context, socket).await;
+
+    drop((stream, peer));
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn connector_resolves_localhost_hostname(context: Context) {
     assert!(("localhost", 0).to_socket_addrs().unwrap().next().is_some());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
+    let server = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         drop(stream);
     });
@@ -115,28 +130,6 @@ async fn connector_resolves_localhost_hostname(context: Context) {
         .unwrap();
     drop(stream);
     server.join().unwrap();
-}
-
-#[arty::test]
-#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-async fn spawner_preserves_bound_and_anywhere_semantics(context: Context) {
-    let worker = context.thread().id();
-    let runtime = Spawner::new_arty(context.scheduler().clone());
-
-    let bound = runtime.spawn(async { std::thread::current().id() }).await.unwrap();
-    assert_eq!(bound, worker);
-
-    let (relocated, destination, actual) = runtime
-        .spawn_anywhere(RelocationProbe::default(), |probe| async move {
-            (probe.relocated, probe.destination, std::thread::current().id())
-        })
-        .await
-        .unwrap();
-    assert!(relocated);
-    assert_eq!(destination, Some(actual));
-
-    let blocking = runtime.spawn_blocking(|| std::thread::current().id()).await.unwrap();
-    assert_ne!(blocking, worker);
 }
 
 #[arty::test]
@@ -170,10 +163,219 @@ async fn hyper_transport_accepts_mio_stream_with_rustls_path(context: Context) {
     server.join().unwrap();
 }
 
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn read_rearms_readiness_after_draining_socket(context: Context) {
+    let (mut stream, mut peer) = connect_loopback(&context, SocketOptions::default()).await;
+    let (wake_sender, wake_receiver) = mpsc::channel();
+
+    // The wait must observe a real notification before retrying the read. An
+    // eager retry could consume new data without proving that the stream
+    // schedules an async consumer after an empty read. Repeating the complete
+    // empty-read, wake, and read cycle verifies that readiness is re-armed after
+    // the first byte is drained.
+    for expected in b"ab".iter().copied() {
+        poll_fn(|cx| {
+            let waker = Waker::from(Arc::new(WakeForwarder {
+                sender: wake_sender.clone(),
+                inner: cx.waker().clone(),
+            }));
+            let mut bytes = [0];
+            let mut bytes = ReadBuf::new(&mut bytes);
+            assert!(
+                Pin::new(&mut stream)
+                    .poll_read(&mut TaskContext::from_waker(&waker), bytes.unfilled())
+                    .is_pending()
+            );
+            Poll::Ready(())
+        })
+        .await;
+
+        peer.write_all(&[expected]).unwrap();
+        poll_fn(|_| match wake_receiver.try_recv() {
+            Ok(()) => Poll::Ready(()),
+            Err(mpsc::TryRecvError::Empty) => Poll::Pending,
+            Err(mpsc::TryRecvError::Disconnected) => panic!("wake sender disconnected"),
+        })
+        .timeout(context.clock(), LOOPBACK_TIMEOUT)
+        .await
+        .unwrap();
+
+        let mut bytes = [0];
+        let mut bytes = ReadBuf::new(&mut bytes);
+        Pin::new(&mut stream)
+            .poll_read(&mut TaskContext::from_waker(Waker::noop()), bytes.unfilled())
+            .unwrap_ready()
+            .unwrap();
+        assert_eq!(bytes.filled(), &[expected]);
+    }
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: Context) {
+    let (mut stream, mut peer) = connect_loopback(&context, SocketOptions::default()).await;
+
+    assert!(Pin::new(&stream).is_write_vectored());
+
+    let first_payload = b"first";
+    let mut first_written = 0;
+    poll_fn(|cx| {
+        loop {
+            match Pin::new(&mut stream).poll_write(cx, &first_payload[first_written..]) {
+                Poll::Ready(Ok(length)) => {
+                    assert!(length > 0, "a nonempty stream write must make progress");
+                    first_written += length;
+                    if first_written == first_payload.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let second_payload = b"second-part";
+    let split = b"second".len();
+    let mut second_written = 0;
+    poll_fn(|cx| {
+        loop {
+            let result = if second_written < split {
+                let buffers = [
+                    IoSlice::new(&second_payload[second_written..split]),
+                    IoSlice::new(&second_payload[split..]),
+                ];
+                Pin::new(&mut stream).poll_write_vectored(cx, &buffers)
+            } else {
+                let buffers = [IoSlice::new(&second_payload[second_written..])];
+                Pin::new(&mut stream).poll_write_vectored(cx, &buffers)
+            };
+            match result {
+                Poll::Ready(Ok(length)) => {
+                    assert!(length > 0, "a nonempty vectored stream write must make progress");
+                    second_written += length;
+                    if second_written == second_payload.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    Pin::new(&mut stream)
+        .poll_shutdown(&mut TaskContext::from_waker(Waker::noop()))
+        .unwrap_ready()
+        .unwrap();
+    let _ = Pin::new(&mut stream)
+        .poll_write(&mut TaskContext::from_waker(Waker::noop()), b"x")
+        .unwrap_ready()
+        .unwrap_err();
+
+    peer.set_read_timeout(Some(LOOPBACK_TIMEOUT)).unwrap();
+    let mut received = Vec::new();
+    peer.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"firstsecond-part");
+
+    peer.write_all(b"read").unwrap();
+    let mut read = [0; 4];
+    let mut read_length = 0;
+    poll_fn(|cx| {
+        loop {
+            let mut read_buffer = ReadBuf::new(&mut read[read_length..]);
+            match Pin::new(&mut stream).poll_read(cx, read_buffer.unfilled()) {
+                Poll::Ready(Ok(())) => {
+                    let length = read_buffer.filled().len();
+                    assert!(length > 0, "a connected stream read must make progress");
+                    read_length += length;
+                    if read_length == read.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(&read, b"read");
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn closed_registration_propagates_through_all_stream_operations(context: Context) {
+    let (io, mut driver) = manual_driver();
+    let connector = MioConnector::new(
+        io,
+        context.scheduler().clone(),
+        context.clock().clone(),
+        MioConnectorOptions::default(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut connection = Box::pin(connector.execute(format!("http://{address}/").parse().unwrap()));
+    let deadline = Instant::now() + LOOPBACK_TIMEOUT;
+    // This test owns the primary driver instead of an Arty runtime. Drive it
+    // after each pending poll so the OS can publish connection completion.
+    let mut stream = poll_fn(|cx| {
+        loop {
+            match connection.as_mut().poll(cx) {
+                Poll::Ready(result) => return Poll::Ready(result),
+                Poll::Pending => {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .expect("loopback connection did not complete before deadline");
+                    let mut cycle = Cycle::new(remaining);
+                    driver.execute_cycle(&mut cycle).unwrap();
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    driver.shutdown().unwrap();
+
+    let mut bytes = [0; 1];
+    let mut bytes = ReadBuf::new(&mut bytes);
+    assert_closed_stream_error(
+        &Pin::new(&mut stream)
+            .poll_read(&mut TaskContext::from_waker(Waker::noop()), bytes.unfilled())
+            .unwrap_ready()
+            .unwrap_err(),
+    );
+    assert_closed_stream_error(
+        &Pin::new(&mut stream)
+            .poll_write(&mut TaskContext::from_waker(Waker::noop()), b"x")
+            .unwrap_ready()
+            .unwrap_err(),
+    );
+    assert_closed_stream_error(
+        &Pin::new(&mut stream)
+            .poll_write_vectored(&mut TaskContext::from_waker(Waker::noop()), &[IoSlice::new(b"x")])
+            .unwrap_ready()
+            .unwrap_err(),
+    );
+    assert_closed_stream_error(
+        &Pin::new(&mut stream)
+            .poll_shutdown(&mut TaskContext::from_waker(Waker::noop()))
+            .unwrap_ready()
+            .unwrap_err(),
+    );
+    drop(peer);
+}
+
 async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extensions::HttpResponse {
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
-    options.connect_timeout = Duration::from_secs(5);
+    options.connect_timeout = LOOPBACK_TIMEOUT;
     options.supported_http_versions = vec![http::Version::HTTP_11];
 
     let handler = HyperTransportBuilder::new(
@@ -198,7 +400,13 @@ fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
     )
 }
 
-fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, std::thread::JoinHandle<()>) {
+/// Starts the TLS endpoint whose identity and protocol are shared by both TLS paths.
+///
+/// Both callers dial the loopback address and trust the returned certificate, so
+/// the certificate identity must match that address. The request helper permits
+/// only HTTP/1.1, while the server ALPN configuration and handwritten response
+/// must select and encode the same version for either trust setup.
+fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<()>) {
     let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
     let certificate = CertificateParams::new(vec!["127.0.0.1".to_owned()])
         .unwrap()
@@ -217,7 +425,7 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, std::thread
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
+    let server = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let connection = rustls::ServerConnection::new(Arc::new(configuration)).unwrap();
         let mut stream = rustls::StreamOwned::new(connection, stream);
@@ -236,18 +444,80 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, std::thread
     (port, certificate_der, server)
 }
 
-/// Records thread relocation for integration-test assertions.
-#[derive(Clone, Default)]
-struct RelocationProbe {
-    /// States whether the probe received a relocation callback.
-    relocated: bool,
-    /// Stores the destination thread reported by the callback.
-    destination: Option<ThreadId>,
+/// Connects a public connector stream to an accepted loopback peer.
+async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stream = connector(context, socket)
+        .execute(format!("http://{address}/").parse().unwrap())
+        .await
+        .unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    (stream, peer)
 }
 
-impl ThreadAware for RelocationProbe {
-    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
-        self.relocated = true;
-        self.destination = Some(destination.id());
+/// Creates a primary Mio driver that the closed-registration test advances directly.
+fn manual_driver() -> (MioContext, MioDriver) {
+    let mut context = MioContext::new(MioOptions::default());
+    let worker = ThreadBuilder::default().build(thread::current().id());
+    context.relocate(None, &worker);
+    let driver = context
+        .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
+        .unwrap();
+    (context, driver)
+}
+
+/// Determines whether a public error chain contains the expected I/O failure.
+fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io::ErrorKind) -> bool {
+    loop {
+        if error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == expected) {
+            return true;
+        }
+        let Some(source) = error.source() else {
+            return false;
+        };
+        error = source;
+    }
+}
+
+/// Checks the public I/O error and retained registration cause.
+fn assert_closed_stream_error(error: &io::Error) {
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
+}
+
+/// Extracts a completed value from a direct stream poll.
+trait PollReadyExt<T> {
+    /// Returns the ready value or fails the test after a pending poll.
+    fn unwrap_ready(self) -> T;
+}
+
+impl<T> PollReadyExt<T> for Poll<T> {
+    #[expect(clippy::panic, reason = "test helper fails on unexpected Pending")]
+    fn unwrap_ready(self) -> T {
+        match self {
+            Self::Ready(value) => value,
+            Self::Pending => panic!("expected loopback stream poll to be ready"),
+        }
+    }
+}
+
+/// Records a wake and forwards it to the task that waits for readiness.
+struct WakeForwarder {
+    /// Sends wake notifications for the regression assertion.
+    sender: mpsc::Sender<()>,
+    /// Wakes the task that owns the readiness future.
+    inner: Waker,
+}
+
+impl Wake for WakeForwarder {
+    fn wake(self: Arc<Self>) {
+        _ = self.sender.send(());
+        self.inner.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        _ = self.sender.send(());
+        self.inner.wake_by_ref();
     }
 }

@@ -9,10 +9,11 @@
 use std::hint::black_box;
 use std::io::{self, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream as StdTcpStream};
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
-use std::thread;
-use std::time::Duration;
+use std::thread::{self, spawn};
+use std::time::{Duration, Instant};
 
 use arty::runtime::{Runtime, ThreadPool};
 use arty_mio::{MioContext, MioOptions};
@@ -24,10 +25,10 @@ use templated_uri::BaseUri;
 
 const GROUP: &str = "fetch_mio_read_path/read";
 /// Represents a small caller buffer commonly used by simple stream consumers.
-const LOW_CAPACITY: usize = 1_024;
-/// Represents the large buffer used to expose the full-buffer zeroing cost.
-const HIGH_CAPACITY: usize = 65_536;
-const CASES: [(&str, usize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
+const LOW_CAPACITY: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
+/// Exposes capacity-dependent setup and read overhead with initialized storage.
+const HIGH_CAPACITY: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
+const CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
 
 /// Owns one real loopback stream and its reusable read destination.
 struct ReadState {
@@ -37,15 +38,15 @@ struct ReadState {
     stream: Option<MioStream>,
     /// Supplies or withholds bytes on the peer side of the loopback connection.
     peer: StdTcpStream,
-    /// Receives initialized bytes from the production stream.
+    /// Supplies initialized, unfilled storage to the production stream.
     destination: Box<[u8]>,
 }
 
 impl ReadState {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: NonZeroUsize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || listener.accept().unwrap().0);
+        let server = spawn(move || listener.accept().unwrap().0);
         let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
         let uri: BaseUri = format!("http://{address}/").parse().unwrap();
         let stream = runtime
@@ -67,7 +68,7 @@ impl ReadState {
             runtime: Some(runtime),
             stream: Some(stream),
             peer,
-            destination: vec![0; capacity].into_boxed_slice(),
+            destination: vec![0; capacity.get()].into_boxed_slice(),
         }
     }
 
@@ -107,7 +108,7 @@ impl Drop for ReadState {
     }
 }
 
-#[metabench::benchmark(SMALL_READ, GROUP, "small_read")]
+#[metabench::benchmark(SMALL_READ, GROUP, "send_plus_read")]
 #[bench::low(Box::new(ReadState::new(LOW_CAPACITY)))]
 #[bench::high(Box::new(ReadState::new(HIGH_CAPACITY)))]
 fn small_read(mut state: Box<ReadState>) -> (Poll<io::Result<usize>>, Box<ReadState>) {
@@ -130,7 +131,7 @@ fn time_small_reads(state: &mut ReadState, iterations: u64) -> Duration {
     for _ in 0..iterations {
         state.prefill();
         loop {
-            let start = std::time::Instant::now();
+            let start = Instant::now();
             let result = state.poll_read();
             let poll_elapsed = start.elapsed();
             if matches!(&result, Poll::Pending) {
@@ -148,7 +149,7 @@ fn time_small_reads(state: &mut ReadState, iterations: u64) -> Duration {
 }
 
 fn time_would_block_reads(state: &mut ReadState, iterations: u64) -> Duration {
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     for _ in 0..iterations {
         let result = state.poll_read();
         assert!(matches!(&result, Poll::Pending));
@@ -162,7 +163,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 
     for (case, capacity) in CASES {
         let mut state = ReadState::new(capacity);
-        group.bench_function(BenchmarkId::new(SMALL_READ.benchmark_name(), case), |bencher| {
+        group.bench_function(BenchmarkId::new("successful_poll_only", case), |bencher| {
             bencher.iter_custom(|iterations| time_small_reads(black_box(&mut state), iterations));
         });
         drop(state);

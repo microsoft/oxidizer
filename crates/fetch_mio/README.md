@@ -13,16 +13,19 @@
 
 </div>
 
-Arty Mio connector for [`fetch_hyper`][__link0].
+Arty Mio connector for the [`fetch_hyper`][__link0] transport.
 
 [`MioConnector`][__link1] resolves HTTP and HTTPS endpoint addresses and opens
 nonblocking TCP streams through [`arty_mio`][__link2]. The result is a raw TCP stream.
 This crate does not create an already-secured HTTPS connection.
-[`MioStream`][__link3] implements [`fetch_hyper::HyperIo`][__link4].
+[`MioStream`][__link3] implements the Hyper I/O contracts consumed by `fetch_hyper`.
 
 Construct and use one connector on each Arty worker that needs a connector.
-Existing streams keep their original registration. The connector is
-cloneable for Hyper, but it does not implement `ThreadAware`.
+Cloning a connector preserves its retained Mio context, so a clone does not
+change the worker attachment or move existing registrations. Existing
+streams keep their original registration. The connector is cloneable for
+Hyper, but it does not implement `ThreadAware`, the trait for relocating a
+value after a runtime moves it to another thread.
 
 The connector can request receive and send buffer sizes and `TCP_NODELAY`.
 Unset options leave the choice to the operating system.
@@ -43,15 +46,19 @@ fn worker_connector(context: &Context) -> MioConnector {
 }
 ```
 
+To issue HTTP requests, pass this connector and
+`Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`][__link4],
+then build the transport with the selected TLS backend.
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFpt-V-tfsP4bxbgbTAQiusobTwjADI-QEHkbqxQlUsWr1J1hZIOCaGFydHlfbWlvZTAuMS4wgmtmZXRjaF9oeXBlcmYwLjE0LjCCaWZldGNoX21pb2UwLjEuMA
- [__link0]: https://crates.io/crates/fetch_hyper/0.14.0
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbkvAIZEDBKaUbe8W0n0HtCewbpf84dYNlr4Ubmbd-tv4bt8NhZIKCaGFydHlfbWlvZTAuMS4wgmlmZXRjaF9taW9lMC4xLjA
+ [__link0]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
  [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
  [__link2]: https://crates.io/crates/arty_mio/0.1.0
  [__link3]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
- [__link4]: https://docs.rs/fetch_hyper/0.14.0/fetch_hyper/?search=HyperIo
+ [__link4]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html

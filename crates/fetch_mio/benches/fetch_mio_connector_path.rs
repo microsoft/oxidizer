@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures deterministic DNS and Happy Eyeballs paths in the fetch Mio connector.
+//! Measures scripted address ordering and dial scheduling in the fetch Mio connector.
 
 #![allow(missing_docs, reason = "benchmark code")]
 
@@ -10,7 +10,7 @@ use std::hint::black_box;
 use criterion::{BatchSize, BenchmarkId, Criterion};
 use fetch_mio::benchmark::{Harness, Output, Scenario, run};
 
-const GROUP: &str = "fetch_mio_connector_path/connect";
+const GROUP: &str = "fetch_mio_connector_path/scripted_address_and_dial";
 
 #[metabench::benchmark(ONE_ADDRESS, GROUP, "one_address")]
 #[bench::one(Harness::new(Scenario::OneAddress))]

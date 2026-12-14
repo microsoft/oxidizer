@@ -16,11 +16,6 @@ use std::mem::MaybeUninit;
 use std::task::{Context, Poll};
 
 use criterion::Criterion;
-
-#[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
-#[path = "../src/stream.rs"]
-mod production;
-
 use production::{StreamCore, StreamIo};
 
 const FLUSH_GROUP: &str = "fetch_mio_flush/raw_tcp";
@@ -50,7 +45,9 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 /// Satisfies the stream trait so the benchmark can isolate flush polling.
 struct RawTcpIo;
 
-impl StreamIo for RawTcpIo {
+// SAFETY: Every method that can report success never does so from `read`, so
+// the benchmark fixture cannot violate the read initialization guarantees.
+unsafe impl StreamIo for RawTcpIo {
     fn read(&mut self, _buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         unreachable!()
     }
@@ -81,3 +78,7 @@ metabench::main!(
     benchmarks = [POLL_FLUSH],
     allocator = std::alloc::System,
 );
+
+#[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
+#[path = "../src/stream.rs"]
+mod production;
