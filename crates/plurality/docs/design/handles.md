@@ -53,11 +53,11 @@ make every handle a sound pinned owner. The owner must also keep the slot
 occupied for the full duration of the pinning guarantee, even if that owner is
 forgotten.
 
-The **bound owner is therefore not pinnable**. It relies on its borrow of the
-pool rather than independently retaining pool storage. Forgetting it ends that
-borrow without returning the slot, after which dropping the pool could reclaim
-the backing memory. A pinning guarantee cannot depend on the forgotten handle's
-destructor running.
+The **bound owner therefore cannot establish Plurality pinning for a `!Unpin`
+target**. It relies on its borrow of the pool rather than independently
+retaining pool storage. Forgetting it ends that borrow without returning the
+slot, after which dropping the pool could reclaim the backing memory. A pinning
+guarantee cannot depend on the forgotten handle's destructor running.
 
 Ordinary allocations do not require `A: 'static`. Neither does
 `core::pin::Pin::new` when it wraps an existing owner whose target is `Unpin`.
@@ -65,8 +65,8 @@ Plurality's own pinned operations below require `A: 'static` and the detachable
 owners provide them according to their ownership discipline:
 
 - A unique detached owner may be converted into a pin. It independently keeps
-  the pool alive, so forgetting it leaks the slot and its pool claim rather than
-  permitting reuse.
+  the pool alive, so forgetting it leaks the slot and leaves its pool-level
+  reference outstanding rather than permitting reuse.
 - Atomic and local shared owners of `!Unpin` values may be pinned only while
   freshly constructed, before an ordinary alias can escape. Converting an
   existing shared owner of a `!Unpin` value would be unsafe because another
@@ -76,13 +76,19 @@ owners provide them according to their ownership discipline:
   pointer metadata, not the allocation or the value's address, and never
   exposes an ordinary owner.
 
+An existing concrete `Unpin` shared value may also be wrapped with
+`core::pin::Pin::new` and passed to `unsize_pin` when `A: 'static`; type erasure
+can remove the resulting type's `Unpin` promise without requiring a fresh or
+unaliased owner.
+
 The `A: 'static` bound excludes allocator types that carry shorter-lived
 borrows; it does not require the pool or allocator value to be global.
-Forgetting a detachable owner leaks its slot and leaves its pool claim
-outstanding. That claim retains the `PoolInner`, its stored allocator instance
-(the layout pool's cloned allocator in `MultiPool`), and the chunks. It does
-not arrange later cleanup. The allocator safety contract therefore keeps the
-allocated chunk valid if the forgotten value's `T::drop` has not run.
+Forgetting a detachable owner leaks its slot and leaves its pool-level
+reference outstanding. That reference retains the `PoolInner`, its stored
+allocator instance (the layout pool's cloned allocator in `MultiPool`), and
+the chunks. It does not arrange later cleanup. The allocator safety contract
+therefore keeps the allocated chunk valid if the forgotten value's `T::drop`
+has not run.
 
 Uniqueness-checked mutable access on ordinary shared owners is compatible with
 this model precisely because pinned shared construction prevents ordinary

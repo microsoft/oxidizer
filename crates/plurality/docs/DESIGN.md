@@ -105,14 +105,15 @@ invariants:
    values belongs to the handles, which carry their own bounds.
 8. **Pinning follows retained ownership.** Ordinary allocations and
    `core::pin::Pin::new` on an existing owner whose target is `Unpin` do not
-   require `A: 'static`. Plurality's pinned operations do. Bound owners are not
-   pinnable; unique detached owners retain their slots, and shared pinning for
-   `!Unpin` values is established during fresh construction before an ordinary
-   alias can escape.
-   Forgetting a pinned detachable owner leaves its pool claim outstanding,
-   retaining the `PoolInner`, its allocator instance (the layout pool's clone
-   in `MultiPool`), and the chunks. `A: 'static` excludes allocator types with
-   shorter-lived borrows; it does not require a global allocator value.
+   require `A: 'static`. Plurality's pinned operations do. Bound owners cannot
+   establish Plurality pinning for `!Unpin` targets; unique detached owners
+   retain their slots, and shared pinning for `!Unpin` values is established
+   during fresh construction before an ordinary alias can escape.
+   Forgetting a pinned detachable owner leaves its pool-level reference
+   outstanding, retaining the `PoolInner`, its allocator instance (the layout
+   pool's clone in `MultiPool`), and the chunks. `A: 'static` excludes
+   allocator types with shorter-lived borrows; it does not require a global
+   allocator value.
 9. **Slot geometry is a pure function of the value's layout.** The allocating
    pool and the reclaiming handle derive the slot stride and the offsets of the
    counter and index from the same formula over size and alignment, which is

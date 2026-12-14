@@ -314,7 +314,7 @@ cargo_ensure_no_default_features_version := "1.1.1"
 cargo_ensure_no_test_features_version := "0.1.0"
 cargo_hack_version := "0.6.45"
 cargo_heather_version := "0.3.0"
-# Temporary override for the empty-diff-mutants gate fix; drop once cargo-anvil pins this version or newer.
+# Temporary override for the diff-based mutation check fix when no mutants match the diff; remove once Cargo Anvil pins this version or newer.
 cargo_gamma_version := "0.9.2"
 cargo_llvm_cov_version := "0.9.1"
 cargo_nextest_version := "0.9.150"

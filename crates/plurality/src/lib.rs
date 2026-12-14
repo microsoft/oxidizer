@@ -75,22 +75,31 @@
 //!
 //! # Pinning
 //!
-//! Ordinary allocations do not require `A: 'static`, nor does
-//! [`core::pin::Pin::new`] when it wraps an existing owner whose target is
-//! [`Unpin`].
+//! Plurality's pinned operations require `A: 'static`: pinning a [`Box`]
+//! through operations such as [`Box::into_pin`] or [`Box::as_pin_mut`],
+//! allocating pinned [`Arc`] or [`Rc`] owners from an existing [`Pool`] or
+//! [`MultiPool`] through operations such as [`Pool::alloc_arc_pin`] and
+//! [`Pool::alloc_rc_pin`], and unsizing a pinned shared owner through
+//! [`Arc::unsize_pin`] or [`Rc::unsize_pin`]. Building a pool with
+//! [`PoolBuilder::build`] or [`MultiPoolBuilder::build`] and performing ordinary
+//! allocations do not require it. [`core::pin::Pin::new`] also does not require
+//! it for an existing owner whose target is [`Unpin`].
 //!
-//! Plurality's pinned operations require `A: 'static`: [`Box::into_pin`],
-//! `From<Box<T, A>> for Pin<Box<T, A>>`, [`Box::as_pin_mut`],
-//! [`Box::assume_init_pin`], [`Arc::unsize_pin`], [`Rc::unsize_pin`], and the
-//! pinned [`Pool`] and [`MultiPool`] constructors. A detachable owner carries a
-//! pool claim. Forgetting that owner leaves the claim outstanding, which
-//! retains `PoolInner`, its stored allocator instance (or a layout pool's
-//! cloned allocator in a [`MultiPool`]), and the chunks. This keeps the
-//! storage valid if `T::drop` has not run, as guaranteed by the
-//! [`Allocator`](allocator_api2::alloc::Allocator) contract. The `'static` bound
-//! excludes allocator types with shorter-lived borrows, which could otherwise
-//! reclaim storage while the claim remains. It does not require the pool or
-//! allocator value to be global.
+//! Each detachable allocation holds one pool-level reference that keeps the
+//! pool's backing storage alive. Cloning an [`Arc`] or [`Rc`] adds only a
+//! per-slot reference, not another pool-level reference. Forgetting a
+//! detachable owner leaks its slot and leaves that pool-level reference
+//! outstanding, preventing teardown of its pool, or of its layout pool in a
+//! [`MultiPool`], unless the caller arranges later cleanup. Other layout pools
+//! can still release their chunks. The reference keeps the stored allocator and
+//! allocated chunks alive, so the
+//! [`Allocator`](allocator_api2::alloc::Allocator) contract preserves the
+//! storage even if `T::drop` never runs.
+//!
+//! `A: 'static` excludes allocator types with shorter-lived borrows. Otherwise,
+//! an external owner, such as the owner of a borrowed arena, could reclaim a
+//! backing chunk once the borrow ends even while a pool-level reference prevents
+//! pool teardown. It does not require the pool or allocator value to be global.
 //!
 //! # Cargo features
 //!

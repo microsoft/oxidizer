@@ -799,6 +799,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Allocates a value produced by `f` and returns a pinned shared [`Arc`].
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Arc`] alias can escape.
+    ///
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
@@ -817,6 +820,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Fallible [`alloc_arc_pin`](Self::alloc_arc_pin).
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Arc`] alias can escape.
+    ///
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
@@ -833,6 +839,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
     }
 
     /// Fallible [`alloc_arc_pin_with`](Self::alloc_arc_pin_with).
+    ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Arc`] alias can escape.
     ///
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
@@ -983,6 +992,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Allocates a value produced by `f` and returns a pinned shared [`Rc`].
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Rc`] alias can escape.
+    ///
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
@@ -1000,6 +1012,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Fallible [`alloc_rc_pin`](Self::alloc_rc_pin).
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Rc`] alias can escape.
+    ///
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
@@ -1015,6 +1030,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
     }
 
     /// Fallible [`alloc_rc_pin_with`](Self::alloc_rc_pin_with).
+    ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Rc`] alias can escape.
     ///
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///

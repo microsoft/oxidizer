@@ -175,13 +175,14 @@ impl<T, A: Allocator> Rc<T, A> {
     where
         A: 'static,
     {
-        // SAFETY: `this` is already pinned, and `unsize` changes only pointer
-        // metadata without moving or exposing the value. If the owner is
-        // forgotten, its outstanding pool claim retains `PoolInner`, the
-        // stored allocator (or `MultiPool` layout clone), and the chunk,
-        // preventing teardown. The `Allocator` contract guarantees the
-        // still-allocated chunk remains valid. `A: 'static` separately excludes
-        // allocator types with shorter-lived borrows.
+        // SAFETY: for a concrete `!Unpin` target, the rewrap preserves the
+        // input `Pin<Self>` no-move guarantee without exposing an ordinary
+        // owner. For a concrete `Unpin` target, existing ordinary aliases do
+        // not violate an address-sensitive invariant, even if erasure hides
+        // `Unpin`. If this `Rc` is forgotten, the allocation's outstanding
+        // pool-level reference retains the pool and backing chunks.
+        // `A: 'static` excludes shorter-lived allocator borrows.
+        // Ref: docs/design/handles.md, "Rust pinning model".
         unsafe {
             let owner = Pin::into_inner_unchecked(this);
             let erased = Self::unsize(owner, coercion);
@@ -210,13 +211,12 @@ impl<T: ?Sized, A: Allocator> Rc<T, A> {
     where
         A: 'static,
     {
-        // SAFETY: the caller guarantees that no ordinary alias exists, and the
-        // owner retains the occupied slot at a stable address. If the owner is
-        // forgotten, its outstanding pool claim retains `PoolInner`, the
-        // stored allocator (or `MultiPool` layout clone), and the chunk,
-        // preventing teardown. The `Allocator` contract guarantees the
-        // still-allocated chunk remains valid. `A: 'static` separately excludes
-        // allocator types with shorter-lived borrows.
+        // SAFETY: the caller guarantees that this fresh owner has no ordinary
+        // alias, and the owner retains the occupied slot at a stable address.
+        // If this fresh `Rc` is forgotten, the allocation's outstanding
+        // pool-level reference retains the pool and backing chunks.
+        // `A: 'static` excludes shorter-lived allocator borrows.
+        // Ref: docs/design/handles.md, "Rust pinning model".
         unsafe { Pin::new_unchecked(this) }
     }
 

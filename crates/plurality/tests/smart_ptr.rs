@@ -21,8 +21,6 @@
 //! impls (`AsRef`, `AsMut`, `Borrow`, `BorrowMut`,
 //! `PartialEq`/`Eq`, `PartialOrd`/`Ord`, `Hash`, `Debug`/`Display`/`Pointer`).
 
-mod common;
-
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::marker::PhantomPinned;
@@ -31,8 +29,10 @@ use core::ptr::from_ref;
 use std::collections::{BTreeSet, HashSet};
 
 use allocator_api2::alloc::Global;
-use common::StaticAllocator;
 use plurality::{Alloc, Arc, Box, Coercion, Pool, Rc};
+
+/// Gives static allocator-reference tests a non-default `'static` allocator type.
+static GLOBAL: Global = Global;
 
 #[test]
 fn as_ref_and_borrow_forward_to_value() {
@@ -328,8 +328,8 @@ fn fresh_pinned_shared_clones_keep_the_value_address() {
 }
 
 #[test]
-fn box_pinning_entry_points_accept_static_custom_allocators() {
-    let pool = Pool::<PinnedValue>::builder().allocator(StaticAllocator).build();
+fn box_pinning_entry_points_accept_static_allocator_ref() {
+    let pool = Pool::<PinnedValue>::builder().allocator(&GLOBAL).build();
 
     let value = pool.alloc_box(PinnedValue {
         value: 1,
@@ -341,7 +341,7 @@ fn box_pinning_entry_points_accept_static_custom_allocators() {
         value: 2,
         _pin: PhantomPinned,
     });
-    let value: Pin<Box<PinnedValue, StaticAllocator>> = value.into();
+    let value: Pin<Box<PinnedValue, &'static Global>> = value.into();
     assert_eq!(value.value, 2);
 
     let mut value = pool.alloc_box(PinnedValue {
@@ -349,8 +349,11 @@ fn box_pinning_entry_points_accept_static_custom_allocators() {
         _pin: PhantomPinned,
     });
     assert_eq!(value.as_pin_mut().value, 3);
+}
 
-    let uninit_pool = Pool::<u32>::builder().allocator(StaticAllocator).build();
+#[test]
+fn assume_init_pin_accepts_static_allocator() {
+    let uninit_pool = Pool::<u32>::builder().allocator(&GLOBAL).build();
     let mut value = uninit_pool.alloc_uninit_box();
     value.write(4);
     // SAFETY: the value was initialized immediately above.
@@ -359,8 +362,8 @@ fn box_pinning_entry_points_accept_static_custom_allocators() {
 }
 
 #[test]
-fn arc_pinning_entry_points_accept_static_custom_allocators() {
-    let pool = Pool::<PinnedValue>::builder().allocator(StaticAllocator).build();
+fn arc_pinning_entry_points_accept_static_allocator_ref() {
+    let pool = Pool::<PinnedValue>::builder().allocator(&GLOBAL).build();
 
     assert_eq!(
         pool.alloc_arc_pin(PinnedValue {
@@ -399,8 +402,8 @@ fn arc_pinning_entry_points_accept_static_custom_allocators() {
 }
 
 #[test]
-fn rc_pinning_entry_points_accept_static_custom_allocators() {
-    let pool = Pool::<PinnedValue>::builder().allocator(StaticAllocator).build();
+fn rc_pinning_entry_points_accept_static_allocator_ref() {
+    let pool = Pool::<PinnedValue>::builder().allocator(&GLOBAL).build();
 
     assert_eq!(
         pool.alloc_rc_pin(PinnedValue {
@@ -446,6 +449,9 @@ fn borrowed_allocator_supports_non_pinning_allocations() {
     assert_eq!(*pool.alloc_box(1), 1);
     assert_eq!(*pool.alloc_arc(2), 2);
     assert_eq!(*pool.alloc_rc(3), 3);
+
+    let pinned_rc = Pin::new(pool.alloc_rc(4));
+    assert_eq!(*pinned_rc, 4);
 }
 
 fn assert_send<T: Send>() {}

@@ -112,13 +112,10 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     where
         A: 'static,
     {
-        // SAFETY: the uniquely owned value remains in its occupied pool slot
-        // until dropped. If this owner is forgotten, its outstanding pool
-        // claim keeps `PoolInner` and its stored allocator (or the layout
-        // pool's cloned allocator for `MultiPool`) alive, prevents chunk
-        // teardown, and preserves the still-allocated chunk as guaranteed by
-        // `Allocator`. Separately, `A: 'static` excludes allocator types that
-        // carry shorter-lived borrows.
+        // SAFETY: this uniquely owned value stays in its occupied slot. If this
+        // `Box` is forgotten, its outstanding pool-level reference retains the
+        // pool and backing chunks. `A: 'static` excludes shorter-lived allocator
+        // borrows. Ref: docs/design/handles.md, "Rust pinning model".
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -148,10 +145,16 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// `ptr` must be the exact pointer returned by [`into_raw`](Self::into_raw),
     /// including unchanged metadata for a slice or trait object, and the
     /// reconstructed `Box` must use the same allocator type `A` as the original.
-    /// The allocator's backing storage must have remained valid since
-    /// [`into_raw`](Self::into_raw) and must remain valid for the lifetime of
-    /// the reconstructed `Box`. In particular, a non-`'static` allocator must
-    /// not have reclaimed the slot.
+    /// The allocator instance originally stored by the pool, including anything
+    /// it borrows, must remain live from [`into_raw`](Self::into_raw) through
+    /// reconstruction, release of ownership, and final teardown, because
+    /// dropping the last handle can tear down the pool and call
+    /// `allocator.deallocate`. The chunk backing the slot and any arena borrowed
+    /// by the allocator must remain valid and must not be reclaimed or reused
+    /// from [`into_raw`](Self::into_raw) until the pool, or the layout pool for a
+    /// [`MultiPool`](crate::MultiPool), itself deallocates the chunk during
+    /// teardown. This can occur after the reconstructed `Box` is dropped,
+    /// because another detachable handle can delay teardown.
     /// The pointer must be passed to `from_raw` **exactly once**. After this call
     /// the reconstructed `Box` owns the slot; dropping it runs the value's
     /// destructor and returns the slot to the pool.
@@ -174,14 +177,12 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     where
         A: 'static,
     {
-        // SAFETY: the slot is uniquely owned and stable, and `DerefMut`/
-        // `AsMut`/`BorrowMut` are implemented only when `T: Unpin`, so the
-        // caller cannot move a `!Unpin` value after this borrow ends. If the
-        // `Box` is forgotten, its outstanding pool claim retains `PoolInner`,
-        // the stored allocator (or `MultiPool` layout clone), and the chunk,
-        // preventing teardown. The `Allocator` contract guarantees the
-        // still-allocated chunk remains valid. `A: 'static` separately excludes
-        // allocator types with shorter-lived borrows.
+        // SAFETY: this unique borrow comes from a stable slot. `DerefMut`,
+        // `AsMut`, and `BorrowMut` are available only for `T: Unpin`, so the
+        // caller cannot move a `!Unpin` value after the borrow ends. If this
+        // `Box` is forgotten, its outstanding pool-level reference retains the
+        // pool and backing chunks. `A: 'static` excludes shorter-lived allocator
+        // borrows. Ref: docs/design/handles.md, "Rust pinning model".
         unsafe { Pin::new_unchecked(self.slot.as_mut()) }
     }
 }
@@ -228,13 +229,11 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
     where
         A: 'static,
     {
-        // SAFETY: the caller guarantees the value is initialized; the slot
-        // address is unchanged, so re-pinning is sound. If the pinned owner is
-        // forgotten, its outstanding pool claim retains `PoolInner`, its
-        // stored allocator (or the `MultiPool` layout clone), and the chunk,
-        // preventing teardown. The `Allocator` contract guarantees the
-        // still-allocated chunk remains valid. `A: 'static` separately excludes
-        // allocator types with shorter-lived borrows.
+        // SAFETY: the caller guarantees initialization, and the conversion
+        // preserves the slot address. If the resulting `Box` is forgotten, its
+        // outstanding pool-level reference retains the pool and backing chunks.
+        // `A: 'static` excludes shorter-lived allocator borrows.
+        // Ref: docs/design/handles.md, "Rust pinning model".
         unsafe {
             let inner = Pin::into_inner_unchecked(this);
             Pin::new_unchecked(inner.assume_init())
