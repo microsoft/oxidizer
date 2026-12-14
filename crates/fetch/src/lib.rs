@@ -37,8 +37,9 @@
 //! performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 //! retries run above that handler.
 //!
-//! - Tokio works with the bundled transport. A custom transport can use another runtime and I/O
-//!   implementation.
+//! - Tokio and Arty each have a bundled transport integrated with that runtime's scheduler and I/O
+//!   services. Arty runs without Tokio or a Tokio compatibility layer. A custom transport can use
+//!   any other runtime and I/O implementation.
 //! - A transport implements [`RequestHandler`]. It can use the bundled hyper transport, a custom
 //!   client, or another client such as [`reqwest`](https://docs.rs/reqwest/).
 //!
@@ -54,7 +55,7 @@
 //!
 //! | Feature | `fetch` | `reqwest` |
 //! | ------- | -------------- | --------- |
-//! | Runtime support | Tokio and custom runtimes | Tokio on native targets; browser implementation on `wasm32` |
+//! | Runtime support | Tokio, Arty, and custom runtimes | Tokio on native targets; browser implementation on `wasm32` |
 //! | Custom transport or I/O | Built in | Not supported |
 //! | TLS/HTTPS | rustls or native-tls | rustls or native-tls |
 //! | Resilience | Retries and circuit breaking are enabled by default; hedging is built in and optional | Built-in retries; circuit breaking and hedging require external middleware |
@@ -78,6 +79,8 @@
 //! This client has bundled integrations for Tokio and Arty. Other runtimes can
 //! use a custom transport through the [`custom`] module.
 //!
+//! ## Tokio
+//!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! # {
@@ -98,10 +101,14 @@
 //! # }
 //! ```
 //!
-//! > **Note**: Use [`HttpClient::builder_tokio`] to add handlers or change timeouts and other
-//! > configuration.
+//! `new_tokio` is a convenience constructor for examples and demos. Production services should use
+//! [`HttpClient::builder_tokio`] with [`TokioDeps::new`](tokio::TokioDeps::new) and
+//! application-owned dependencies.
 //!
-//! Arty applications can create a client from the task context:
+//! ## Arty
+//!
+//! Arty runs directly on Arty's runtime and I/O services. It does not use Tokio or Arty's Tokio
+//! compatibility runtime. Arty applications can create a client from the task context:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
@@ -118,6 +125,10 @@
 //! }
 //! # }
 //! ```
+//!
+//! `new_arty` and converting from `&Context` are convenience paths for examples and demos.
+//! Production services should use [`HttpClient::builder_arty`] with
+//! [`ArtyDeps::from_context`](arty::ArtyDeps::from_context) and application-owned dependencies.
 //!
 //! # Making Requests
 //!
@@ -697,7 +708,7 @@
 //! - Validates host names and certificate expiration.
 //! - Applies TLS security policies.
 //!
-//! The default client applies the selected TLS backend:
+//! Each TLS backend works with both bundled runtime integrations:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
@@ -716,16 +727,28 @@
 //! # }
 //! ```
 //!
-//! Enable `tls` and `tokio` to use the default rustls transport:
+//! Enable `tls` to use rustls with Tokio:
 //!
 //! ```toml
 //! fetch = { version = "*", features = ["tls", "tokio"] }
 //! ```
 //!
-//! Enable `native-tls` and `tokio` to use native TLS:
+//! Or use rustls with Arty:
+//!
+//! ```toml
+//! fetch = { version = "*", features = ["tls", "arty"] }
+//! ```
+//!
+//! Enable `native-tls` to use native TLS with Tokio:
 //!
 //! ```toml
 //! fetch = { version = "*", features = ["native-tls", "tokio"] }
+//! ```
+//!
+//! Or use native TLS with Arty:
+//!
+//! ```toml
+//! fetch = { version = "*", features = ["native-tls", "arty"] }
 //! ```
 //!
 //! If both backends are enabled, use
@@ -789,9 +812,10 @@
 //!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
 //!   TLS feature even when the client permits HTTP.
 //!
-//! - `arty` enables the Arty runtime integration. It provides
-//!   `HttpClient::builder_arty` and `HttpClient::new_arty`.
-//!   Enable `rustls` or `native-tls` with it.
+//! - `arty` enables the Arty runtime integration. Combine it with `rustls`, `native-tls`, or the
+//!   `tls` alias to provide `HttpClient::builder_arty`, `HttpClient::new_arty`, and related APIs.
+//!   The bundled transport requires a TLS feature even when the client permits HTTP. It does not
+//!   require Tokio.
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
@@ -832,7 +856,8 @@
 //! - `compression-all` enables all four compression features. Use
 //!   [`DecompressionFormat::ALL`](options::DecompressionFormat::ALL) to request decompression with all of them.
 //!
-//! > **Note**: Enable `tokio` and `tls` for HTTPS with the bundled transport. Enable `json` for JSON APIs.
+//! > **Note**: Enable `tokio` or `arty` together with `tls` (or `native-tls`) for HTTPS with a
+//! > bundled transport. Enable `json` for JSON APIs.
 pub use ::http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 pub use http_extensions::routing;
 pub use seatbelt::{Recovery, RecoveryInfo};

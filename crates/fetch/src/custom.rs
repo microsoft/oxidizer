@@ -4,7 +4,8 @@
 //! Custom transport-handler entry points for [`HttpClient`].
 //!
 //! A transport handler is the final request-pipeline handler. It performs I/O. This module contains
-//! the types for a custom transport. The bundled Tokio transport and test fakes use the same types.
+//! the types for a custom transport. The bundled Tokio and Arty transports and test fakes use the
+//! same types.
 //!
 //! [`create_builder`][crate::custom::create_builder] returns an [`HttpClientBuilder`]. Configure
 //! the pipeline before you call [`HttpClientBuilder::build`].
@@ -97,8 +98,8 @@ pub struct CustomContext<Extras = ()> {
     /// TLS configuration declared on the client.
     ///
     /// A custom HTTPS transport can use the certificate, `ALPN`, and backend preferences. The
-    /// bundled Tokio transport uses them to build its TLS connector. An HTTP-only transport can
-    /// ignore them.
+    /// bundled Tokio and Arty transports use them to build their TLS connectors. An HTTP-only
+    /// transport can ignore them.
     pub tls: TlsOptions,
 }
 
@@ -187,7 +188,7 @@ where
 }
 
 impl HttpClient {
-    /// In-crate variant of [`create_builder`] for the bundled Tokio transport.
+    /// In-crate variant of [`create_builder`] for the bundled Tokio and Arty transports.
     ///
     /// The factory returns an erased [`TransportHandler`]. This avoids another boxing step when a
     /// transport can return several handler types. [`CustomContext`] always contains `tls`. A
