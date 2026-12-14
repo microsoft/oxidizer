@@ -323,10 +323,11 @@ struct TracingFieldVisitor {
 
 impl TracingFieldVisitor {
     fn new(fields: &tracing::field::FieldSet) -> Self {
+        // A text `message` becomes the body and needs no slot, but a numeric one can grow the storage.
+        let retained = fields.len() - usize::from(fields.field(MESSAGE_FIELD_NAME).is_some());
         Self {
             message: None,
-            // A single field fits inline, including a numeric `message`.
-            fields: SmallVec::with_capacity(fields.len()),
+            fields: SmallVec::with_capacity(retained),
         }
     }
 
@@ -501,7 +502,7 @@ mod tests {
                 let mut visitor = TracingFieldVisitor::new(event.metadata().fields());
                 let capacity = visitor.fields.capacity();
                 let address = visitor.fields.as_ptr();
-                assert!(capacity >= event.metadata().fields().len());
+                assert!(capacity >= event.metadata().fields().iter().filter(|field| field.name() != "message").count());
                 event.record(&mut visitor);
 
                 assert_eq!(visitor.fields.capacity(), capacity);
@@ -570,5 +571,25 @@ mod tests {
 
         let subscriber = tracing_subscriber::registry().with(NumericMessageProbe);
         tracing::subscriber::with_default(subscriber, || tracing::info!(message = 42_i64));
+    }
+
+    #[test]
+    fn text_message_does_not_take_a_field_slot() {
+        struct InlineProbe;
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for InlineProbe {
+            fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+                let mut visitor = TracingFieldVisitor::new(event.metadata().fields());
+                event.record(&mut visitor);
+
+                // The message becomes the body, so the one remaining field fits the inline slot.
+                assert!(!visitor.fields.spilled());
+                assert_eq!(visitor.message.as_deref(), Some("received"));
+                assert_eq!(visitor.fields.len(), 1);
+            }
+        }
+
+        let subscriber = tracing_subscriber::registry().with(InlineProbe);
+        tracing::subscriber::with_default(subscriber, || tracing::info!(request_id = 42, "received"));
     }
 }

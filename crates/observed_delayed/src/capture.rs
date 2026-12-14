@@ -137,7 +137,7 @@ impl DynEvent for CapturedEvent {
     fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
         for attr in &self.attributes {
             let desc = attr.descriptor();
-            let value = attr.value.clone();
+            let value = &attr.value;
             // Values were redacted at capture time — emit as plain unredacted.
             let getter = move |_redactor: &dyn data_privacy::Redactor| -> Value { value.clone() };
             visitor(&desc, &getter)?;
