@@ -204,7 +204,7 @@ systems. These are ordinary correctness tests, not an additional coverage or
 mutation requirement for no_std-only code.
 
 Mutation testing uses Cargo Gamma through the generated Anvil recipes.
-Anvil provisions Cargo Gamma 0.9.0.
+Anvil provisions Cargo Gamma 0.9.2 (temporarily overridden from Anvil's default until Anvil pins this version or newer).
 `gamma.toml` holds the shared repository configuration.
 It enables all features, selects the `mutants` Cargo profile, and requires the lockfile.
 Gamma selects unit and integration test targets itself.
