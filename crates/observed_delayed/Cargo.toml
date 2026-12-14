@@ -1,0 +1,56 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "observed_delayed"
+description = "Allows buffering startup telemetry until event processors are initialized, then replays buffered events and forwards new events directly."
+version = "0.1.0"
+readme = "README.md"
+keywords = ["observed", "telemetry", "logging", "metrics", "routing"]
+categories = ["development-tools::debugging"]
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/observed_delayed"
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "data_privacy::redaction_engine::RedactionEngine",
+    "observed::processing::processor::EventProcessor",
+    "performables::arc::Arc",
+    "thread_aware_core::thread_aware::ThreadAware",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+data_privacy = { workspace = true }
+observed = { workspace = true }
+performables = { workspace = true }
+thread_aware = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+arty = { path = "../arty", features = ["rt"] }
+log = { workspace = true }
+observed_destination_core = { path = "../observed_destination_core" }
+observed_destination_file = { path = "../observed_destination_file" }
+observed_destination_memory = { path = "../observed_destination_memory" }
+observed_destination_stdout = { path = "../observed_destination_stdout" }
+observed_otel = { path = "../observed_otel" }
+observed_testing = { path = "../observed_testing" }
+ohno = { workspace = true, features = ["app-err"] }
+opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "testing"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+tick = { path = "../tick", features = ["test-util"] }
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

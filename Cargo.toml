@@ -206,6 +206,7 @@ nonempty = { version = "0.12.0", default-features = false }
 object-pool = { version = "0.6.0", default-features = false }
 observed = { path = "crates/observed", default-features = false, version = "0.32.0" }
 observed_arty = { path = "crates/observed_arty", default-features = false, version = "0.2.0" }
+observed_delayed = { path = "crates/observed_delayed", default-features = false, version = "0.1.0" }
 observed_destination_core = { path = "crates/observed_destination_core", default-features = false, version = "0.29.4" }
 observed_destination_file = { path = "crates/observed_destination_file", default-features = false, version = "0.2.0" }
 observed_destination_memory = { path = "crates/observed_destination_memory", default-features = false, version = "0.1.2" }
@@ -214,6 +215,7 @@ observed_macros = { path = "crates/observed_macros", default-features = false, v
 observed_macros_impl = { path = "crates/observed_macros_impl", default-features = false, version = "=0.32.0" }
 observed_otel = { path = "crates/observed_otel", default-features = false, version = "0.1.0" }
 observed_testing = { path = "crates/observed_testing", default-features = false }
+observed_tracing = { path = "crates/observed_tracing", default-features = false, version = "0.1.0" }
 observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.8.0" }
 # Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
 ohno = { default-features = false, version = "0.5.4" }

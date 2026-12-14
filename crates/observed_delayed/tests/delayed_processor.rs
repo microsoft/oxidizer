@@ -1,0 +1,550 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Tests for [`observed_delayed::DelayedEventProcessor`] buffering, replay,
+//! and `OTel` pipeline integration.
+
+use std::error::Error;
+
+use data_privacy::RedactionEngine;
+use observed::metadata::{EventDescription, InstrumentKind};
+use observed::processing::EventProcessor;
+use observed::{FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
+use observed_delayed::DelayedEventProcessor;
+use observed_destination_memory::{memory_logs, memory_metrics};
+use observed_testing::{ExpectedEvent, MockProcessor};
+use opentelemetry_sdk::logs::InMemoryLogExporter;
+use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
+use performables::arc::Arc;
+
+static KEY: SinkId = SinkId::new("delayed-test");
+
+#[event("delayed.ping")]
+#[info("ping")]
+struct Ping {
+    #[unredacted]
+    n: i64,
+}
+
+#[event("delayed.request")]
+#[info("request")]
+#[histogram(duration_ms, name = "delayed.request.duration")]
+struct RequestEvent {
+    #[unredacted]
+    duration_ms: f64,
+    #[unredacted]
+    #[dimension(metric = "status")]
+    status: i64,
+}
+
+#[event("delayed.counter")]
+#[info]
+#[counter]
+struct CounterEvent {
+    #[unredacted]
+    #[dimension(metric = "region")]
+    region: &'static str,
+}
+
+fn delayed_emitter(capacity: usize) -> (Sink, Arc<dyn EventProcessor>, observed_delayed::DelayedInitSender) {
+    let (processor, init) = DelayedEventProcessor::new(capacity, RedactionEngine::builder().build());
+    let processor = event_processor(processor);
+    let sink = Sink::builder(KEY)
+        .processors(vec![Arc::into_std_arc(Arc::clone(&processor))])
+        .clock(tick::SimpleClock::new_frozen())
+        .build();
+    (sink, processor, init)
+}
+
+fn event_processor(processor: impl EventProcessor + 'static) -> Arc<dyn EventProcessor> {
+    Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc)
+}
+
+#[expect(clippy::panic, reason = "test helper: a missing metric is a test failure")]
+fn find_metric<'a>(metrics: &'a [ResourceMetrics], name: &str) -> &'a opentelemetry_sdk::metrics::data::Metric {
+    metrics
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .find(|m| m.name() == name)
+        .unwrap_or_else(|| panic!("expected metric {name}"))
+}
+
+#[test]
+fn buffers_then_replays_with_exact_values() {
+    let (sink, _processor, init) = delayed_emitter(8);
+
+    emit!(sink, Ping { n: 1 });
+    emit!(sink, Ping { n: 2 });
+    emit!(sink, Ping { n: 3 });
+
+    let mock = MockProcessor::new();
+    let report = init.initialize(std::iter::once(event_processor(mock.clone())));
+    assert_eq!(report.replayed, 3);
+    assert_eq!(report.dropped, 0);
+
+    let events = mock.events();
+    assert_eq!(events.len(), 3);
+
+    let expected = ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 1i64);
+    assert_eq!(events[0], expected);
+
+    assert_eq!(
+        events[1],
+        ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 2i64),
+    );
+    assert_eq!(
+        events[2],
+        ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 3i64),
+    );
+}
+
+#[test]
+fn post_init_events_forwarded_with_exact_values() {
+    let (sink, _processor, init) = delayed_emitter(8);
+
+    let mock = MockProcessor::new();
+    let report = init.initialize(std::iter::once(event_processor(mock.clone())));
+    assert_eq!(report.replayed, 0);
+    assert_eq!(report.dropped, 0);
+
+    emit!(sink, Ping { n: 42 });
+
+    assert_eq!(
+        mock.single_event(),
+        ExpectedEvent::new("delayed.ping", Severity::Info)
+            .body("ping")
+            .dimension("n", 42i64),
+    );
+}
+
+#[test]
+fn overflow_drops_oldest_and_reports() {
+    let (sink, _processor, init) = delayed_emitter(2);
+
+    emit!(sink, Ping { n: 1 });
+    emit!(sink, Ping { n: 2 });
+    emit!(sink, Ping { n: 3 });
+
+    let mock = MockProcessor::new();
+    let report = init.initialize(std::iter::once(event_processor(mock.clone())));
+    assert_eq!(report.replayed, 2);
+    assert_eq!(report.dropped, 1);
+
+    // Oldest event (n=1) was dropped; n=2 and n=3 survive.
+    let [evt1, evt2] = <[_; 2]>::try_from(mock.events()).expect("expected 2 events");
+    assert_eq!(
+        evt1,
+        ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 2i64),
+    );
+    assert_eq!(
+        evt2,
+        ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 3i64),
+    );
+}
+
+#[test]
+fn heavy_overflow_reports_all_drops() {
+    let (sink, _processor, init) = delayed_emitter(1);
+
+    for i in 0..10 {
+        emit!(sink, Ping { n: i });
+    }
+
+    let mock = MockProcessor::new();
+    let report = init.initialize(std::iter::once(event_processor(mock.clone())));
+    assert_eq!(report.replayed, 1);
+    assert_eq!(report.dropped, 9);
+
+    // Only the last event survives.
+    assert_eq!(mock.single_event().dimensions(), vec![("n".to_owned(), Value::from(9i64))],);
+}
+
+#[test]
+fn metric_fields_survive_capture_replay() {
+    let (sink, _processor, init) = delayed_emitter(8);
+
+    emit!(
+        sink,
+        RequestEvent {
+            duration_ms: 42.5,
+            status: 200
+        }
+    );
+
+    let mock = MockProcessor::new();
+    let report = init.initialize(std::iter::once(event_processor(mock.clone())));
+    assert_eq!(report.replayed, 1);
+
+    let event = mock.single_event();
+    assert_eq!(
+        event,
+        ExpectedEvent::new("delayed.request", Severity::Info)
+            .body("request")
+            .dimension("duration_ms", 42.5)
+            .dimension("status", 200i64)
+            .metric(),
+    );
+
+    let field_metrics = event.field_metrics();
+    assert_eq!(field_metrics.len(), 1);
+    assert_eq!(field_metrics[0].field_key(), "duration_ms");
+    assert_eq!(field_metrics[0].metric().instrument_name(), "delayed.request.duration");
+    assert_eq!(field_metrics[0].metric().kind(), InstrumentKind::Histogram);
+    assert!((field_metrics[0].value() - 42.5).abs() < 1e-9);
+
+    assert_eq!(event.dimensions(), vec![("status".to_owned(), Value::from(200i64))],);
+}
+
+#[test]
+fn event_level_counter_survives_capture_replay() {
+    let (sink, _processor, init) = delayed_emitter(8);
+
+    emit!(sink, CounterEvent { region: "westus2" });
+
+    let mock = MockProcessor::new();
+    let report = init.initialize(std::iter::once(event_processor(mock.clone())));
+    assert_eq!(report.replayed, 1);
+
+    let event = mock.single_event();
+    assert_eq!(
+        event,
+        ExpectedEvent::new("delayed.counter", Severity::Info)
+            .dimension("region", "westus2")
+            .metric(),
+    );
+
+    assert_eq!(event.event_metric().unwrap().kind(), InstrumentKind::Counter,);
+}
+
+#[test]
+fn multiple_processors_all_receive_replayed_and_live_events() {
+    let (sink, _processor, init) = delayed_emitter(8);
+
+    emit!(sink, Ping { n: 1 });
+
+    let a = MockProcessor::new();
+    let b = MockProcessor::new();
+    let report = init.initialize([event_processor(a.clone()), event_processor(b.clone())]);
+    assert_eq!(report.replayed, 1);
+
+    emit!(sink, Ping { n: 2 });
+
+    let [a1, a2] = <[_; 2]>::try_from(a.events()).expect("expected 2 events in a");
+    let [b1, b2] = <[_; 2]>::try_from(b.events()).expect("expected 2 events in b");
+
+    let ping1 = ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 1i64);
+    let ping2 = ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 2i64);
+
+    assert_eq!(a1, ping1);
+    assert_eq!(a2, ping2);
+    assert_eq!(b1, ping1);
+    assert_eq!(b2, ping2);
+}
+
+#[test]
+fn mixed_interest_processors_filter_replayed_and_live_events() {
+    let (sink, _processor, init) = delayed_emitter(8);
+
+    emit!(sink, Ping { n: 1 });
+
+    let interested = MockProcessor::with_filter(EventDescription::is_log);
+    let uninterested = MockProcessor::with_filter(EventDescription::contains_metrics);
+    let report = init.initialize([event_processor(uninterested.clone()), event_processor(interested.clone())]);
+    assert_eq!(report.replayed, 1);
+    assert_eq!(report.dropped, 0);
+
+    emit!(sink, Ping { n: 2 });
+
+    assert_eq!(
+        interested.events(),
+        [
+            ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 1i64),
+            ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 2i64),
+        ],
+    );
+    assert!(uninterested.is_empty());
+}
+
+#[test]
+fn initialize_with_empty_buffer_and_no_processors() {
+    let (_emitter, processor, init) = delayed_emitter(8);
+    let description = EventDescription::new("delayed.ping", None, None, None, false, false);
+    assert!(processor.is_interested(&description));
+
+    let report = init.initialize(std::iter::empty::<Arc<dyn EventProcessor>>());
+    assert_eq!(report.replayed, 0);
+    assert_eq!(report.dropped, 0);
+    assert!(!processor.is_interested(&description));
+}
+
+#[test]
+fn concurrent_emit_and_initialize() {
+    use std::thread;
+
+    let (sink, _processor, init) = delayed_emitter(1024);
+
+    let mock = MockProcessor::new();
+    let mock_clone = mock.clone();
+
+    let handle = thread::spawn(move || {
+        for i in 0..200 {
+            emit!(sink, Ping { n: i });
+        }
+    });
+
+    init.initialize(std::iter::once(event_processor(mock_clone)));
+    handle.join().unwrap();
+
+    assert_eq!(mock.len(), 200);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn histogram_replays_through_otel_metric_pipeline() {
+    let (sink, processor, init) = delayed_emitter(64);
+
+    emit!(
+        sink,
+        RequestEvent {
+            duration_ms: 42.5,
+            status: 200
+        }
+    );
+    emit!(
+        sink,
+        RequestEvent {
+            duration_ms: 13.0,
+            status: 500
+        }
+    );
+
+    let exporter = InMemoryMetricExporter::default();
+    let processors = observed_otel::processor_builder()
+        .metric(memory_metrics(exporter.clone()))
+        .build()
+        .unwrap();
+
+    let report = init.initialize(processors);
+    assert_eq!(report.replayed, 2);
+    assert_eq!(report.dropped, 0);
+
+    processor.flush().unwrap();
+    let metrics = exporter.get_finished_metrics().unwrap();
+    let histogram = find_metric(&metrics, "delayed.request.duration");
+
+    let AggregatedMetrics::F64(MetricData::Histogram(h)) = histogram.data() else {
+        panic!("expected f64 histogram, got: {histogram:?}");
+    };
+    assert_eq!(h.data_points().count(), 2);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn counter_replays_through_otel_metric_pipeline() {
+    let (sink, processor, init) = delayed_emitter(64);
+
+    emit!(sink, CounterEvent { region: "eastus" });
+    emit!(sink, CounterEvent { region: "eastus" });
+    emit!(sink, CounterEvent { region: "westus2" });
+
+    let exporter = InMemoryMetricExporter::default();
+    let processors = observed_otel::processor_builder()
+        .metric(memory_metrics(exporter.clone()))
+        .build()
+        .unwrap();
+
+    let report = init.initialize(processors);
+    assert_eq!(report.replayed, 3);
+    assert_eq!(report.dropped, 0);
+
+    processor.flush().unwrap();
+    let metrics = exporter.get_finished_metrics().unwrap();
+    let counter = find_metric(&metrics, "delayed.counter");
+
+    let AggregatedMetrics::F64(MetricData::Sum(sum)) = counter.data() else {
+        panic!("expected f64 sum, got: {counter:?}");
+    };
+    let points: Vec<_> = sum.data_points().collect();
+    assert_eq!(points.len(), 2);
+
+    let eastus = points
+        .iter()
+        .find(|dp| dp.attributes().any(|a| a.key.as_str() == "region" && a.value.as_str() == "eastus"))
+        .expect("expected data point for region=eastus");
+    assert!((eastus.value() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn post_init_events_flow_through_otel_pipeline() {
+    let (sink, processor, init) = delayed_emitter(64);
+
+    let exporter = InMemoryMetricExporter::default();
+    let processors = observed_otel::processor_builder()
+        .metric(memory_metrics(exporter.clone()))
+        .build()
+        .unwrap();
+
+    let report = init.initialize(processors);
+    assert_eq!(report.replayed, 0);
+
+    emit!(
+        sink,
+        RequestEvent {
+            duration_ms: 99.0,
+            status: 200
+        }
+    );
+    processor.flush().unwrap();
+
+    let metrics = exporter.get_finished_metrics().unwrap();
+    let histogram = find_metric(&metrics, "delayed.request.duration");
+
+    let AggregatedMetrics::F64(MetricData::Histogram(h)) = histogram.data() else {
+        panic!("expected f64 histogram, got: {histogram:?}");
+    };
+    let dp = h.data_points().next().expect("expected one data point");
+    assert!((dp.sum() - 99.0).abs() < 1e-9);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn logs_replay_through_otel_pipeline() {
+    let (sink, processor, init) = delayed_emitter(64);
+
+    emit!(sink, Ping { n: 7 });
+
+    let exporter = InMemoryLogExporter::default();
+    let processors = observed_otel::processor_builder()
+        .log(memory_logs(exporter.clone()))
+        .build()
+        .unwrap();
+
+    let report = init.initialize(processors);
+    assert_eq!(report.replayed, 1);
+
+    processor.flush().unwrap();
+    assert_eq!(exporter.get_emitted_logs().unwrap().len(), 1);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn mixed_buffered_and_live_events_reach_otel() {
+    let (sink, processor, init) = delayed_emitter(64);
+
+    emit!(sink, CounterEvent { region: "buffered" });
+    emit!(sink, CounterEvent { region: "buffered" });
+
+    let exporter = InMemoryMetricExporter::default();
+    let processors = observed_otel::processor_builder()
+        .metric(memory_metrics(exporter.clone()))
+        .build()
+        .unwrap();
+
+    let report = init.initialize(processors);
+    assert_eq!(report.replayed, 2);
+
+    emit!(sink, CounterEvent { region: "live" });
+    processor.flush().unwrap();
+
+    let metrics = exporter.get_finished_metrics().unwrap();
+    let counter = find_metric(&metrics, "delayed.counter");
+
+    let AggregatedMetrics::F64(MetricData::Sum(sum)) = counter.data() else {
+        panic!("expected f64 sum, got: {counter:?}");
+    };
+    let points: Vec<_> = sum.data_points().collect();
+    assert_eq!(points.len(), 2);
+
+    let buffered = points
+        .iter()
+        .find(|dp| {
+            dp.attributes()
+                .any(|a| a.key.as_str() == "region" && a.value.as_str() == "buffered")
+        })
+        .expect("expected data point for region=buffered");
+    assert!((buffered.value() - 2.0).abs() < 1e-9);
+
+    let live = points
+        .iter()
+        .find(|dp| dp.attributes().any(|a| a.key.as_str() == "region" && a.value.as_str() == "live"))
+        .expect("expected data point for region=live");
+    assert!((live.value() - 1.0).abs() < 1e-9);
+}
+
+/// The aggregation branch in `DelayedEventProcessor::flush`: every inner
+/// failure is reported, not just the first, and the aggregate is reachable as
+/// `FlushError("delayed")` -> `SinkFlushError` -> `failures()`.
+#[test]
+fn flush_reports_every_inner_processor_failure() {
+    let (_sink, processor, init) = delayed_emitter(8);
+
+    let inner: Vec<Arc<dyn EventProcessor>> = vec![
+        event_processor(MockProcessor::with_flush_error("alpha", "alpha unreachable")),
+        event_processor(MockProcessor::with_flush_error("beta", "beta unreachable")),
+    ];
+    init.initialize(inner);
+
+    let err = processor.flush().expect_err("both inner processors fail to flush");
+    assert_eq!(err.processor(), "delayed");
+
+    let aggregate = err
+        .source()
+        .and_then(<dyn Error + 'static>::downcast_ref::<SinkFlushError>)
+        .expect("the aggregate of the inner failures is the cause");
+
+    let names: Vec<_> = aggregate.failures().iter().map(FlushError::processor).collect();
+    assert_eq!(names, ["alpha", "beta"]);
+}
+
+/// A processor that flushes cleanly contributes no failure, so only the
+/// failing one is reported.
+#[test]
+fn flush_reports_only_the_failing_inner_processor() {
+    let (_sink, processor, init) = delayed_emitter(8);
+
+    let inner: Vec<Arc<dyn EventProcessor>> = vec![
+        event_processor(MockProcessor::new()),
+        event_processor(MockProcessor::with_flush_error("beta", "beta unreachable")),
+    ];
+    init.initialize(inner);
+
+    let err = processor.flush().expect_err("one inner processor fails to flush");
+
+    let aggregate = err
+        .source()
+        .and_then(<dyn Error + 'static>::downcast_ref::<SinkFlushError>)
+        .expect("the aggregate of the inner failures is the cause");
+
+    let names: Vec<_> = aggregate.failures().iter().map(FlushError::processor).collect();
+    assert_eq!(names, ["beta"]);
+}
+
+/// Every inner processor flushing cleanly is `Ok`, so the aggregation branch
+/// never builds an empty `SinkFlushError`.
+#[test]
+fn flush_succeeds_when_every_inner_processor_succeeds() {
+    let (_sink, processor, init) = delayed_emitter(8);
+
+    let inner: Vec<Arc<dyn EventProcessor>> = vec![event_processor(MockProcessor::new()), event_processor(MockProcessor::new())];
+    init.initialize(inner);
+
+    processor.flush().unwrap();
+}

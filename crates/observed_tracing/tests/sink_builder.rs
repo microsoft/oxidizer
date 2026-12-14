@@ -1,0 +1,272 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "Non-production code uses unwrap to fail immediately when a test or demonstration cannot proceed"
+)]
+
+//! Public bridge contracts and end-to-end enrichment forwarding to OpenTelemetry.
+
+testing_aids::init_tracing!();
+
+use std::ops::ControlFlow;
+use std::sync::Arc as StdArc;
+
+use observed::enrichment::EnrichFnExt;
+use observed::metadata::EventDescription;
+use observed::processing::{EventProcessor, EventView};
+use observed::{Enrichment, FlushError, Sink, SinkId};
+use observed_destination_memory::memory_logs;
+use observed_otel::{RedactionPolicy, builder};
+use observed_tracing::EnrichedTracingBridge;
+use opentelemetry::logs::{AnyValue, Severity};
+use opentelemetry_sdk::logs::in_memory_exporter::LogDataWithResource;
+use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLogRecord};
+use performables::arc::Arc;
+use performables::sync::mutex::Mutex;
+use tick::SimpleClock;
+use tracing::{Level, event, subscriber};
+
+#[test]
+fn tracing_bridge_preserves_event_names_for_processors() {
+    struct NameProcessor(Arc<Mutex<Vec<String>>>);
+
+    impl EventProcessor for NameProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, event: &EventView<'_>) {
+            self.0.lock().push(event.name().to_owned());
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
+    }
+
+    let names = Arc::new(Mutex::<_>::new(Vec::new()));
+    let sink = Sink::builder(SinkId::new("tracing-event-names"))
+        .processors(vec![StdArc::new(NameProcessor(Arc::clone(&names)))])
+        .clock(SimpleClock::new_frozen())
+        .build();
+    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+
+    subscriber::with_default(subscriber, || {
+        event!(name: "request.started", Level::INFO, "started");
+        event!(name: "request.completed", Level::INFO, "completed");
+    });
+
+    assert_eq!(*names.lock(), ["request.started", "request.completed"]);
+}
+
+#[test]
+fn tracing_field_visitors_preserve_continuation_and_early_exit() {
+    type VisitOutcomes = Vec<(ControlFlow<()>, usize)>;
+    struct VisitProcessor(Arc<Mutex<VisitOutcomes>>);
+
+    impl EventProcessor for VisitProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, event: &EventView<'_>) {
+            for stop_after_first in [false, true] {
+                let mut count = 0;
+                let result = event.visit_fields(&mut |_, _| {
+                    count += 1;
+                    if stop_after_first {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                });
+                self.0.lock().push((result, count));
+            }
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
+    }
+
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let sink = Sink::builder(SinkId::new("tracing-field-visitors"))
+        .processors(vec![StdArc::new(VisitProcessor(Arc::clone(&visits)))])
+        .clock(SimpleClock::new_frozen())
+        .build();
+    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+
+    subscriber::with_default(subscriber, || {
+        tracing::info!(answer = 42_i64, ready = true);
+    });
+
+    assert_eq!(*visits.lock(), [(ControlFlow::Continue(()), 2), (ControlFlow::Break(()), 1)]);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn tracing_bridge_events_reach_log_processor() {
+    #[derive(Enrichment)]
+    struct RequestContext {
+        #[dimension(log = "request.id")]
+        #[unredacted]
+        request_id: i64,
+    }
+
+    let (sink, exporter) = log_sink();
+    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+
+    subscriber::with_default(subscriber, || {
+        (|| {
+            tracing::info!(request_id = 42i64, "hello from tracing");
+        })
+        .enrich(&sink, RequestContext { request_id: 123 })();
+        tracing::info!("outside request");
+    });
+
+    let logs = exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs.len(), 2);
+    let enriched = &logs[0].record;
+    let outside = &logs[1].record;
+
+    assert_eq!(enriched.body(), Some(&AnyValue::from("hello from tracing")));
+    assert!(attribute(enriched, "message").is_none());
+    assert_eq!(attribute(enriched, "request_id"), Some(&AnyValue::Int(42)));
+    assert_eq!(attribute(enriched, "request.id"), Some(&AnyValue::Int(123)));
+
+    assert_eq!(outside.body(), Some(&AnyValue::from("outside request")));
+    assert!(attribute(outside, "request.id").is_none());
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn tracing_bridge_filters_events_by_target() {
+    let (sink, exporter) = log_sink();
+    let subscriber = EnrichedTracingBridge::new(&sink)
+        .with_filter(|meta| meta.target() != "ignored")
+        .build_subscriber();
+
+    subscriber::with_default(subscriber, || {
+        tracing::error!(target: "accepted", "accepted message");
+        tracing::error!(target: "ignored", "filtered message");
+    });
+
+    // The accepted event is a control: rejecting every event must also fail.
+    let logs = exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].record.body(), Some(&AnyValue::from("accepted message")));
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn tracing_bridge_preserves_severity() {
+    let logs = capture_logs(|| {
+        tracing::trace!("trace message");
+        tracing::debug!("debug message");
+        tracing::info!("info message");
+        tracing::warn!("warn message");
+        tracing::error!("error message");
+    });
+
+    let severities: Vec<_> = logs.iter().map(|log| log.record.severity_number()).collect();
+
+    assert_eq!(
+        severities,
+        [
+            Some(Severity::Trace),
+            Some(Severity::Debug),
+            Some(Severity::Info),
+            Some(Severity::Warn),
+            Some(Severity::Error),
+        ]
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn tracing_bridge_preserves_field_types() {
+    let logs = capture_logs(|| {
+        // Suffixes select visitor callbacks; unsigned overflow must become text.
+        tracing::info!(
+            ready = true,
+            request_id = 42i64,
+            attempt = 2u64,
+            large = u64::MAX,
+            elapsed = 1.5f64,
+            route = "/health",
+            detail = ?[1, 2],
+        );
+    });
+
+    assert_eq!(logs.len(), 1);
+    let record = &logs[0].record;
+
+    assert!(record.body().is_none());
+    assert!(attribute(record, "message").is_none());
+    assert_eq!(attribute(record, "ready"), Some(&AnyValue::Boolean(true)));
+    assert_eq!(attribute(record, "request_id"), Some(&AnyValue::Int(42)));
+    assert_eq!(attribute(record, "attempt"), Some(&AnyValue::Int(2)));
+    assert_eq!(attribute(record, "elapsed"), Some(&AnyValue::Double(1.5)));
+    assert_eq!(attribute(record, "route"), Some(&AnyValue::from("/health")));
+    assert_eq!(attribute(record, "detail"), Some(&AnyValue::from("[1, 2]")));
+    assert_eq!(attribute(record, "large"), Some(&AnyValue::from(u64::MAX.to_string())));
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn tracing_bridge_uses_literal_message_as_body() {
+    // An explicit string message takes record_str instead of record_debug.
+    let logs = capture_logs(|| tracing::warn!(message = "literal message"));
+
+    assert_eq!(logs.len(), 1);
+    let record = &logs[0].record;
+
+    assert_eq!(record.body(), Some(&AnyValue::from("literal message")));
+    assert!(attribute(record, "message").is_none());
+}
+
+fn log_sink() -> (Sink, InMemoryLogExporter) {
+    let exporter = InMemoryLogExporter::default();
+    let sink = builder()
+        .log(memory_logs(exporter.clone()))
+        .redaction(RedactionPolicy::new())
+        .clock(SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+    (sink, exporter)
+}
+
+fn capture_logs(action: impl FnOnce()) -> Vec<LogDataWithResource> {
+    let (sink, exporter) = log_sink();
+    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+
+    // Keep subscriber state local so tests can emit concurrently.
+    subscriber::with_default(subscriber, action);
+
+    // Memory destinations export synchronously; no flush is needed.
+    exporter.get_emitted_logs().unwrap()
+}
+
+fn attribute<'a>(record: &'a SdkLogRecord, key: &str) -> Option<&'a AnyValue> {
+    record
+        .attributes_iter()
+        .find(|(name, _)| name.as_str() == key)
+        .map(|(_, value)| value)
+}
