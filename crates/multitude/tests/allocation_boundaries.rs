@@ -49,6 +49,47 @@ fn aligned_zst_tag_refill_accepts_the_exact_normal_allocation_limit() {
 }
 
 #[test]
+fn aligned_zst_smart_allocations_route_exhausted_refill_tags_to_oversized_chunks() {
+    #[repr(align(8192))]
+    struct WideZst;
+
+    let arena = Arena::builder().with_capacity(512).max_normal_alloc(4096).build();
+
+    // Install the preallocated minimum-size chunk and consume its first tag.
+    drop(arena.alloc_box(()));
+
+    // A 512-byte chunk has less than 512 bytes of usable payload. Each
+    // temporary aligned ZST consumes one tag byte while its value lives in
+    // an oversized chunk, so this exhausts the current chunk without rotating it.
+    for _ in 0..512 {
+        drop(arena.alloc_box(WideZst));
+    }
+
+    let boxed = arena.alloc_box(WideZst);
+    let shared = arena.alloc_rc(WideZst);
+    let atomic = arena.alloc_arc(WideZst);
+    let fallible_boxed = arena.try_alloc_box(WideZst).unwrap();
+    let fallible_shared = arena.try_alloc_rc(WideZst).unwrap();
+    let fallible_atomic = arena.try_alloc_arc(WideZst).unwrap();
+
+    for pointer in [
+        &raw const *boxed,
+        &raw const *shared,
+        &raw const *atomic,
+        &raw const *fallible_boxed,
+        &raw const *fallible_shared,
+        &raw const *fallible_atomic,
+    ] {
+        assert_eq!(pointer.addr() % core::mem::align_of::<WideZst>(), 0);
+    }
+
+    let shared_clone = shared.clone();
+    let atomic_clone = atomic.clone();
+    assert_eq!((&raw const *shared_clone).addr(), (&raw const *shared).addr());
+    assert_eq!((&raw const *atomic_clone).addr(), (&raw const *atomic).addr());
+}
+
+#[test]
 fn shrink_distinguishes_the_normal_limit_from_larger_in_place_growth() {
     for capacity in [4096, 4097] {
         let arena = Arena::builder().with_capacity(16 * 1024).max_normal_alloc(4096).build();

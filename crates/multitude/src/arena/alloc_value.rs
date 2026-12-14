@@ -946,10 +946,11 @@ impl<A: Allocator + Clone> Arena<A> {
             // a 1-byte tag so each such handout advances the cursor,
             // bounding per-chunk handouts to the chunk capacity.
             if const { mem::size_of::<T>() == 0 } && self.current().try_alloc(1, 1).is_none() {
-                self.refill(
-                    // #[gamma::skip(expr.decrement, reason = "For alignment at least two the hint plus chunk header is even, so subtracting one cannot cross a power-of-two size class; alignment one stays below the minimum 512-byte class, and lowering the request preserves the normal-request bound")]
-                    tag_refill_hint::<T>(),
-                )?;
+                let hint = tag_refill_hint::<T>();
+                if self.is_oversized(hint) {
+                    return self.alloc_oversized_smart_with::<T, F>(hint, f);
+                }
+                self.refill(hint)?;
                 continue;
             }
             if let Some((uninit, chunk_ptr)) = self.try_reserve_shared::<T>() {
