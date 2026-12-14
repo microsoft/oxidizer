@@ -587,6 +587,26 @@ fn flush_reports_failures_of_every_processor_passed_to_sampled() {
 }
 
 #[test]
+fn build_returns_errors_of_destinations_passed_to_sampled() {
+    /// Fails to register.
+    #[derive(Debug)]
+    struct FailingLogDestination;
+
+    impl LogDestination for FailingLogDestination {
+        fn register(self, _builder: LoggerProviderBuilder) -> DestinationResult<LoggerProviderBuilder> {
+            Err("registration failed".into())
+        }
+    }
+
+    let error = builder()
+        .sampled(DropEvent("health.check"), log(FailingLogDestination))
+        .build()
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "registration failed");
+}
+
+#[test]
 #[cfg_attr(
     miri,
     ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
