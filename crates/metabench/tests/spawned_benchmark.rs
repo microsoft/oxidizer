@@ -952,24 +952,94 @@ fn bounded_output(command: &Command) -> Output {
     bounded.output().unwrap()
 }
 
-fn build_example(target: &str) -> PathBuf {
-    static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let root = cargo_target().join("metabench-fixtures");
-    std::fs::create_dir_all(&root).unwrap();
+fn fixture_directory(root: &Path, run_id: Option<&std::ffi::OsStr>) -> (PathBuf, std::fs::File) {
+    std::fs::create_dir_all(root).unwrap();
+    let cleanup = fixture_lock(&root.join("cleanup.lock"));
+    cleanup.lock().unwrap();
     // Nextest starts a process per test. Share only within its unique run;
-    // libtest instead uses one temporary directory for the whole test binary.
-    let directory = std::env::var_os("NEXTEST_RUN_ID").map_or_else(
-        || DIRECTORY.get_or_init(|| tempfile::tempdir_in(&root).unwrap()).path().to_owned(),
-        |run_id| root.join(run_id),
-    );
+    // libtest instead uses one directory for the whole test binary.
+    let directory = run_id.map_or_else(|| tempfile::tempdir_in(root).unwrap().keep(), |run_id| root.join(run_id));
     std::fs::create_dir_all(&directory).unwrap();
-    let lock = std::fs::OpenOptions::new()
+    // The OS releases this shared lease at process exit, including after a crash.
+    let lease = fixture_lock(&directory.join("active.lock"));
+    lease.lock_shared().unwrap();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.file_type().unwrap().is_dir() || entry.path() == directory {
+            continue;
+        }
+        let path = entry.path();
+        let lease_path = path.join("active.lock");
+        // Older fixture directories have no lease and cannot be proven inactive.
+        // Leave those to cargo clean rather than risk deleting a running fixture.
+        if !lease_path.try_exists().unwrap() {
+            continue;
+        }
+        let previous = fixture_lock(&lease_path);
+        let result = previous.try_lock();
+        if matches!(result, Err(std::fs::TryLockError::WouldBlock)) {
+            continue;
+        }
+        result.unwrap();
+        // Windows requires closing the file before removing its directory.
+        // cleanup.lock prevents another process from acquiring a new lease.
+        drop(previous);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    (directory, lease)
+}
+
+fn fixture_lock(path: &Path) -> std::fs::File {
+    std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join("build.lock"))
-        .unwrap();
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn fixture_cleanup_preserves_active_runs_and_removes_released_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let (active, lease) = fixture_directory(root.path(), Some("active".as_ref()));
+    let executable = active.join("fixture.exe");
+    std::fs::write(&executable, b"fixture output").unwrap();
+    let (current, current_lease) = fixture_directory(root.path(), Some("current".as_ref()));
+    let (shared, shared_lease) = fixture_directory(root.path(), Some("active".as_ref()));
+    assert_eq!(shared, active);
+    drop(lease);
+    let (_, observer_lease) = fixture_directory(root.path(), Some("observer".as_ref()));
+    assert_eq!(std::fs::read(&executable).unwrap(), b"fixture output");
+    drop(shared_lease);
+    let _ = fixture_directory(root.path(), Some("current".as_ref()));
+    assert!(!active.try_exists().unwrap());
+    assert!(current.try_exists().unwrap());
+    drop((current_lease, observer_lease));
+}
+
+#[test]
+fn fixture_cleanup_reclaims_libtest_directories_without_touching_unmanaged_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let unmanaged = tempfile::tempdir_in(root.path()).unwrap();
+    let (previous, lease) = fixture_directory(root.path(), None);
+    drop(lease);
+    let (current, current_lease) = fixture_directory(root.path(), None);
+    assert!(!previous.try_exists().unwrap());
+    assert!(unmanaged.path().try_exists().unwrap());
+    assert!(current.try_exists().unwrap());
+    drop(current_lease);
+}
+
+fn build_example(target: &str) -> PathBuf {
+    static DIRECTORY: OnceLock<(PathBuf, std::fs::File)> = OnceLock::new();
+    let (directory, _lease) = DIRECTORY.get_or_init(|| {
+        fixture_directory(
+            &cargo_target().join("metabench-fixtures"),
+            std::env::var_os("NEXTEST_RUN_ID").as_deref(),
+        )
+    });
+    let lock = fixture_lock(&directory.join("build.lock"));
     lock.lock().unwrap();
     let executable = directory.join(format!("{target}{}", std::env::consts::EXE_SUFFIX));
     if executable.try_exists().unwrap() {
