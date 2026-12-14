@@ -3888,8 +3888,11 @@ dependencies = [
 name = "observed_otel"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "data_privacy",
+ "fastrand",
  "log",
+ "metabench",
  "observed",
  "observed_destination_core",
  "observed_destination_file",

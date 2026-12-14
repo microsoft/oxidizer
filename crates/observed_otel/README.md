@@ -91,25 +91,54 @@ sink.flush()?; // Flushes the retained provider.
 drop(sink);
 ```
 
-### Log sampling
+### Sampling
 
-Log sampling lets your application choose which log records to send. For
-example, you can keep error logs while sending fewer routine progress logs.
+Sampling sends only some events to a destination, to reduce the volume of
+telemetry. To sample, implement [`EventSampler`][__link6] and
+add it with [`Builder::sampled`][__link7], together with a pipeline: a
+[`ProcessorBuilder`][__link8] with the destinations and processors that the sampler
+decides for. Build the pipeline with [`log`][__link9], [`metric`][__link10],
+[`sampled`][__link11] or [`processor_builder`][__link12]. The
+other destinations and processors of the sink get every event.
 
-Implement [`sampling::LogSampler`][__link6] and attach it per log destination with
-[`LogDestinationExt::with_sampler`][__link7]. Your sampler receives enriched and
-redacted log records.
+```rust
+use observed::Severity;
+use observed_destination_stdout::{stdout_logs, stdout_metrics};
+use observed_otel::log;
+use observed_otel::sampling::{EventSampler, EventSamplingContext};
 
-Return records in a [`sampling::SamplingBatch`][__link8] to send them to that
-destination. Return an empty batch to send nothing. A sampler can also save
-records and return them on a later call.
+/// Decides to send every warning and error, and 10% of the other events.
+struct TenPercentBelowWarning;
 
-Each log keeps the OpenTelemetry context captured before sampling; later
-delivery uses that context rather than the caller’s. See
-[`sampling::LogSamplingContext`][__link9] for context access and lifetime details.
+impl EventSampler for TenPercentBelowWarning {
+    fn should_sample(&self, context: &EventSamplingContext<'_>) -> bool {
+        match context.event().severity() {
+            Some(severity) if severity >= Severity::Warn => true,
+            _ => fastrand::f64() < 0.1,
+        }
+    }
+}
 
-[`Sink::flush`][__link10] sends the records that
-[`sampling::LogSampler::flush`][__link11] returns. See that method for flush and drop rules.
+// The stdout log destination gets every warning and error, and 10% of the
+// other events. The stdout metric destination gets every event.
+let sink = observed_otel::builder()
+    .sampled(TenPercentBelowWarning, log(stdout_logs()))
+    .metric(stdout_metrics())
+    .build()?;
+```
+
+Each `sampled` call adds a separate sampler. A metric destination in a
+pipeline counts only the events that the pipeline’s sampler decides to send.
+
+[`should_sample`][__link13] runs once for each
+event that at least one of the destinations and processors in the pipeline
+is interested in. It gets a [`sampling::EventSamplingContext`][__link14] with the
+event and the values of its fields and enrichment entries by name. The
+values are not redacted.
+
+The pipeline uses the sink’s redaction policy and resource, together with
+any that it sets itself. For a data class or resource key that both set,
+the pipeline’s own setting is used.
 
 
 <hr/>
@@ -117,16 +146,19 @@ delivery uses that context rather than the caller’s. See
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbC2hG3haqI-0bCMikhCzotMEbis2XRaAKvbEb8nEk30a1LwNhZIOCaG9ic2VydmVkZjAuMzIuMIJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS40gm1vYnNlcnZlZF9vdGVsZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbZBOGHIPCpYgbwkDvMqRSwgcbjMIhTQfNY1cb_oAS-K91MpthZIOCaG9ic2VydmVkZjAuMzIuMIJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS40gm1vYnNlcnZlZF9vdGVsZTAuMS4w
  [__link0]: https://docs.rs/observed/0.32.0/observed/?search=Sink
  [__link1]: builder()
- [__link10]: https://docs.rs/observed/0.32.0/observed/?search=Sink::flush
- [__link11]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::LogSampler::flush
+ [__link10]: metric()
+ [__link11]: sampled()
+ [__link12]: processor_builder()
+ [__link13]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::EventSampler::should_sample
+ [__link14]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::EventSamplingContext
  [__link2]: https://docs.rs/observed/0.32.0/observed/?search=Sink
  [__link3]: https://docs.rs/observed/0.32.0/observed/?search=Sink::composite
  [__link4]: https://docs.rs/observed_destination_core/0.29.4/observed_destination_core/?search=FlushableMetricsProvider
  [__link5]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=MetricEventProcessor::new
- [__link6]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::LogSampler
- [__link7]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=LogDestinationExt::with_sampler
- [__link8]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::SamplingBatch
- [__link9]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::LogSamplingContext
+ [__link6]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::EventSampler
+ [__link7]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=Builder::sampled
+ [__link8]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=ProcessorBuilder
+ [__link9]: log()

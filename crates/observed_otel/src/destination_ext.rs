@@ -10,7 +10,6 @@
 use crate::destination_overlay::DestinationOverlay;
 use crate::inst_scope_helpers::IntoInstrumentationScope;
 use crate::redaction_policy::RedactionPolicy;
-use crate::sampling::LogSampler;
 
 /// An extension trait for providing overlays and producing [`DestinationOverlay`]
 pub trait LogDestinationExt: observed_destination_core::IntoLogDestination + Sized {
@@ -26,7 +25,6 @@ pub trait LogDestinationExt: observed_destination_core::IntoLogDestination + Siz
             resource: Some(resource),
             redaction: None,
             scope: None,
-            sampler: None,
         }
     }
 
@@ -44,54 +42,6 @@ pub trait LogDestinationExt: observed_destination_core::IntoLogDestination + Siz
             resource: None,
             redaction: Some(redaction),
             scope: None,
-            sampler: None,
-        }
-    }
-
-    /// Attaches one log sampler to this destination.
-    ///
-    /// The sampler receives enriched and redacted records before the first
-    /// `OTel` processor. Returned records are sent to this destination.
-    /// Its decisions affect neither other destinations nor metrics. Calling
-    /// [`DestinationOverlay::with_sampler`] again replaces the sampler; samplers
-    /// are never chained.
-    ///
-    /// ```
-    /// # fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// use observed_destination_stdout::stdout_logs;
-    /// use observed_otel::sampling::{LogSampler, LogSamplingContext, SamplingBatch};
-    /// use observed_otel::{LogDestinationExt, builder};
-    ///
-    /// struct PassThrough;
-    ///
-    /// impl LogSampler for PassThrough {
-    ///     fn sample(&self, log: LogSamplingContext) -> SamplingBatch<LogSamplingContext> {
-    ///         SamplingBatch::one(log)
-    ///     }
-    ///
-    ///     fn flush(&self) -> SamplingBatch<LogSamplingContext> {
-    ///         SamplingBatch::empty()
-    ///     }
-    /// }
-    ///
-    /// let sink = builder()
-    ///     .log(stdout_logs().with_sampler(PassThrough))
-    ///     .build()?;
-    /// sink.flush()?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    fn with_sampler(self, sampler: impl LogSampler) -> DestinationOverlay<Self>
-    where
-        Self: 'static,
-    {
-        DestinationOverlay {
-            inner: self,
-            resource: None,
-            redaction: None,
-            scope: None,
-            sampler: Some(Box::new(sampler)),
         }
     }
 }
@@ -112,7 +62,6 @@ pub trait MetricDestinationExt: observed_destination_core::IntoMetricDestination
             resource: Some(resource),
             redaction: None,
             scope: None,
-            sampler: None,
         }
     }
 
@@ -130,7 +79,6 @@ pub trait MetricDestinationExt: observed_destination_core::IntoMetricDestination
             resource: None,
             redaction: Some(redaction),
             scope: None,
-            sampler: None,
         }
     }
 
@@ -154,7 +102,6 @@ pub trait MetricDestinationExt: observed_destination_core::IntoMetricDestination
             resource: None,
             redaction: None,
             scope: Some(scope.into_instrumentation_scope()),
-            sampler: None,
         }
     }
 }
