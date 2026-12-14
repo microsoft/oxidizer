@@ -307,7 +307,7 @@ fn allocator_grow_zeroed_reuses_one_byte_allocation() {
 
     use allocator_api2::alloc::Allocator;
 
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         let arena = Arena::new_in(tracker.clone());
         let allocator = &arena;
@@ -338,7 +338,7 @@ fn allocator_grow_reuses_last_allocation_with_weaker_alignment() {
 
     use allocator_api2::alloc::Allocator;
 
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         // The budget admits the preallocated 512-byte chunk but not a second chunk.
         let arena = Arena::builder_in(tracker.clone()).byte_budget(1024).with_capacity(512).build();
@@ -370,7 +370,7 @@ fn allocator_grow_zeroed_reuses_last_allocation_with_weaker_alignment() {
 
     use allocator_api2::alloc::Allocator;
 
-    let tracker = common::TrackingAllocator::new();
+    let tracker = multitude_testing::TrackingAllocator::new();
     {
         // The budget admits the preallocated 512-byte chunk but not a second chunk.
         let arena = Arena::builder_in(tracker.clone()).byte_budget(1024).with_capacity(512).build();

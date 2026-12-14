@@ -1,12 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
+#![allow(clippy::unnecessary_safety_comment, reason = "shared test helpers cover feature-gated paths")]
 
 //! Tests for [`String`]: the growable arena-backed string builder.
 
@@ -798,7 +793,6 @@ mod arena_str {
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::redundant_clone, reason = "tests exercise Clone explicitly")]
     use core::cmp::Ordering;
-    use std::collections::{BTreeMap, HashMap};
     use std::thread;
 
     use multitude::Arena;
@@ -1059,7 +1053,6 @@ mod storage_and_ownership {
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
     use multitude::Arena;
-    use multitude::strings::String as MString;
 
     #[test]
     fn with_capacity_zero_does_not_allocate() {
@@ -1206,7 +1199,6 @@ mod format_macro {
 mod string_zero_copy_freeze {
     use std::thread;
 
-    use multitude::strings::String;
     use multitude::{Arc, Arena, Box};
 
     #[test]
@@ -1274,16 +1266,7 @@ mod string_zero_copy_freeze {
 }
 
 mod str_smart_ptr_traits {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
     use multitude::{Arc, Arena, Box};
-
-    fn hash_of<T: Hash>(v: &T) -> u64 {
-        let mut h = DefaultHasher::new();
-        v.hash(&mut h);
-        h.finish()
-    }
 
     // --- Arc<str> -----------------------------------------------------------
 
@@ -1331,8 +1314,8 @@ mod str_smart_ptr_traits {
         let a = arena.alloc_str_arc("foo");
         let b = arena.alloc_str_arc("foo");
         let c = arena.alloc_str_arc("bar");
-        assert_eq!(hash_of(&a), hash_of(&b));
-        assert_ne!(hash_of(&a), hash_of(&c));
+        assert_eq!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
+        assert_ne!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&c));
     }
 
     #[test]

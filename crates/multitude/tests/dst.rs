@@ -1,12 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
+#![allow(clippy::unnecessary_safety_comment, reason = "shared test helpers cover feature-gated paths")]
 
 //! DST ownership and panic-safety tests.
 
@@ -20,10 +15,10 @@ mod dst {
     #![allow(clippy::cast_possible_truncation, reason = "test data is small")]
     #![allow(clippy::assertions_on_result_states, reason = "tests prefer assert!")]
     #![allow(clippy::undocumented_unsafe_blocks, reason = "test code")]
-    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     use multitude::Arena;
+    use multitude_testing::DropCounter;
 
     #[test]
     fn alloc_dst_arc_byte_slice() {
@@ -138,27 +133,19 @@ mod dst {
     /// down).
     #[test]
     fn alloc_dst_arc_sized_drop_type_runs_drop_once() {
-        use std::sync::Arc as StdArc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct D(StdArc<AtomicUsize>);
-        impl Drop for D {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        let counter = StdArc::new(AtomicUsize::new(0));
-        let counter_for_init = StdArc::clone(&counter);
+        let counter = DropCounter::new();
+        let counter_for_init = counter.clone();
         let arena = Arena::new();
-        let layout = core::alloc::Layout::new::<D>();
-        // SAFETY: `init` writes a valid `D` through `ptr`.
-        let h: multitude::Arc<D> = unsafe {
-            arena.alloc_dst_arc::<D>(layout, (), move |p: *mut D| {
-                p.write(D(counter_for_init));
+        let layout = core::alloc::Layout::new::<DropCounter>();
+        // SAFETY: `init` writes a valid `DropCounter` through `ptr`.
+        let h: multitude::Arc<DropCounter> = unsafe {
+            arena.alloc_dst_arc::<DropCounter>(layout, (), move |p: *mut DropCounter| {
+                p.write(counter_for_init);
             })
         };
         drop(h);
         drop(arena);
-        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        assert_eq!(counter.count(), 1);
     }
 }
 
@@ -508,12 +495,7 @@ mod dst_box {
     // Miri's test budget; native + cargo-careful runs cover it.
     #[cfg_attr(miri, ignore)]
     fn try_alloc_dst_box_accepts_drop_slice_with_overflowing_len() {
-        struct DropCounter(std::sync::Arc<AtomicUsize>);
-        impl Drop for DropCounter {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        use multitude_testing::DropCounter;
 
         let arena = Arena::new();
         let n: usize = (u16::MAX as usize) + 1;
@@ -601,15 +583,13 @@ mod allocation_layouts {
         assert!(r.is_err(), "expected panic");
     }
 
-    use std::panic::AssertUnwindSafe;
-
-    use multitude::{Arena, ArenaBuilder, Box};
+    use multitude::{Arena, Box};
     #[expect(dead_code, reason = "helper is feature-dependent")]
     struct OneByteDrop(u8);
     impl Drop for OneByteDrop {
         fn drop(&mut self) {}
     }
-    use multitude_testing::{FailingAllocator, SendFailingAllocator};
+    use multitude_testing::FailingAllocator;
 
     #[test]
     fn alloc_box_oversized_drop_type_uses_has_drop_layout() {
@@ -768,8 +748,6 @@ mod layout_and_ownership {
     impl Drop for OneByteDrop {
         fn drop(&mut self) {}
     }
-    use multitude_testing::{FailingAllocator, SendFailingAllocator};
-
     #[test]
     fn allocate_shared_layout_high_align_offset_zero_preserved() {
         use core::alloc::Layout;

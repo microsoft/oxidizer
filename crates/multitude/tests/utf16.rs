@@ -1,12 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    dead_code,
-    unused_imports,
-    clippy::unnecessary_safety_comment,
-    reason = "shared test helpers cover feature-gated paths"
-)]
+#![allow(clippy::unnecessary_safety_comment, reason = "shared test helpers cover feature-gated paths")]
 
 //! Consolidated UTF-16 tests for builders, formatting, serde, and sharing.
 
@@ -585,8 +580,8 @@ mod utf16_coverage {
     use std::hash::{Hash, Hasher};
     use std::panic::AssertUnwindSafe;
 
-    use multitude::strings::{String, Utf16String};
-    use multitude::{Arc, Arena, Box, FromIn as _};
+    use multitude::strings::Utf16String;
+    use multitude::{Arena, FromIn as _};
     use multitude_testing::{FailingAllocator, SendFailingAllocator};
     use widestring::{Utf16Str, utf16str};
 
@@ -1539,30 +1534,15 @@ mod collection_contracts {
     #![allow(clippy::undocumented_unsafe_blocks, reason = "test code")]
     #![allow(unused_results, reason = "test code")]
     #![allow(clippy::needless_pass_by_value, reason = "test code")]
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
     use std::panic::catch_unwind;
     use std::sync::Arc as StdArc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::strings::{String as ArenaString, Utf16String};
     use multitude::vec::Vec as ArenaVec;
-    use multitude::{Arena, ArenaBuilder, Box, FromIn as _};
+    use multitude::{Arena, Box, FromIn as _};
+    use multitude_testing::DropCounter;
     use widestring::{Utf16Str, utf16str};
-
-    fn hash_value<T: Hash>(value: &T) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        value.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    struct DropCounter(StdArc<AtomicUsize>);
-
-    impl Drop for DropCounter {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
 
     #[test]
     fn test_string_is_empty_false_when_nonempty() {
@@ -1589,7 +1569,7 @@ mod collection_contracts {
         let a = ArenaString::from_in("alpha", &arena);
         let b = ArenaString::from_in("beta", &arena);
 
-        assert_ne!(hash_value(&a), hash_value(&b));
+        assert_ne!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
     }
 
     #[test]
@@ -1703,7 +1683,7 @@ mod collection_contracts {
         let a = Utf16String::from_utf16_str_in(utf16str!("alpha"), &arena);
         let b = Utf16String::from_utf16_str_in(utf16str!("beta"), &arena);
 
-        assert_ne!(hash_value(&a), hash_value(&b));
+        assert_ne!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
     }
 
     #[test]
@@ -1904,7 +1884,7 @@ mod collection_contracts {
         let mut b = arena.alloc_vec();
         b.extend([1_u32, 2, 4]);
 
-        assert_ne!(hash_value(&a), hash_value(&b));
+        assert_ne!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
     }
 
     #[test]
@@ -2964,7 +2944,7 @@ mod allocation_and_conversion {
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     use multitude::strings::Utf16String;
     use multitude::vec::FromIteratorIn;
-    use multitude::{Arena, ArenaBuilder, FromIn as _};
+    use multitude::{Arena, FromIn as _};
     use multitude_testing::FailingAllocator;
     use widestring::utf16str;
 
@@ -3104,7 +3084,6 @@ mod allocation_and_editing {
     #![allow(clippy::empty_line_after_doc_comments, reason = "test documentation is adjacent to declarations")]
     extern crate alloc;
     use multitude::Arena;
-    use multitude_testing::{FailingAllocator, SendFailingAllocator};
 
     #[test]
     fn vec_shrink_reclaims_spare_capacity_and_handles_exact_fit() {
@@ -3321,18 +3300,9 @@ mod utf16_zero_copy_freeze {
 }
 
 mod utf16_smart_ptr_traits {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
     use multitude::strings::Utf16String;
     use multitude::{Arc, Arena, Box, FromIn as _};
     use widestring::{Utf16Str, utf16str};
-
-    fn hash_of<T: Hash>(v: &T) -> u64 {
-        let mut h = DefaultHasher::new();
-        v.hash(&mut h);
-        h.finish()
-    }
 
     #[test]
     fn arc_utf16_str_is_empty_distinguishes() {
@@ -3378,8 +3348,8 @@ mod utf16_smart_ptr_traits {
         let a: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("foo"));
         let b: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("foo"));
         let c: Arc<multitude::strings::Utf16Str> = arena.alloc_utf16_str_arc(utf16str!("bar"));
-        assert_eq!(hash_of(&a), hash_of(&b));
-        assert_ne!(hash_of(&a), hash_of(&c));
+        assert_eq!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
+        assert_ne!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&c));
     }
 
     #[test]
@@ -3404,8 +3374,8 @@ mod utf16_smart_ptr_traits {
         let a: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("foo"));
         let b: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("foo"));
         let c: Box<multitude::strings::Utf16Str> = arena.alloc_utf16_str_box(utf16str!("bar"));
-        assert_eq!(hash_of(&a), hash_of(&b));
-        assert_ne!(hash_of(&a), hash_of(&c));
+        assert_eq!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&b));
+        assert_ne!(multitude_testing::hash_of(&a), multitude_testing::hash_of(&c));
     }
 
     #[test]

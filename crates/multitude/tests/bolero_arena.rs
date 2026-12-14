@@ -31,9 +31,6 @@ mod bolero_lifecycle {
     use bolero::TypeGenerator;
     use multitude::{Arc, Arena, Box as ArenaBox};
 
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
-
     /// Counter shared between the test driver and every [`Tracker`].
     /// A fresh pair is allocated per iteration so concurrent runs don't
     /// contaminate each other.
@@ -1062,9 +1059,6 @@ mod bolero_panic_safety {
 
     use bolero::TypeGenerator;
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     type Counter = StdArc<AtomicUsize>;
 

@@ -3,8 +3,6 @@
 
 //! Public API coverage for local arena-backed strings.
 
-mod common;
-
 mod utf8 {
     use core::borrow::{Borrow, BorrowMut};
     use core::cmp::Ordering;
@@ -20,8 +18,7 @@ mod utf8 {
     use multitude::strings::LocalString;
     use multitude::vec::LocalFromIteratorIn;
     use multitude::{LocalArena, LocalBox, LocalFromIn, LocalRc};
-
-    use crate::common::{FailingAllocator, hash_of};
+    use multitude_testing::{FailingAllocator, hash_of};
 
     #[test]
     fn local_string_supports_basic_mutation_and_access_contracts() {
@@ -607,9 +604,8 @@ mod utf16 {
     use multitude::strings::{LocalUtf16String, Utf16Str};
     use multitude::vec::LocalFromIteratorIn;
     use multitude::{LocalArena, LocalBox, LocalFromIn, LocalRc};
+    use multitude_testing::{FailingAllocator, hash_of};
     use widestring::{Utf16Str as WideUtf16Str, utf16str};
-
-    use crate::common::{FailingAllocator, hash_of};
 
     #[test]
     fn local_utf16_string_supports_basic_mutation_and_access_contracts() {
