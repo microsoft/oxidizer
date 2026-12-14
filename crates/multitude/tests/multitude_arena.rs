@@ -155,7 +155,9 @@ fn reset_deallocation_panic_preserves_shared_reference_accounting() {
     }
 
     // SAFETY: This test-local allocator forwards each allocation operation to
-    // `Global` exactly once before its planned deallocation panic.
+    // `Global` exactly once before its planned deallocation panic. Resize
+    // operations reject with `Err(AllocError)` without touching the old
+    // allocation.
     unsafe impl Allocator for PanicOnceDeallocator {
         fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
             let pointer = Global.allocate(layout)?;
@@ -173,6 +175,18 @@ fn reset_deallocation_panic_preserves_shared_reference_accounting() {
             // and panic flag do not synchronize access to other data.
             self.live_allocations.fetch_sub(1, Ordering::Relaxed);
             assert!(!self.panic_next.swap(false, Ordering::Relaxed), "planned deallocation panic");
+        }
+
+        unsafe fn grow(&self, _ptr: NonNull<u8>, _old_layout: Layout, _new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            Err(AllocError)
+        }
+
+        unsafe fn grow_zeroed(&self, _ptr: NonNull<u8>, _old_layout: Layout, _new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            Err(AllocError)
+        }
+
+        unsafe fn shrink(&self, _ptr: NonNull<u8>, _old_layout: Layout, _new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            Err(AllocError)
         }
     }
 
