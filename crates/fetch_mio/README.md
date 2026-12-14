@@ -49,9 +49,9 @@ fn worker_connector(context: &Context) -> MioConnector {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFpt-V-tfsP4bxbgbTAQiusobTwjADI-QEHkbqxQlUsWr1J1hZIOCaGFydHlfbWlvZTAuMS4wgmtmZXRjaF9oeXBlcmYwLjEzLjCCaWZldGNoX21pb2UwLjEuMA
- [__link0]: https://crates.io/crates/fetch_hyper/0.13.0
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFpt-V-tfsP4bxbgbTAQiusobTwjADI-QEHkbqxQlUsWr1J1hZIOCaGFydHlfbWlvZTAuMS4wgmtmZXRjaF9oeXBlcmYwLjE0LjCCaWZldGNoX21pb2UwLjEuMA
+ [__link0]: https://crates.io/crates/fetch_hyper/0.14.0
  [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
  [__link2]: https://crates.io/crates/arty_mio/0.1.0
  [__link3]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
- [__link4]: https://docs.rs/fetch_hyper/0.13.0/fetch_hyper/?search=HyperIo
+ [__link4]: https://docs.rs/fetch_hyper/0.14.0/fetch_hyper/?search=HyperIo
