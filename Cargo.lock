@@ -3824,7 +3824,6 @@ dependencies = [
  "performables",
  "serde",
  "serde_json",
- "tempfile",
  "thread_aware",
  "tick",
 ]

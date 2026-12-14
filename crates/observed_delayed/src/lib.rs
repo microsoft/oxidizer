@@ -34,7 +34,7 @@
 //! `observed_otel::processor_builder` to initialize the delayed processor with
 //! log and metric destinations.
 //!
-//! ```
+//! ```no_run
 //! # use data_privacy::RedactionEngine;
 //! # use observed::processing::EventProcessor;
 //! # use observed::{Sink, SinkId, emit, event};
@@ -57,8 +57,7 @@
 //! #
 //! #     let resource = Resource::builder().build();
 //! #     let log_level = log::LevelFilter::Info;
-//! #     let log_directory = tempfile::tempdir()?;
-//! #     let log_file = log_directory.path().join("app.log");
+//! #     let log_file = "app.log";
 //! #
 //! #
 //!     // Set up a Sink from observed crate with a delayed processor.

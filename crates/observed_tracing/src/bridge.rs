@@ -266,10 +266,12 @@ impl DynEvent for TracingDynEvent {
     }
 
     fn source_crate(&self) -> Option<Cow<'static, str>> {
-        self.metadata.target().split("::").next().map(Cow::Borrowed)
+        self.metadata
+            .module_path()
+            .and_then(|path| path.split("::").next())
+            .map(Cow::Borrowed)
     }
 
-    // TODO 7290108: redaction is not applied
     fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
         for &(key, ref value) in &self.fields {
             // Dynamic events are log-only.
@@ -353,12 +355,7 @@ impl tracing::field::Visit for TracingFieldVisitor {
     }
 
     fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        // Value has no From<u64>; widen to i64 if possible, otherwise string.
-        let v = match i64::try_from(value) {
-            Ok(i) => Value::from(i),
-            Err(_) => Value::from(value.to_string()),
-        };
-        self.push_field(field, v);
+        self.push_field(field, Value::from(value));
     }
 
     fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {

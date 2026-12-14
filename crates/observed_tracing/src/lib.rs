@@ -62,6 +62,17 @@
 //! changing predicates take effect without rebuilding the subscriber.
 //! Spans remain enabled independently of event interest; the bridge does not
 //! export spans or turn their fields into enrichment.
+//!
+//! # Privacy
+//!
+//! The bridge exports tracing messages and field values without redaction.
+//! Tracing values carry no data class, so the redaction engine of a processor
+//! does not change them. This also applies to values that a message
+//! interpolates, such as `tracing::info!("token={token}")`.
+//!
+//! Treat each tracing event that reaches the bridge as trusted input. Do not
+//! put secrets or personal data into these events. To export such data, emit
+//! an observed event and classify the sensitive fields.
 
 #[cfg(test)]
 testing_aids::init_tracing!();

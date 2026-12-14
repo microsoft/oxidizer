@@ -62,6 +62,40 @@ fn tracing_bridge_preserves_event_names_for_processors() {
 }
 
 #[test]
+fn tracing_bridge_reports_emitting_crate_for_custom_targets() {
+    struct CrateProcessor(Arc<Mutex<Vec<Option<String>>>>);
+
+    impl EventProcessor for CrateProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, event: &EventView<'_>) {
+            self.0.lock().push(event.source_crate().map(std::borrow::Cow::into_owned));
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
+    }
+
+    let crates = Arc::new(Mutex::<_>::new(Vec::new()));
+    let sink = Sink::builder(SinkId::new("tracing-source-crate"))
+        .processors(vec![StdArc::new(CrateProcessor(Arc::clone(&crates)))])
+        .clock(SimpleClock::new_frozen())
+        .build();
+    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+
+    // A target names a log category, so it must not replace the emitting crate.
+    subscriber::with_default(subscriber, || {
+        tracing::info!(target: "custom_target", "custom target");
+    });
+
+    // Cargo compiles this integration test as a crate named after its file.
+    assert_eq!(*crates.lock(), [Some("sink_builder".to_owned())]);
+}
+
+#[test]
 fn tracing_field_visitors_preserve_continuation_and_early_exit() {
     type VisitOutcomes = Vec<(ControlFlow<()>, usize)>;
     struct VisitProcessor(Arc<Mutex<VisitOutcomes>>);
@@ -200,7 +234,7 @@ fn tracing_bridge_preserves_severity() {
 )]
 fn tracing_bridge_preserves_field_types() {
     let logs = capture_logs(|| {
-        // Suffixes select visitor callbacks; unsigned overflow must become text.
+        // Suffixes select visitor callbacks; export saturates u64 above i64::MAX, as for native events.
         tracing::info!(
             ready = true,
             request_id = 42i64,
@@ -223,7 +257,7 @@ fn tracing_bridge_preserves_field_types() {
     assert_eq!(attribute(record, "elapsed"), Some(&AnyValue::Double(1.5)));
     assert_eq!(attribute(record, "route"), Some(&AnyValue::from("/health")));
     assert_eq!(attribute(record, "detail"), Some(&AnyValue::from("[1, 2]")));
-    assert_eq!(attribute(record, "large"), Some(&AnyValue::from(u64::MAX.to_string())));
+    assert_eq!(attribute(record, "large"), Some(&AnyValue::Int(i64::MAX)));
 }
 
 #[test]

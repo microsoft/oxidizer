@@ -47,7 +47,6 @@ ohno = { workspace = true, features = ["app-err"] }
 opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "testing"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
-tempfile = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints

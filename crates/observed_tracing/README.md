@@ -66,13 +66,24 @@ changing predicates take effect without rebuilding the subscriber.
 Spans remain enabled independently of event interest; the bridge does not
 export spans or turn their fields into enrichment.
 
+## Privacy
+
+The bridge exports tracing messages and field values without redaction.
+Tracing values carry no data class, so the redaction engine of a processor
+does not change them. This also applies to values that a message
+interpolates, such as `tracing::info!("token={token}")`.
+
+Treat each tracing event that reaches the bridge as trusted input. Do not
+put secrets or personal data into these events. To export such data, emit
+an observed event and classify the sensitive fields.
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_tracing">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbSa7ouXoDjewbPZyryq0wlFcbiL1aKd4n3rkbEgoM60O2QJlhZIKCaG9ic2VydmVkZjAuMzIuMIJwb2JzZXJ2ZWRfdHJhY2luZ2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbdK2LcemUQUcbHgk-1KVaJXAbGHn_QM8rt_sbaB4y617oc-dhZIKCaG9ic2VydmVkZjAuMzIuMIJwb2JzZXJ2ZWRfdHJhY2luZ2UwLjEuMA
  [__link0]: https://docs.rs/observed_tracing/0.1.0/observed_tracing/?search=EnrichedTracingBridge
  [__link1]: https://docs.rs/observed/0.32.0/observed/?search=interop::DynEvent
  [__link2]: https://docs.rs/observed/0.32.0/observed/?search=interop::emit_dyn_event

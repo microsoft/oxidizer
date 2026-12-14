@@ -6,10 +6,12 @@
 
 use std::error::Error;
 
-use data_privacy::RedactionEngine;
+use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
+use data_privacy::{DataClass, RedactionEngine};
+use observed::enrichment::EnrichFnExt;
 use observed::metadata::{EventDescription, InstrumentKind};
 use observed::processing::EventProcessor;
-use observed::{FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
+use observed::{Enrichment, FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
 use observed_delayed::DelayedEventProcessor;
 use observed_destination_memory::{memory_logs, memory_metrics};
 use observed_testing::{ExpectedEvent, MockProcessor};
@@ -19,6 +21,8 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMe
 use performables::arc::Arc;
 
 static KEY: SinkId = SinkId::new("delayed-test");
+
+const SECRET: DataClass = DataClass::new("test", "secret");
 
 #[event("delayed.ping")]
 #[info("ping")]
@@ -47,8 +51,31 @@ struct CounterEvent {
     region: &'static str,
 }
 
+#[event("delayed.sign_in")]
+#[info("sign in")]
+#[counter]
+struct SignIn {
+    #[data_class(SECRET)]
+    #[dimension(metric = "user")]
+    user: &'static str,
+}
+
+#[derive(Enrichment)]
+struct Session {
+    #[dimension(log = "session.id")]
+    #[data_class(SECRET)]
+    session_id: &'static str,
+}
+
 fn delayed_emitter(capacity: usize) -> (Sink, Arc<dyn EventProcessor>, observed_delayed::DelayedInitSender) {
-    let (processor, init) = DelayedEventProcessor::new(capacity, RedactionEngine::builder().build());
+    delayed_emitter_with_engine(capacity, RedactionEngine::builder().build())
+}
+
+fn delayed_emitter_with_engine(
+    capacity: usize,
+    engine: RedactionEngine,
+) -> (Sink, Arc<dyn EventProcessor>, observed_delayed::DelayedInitSender) {
+    let (processor, init) = DelayedEventProcessor::new(capacity, engine);
     let processor = event_processor(processor);
     let sink = Sink::builder(KEY)
         .processors(vec![Arc::into_std_arc(Arc::clone(&processor))])
@@ -59,6 +86,13 @@ fn delayed_emitter(capacity: usize) -> (Sink, Arc<dyn EventProcessor>, observed_
 
 fn event_processor(processor: impl EventProcessor + 'static) -> Arc<dyn EventProcessor> {
     Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc)
+}
+
+/// Builds an engine that applies `mode` to `SECRET` values.
+fn secret_engine(mode: SimpleRedactorMode) -> RedactionEngine {
+    RedactionEngine::builder()
+        .add_class_redactor(SECRET, SimpleRedactor::with_mode(mode))
+        .build()
 }
 
 #[expect(clippy::panic, reason = "test helper: a missing metric is a test failure")]
@@ -216,6 +250,45 @@ fn event_level_counter_survives_capture_replay() {
     );
 
     assert_eq!(event.event_metric().unwrap().kind(), InstrumentKind::Counter,);
+}
+
+#[test]
+fn replay_delivers_classified_fields_redacted_at_capture() {
+    // The delayed processor tags each classified value once, while it buffers the event.
+    let (sink, _processor, init) = delayed_emitter_with_engine(8, secret_engine(SimpleRedactorMode::PassthroughAndTag));
+    emit!(sink, SignIn { user: "alice" });
+
+    // The inner engine replaces any value that it redacts, so a second redaction would show.
+    let mock = MockProcessor::with_redaction_engine(secret_engine(SimpleRedactorMode::Insert("redacted again".into())));
+    init.initialize(std::iter::once(event_processor(mock.clone())));
+
+    // The replayed event keeps its log and metric signals and the single capture-time tag.
+    assert_eq!(
+        mock.single_event(),
+        ExpectedEvent::new("delayed.sign_in", Severity::Info)
+            .body("sign in")
+            .dimension("user", "<test/secret:alice>")
+            .metric()
+    );
+}
+
+#[test]
+fn replay_keeps_enrichment_captured_inside_its_scope() {
+    let (sink, _processor, init) = delayed_emitter_with_engine(8, secret_engine(SimpleRedactorMode::PassthroughAndTag));
+
+    // The scope ends before initialization, so replay can only use the captured enrichment.
+    (|| emit!(sink, Ping { n: 1 })).enrich(&sink, Session { session_id: "s-1" })();
+
+    let mock = MockProcessor::new();
+    init.initialize(std::iter::once(event_processor(mock.clone())));
+
+    assert_eq!(
+        mock.single_event(),
+        ExpectedEvent::new("delayed.ping", Severity::Info)
+            .body("ping")
+            .dimension("n", 1i64)
+            .dimension("session.id", "<test/secret:s-1>")
+    );
 }
 
 #[test]
