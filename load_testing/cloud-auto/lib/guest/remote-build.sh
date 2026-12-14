@@ -6,9 +6,13 @@ set -Eeuo pipefail
 
 export PATH="/root/.cargo/bin:$PATH"
 
+scratch_directory=
 finish() {
     local exit_code=$?
     trap - EXIT
+    if [[ -n "$scratch_directory" && -d "$scratch_directory" ]]; then
+        rm -rf -- "$scratch_directory" || true
+    fi
     printf '__OX_EXIT_CODE__=%s\n' "$exit_code"
     exit "$exit_code"
 }
@@ -70,13 +74,14 @@ ensure_build_toolchain() {
 }
 
 build_root=/var/tmp/ox-build
-source_archive="$build_root/$(basename "$SOURCE_BLOB")"
 source_directory="$build_root/src"
 target_directory="$build_root/target"
 stage_directory="$build_root/bundle-stage"
 
 ensure_build_toolchain
 install -d -m 0755 "$build_root"
+scratch_directory="$(mktemp -d /var/tmp/ox-build-transfer.XXXXXX)"
+source_archive="$scratch_directory/$(basename "$SOURCE_BLOB")"
 
 /usr/local/bin/ox-blob-helper.sh download \
     "$STORAGE_ACCOUNT" "$CONTAINER" "$SOURCE_BLOB" "$source_archive"
@@ -87,11 +92,11 @@ if [[ "$actual_source_sha256" != "$EXPECTED_SOURCE_SHA256" ]]; then
     exit 1
 fi
 
-fresh_source="$(mktemp -d /var/tmp/ox-build-source.XXXXXX)"
+fresh_source="$scratch_directory/source"
+install -d -m 0755 "$fresh_source"
 tar -xzf "$source_archive" -C "$fresh_source"
 install -d -m 0755 "$source_directory"
 rsync -a --delete "$fresh_source/" "$source_directory/"
-rm -rf "$fresh_source"
 
 (
     cd "$source_directory"
@@ -108,7 +113,8 @@ install -m 0755 "$target_directory/release/http_load_server" \
     "$stage_directory/bin/$ARCHITECTURE/http_load_server"
 
 if [[ -d "$source_directory/load_testing/bin/$ARCHITECTURE" ]]; then
-    cp -a "$source_directory/load_testing/bin/$ARCHITECTURE/." \
+    # .NET publishes into the staging overlay, while Cargo-produced Rust binaries remain authoritative and cannot be replaced by that payload.
+    cp -a --no-clobber "$source_directory/load_testing/bin/$ARCHITECTURE/." \
         "$stage_directory/bin/$ARCHITECTURE/"
 fi
 
@@ -117,14 +123,13 @@ cp -a "$source_directory/load_testing/client.ps1" \
 cp -a "$source_directory/load_testing/lib" \
     "$source_directory/load_testing/test_data" "$stage_directory/"
 
-bundle_path="$build_root/bundle.tar.gz"
+bundle_path="$scratch_directory/bundle.tar.gz"
 tar -czf "$bundle_path" -C "$stage_directory" .
 bundle_sha256="$(sha256sum "$bundle_path" | cut -d' ' -f1)"
 bundle_blob="bundle-$bundle_sha256.tar.gz"
-mv "$bundle_path" "$build_root/$bundle_blob"
 
 /usr/local/bin/ox-blob-helper.sh upload \
-    "$STORAGE_ACCOUNT" "$CONTAINER" "$bundle_blob" "$build_root/$bundle_blob"
+    "$STORAGE_ACCOUNT" "$CONTAINER" "$bundle_blob" "$bundle_path"
 
 printf '__OX_BUNDLE_SHA256__=%s\n' "$bundle_sha256"
 printf '__OX_BUNDLE_BLOB__=%s\n' "$bundle_blob"

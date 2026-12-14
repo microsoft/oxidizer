@@ -22,25 +22,55 @@ function Assert-AzureCliValue {
     }
 }
 
-# Runs Azure CLI while retaining the native exit code and complete diagnostic output.
+# Runs Azure CLI while keeping command output separate from diagnostics.
 function Invoke-AzProcess {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string[]]$Arguments)
 
     $azCommand = @(Get-Command 'az' -CommandType Application -ErrorAction Stop)[0].Source
+    $stderrPath = Join-Path ([IO.Path]::GetTempPath()) (
+        'ox-az-stderr-' + [Guid]::NewGuid().ToString('N') + '.txt'
+    )
     $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
     try {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = & $azCommand @Arguments 2>&1
-        $exitCode = $LASTEXITCODE
+        $skipArgumentValidation = $false
+        foreach ($argument in $Arguments) {
+            if ($skipArgumentValidation) {
+                $skipArgumentValidation = $false
+                continue
+            }
+
+            Assert-AzureCliValue -Name 'Azure CLI argument' -Value $argument
+            if ($argument -eq '--query') {
+                $skipArgumentValidation = $true
+            }
+        }
+
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $stdout = & $azCommand @Arguments 2> $stderrPath
+            $exitCode = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+        }
+
+        $stderr = if (Test-Path -LiteralPath $stderrPath -PathType Leaf) {
+            Get-Content -LiteralPath $stderrPath -Raw
+        }
+        else {
+            ''
+        }
     }
     finally {
-        $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+        Remove-Item -LiteralPath $stderrPath -Force -ErrorAction SilentlyContinue
     }
 
     [pscustomobject]@{
         ExitCode = $exitCode
-        Output   = ($output | Out-String).TrimEnd()
+        Stdout   = ($stdout | Out-String).TrimEnd()
+        Stderr   = ([string]$stderr).TrimEnd()
+        Output   = ($stdout | Out-String).TrimEnd()
     }
 }
 
@@ -61,7 +91,10 @@ function Invoke-Az {
 
     $result = Invoke-AzProcess -Arguments $Arguments
     if ($result.ExitCode -ne 0) {
-        throw "Azure CLI failed (exit $($result.ExitCode)): az $($Arguments -join ' ')`n$($result.Output)"
+        $details = @($result.Stderr, $result.Stdout) |
+            Where-Object { $_ } |
+            Join-String -Separator "`n"
+        throw "Azure CLI failed (exit $($result.ExitCode)): az $($Arguments -join ' ')`n$details"
     }
 
     $result.Output
@@ -80,11 +113,26 @@ function Initialize-AzureCloudContext {
     [CmdletBinding()]
     param([string]$SubscriptionId)
 
+    if ($SubscriptionId) {
+        Assert-AzureCliValue -Name 'subscription ID' -Value $SubscriptionId
+    }
+
+    $accountJson = $null
     try {
-        $account = Invoke-Az -Arguments @('account', 'show', '--output', 'json') | ConvertFrom-Json
+        $accountJson = Invoke-Az -Arguments @('account', 'show', '--output', 'json')
     }
     catch {
-        throw "Azure CLI is not signed in. Run 'az login' and retry.`n$_"
+        if ($_ -match 'az login|not logged in|Please run .az login.|AADSTS') {
+            throw "Azure CLI is not signed in. Run 'az login' and retry.`n$_"
+        }
+        throw "Azure CLI could not query the active account.`n$_"
+    }
+
+    try {
+        $account = $accountJson | ConvertFrom-Json
+    }
+    catch {
+        throw "Azure CLI account output is not valid JSON.`n$accountJson`n$_"
     }
 
     if ($SubscriptionId) {
@@ -95,8 +143,10 @@ function Initialize-AzureCloudContext {
     if (-not $account.id) {
         throw 'Azure CLI did not report an active subscription.'
     }
+    Assert-AzureCliValue -Name 'resolved subscription ID' -Value ([string]$account.id)
 
     $user = Invoke-Az -Arguments @('ad', 'signed-in-user', 'show', '--output', 'json') | ConvertFrom-Json
+    Assert-AzureCliValue -Name 'signed-in user ID' -Value ([string]$user.id)
     $assignments = Invoke-Az -Arguments @(
         'role', 'assignment', 'list',
         '--assignee', [string]$user.id,
@@ -150,9 +200,17 @@ function Invoke-AzStorageBlob {
             return $result.Output
         }
 
-        $transient = $result.Output -match '403|401|408|429|5\d\d|AuthorizationPermissionMismatch'
+        $diagnostics = @($result.Stderr, $result.Stdout) |
+            Where-Object { $_ } |
+            Join-String -Separator "`n"
+        $conditionalConflict = $diagnostics -match '412|BlobAlreadyExists|ConditionNotMet'
+        if ($conditionalConflict) {
+            throw "Azure Blob operation failed: $diagnostics"
+        }
+
+        $transient = $diagnostics -match '403|401|408|429|5\d\d|AuthorizationPermissionMismatch'
         if (-not $transient -or [DateTime]::UtcNow -ge $deadline) {
-            throw "Azure Blob operation failed: $($result.Output)"
+            throw "Azure Blob operation failed: $diagnostics"
         }
 
         Write-Host "Azure Blob operation is not ready. Retrying in $delaySeconds second(s)."
@@ -170,6 +228,11 @@ function Invoke-AzBlobUploadWithRetry {
         [Parameter(Mandatory)][string]$BlobName,
         [Parameter(Mandatory)][string]$Path
     )
+
+    Assert-AzureCliValue -Name 'storage account name' -Value $StorageAccount
+    Assert-AzureCliValue -Name 'blob container name' -Value $Container
+    Assert-AzureCliValue -Name 'blob name' -Value $BlobName
+    Assert-AzureCliValue -Name 'file path' -Value $Path
 
     Invoke-AzStorageBlob -Arguments @(
         'upload',
@@ -193,6 +256,11 @@ function Invoke-VmRunCommand {
         [Parameter(Mandatory)][string]$ScriptPath,
         [AllowNull()][string[]]$Parameters = @()
     )
+
+    Assert-AzureCliValue -Name 'subscription ID' -Value $SubscriptionId
+    Assert-AzureCliValue -Name 'resource group name' -Value $ResourceGroup
+    Assert-AzureCliValue -Name 'VM name' -Value $VmName
+    Assert-AzureCliValue -Name 'scripts file path' -Value "@$ScriptPath"
 
     if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
         throw "Guest script does not exist: $ScriptPath"
@@ -234,6 +302,9 @@ function Assert-CloudResourceGroupOwnership {
         [Parameter(Mandatory)][string]$ResourceGroup,
         [Parameter(Mandatory)][string]$RunId
     )
+
+    Assert-AzureCliValue -Name 'subscription ID' -Value $SubscriptionId
+    Assert-AzureCliValue -Name 'resource group name' -Value $ResourceGroup
 
     $group = Invoke-Az -Arguments @(
         'group', 'show',

@@ -31,7 +31,24 @@ JOB_ID="$(jq -r '.JOB_ID // empty' <<<"$PAYLOAD_JSON")"
 
 systemctl stop ox-load-server.service 2>/dev/null || true
 log_path="/var/tmp/ox-server-${JOB_ID}.log"
-journalctl -u ox-load-server.service --no-pager -n 2000 >"$log_path"
+invocation_id_file=/var/tmp/ox-load-server-invocation-id
+capture_exit_code=0
+invocation_id=
+if [[ -e "$invocation_id_file" ]]; then
+    invocation_id="$(<"$invocation_id_file")"
+    rm -f -- "$invocation_id_file"
+fi
+if [[ -n "$invocation_id" ]]; then
+    journalctl _SYSTEMD_INVOCATION_ID="$invocation_id" -n 2000 \
+        --no-pager >"$log_path" || capture_exit_code=$?
+else
+    printf 'No server invocation ID was recorded for this job. Server journal entries were not captured.\n' \
+        >"$log_path"
+fi
+if ((capture_exit_code != 0)); then
+    exit "$capture_exit_code"
+fi
+
 /usr/local/bin/ox-blob-helper.sh upload \
     "$STORAGE_ACCOUNT" "$CONTAINER" "${JOB_ID}/server.log" "$log_path"
 echo "Server log uploaded for job $JOB_ID."

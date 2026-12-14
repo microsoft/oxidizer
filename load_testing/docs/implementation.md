@@ -60,6 +60,25 @@ The managed environment is provisioned declaratively and bootstrapped with the
 required native tools and network policy. Connection and affinity wrappers keep
 machine-level setup outside benchmark binaries.
 
+## Automated cloud orchestration
+
+The automated cloud workflow compiles a bundle on the client VM for the selected
+VM architecture. It uploads one content-addressed bundle to Blob Storage. Both
+VMs independently verify the payload's SHA-256 hash and install it in parallel.
+
+The local state records the deployed hash only as an indication that both VMs
+completed the same installation. A deploy clears `deployedSha256` before it
+dispatches guest installation commands and writes the hash only after both VMs
+succeed.
+
+Guest installation is not transactional and does not roll back. A failed deploy
+can therefore update one VM and leave the other VM unchanged. Because the failed
+deploy retains no valid `deployedSha256`, the next `Deploy` reconciles and
+re-verifies the payload on both VMs.
+
+See the [cloud load-testing guide](../../docs/cloud-load-testing.md) for
+operator commands and examples.
+
 Focused subsystem benchmarks may bypass the shared HTTP planner when its
 abstractions do not fit, but keep explicit configuration, bounded execution,
 and attributable results.

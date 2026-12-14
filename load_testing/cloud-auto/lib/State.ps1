@@ -57,6 +57,62 @@ function Resolve-CloudRunId {
     throw "Multiple cloud load test runs exist. Pass -RunId: $($stateFiles.BaseName -join ', ')."
 }
 
+# Atomically claims a run ID before Azure provisioning can begin.
+function New-CloudState {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$State)
+
+    $stateDirectory = Get-CloudStateDirectory
+    [void](New-Item -ItemType Directory -Path $stateDirectory -Force)
+    $statePath = Get-CloudStatePath -RunId ([string]$State.runId)
+
+    try {
+        $stream = [IO.File]::Open(
+            $statePath,
+            [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::Write,
+            [IO.FileShare]::None
+        )
+    }
+    catch [IO.IOException] {
+        if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+            throw "Cloud load test state already exists for run '$($State.runId)'. Choose another -RunId."
+        }
+        throw
+    }
+
+    $writer = $null
+    try {
+        $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
+        $json = $State | ConvertTo-Json -Depth 12
+        $writer.Write($json)
+        $writer.Dispose()
+        $writer = $null
+        $stream.Dispose()
+        $stream = $null
+    }
+    catch {
+        if ($null -ne $writer) {
+            try {
+                $writer.Dispose()
+            }
+            catch {
+                Write-Warning "Could not close the cloud state writer: $_"
+            }
+        }
+        if ($null -ne $stream) {
+            try {
+                $stream.Dispose()
+            }
+            catch {
+                Write-Warning "Could not close the cloud state stream: $_"
+            }
+        }
+        Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
+        throw
+    }
+}
+
 # Atomically stores run state so a partial Azure deployment remains removable.
 function Save-CloudState {
     [CmdletBinding()]

@@ -17,10 +17,6 @@ write_files:
     owner: root:root
     encoding: b64
     content: __BLOB_HELPER_BASE64__
-  - path: /etc/ox-load-test/storage-account
-    permissions: '0644'
-    owner: root:root
-    content: __STORAGE_ACCOUNT__
   - path: /etc/systemd/system/ox-load-server.service
     permissions: '0644'
     owner: root:root
@@ -81,14 +77,18 @@ runcmd:
       apt-get install -y aspnetcore-runtime-10.0 || true
     fi
 
-    pwsh_version="$(
-      if command -v pwsh >/dev/null 2>&1; then
-        pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
-      else
-        printf '0.0'
+    install_powershell_fallback() {
+      pwsh_version="$(
+        if command -v pwsh >/dev/null 2>&1; then
+          pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+        else
+          printf '0.0'
+        fi
+      )"
+      if dpkg --compare-versions "$pwsh_version" ge '7.6'; then
+        return
       fi
-    )"
-    if ! dpkg --compare-versions "$pwsh_version" ge '7.6'; then
+
       case "$(uname -m)" in
         x86_64) pwsh_arch=x64 ;;
         aarch64) pwsh_arch=arm64 ;;
@@ -116,18 +116,25 @@ runcmd:
       tar -xzf /var/tmp/powershell.tar.gz -C /opt/microsoft/powershell/7
       chmod 0755 /opt/microsoft/powershell/7/pwsh
       ln -sf /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh
-    fi
+    }
 
-    if ! dpkg-query -W -f='${Status}' aspnetcore-runtime-10.0 2>/dev/null |
-      grep -q 'install ok installed'; then
+    install_aspnet_fallback() {
+      if dpkg-query -W -f='${Status}' aspnetcore-runtime-10.0 2>/dev/null |
+        grep -q 'install ok installed'; then
+        return
+      fi
+
       install -d -m 0755 /usr/share/dotnet
       curl -fsSL https://dot.net/v1/dotnet-install.sh -o /var/tmp/dotnet-install.sh
       bash /var/tmp/dotnet-install.sh \
         --runtime aspnetcore --channel 10.0 --install-dir /usr/share/dotnet
       ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
-    fi
+    }
 
-    pwsh -NoProfile -Command 'if ($PSVersionTable.PSVersion -lt [Version]"7.6") { throw "PowerShell 7.6 or later is required." }'
+    install_powershell_fallback
+    install_aspnet_fallback
+
+    pwsh -NoProfile -Command 'Set-StrictMode -Version Latest; $ErrorActionPreference = "Stop"; $PSNativeCommandUseErrorActionPreference = $true; if ($PSVersionTable.PSVersion -lt [Version]"7.6") { throw "PowerShell 7.6 or later is required." }'
     test -x /usr/share/dotnet/dotnet || command -v dotnet >/dev/null
     systemctl daemon-reload
     systemctl enable --now ox-auto-poweroff.timer

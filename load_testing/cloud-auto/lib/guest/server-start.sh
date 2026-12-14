@@ -40,6 +40,33 @@ case "$architecture" in
     *) echo "Unsupported architecture: $architecture" >&2; exit 1 ;;
 esac
 
+# Counts the logical processors selected by the CPU list without counting overlaps twice.
+count_processors() {
+    local processors=$1
+    local processor_part range_start range_end processor_index
+    local -a processor_parts=()
+    local -A selected_processors=()
+
+    IFS=',' read -r -a processor_parts <<<"$processors"
+    for processor_part in "${processor_parts[@]}"; do
+        if [[ "$processor_part" == *-* ]]; then
+            range_start=${processor_part%%-*}
+            range_end=${processor_part##*-}
+            for ((processor_index = range_start; processor_index <= range_end; processor_index++)); do
+                selected_processors["$processor_index"]=1
+            done
+        else
+            selected_processors["$processor_part"]=1
+        fi
+    done
+    printf '%s' "${#selected_processors[@]}"
+}
+
+processor_count=
+if [[ -n "$PROCESSORS" ]]; then
+    processor_count="$(count_processors "$PROCESSORS")"
+fi
+
 runner=/usr/local/sbin/ox-run-server.sh
 {
     printf '%s\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail'
@@ -80,26 +107,13 @@ runner=/usr/local/sbin/ox-run-server.sh
     if [[ -n "$LOGICAL_LATENCY" ]]; then
         command_args+=(--logical-latency "$LOGICAL_LATENCY")
     fi
-    if [[ -n "$PROCESSORS" ]]; then
-        declare -A selected_processors=()
-        IFS=',' read -r -a processor_parts <<<"$PROCESSORS"
-        for processor_part in "${processor_parts[@]}"; do
-            if [[ "$processor_part" == *-* ]]; then
-                range_start=${processor_part%%-*}
-                range_end=${processor_part##*-}
-                for ((processor_index = range_start; processor_index <= range_end; processor_index++)); do
-                    selected_processors["$processor_index"]=1
-                done
-            else
-                selected_processors["$processor_part"]=1
-            fi
-        done
-        processor_count=${#selected_processors[@]}
+    if [[ -n "$processor_count" ]]; then
         command_args+=(--processors "$processor_count")
     fi
 
     printf 'exec'
     if [[ -n "$PROCESSORS" ]]; then
+        # taskset needs the original CPU ranges, while the benchmark allocation needs their deduplicated count, matching load_testing/server.ps1.
         printf ' taskset --cpu-list %q' "$PROCESSORS"
     fi
     printf ' %q' "$command_path"
@@ -109,7 +123,13 @@ runner=/usr/local/sbin/ox-run-server.sh
 chmod 0755 "$runner"
 
 systemctl daemon-reload
+invocation_id_file=/var/tmp/ox-load-server-invocation-id
+rm -f -- "$invocation_id_file"
 systemctl restart ox-load-server.service
+invocation_id="$(systemctl show -p InvocationID --value ox-load-server.service || true)"
+if [[ -n "$invocation_id" ]]; then
+    printf '%s\n' "$invocation_id" >"$invocation_id_file"
+fi
 
 for attempt in {1..15}; do
     if systemctl is-active --quiet ox-load-server.service; then
@@ -126,6 +146,10 @@ for attempt in {1..15}; do
     sleep 1
 done
 
-journalctl -u ox-load-server.service -n 50 --no-pager >&2
+if [[ -n "$invocation_id" ]]; then
+    journalctl _SYSTEMD_INVOCATION_ID="$invocation_id" -n 50 --no-pager >&2
+else
+    echo "No systemd InvocationID was recorded for ox-load-server.service." >&2
+fi
 echo "Load server did not become active on port $PORT." >&2
 exit 1
