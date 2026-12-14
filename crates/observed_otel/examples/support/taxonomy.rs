@@ -14,11 +14,11 @@ use data_privacy::taxonomy;
 ///
 /// Each variant maps to a [`data_privacy::DataClass`] via the generated
 /// `data_class()` method.
-#[taxonomy(microsoft_enterprise)]
+#[taxonomy(enterprise)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[expect(unnameable_types, reason = "example-only support type shared across example binaries via #[path]")]
-pub enum MicrosoftEnterpriseDataTaxonomy {
+pub enum EnterpriseDataTaxonomy {
     /// Publicly available, non-personal data.
     PublicNonPersonalData,
 

@@ -21,6 +21,9 @@ use tick::SimpleClock;
 
 use crate::{ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, RedactionPolicy, processor_builder};
 
+/// The id of every sink built without [`Builder::id`].
+const FALLBACK_SINK_ID: SinkId = SinkId::new("empty.service.name");
+
 /// Creates a destination-aware [`Builder`] for an [`observed::Sink`].
 pub fn builder() -> Builder {
     Builder {
@@ -77,9 +80,8 @@ impl Builder {
     /// `enrich_for(ID, …)` to target this sink.
     ///
     /// Accepts either an [`SinkId`] (typically a `static` for use with
-    /// `enrich_for`) or a `&'static str` (string literal). When not called, the
-    /// sink still has a placeholder id; targeted enrichment via
-    /// `enrich_for` simply won't match it.
+    /// `enrich_for`) or a `&'static str` (string literal). Sinks built without
+    /// an id share one id, so `enrich_for` cannot select only one of them.
     pub fn id(mut self, id: impl Into<SinkId>) -> Self {
         self.id = Some(id.into());
         self
@@ -177,7 +179,7 @@ impl Builder {
             event_sampler,
         } = self;
         let processors = pipeline.build()?.into_iter().map(Arc::into_std_arc).collect();
-        let id = id.unwrap_or_else(|| SinkId::new("empty.service.name"));
+        let id = id.unwrap_or(FALLBACK_SINK_ID);
         let clock = clock.unwrap_or_else(SimpleClock::new_system);
         let mut builder = Sink::builder(id).processors(processors).clock(clock);
         if isolated_enrichment {
@@ -213,8 +215,7 @@ mod tests {
         }
     }
 
-    /// Without `.id(...)`, the resulting sink falls back to the
-    /// `observed::Sink::builder` placeholder id.
+    /// Without `.id(...)`, the resulting sink gets this crate's fallback id.
     #[test]
     fn build_without_id_uses_placeholder() {
         let sink = crate::builder()

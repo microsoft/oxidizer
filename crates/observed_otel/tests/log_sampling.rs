@@ -851,7 +851,7 @@ fn sample_runs_while_sampler_flush_runs() {
             let resume_receiver = self.resume_receiver.lock().take();
             if let Some(resume_receiver) = resume_receiver {
                 self.paused_sender.send(()).unwrap();
-                resume_receiver.recv().unwrap();
+                let _ = resume_receiver.recv();
             }
             batch
         }
@@ -882,7 +882,7 @@ fn sample_runs_while_sampler_flush_runs() {
             emit!(emitting_sink, Message { value: 2 });
         });
 
-        resume_sender.send(()).unwrap();
+        drop(resume_sender);
         flush.join().unwrap().unwrap();
         assert!(emitted.is_some(), "sampling waited for the paused flush");
     });

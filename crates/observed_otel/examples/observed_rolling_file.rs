@@ -12,16 +12,16 @@
 //! ```
 
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
+use enterprise_data_taxonomy::EnterpriseDataTaxonomy;
 use log::LevelFilter;
-use microsoft_enterprise_data_taxonomy::MicrosoftEnterpriseDataTaxonomy;
 use observed::{emit, event};
 use observed_destination_file::{Retention, rolling_file_logs};
 use observed_otel::RedactionPolicy;
 
 #[path = "support/taxonomy.rs"]
-mod microsoft_enterprise_data_taxonomy;
+mod enterprise_data_taxonomy;
 
-const PUBLIC: MicrosoftEnterpriseDataTaxonomy = MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
+const PUBLIC: EnterpriseDataTaxonomy = EnterpriseDataTaxonomy::PublicNonPersonalData;
 
 #[event("worker.tick")]
 #[info("Worker tick {iteration}")]
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let log_file = temp_dir.path().join("rolling_example.log");
 
     let redaction = RedactionPolicy::new().class(
-        MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData,
+        EnterpriseDataTaxonomy::PublicNonPersonalData,
         SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough),
     );
 

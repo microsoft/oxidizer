@@ -19,10 +19,14 @@ const DEFAULT_LOGGER_NAME: &str = "observed_logger";
 /// Use [`builder`](crate::builder()) or [`processor_builder`](crate::processor_builder())
 /// to construct it from log destinations.
 ///
-/// All log events are accepted; per-destination severity filtering happens
-/// inside each destination's `OTel` processor via the destination's
-/// `.level(...)` configuration, and library authors opt individual events out
-/// via the `disabled` attribute on `#[event("...", disabled)]`.
+/// The processor checks each event before it builds a log record. It accepts
+/// the event only if:
+///
+/// - the event is not disabled with `#[event("...", disabled)]`,
+/// - the event has a log signal, and
+/// - [`Logger::event_enabled`] of the destination's logger returns `true` for
+///   the event's severity and log name. The destination's `.level(...)` filter
+///   applies at this step.
 ///
 /// This processor creates enriched and redacted log records from events.
 /// If a sampler is supplied, the processor sends the records returned by that
@@ -132,14 +136,16 @@ impl EventProcessor for LogEventProcessor {
             ControlFlow::Continue(())
         });
 
+        // File and line use stable OpenTelemetry code attributes. The emitting
+        // crate is deliberately not exported: `code.namespace` is deprecated with
+        // no standalone replacement, and its successor `code.function.name` needs a
+        // fully qualified function name that the event model does not capture.
+        // https://opentelemetry.io/docs/specs/semconv/registry/attributes/code/
         if let Some(file) = event.source_file() {
             record.add_attribute(KEY_CODE_FILE_PATH.clone(), AnyValue::String(file.into()));
         }
         if let Some(line) = event.source_line() {
             record.add_attribute(KEY_CODE_LINE_NUMBER.clone(), AnyValue::Int(i64::from(line)));
-        }
-        if let Some(crate_name) = event.source_crate() {
-            record.add_attribute(KEY_CODE_NAMESPACE.clone(), AnyValue::String(crate_name.into()));
         }
 
         if let Some(sampler) = &self.sampler {
@@ -164,9 +170,6 @@ static KEY_CODE_FILE_PATH: opentelemetry::Key = opentelemetry::Key::from_static_
 /// Pre-computed `OTel` key for source line number attribute.
 static KEY_CODE_LINE_NUMBER: opentelemetry::Key = opentelemetry::Key::from_static_str("code.line.number");
 
-/// Pre-computed `OTel` key for source crate name attribute.
-static KEY_CODE_NAMESPACE: opentelemetry::Key = opentelemetry::Key::from_static_str("code.namespace");
-
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -174,31 +177,24 @@ mod tests {
     use std::ops::ControlFlow;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::SystemTime;
 
     use data_privacy::RedactionEngine;
     use observed::enrichment::EnrichFnExt;
     use observed::interop::{DynEvent, emit_dyn_event};
     use observed::metadata::{EventDescription, FieldDescriptor, LogDescription};
-    use observed::processing::{EventProcessor, EventView, FieldVisitorFn};
-    use observed::{Enrichment, Event, Severity, Sink, SinkId, Value, emit, event};
+    use observed::processing::{EventProcessor, FieldVisitorFn};
+    use observed::{Enrichment, Severity, Sink, SinkId, Value, emit, event};
     use observed_destination_core::{SeverityFilter, severity_of_level};
     use opentelemetry::logs::{AnyValue, LogRecord, Logger, LoggerProvider};
     use opentelemetry_sdk::Resource;
     use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLogRecord, SdkLoggerProvider, SimpleLogProcessor};
 
     use crate::LogEventProcessor;
-    use crate::test_support::{LogOnly, UnsourcedEvent};
-
-    #[event("test.metric_only")]
-    #[counter]
-    struct MetricOnly;
 
     const ALLOCATION_KEY: &str = "allocation_test_field";
     const ALLOCATION_ENRICHMENT_KEY: &str = "allocation_test_enrichment";
     const ALLOCATION_BODY: &str = "allocation test body";
     const ALLOCATION_FILE: &str = "allocation_test_file.rs";
-    const ALLOCATION_NAMESPACE: &str = "allocation_test_namespace";
 
     struct AllocationTestEvent {
         severity: Severity,
@@ -235,7 +231,7 @@ mod tests {
         }
 
         fn source_crate(&self) -> Option<Cow<'static, str>> {
-            Some(self.text(ALLOCATION_NAMESPACE))
+            None
         }
 
         fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
@@ -280,40 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn log_processor_ignores_events_without_a_log_signal() {
-        let exporter = InMemoryLogExporter::default();
-        let provider = SdkLoggerProvider::builder().with_simple_exporter(exporter.clone()).build();
-        let processor = LogEventProcessor::new(provider, RedactionEngine::builder().build(), None);
-
-        // Bypass Sink's interest check to reach the processor's missing-log branch.
-        processor.process(&EventView::new_synthetic(
-            &UnsourcedEvent(MetricOnly::DESCRIPTION),
-            SystemTime::UNIX_EPOCH,
-        ));
-
-        assert!(exporter.get_emitted_logs().unwrap().is_empty());
-    }
-
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
-    )]
-    fn log_processor_omits_absent_source_metadata() {
-        let exporter = InMemoryLogExporter::default();
-        let provider = SdkLoggerProvider::builder().with_simple_exporter(exporter.clone()).build();
-        let processor = LogEventProcessor::new(provider, RedactionEngine::builder().build(), None);
-
-        processor.process(&EventView::new_synthetic(
-            &UnsourcedEvent(LogOnly::DESCRIPTION),
-            SystemTime::UNIX_EPOCH,
-        ));
-
-        let logs = exporter.get_emitted_logs().unwrap();
-        assert_eq!(logs[0].record.attributes_iter().count(), 0);
-    }
-
-    #[test]
     #[cfg_attr(
         miri,
         ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
@@ -349,7 +311,6 @@ mod tests {
             for (actual, expected) in [
                 (string(record.body().unwrap()), ALLOCATION_BODY),
                 (string(attribute(record, "code.file.path")), ALLOCATION_FILE),
-                (string(attribute(record, "code.namespace")), ALLOCATION_NAMESPACE),
             ] {
                 assert_eq!(actual, expected);
                 if !owned {

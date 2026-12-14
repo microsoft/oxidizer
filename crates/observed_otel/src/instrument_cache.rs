@@ -18,7 +18,7 @@ use thread_local::ThreadLocal;
 
 /// A cached `OTel` metric instrument.
 enum Instrument {
-    // TODO: why they limited only to f64? We probably need to support all numeric types
+    // TODO: we need to support all numeric types
     Histogram(opentelemetry::metrics::Histogram<f64>),
     Gauge(opentelemetry::metrics::Gauge<f64>),
     UpDownCounter(opentelemetry::metrics::UpDownCounter<f64>),
@@ -164,16 +164,21 @@ impl std::fmt::Debug for InstrumentCache {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use opentelemetry::metrics::MeterProvider;
     use opentelemetry::metrics::noop::NoopMeterProvider;
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
-    use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+    use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 
     use super::*;
-    use crate::test_support::flushed_reader;
 
     fn md(name: &'static str, kind: InstrumentKind) -> MetricDescription {
         MetricDescription::new(name, kind, "", "")
+    }
+
+    fn flushed_reader(exporter: InMemoryMetricExporter) -> PeriodicReader<InMemoryMetricExporter> {
+        PeriodicReader::builder(exporter).with_interval(Duration::MAX).build()
     }
 
     fn record_samples(description: &MetricDescription, values: &[f64]) -> Vec<ResourceMetrics> {

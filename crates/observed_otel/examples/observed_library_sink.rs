@@ -18,17 +18,17 @@
 
 use data_privacy::classified;
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
+use enterprise_data_taxonomy::EnterpriseDataTaxonomy;
 use log::LevelFilter;
-use microsoft_enterprise_data_taxonomy::MicrosoftEnterpriseDataTaxonomy;
 use observed::enrichment::EnrichFnExt;
 use observed::{Enrichment, SinkId, emit, event};
 use observed_destination_stdout::stdout_logs;
 use observed_otel::RedactionPolicy;
 
 #[path = "support/taxonomy.rs"]
-mod microsoft_enterprise_data_taxonomy;
+mod enterprise_data_taxonomy;
 
-const PUBLIC: MicrosoftEnterpriseDataTaxonomy = MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
+const PUBLIC: EnterpriseDataTaxonomy = EnterpriseDataTaxonomy::PublicNonPersonalData;
 
 static APP: SinkId = SinkId::new("app");
 static LIB: SinkId = SinkId::new("lib");

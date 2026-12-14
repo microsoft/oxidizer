@@ -15,8 +15,10 @@ pub(crate) struct FlushedMetrics(pub(crate) InMemoryMetricExporter);
 
 impl MetricDestination for FlushedMetrics {
     fn register(self, builder: MeterProviderBuilder) -> DestinationResult<MeterProviderBuilder> {
-        // At the maximum interval, the timer never starts an export. An explicit interval also overrides the environment variable.
-        let reader = PeriodicReader::builder(self.0).with_interval(Duration::MAX).build();
-        Ok(builder.with_reader(reader))
+        Ok(builder.with_reader(flushed_reader(self.0)))
     }
+}
+
+pub(crate) fn flushed_reader(exporter: InMemoryMetricExporter) -> PeriodicReader<InMemoryMetricExporter> {
+    PeriodicReader::builder(exporter).with_interval(Duration::MAX).build()
 }
