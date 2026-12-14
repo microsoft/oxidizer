@@ -99,8 +99,8 @@ jobs:
               -ChangedPath $changedPaths
           Write-RepositoryCheckSelection -Selection $selection -OutputPath $env:GITHUB_OUTPUT
 
-  release-script-tests:
-    name: "Release script tests (${{ matrix.os }})"
+  script-tests:
+    name: "Repository script tests (${{ matrix.os }})"
     needs: select-linux
     if: needs.select-linux.outputs.release_script_tests == 'true'
     strategy:
@@ -113,8 +113,6 @@ jobs:
       - uses: ./.github/actions/anvil-setup
         with:
           group: none
-      - name: Install Rust
-        run: just anvil-toolchain-stable-install
       - name: Install Pester
         shell: pwsh
         run: |
@@ -288,7 +286,7 @@ jobs:
       - select-linux
       - select-windows
       - select-macos
-      - release-script-tests
+      - script-tests
       - simd-no-std-arm
       - simd-no-std-x86
       - internity-32-bit-handles
@@ -313,7 +311,7 @@ jobs:
           RUN_FEATURE_REGRESSIONS: ${{ needs.select-linux.outputs.feature_regressions }}
           RUN_RALLOCATOR_MACOS: ${{ needs.select-macos.outputs.rallocator_macos }}
           RUN_METABENCH_NATIVE_CONTRACTS: ${{ needs.select-linux.outputs.metabench_native_contracts }}
-          RELEASE_SCRIPT_TESTS: ${{ needs.release-script-tests.result }}
+          SCRIPT_TESTS: ${{ needs.script-tests.result }}
           SIMD_NO_STD_ARM: ${{ needs.simd-no-std-arm.result }}
           SIMD_NO_STD_X86: ${{ needs.simd-no-std-x86.result }}
           INTERNITY_32_BIT_HANDLES: ${{ needs.internity-32-bit-handles.result }}
@@ -329,9 +327,9 @@ jobs:
 
           $jobs = @(
               @{
-                  Name = 'release-script-tests'
+                  Name = 'script-tests'
                   Selected = [bool]::Parse($env:RUN_RELEASE_SCRIPT_TESTS)
-                  Result = $env:RELEASE_SCRIPT_TESTS
+                  Result = $env:SCRIPT_TESTS
               },
               @{
                   Name = 'simd-no-std-arm'
