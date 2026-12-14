@@ -40,8 +40,12 @@ whatever thread the last handle happens to die.
 pinning surface, including a pinned view of the value and the conversion from
 an owned to a pinned handle. `DerefMut` is available when `T: Unpin`, which is
 what keeps a pinned `Box` from handing out a mutable reference to a value whose
-address was promised to be stable. Every pinning entry point requires
-`A: 'static`, so a forgotten pin cannot outlive the allocator backing its slot.
+address was promised to be stable. Ordinary allocation does not require
+`A: 'static`, and neither does `core::pin::Pin::new` on an existing owner whose
+target is `Unpin`. Plurality's pinning entry points require it. Forgetting a pinned owner
+leaves its pool claim outstanding, retaining `PoolInner`, its stored allocator
+(the layout pool's clone in `MultiPool`), and the chunks. The bound separately
+excludes allocator types with shorter-lived borrows.
 
 ## `Arc`
 
@@ -54,14 +58,24 @@ consideration above.
 
 `Arc` exposes uniqueness queries — a mutable borrow when the count is one, and
 pointer identity — and offers no `DerefMut`, because sharing is the point.
-Fresh pinned construction and pinned unsizing require `A: 'static`.
+Fresh pinned construction and pinned unsizing are Plurality pinning operations
+and therefore require `A: 'static`; `core::pin::Pin::new` on an existing `Arc`
+whose target is `Unpin` does not. A pinned operation's retained pool claim keeps
+`PoolInner`, its stored allocator (the `MultiPool` layout clone where
+applicable), and the chunks alive if the owner is forgotten.
 
 ## `Rc`
 
-The non-atomically shared detached owner. It performs the identical protocol
-through the atomic's raw pointer, with no atomic operation and no fence, which
-is sound because `Rc` is unconditionally `!Send` and `!Sync` and therefore
-cannot participate in a cross-thread transfer of the value.
+The non-atomically shared detached owner. Fresh pinned construction and pinned
+unsizing are Plurality pinning operations and require `A: 'static`;
+`core::pin::Pin::new` on an existing `Rc` whose target is `Unpin` does not. The retained pool
+claim can keep `PoolInner`, its stored allocator (the `MultiPool` layout clone
+where applicable), and the chunks alive if the owner is forgotten. The bound
+excludes allocator types with shorter-lived borrows. `Rc` performs the
+identical sharing protocol through the atomic's raw pointer, with no atomic
+operation and no fence, which is sound because `Rc` is unconditionally
+`!Send` and `!Sync` and therefore cannot participate in a cross-thread
+transfer of the value.
 
 The counter word itself must remain an atomic in the slot: while the slot is
 free, that word is the free-list link, and the free list is a cross-thread
@@ -74,9 +88,6 @@ implementations are not available on stable. Under `loom` the counter accesses
 switch to instrumented atomic operations with `Relaxed` ordering, because the
 model checker cannot observe raw-pointer traffic and would otherwise report no
 access at all.
-
-Fresh pinned construction and pinned unsizing require `A: 'static`, as they do
-for `Arc`.
 
 ## `Alloc`
 

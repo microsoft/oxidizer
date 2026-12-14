@@ -328,19 +328,7 @@ fn fresh_pinned_shared_clones_keep_the_value_address() {
 }
 
 #[test]
-fn pinned_shared_constructor_variants() {
-    let pool = Pool::<u32>::builder().chunk_size(8).build();
-
-    assert_eq!(*pool.alloc_arc_pin_with(|| 1), 1);
-    assert_eq!(*pool.try_alloc_arc_pin(2).unwrap(), 2);
-    assert_eq!(*pool.try_alloc_arc_pin_with(|| 3).unwrap(), 3);
-    assert_eq!(*pool.alloc_rc_pin_with(|| 4), 4);
-    assert_eq!(*pool.try_alloc_rc_pin(5).unwrap(), 5);
-    assert_eq!(*pool.try_alloc_rc_pin_with(|| 6).unwrap(), 6);
-}
-
-#[test]
-fn pinning_entry_points_accept_static_custom_allocators() {
+fn box_pinning_entry_points_accept_static_custom_allocators() {
     let pool = Pool::<PinnedValue>::builder().allocator(StaticAllocator).build();
 
     let value = pool.alloc_box(PinnedValue {
@@ -368,75 +356,85 @@ fn pinning_entry_points_accept_static_custom_allocators() {
     // SAFETY: the value was initialized immediately above.
     let value = unsafe { Box::assume_init_pin(Pin::new(value)) };
     assert_eq!(*value, 4);
+}
+
+#[test]
+fn arc_pinning_entry_points_accept_static_custom_allocators() {
+    let pool = Pool::<PinnedValue>::builder().allocator(StaticAllocator).build();
 
     assert_eq!(
         pool.alloc_arc_pin(PinnedValue {
-            value: 5,
+            value: 1,
             _pin: PhantomPinned
         })
         .value,
-        5
+        1
     );
     assert_eq!(
         pool.alloc_arc_pin_with(|| PinnedValue {
-            value: 6,
+            value: 2,
             _pin: PhantomPinned
         })
         .value,
-        6
+        2
     );
     assert_eq!(
         pool.try_alloc_arc_pin(PinnedValue {
-            value: 7,
+            value: 3,
             _pin: PhantomPinned
         })
         .unwrap()
         .value,
-        7
+        3
     );
     assert_eq!(
         pool.try_alloc_arc_pin_with(|| PinnedValue {
-            value: 8,
+            value: 4,
             _pin: PhantomPinned
         })
         .unwrap()
         .value,
-        8
+        4
     );
+}
+
+#[test]
+fn rc_pinning_entry_points_accept_static_custom_allocators() {
+    let pool = Pool::<PinnedValue>::builder().allocator(StaticAllocator).build();
 
     assert_eq!(
         pool.alloc_rc_pin(PinnedValue {
-            value: 9,
+            value: 1,
             _pin: PhantomPinned
         })
         .value,
-        9
+        1
     );
     assert_eq!(
         pool.alloc_rc_pin_with(|| PinnedValue {
-            value: 10,
+            value: 2,
             _pin: PhantomPinned
         })
         .value,
-        10
+        2
     );
     assert_eq!(
         pool.try_alloc_rc_pin(PinnedValue {
-            value: 11,
+            value: 3,
             _pin: PhantomPinned
         })
         .unwrap()
         .value,
-        11
+        3
     );
     assert_eq!(
         pool.try_alloc_rc_pin_with(|| PinnedValue {
-            value: 12,
+            value: 4,
             _pin: PhantomPinned
         })
         .unwrap()
         .value,
-        12
+        4
     );
 }
 

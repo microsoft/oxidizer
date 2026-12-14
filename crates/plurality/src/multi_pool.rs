@@ -779,7 +779,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Allocates `value` and returns a construction-time pinned shared [`Arc`].
     ///
     /// No ordinary `Arc` to the allocation is exposed before it is pinned,
-    /// matching [`alloc::sync::Arc::pin`]. Pinning requires `A: 'static`.
+    /// matching [`alloc::sync::Arc::pin`].
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -795,8 +797,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
         }
     }
 
-    /// Allocates a value produced by `f` and returns a construction-time pinned
-    /// shared [`Arc`]. Pinning requires `A: 'static`.
+    /// Allocates a value produced by `f` and returns a pinned shared [`Arc`].
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -814,7 +817,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Fallible [`alloc_arc_pin`](Self::alloc_arc_pin).
     ///
-    /// Pinning requires `A: 'static`.
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `value` is dropped.
@@ -831,7 +834,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Fallible [`alloc_arc_pin_with`](Self::alloc_arc_pin_with).
     ///
-    /// Pinning requires `A: 'static`.
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `f` is not called.
@@ -961,7 +964,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Allocates `value` and returns a construction-time pinned shared [`Rc`].
     ///
     /// No ordinary `Rc` to the allocation is exposed before it is pinned,
-    /// matching [`alloc::rc::Rc::pin`]. Pinning requires `A: 'static`.
+    /// matching [`alloc::rc::Rc::pin`].
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -976,8 +981,9 @@ impl<A: Allocator + Clone> MultiPool<A> {
         }
     }
 
-    /// Allocates a value produced by `f` and returns a construction-time pinned
-    /// shared [`Rc`]. Pinning requires `A: 'static`.
+    /// Allocates a value produced by `f` and returns a pinned shared [`Rc`].
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -994,7 +1000,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Fallible [`alloc_rc_pin`](Self::alloc_rc_pin).
     ///
-    /// Pinning requires `A: 'static`.
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `value` is dropped.
@@ -1010,7 +1016,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
 
     /// Fallible [`alloc_rc_pin_with`](Self::alloc_rc_pin_with).
     ///
-    /// Pinning requires `A: 'static`.
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `f` is not called.
@@ -1173,7 +1179,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
 ///
 /// let allocator = Global;
 /// let pool = MultiPool::builder().allocator(&allocator).build();
-/// let _ = pool.alloc_arc_pin(1_u32);
+/// _ = pool.alloc_arc_pin(1_u32);
 /// ```
 ///
 /// ```compile_fail
@@ -1182,7 +1188,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
 ///
 /// let allocator = Global;
 /// let pool = MultiPool::builder().allocator(&allocator).build();
-/// let _ = pool.alloc_rc_pin(1_u32);
+/// _ = pool.alloc_rc_pin(1_u32);
 /// ```
 #[cfg(doctest)]
 #[doc(hidden)]

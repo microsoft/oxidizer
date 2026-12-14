@@ -390,6 +390,8 @@ fn alloc_reads_back_a_spread_of_layouts() {
 
 /// Every closure, uninitialized and pinned entry point serves the layout it is
 /// given, so that no method reaches its layout pool by a path of its own.
+/// `StaticAllocator` also verifies that pinned `MultiPool` constructors accept a
+/// custom `'static` allocator.
 #[test]
 fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
     let pool = MultiPool::builder().allocator(StaticAllocator).build();

@@ -79,11 +79,30 @@ guard must outlive it.
 The pool allocates chunks from the supplied allocator and retains them until
 teardown.
 
+## Pinning
+
+Ordinary allocations do not require `A: 'static`, nor does
+[`core::pin::Pin::new`][__link26] when it wraps an existing owner whose target is
+[`Unpin`][__link27].
+
+Plurality’s pinned operations require `A: 'static`: [`Box::into_pin`][__link28],
+`From<Box<T, A>> for Pin<Box<T, A>>`, [`Box::as_pin_mut`][__link29],
+[`Box::assume_init_pin`][__link30], [`Arc::unsize_pin`][__link31], [`Rc::unsize_pin`][__link32], and the
+pinned [`Pool`][__link33] and [`MultiPool`][__link34] constructors. A detachable owner carries a
+pool claim. Forgetting that owner leaves the claim outstanding, which
+retains `PoolInner`, its stored allocator instance (or a layout pool’s
+cloned allocator in a [`MultiPool`][__link35]), and the chunks. This keeps the
+storage valid if `T::drop` has not run, as guaranteed by the
+[`Allocator`][__link36] contract. The `'static` bound
+excludes allocator types with shorter-lived borrows, which could otherwise
+reclaim storage while the claim remains. It does not require the pool or
+allocator value to be global.
+
 ## Cargo features
 
 * **`std`** *(enabled by default)* — integrates with the standard library
-  through [`allocator-api2`][__link26]’s `std` feature. The crate is otherwise
-  `no_std` (it needs only [`alloc`][__link27]); disable default features to build for
+  through [`allocator-api2`][__link37]’s `std` feature. The crate is otherwise
+  `no_std` (it needs only [`alloc`][__link38]); disable default features to build for
   a `no_std` target.
 * **`stats`** *(disabled by default)* — enables runtime allocation
   statistics: the `PoolStats` type and the `Pool::stats` and
@@ -93,11 +112,11 @@ teardown.
 
 ## Type erasure
 
-[`Box<T>`][__link28], [`Arc<T>`][__link29], and [`Rc<T>`][__link30] are generic over `T: ?Sized`, so they can
+[`Box<T>`][__link39], [`Arc<T>`][__link40], and [`Rc<T>`][__link41] are generic over `T: ?Sized`, so they can
 hold an unsized value — a trait object or a slice — while the value stays in
-its pool slot. A sized handle is converted with [`Box::unsize`][__link31] /
-[`Arc::unsize`][__link32] / [`Rc::unsize`][__link33], which take a compiler-checked
-[`Coercion`][__link34]
+its pool slot. A sized handle is converted with [`Box::unsize`][__link42] /
+[`Arc::unsize`][__link43] / [`Rc::unsize`][__link44], which take a compiler-checked
+[`Coercion`][__link45]
 token:
 
 ```rust
@@ -112,7 +131,7 @@ assert_eq!(format!("{erased:?}"), "7");
 ```
 
 A sized handle stays exactly one pointer wide; the unsized forms carry the
-extra pointer metadata (vtable or length) just like [`alloc::boxed::Box`][__link35], and
+extra pointer metadata (vtable or length) just like [`alloc::boxed::Box`][__link46], and
 reclaim the slot from the value’s runtime size and alignment on drop.
 
 ## Examples
@@ -146,10 +165,10 @@ assert!(pool.try_alloc_box(2).is_err());
 
 Runnable programs covering larger scenarios:
 
-* [`pool_basic`][__link36]: The handle flavors, address stability, and slot reuse.
-* [`pool_across_threads`][__link37]: Sharing a pool through a `Mutex` and reclaiming slots from worker threads.
-* [`multi_pool_basic`][__link38]: Values of unrelated types in one pool, and per-layout capacity.
-* [`multi_pool_dyn_dispatch`][__link39]: A pipeline of differently sized trait objects backed by one pool.
+* [`pool_basic`][__link47]: The handle flavors, address stability, and slot reuse.
+* [`pool_across_threads`][__link48]: Sharing a pool through a `Mutex` and reclaiming slots from worker threads.
+* [`multi_pool_basic`][__link49]: Values of unrelated types in one pool, and per-layout capacity.
+* [`multi_pool_dyn_dispatch`][__link50]: A pipeline of differently sized trait objects backed by one pool.
 
 
 <hr/>
@@ -157,7 +176,7 @@ Runnable programs covering larger scenarios:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/plurality">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbbdeMU7IMMGYbOQEy8TTZ9ZgbRc-RXf2PBOgbI0s5F2a98nFhZIGCaXBsdXJhbGl0eWUwLjIuNg
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbVjLK3qB8lmcbTMx6q8ExJNkb95kXy5geHSgbS5bz1_Qj6n9hZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
  [__link0]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
  [__link1]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link10]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
@@ -177,23 +196,34 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link23]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
  [__link24]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
  [__link25]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
- [__link26]: https://crates.io/crates/allocator-api2
- [__link27]: https://doc.rust-lang.org/stable/alloc
- [__link28]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
- [__link29]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
+ [__link26]: https://doc.rust-lang.org/stable/core/?search=pin::Pin::new
+ [__link27]: https://doc.rust-lang.org/stable/std/marker/trait.Unpin.html
+ [__link28]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::into_pin
+ [__link29]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::as_pin_mut
  [__link3]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
- [__link30]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
- [__link31]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::unsize
- [__link32]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc::unsize
- [__link33]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc::unsize
- [__link34]: https://docs.rs/plurality/latest/plurality/struct.Coercion.html
- [__link35]: https://doc.rust-lang.org/stable/alloc/?search=boxed::Box
- [__link36]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_basic.rs
- [__link37]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_across_threads.rs
- [__link38]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_basic.rs
- [__link39]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_dyn_dispatch.rs
+ [__link30]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::assume_init_pin
+ [__link31]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc::unsize_pin
+ [__link32]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc::unsize_pin
+ [__link33]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
+ [__link34]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
+ [__link35]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
+ [__link36]: https://docs.rs/allocator-api2/0.4.0/allocator_api2/?search=alloc::Allocator
+ [__link37]: https://crates.io/crates/allocator-api2
+ [__link38]: https://doc.rust-lang.org/stable/alloc
+ [__link39]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link4]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
+ [__link40]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
+ [__link41]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc
+ [__link42]: https://docs.rs/plurality/0.2.6/plurality/?search=Box::unsize
+ [__link43]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc::unsize
+ [__link44]: https://docs.rs/plurality/0.2.6/plurality/?search=Rc::unsize
+ [__link45]: https://docs.rs/plurality/latest/plurality/struct.Coercion.html
+ [__link46]: https://doc.rust-lang.org/stable/alloc/?search=boxed::Box
+ [__link47]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_basic.rs
+ [__link48]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/pool_across_threads.rs
+ [__link49]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_basic.rs
  [__link5]: https://docs.rs/plurality/0.2.6/plurality/?search=Arc
+ [__link50]: https://github.com/microsoft/oxidizer/blob/main/crates/plurality/examples/multi_pool_dyn_dispatch.rs
  [__link6]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link7]: https://docs.rs/plurality/0.2.6/plurality/?search=Alloc
  [__link8]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool

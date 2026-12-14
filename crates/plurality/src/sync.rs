@@ -97,17 +97,24 @@ impl<T, A: Allocator> Arc<T, A> {
 
     /// Erases a pinned sized owner while preserving its pinning guarantee.
     ///
-    /// The allocation stays fixed and no ordinary owner is exposed. Pinning
-    /// requires `A: 'static`.
+    /// The allocation stays fixed and no ordinary owner is exposed. Erasing an
+    /// `Unpin` target can produce an unsized target, such as a trait object,
+    /// that no longer promises `Unpin`. The result must therefore satisfy the
+    /// pinning drop guarantee even if `Pin::new` wrapped the input.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     #[must_use]
     pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Arc<U, A>>
     where
         A: 'static,
     {
         // SAFETY: `this` is already pinned, and `unsize` changes only pointer
-        // metadata without moving or exposing the value. `A: 'static`
-        // guarantees the backing allocator cannot reclaim storage while a
-        // forgotten handle retains its pool claim.
+        // metadata without moving or exposing the value. If the owner is
+        // forgotten, its outstanding pool claim retains `PoolInner`, the
+        // stored allocator (or `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe {
             let owner = Pin::into_inner_unchecked(this);
             let erased = Self::unsize(owner, coercion);
@@ -136,9 +143,12 @@ impl<T: ?Sized, A: Allocator> Arc<T, A> {
         A: 'static,
     {
         // SAFETY: the caller guarantees that no ordinary alias exists, and the
-        // owner retains the occupied slot at a stable address. A `'static`
-        // allocator cannot be reclaimed while a forgotten pin retains its pool
-        // claim.
+        // owner retains the occupied slot at a stable address. If the owner is
+        // forgotten, its outstanding pool claim retains `PoolInner`, the
+        // stored allocator (or `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -248,6 +258,8 @@ fn arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
 ///
 /// let allocator = Global;
 /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// // `Pin::new` accepts the `Unpin` target without applying the allocator
+/// // lifetime requirement; `unsize_pin` is the failure under test.
 /// let pinned = Pin::new(pool.alloc_arc(1));
 /// let _: Pin<Arc<dyn Debug, _>> = Arc::unsize_pin(pinned, coerce!(dyn Debug));
 /// ```

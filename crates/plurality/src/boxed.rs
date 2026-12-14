@@ -105,7 +105,7 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
 
     /// Converts this unique owner into a pinned owner.
     ///
-    /// Pinning requires `A: 'static`.
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     #[must_use]
     #[inline]
     pub fn into_pin(this: Self) -> Pin<Self>
@@ -113,8 +113,12 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
         A: 'static,
     {
         // SAFETY: the uniquely owned value remains in its occupied pool slot
-        // until it is dropped. A `'static` allocator cannot be reclaimed
-        // while a forgotten owner retains its pool claim.
+        // until dropped. If this owner is forgotten, its outstanding pool
+        // claim keeps `PoolInner` and its stored allocator (or the layout
+        // pool's cloned allocator for `MultiPool`) alive, prevents chunk
+        // teardown, and preserves the still-allocated chunk as guaranteed by
+        // `Allocator`. Separately, `A: 'static` excludes allocator types that
+        // carry shorter-lived borrows.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -156,8 +160,9 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     ///
     /// The value's address is fixed and mutable access that could move a
     /// `!Unpin` value is unavailable. This is useful for repeatedly polling a
-    /// pooled `Future` without consuming the handle. Pinning requires
-    /// `A: 'static`.
+    /// pooled `Future` without consuming the handle.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     #[must_use]
     #[inline]
     pub fn as_pin_mut(&mut self) -> Pin<&mut T>
@@ -166,14 +171,19 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     {
         // SAFETY: the slot is uniquely owned and stable, and `DerefMut`/
         // `AsMut`/`BorrowMut` are implemented only when `T: Unpin`, so the
-        // caller cannot move a `!Unpin` value after this borrow ends.
-        // `A: 'static` ensures that forgetting the `Box` leaks the slot and
-        // its pool claim rather than allowing a borrowed allocator to reclaim
-        // backing memory without dropping `T`.
+        // caller cannot move a `!Unpin` value after this borrow ends. If the
+        // `Box` is forgotten, its outstanding pool claim retains `PoolInner`,
+        // the stored allocator (or `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe { Pin::new_unchecked(self.slot.as_mut()) }
     }
 }
 
+/// Converts a unique pool owner into a pinned owner.
+///
+/// See [crate#pinning](crate#pinning) for the allocator lifetime requirement.
 impl<T: ?Sized, A: Allocator + 'static> From<Box<T, A>> for Pin<Box<T, A>> {
     #[inline]
     fn from(handle: Box<T, A>) -> Self {
@@ -204,7 +214,7 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
 
     /// Converts a pinned, uninitialized box into a pinned, initialized one.
     ///
-    /// Pinning requires `A: 'static`.
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Safety
     /// The value must have been fully initialized before calling.
@@ -214,8 +224,12 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
         A: 'static,
     {
         // SAFETY: the caller guarantees the value is initialized; the slot
-        // address is unchanged, so re-pinning is sound. A `'static` allocator
-        // cannot be reclaimed while a forgotten pin retains its pool claim.
+        // address is unchanged, so re-pinning is sound. If the pinned owner is
+        // forgotten, its outstanding pool claim retains `PoolInner`, its
+        // stored allocator (or the `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe {
             let inner = Pin::into_inner_unchecked(this);
             Pin::new_unchecked(inner.assume_init())
@@ -261,7 +275,7 @@ impl_handle_mut_unsized!(Box);
 /// let allocator = Global;
 /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
 /// let value = pool.alloc_box(1);
-/// let _ = Box::into_pin(value);
+/// _ = Box::into_pin(value);
 /// ```
 ///
 /// ```compile_fail
@@ -271,7 +285,7 @@ impl_handle_mut_unsized!(Box);
 ///
 /// let allocator = Global;
 /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
-/// let _ = Pin::from(pool.alloc_box(1));
+/// _ = Pin::from(pool.alloc_box(1));
 /// ```
 ///
 /// ```compile_fail
@@ -281,7 +295,7 @@ impl_handle_mut_unsized!(Box);
 /// let allocator = Global;
 /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
 /// let mut value = pool.alloc_box(1);
-/// let _ = value.as_pin_mut();
+/// _ = value.as_pin_mut();
 /// ```
 ///
 /// ```compile_fail
@@ -293,9 +307,11 @@ impl_handle_mut_unsized!(Box);
 /// let pool = Pool::<u32>::builder().allocator(&allocator).build();
 /// let mut value = pool.alloc_uninit_box();
 /// value.write(1);
+/// // `Pin::new` accepts the `Unpin` target without applying the allocator
+/// // lifetime requirement; `assume_init_pin` is the failure under test.
 /// let pinned = Pin::new(value);
 /// // SAFETY: the value was initialized above.
-/// let _ = unsafe { Box::assume_init_pin(pinned) };
+/// _ = unsafe { Box::assume_init_pin(pinned) };
 /// ```
 #[cfg(doctest)]
 #[doc(hidden)]

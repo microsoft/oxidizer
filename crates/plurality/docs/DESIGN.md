@@ -103,10 +103,15 @@ invariants:
    caller offers and the pool rejects is not a pooled value: it never entered a
    slot and is dropped on the caller's own thread. Thread mobility for pooled
    values belongs to the handles, which carry their own bounds.
-8. **Pinning follows retained ownership.** Bound owners are not pinnable;
-   pinning requires a `'static` allocator, unique detached owners retain their
-   slots independently, and shared pinning is established only during fresh
-   construction before an ordinary alias can escape.
+8. **Pinning follows retained ownership.** Ordinary allocations and
+   `core::pin::Pin::new` on an existing owner whose target is `Unpin` do not
+   require `A: 'static`. Plurality's pinned operations do. Bound owners are not
+   pinnable; unique detached owners retain their slots, and shared pinning is
+   established during fresh construction before an ordinary alias can escape.
+   Forgetting a pinned detachable owner leaves its pool claim outstanding,
+   retaining the `PoolInner`, its allocator instance (the layout pool's clone
+   in `MultiPool`), and the chunks. `A: 'static` excludes allocator types with
+   shorter-lived borrows; it does not require a global allocator value.
 9. **Slot geometry is a pure function of the value's layout.** The allocating
    pool and the reclaiming handle derive the slot stride and the offsets of the
    counter and index from the same formula over size and alignment, which is

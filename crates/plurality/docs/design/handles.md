@@ -59,7 +59,10 @@ borrow without returning the slot, after which dropping the pool could reclaim
 the backing memory. A pinning guarantee cannot depend on the forgotten handle's
 destructor running.
 
-The detachable owners provide pinning according to their ownership discipline:
+Ordinary allocations do not require `A: 'static`. Neither does
+`core::pin::Pin::new` when it wraps an existing owner whose target is `Unpin`.
+Plurality's own pinned operations below require `A: 'static` and the detachable
+owners provide them according to their ownership discipline:
 
 - A unique detached owner may be converted into a pin. It independently keeps
   the pool alive, so forgetting it leaks the slot and its pool claim rather than
@@ -72,12 +75,13 @@ The detachable owners provide pinning according to their ownership discipline:
   pointer metadata, not the allocation or the value's address, and never
   exposes an ordinary owner.
 
-All pinning entry points require `A: 'static`. If a pinned handle used a
-borrowed allocator, the allocator's borrow could end while the forgotten
-handle still retained its slot claim. Reclaiming the allocator's backing
-storage in that state would not run `T`'s destructor. A `'static` allocator
-keeps its storage available whenever a forgotten pinned handle can retain a
-claim.
+The `A: 'static` bound excludes allocator types that carry shorter-lived
+borrows; it does not require the pool or allocator value to be global.
+Forgetting a detachable owner leaks its slot and leaves its pool claim
+outstanding. That claim retains the `PoolInner`, its stored allocator instance
+(the layout pool's cloned allocator in `MultiPool`), and the chunks. It does
+not arrange later cleanup. The allocator safety contract therefore keeps the
+allocated chunk valid if the forgotten value's `T::drop` has not run.
 
 Uniqueness-checked mutable access on ordinary shared owners is compatible with
 this model precisely because pinned shared construction prevents ordinary
@@ -175,10 +179,10 @@ departs.
 
 Forgetting a handle instead of dropping it is sound, and its slot stays occupied
 for as long as the pool's memory exists. A detachable handle also keeps its unit
-of the pool-level count, so the pool's memory outlives the forgotten handle
-along with the slot. Pinning additionally requires a `'static` allocator, so
-that backing storage cannot be reclaimed through an allocator borrow that ends
-while a forgotten pin retains its claim.
+of the pool-level count. For a pinned owner, that outstanding claim retains the
+`PoolInner`, stored allocator instance (the layout pool's clone in `MultiPool`),
+and chunks. `A: 'static` separately excludes allocator types that carry
+shorter-lived borrows.
 
 Teardown may run on whatever thread happens to drop the last handle, which need
 not be the allocator thread. This is sound because a zero pool-level count

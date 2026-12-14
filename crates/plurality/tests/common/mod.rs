@@ -38,7 +38,9 @@ unsafe impl Allocator for StaticAllocator {
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-        // SAFETY: the caller's pointer and layout are from `Global::allocate`.
+        // SAFETY: the caller guarantees that `ptr` refers to a currently
+        // allocated block with a fitting `layout`; forwarding both unchanged
+        // to `Global` preserves those guarantees.
         unsafe { Global.deallocate(ptr, layout) };
     }
 }

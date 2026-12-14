@@ -73,6 +73,25 @@
 //! The pool allocates chunks from the supplied allocator and retains them until
 //! teardown.
 //!
+//! # Pinning
+//!
+//! Ordinary allocations do not require `A: 'static`, nor does
+//! [`core::pin::Pin::new`] when it wraps an existing owner whose target is
+//! [`Unpin`].
+//!
+//! Plurality's pinned operations require `A: 'static`: [`Box::into_pin`],
+//! `From<Box<T, A>> for Pin<Box<T, A>>`, [`Box::as_pin_mut`],
+//! [`Box::assume_init_pin`], [`Arc::unsize_pin`], [`Rc::unsize_pin`], and the
+//! pinned [`Pool`] and [`MultiPool`] constructors. A detachable owner carries a
+//! pool claim. Forgetting that owner leaves the claim outstanding, which
+//! retains `PoolInner`, its stored allocator instance (or a layout pool's
+//! cloned allocator in a [`MultiPool`]), and the chunks. This keeps the
+//! storage valid if `T::drop` has not run, as guaranteed by the
+//! [`Allocator`](allocator_api2::alloc::Allocator) contract. The `'static` bound
+//! excludes allocator types with shorter-lived borrows, which could otherwise
+//! reclaim storage while the claim remains. It does not require the pool or
+//! allocator value to be global.
+//!
 //! # Cargo features
 //!
 //! - **`std`** *(enabled by default)* — integrates with the standard library
