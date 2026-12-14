@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.12.4] - 2026-12-09
+
+- Update test naming and inherited procedural-macro dependency requirements.
+
 ## [0.12.3] - 2026-11-24
 
 - Expand skipped-field, generic-bound, enum, and invalid-attribute regression coverage.

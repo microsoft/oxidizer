@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `anyspawn` and `arty`, which release incompatible versions.
+- Update test configuration and inherited workspace dependency requirements.
+- Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.8.0] - 2026-11-24
 
 - Breaking: Update Azure task adapters to the new Anyspawn runtime and event contracts.

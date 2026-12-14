@@ -96,26 +96,16 @@ impl Panels {
     /// Places the async worker summary above Busy Periods and Executor Cycles panes.
     pub(super) fn arrange_runtime_worker_detail(&self, area: Rect) -> Arrangement {
         let mut dividers = Vec::new();
-        let mut split = |id, direction, parent, default| {
-            let constraint = self.sizes[id as usize].unwrap_or(default);
-            let [first, second] = Layout::new(direction, [constraint, Constraint::Min(3)]).areas(parent);
-            let hit = match direction {
-                Direction::Horizontal => Rect::new(second.x.saturating_sub(1), parent.y, 2, parent.height),
-                Direction::Vertical => Rect::new(parent.x, second.y.saturating_sub(1), parent.width, 2),
-            };
-            if first.width > 0 && first.height > 0 && second.width > 0 && second.height > 0 {
-                dividers.push(Divider {
-                    split: id,
-                    direction,
-                    parent,
-                    hit,
-                });
-            }
-            [first, second]
-        };
         let mut areas = [Rect::default(); 7];
-        let [summary, body] = split(Split::RuntimeWorkerDetailRows, Direction::Vertical, area, Constraint::Length(8));
-        let [periods, cycles] = split(
+        let [summary, body] = self.split_pane(
+            &mut dividers,
+            Split::RuntimeWorkerDetailRows,
+            Direction::Vertical,
+            area,
+            Constraint::Length(8),
+        );
+        let [periods, cycles] = self.split_pane(
+            &mut dividers,
             Split::RuntimeWorkerDetailColumns,
             Direction::Horizontal,
             body,
@@ -129,25 +119,27 @@ impl Panels {
         self.dragging = None;
     }
 
+    fn split_pane(&self, dividers: &mut Vec<Divider>, id: Split, direction: Direction, parent: Rect, default: Constraint) -> [Rect; 2] {
+        let constraint = self.sizes[id as usize].unwrap_or(default);
+        let [first, second] = Layout::new(direction, [constraint, Constraint::Min(3)]).areas(parent);
+        let hit = match direction {
+            Direction::Horizontal => Rect::new(second.x.saturating_sub(1), parent.y, 2, parent.height),
+            Direction::Vertical => Rect::new(parent.x, second.y.saturating_sub(1), parent.width, 2),
+        };
+        if first.width > 0 && first.height > 0 && second.width > 0 && second.height > 0 {
+            dividers.push(Divider {
+                split: id,
+                direction,
+                parent,
+                hit,
+            });
+        }
+        [first, second]
+    }
+
     pub(super) fn arrange(&self, tab: MonitorTab, area: Rect) -> Arrangement {
         let mut dividers = Vec::new();
-        let mut split = |id, direction, parent, default| {
-            let constraint = self.sizes[id as usize].unwrap_or(default);
-            let [first, second] = Layout::new(direction, [constraint, Constraint::Min(3)]).areas(parent);
-            let hit = match direction {
-                Direction::Horizontal => Rect::new(second.x.saturating_sub(1), parent.y, 2, parent.height),
-                Direction::Vertical => Rect::new(parent.x, second.y.saturating_sub(1), parent.width, 2),
-            };
-            if first.width > 0 && first.height > 0 && second.width > 0 && second.height > 0 {
-                dividers.push(Divider {
-                    split: id,
-                    direction,
-                    parent,
-                    hit,
-                });
-            }
-            [first, second]
-        };
+        let mut split = |id, direction, parent, default| self.split_pane(&mut dividers, id, direction, parent, default);
         let mut areas = [Rect::default(); 7];
         match tab {
             MonitorTab::Info => {

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.0] - 2026-12-09
+
+- Breaking: Rename `SpawnerBuilder::observed` to `SpawnerBuilder::sink`.
+- Breaking: Public APIs expose types from `arty` (`0.8.0`) and `observed` (`0.32.0`).
+- Preserve caller source locations with `#[track_caller]` on task-spawning methods.
+- Treat `arty::task::JoinError::is_cancelled()` as cancellation in `JoinError::is_cancelled()`.
+- Update the local requirement for `arty` from `^0.7.0` to `^0.8.0`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.12.0] - 2026-11-24
 
 - Breaking: Update runtime and event integration for the new Arty, Observed, and Tick contracts.

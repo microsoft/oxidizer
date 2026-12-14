@@ -4,7 +4,7 @@
 [package]
 name = "ohno_macros"
 description = "Macros for the ohno crate."
-version = "0.5.5"
+version = "0.5.6"
 readme = "README.md"
 keywords = ["oxidizer", "error", "backtrace"]
 categories = ["data-structures"]
@@ -36,7 +36,7 @@ proc-macro = true
 
 [dependencies]
 # Macro-family crates publish together at the exact same version.
-ohno_macros_impl = { path = "../ohno_macros_impl", default-features = false, version = "=0.5.5" }
+ohno_macros_impl = { path = "../ohno_macros_impl", default-features = false, version = "=0.5.6" }
 
 [dev-dependencies]
 proc-macro2 = { workspace = true, features = ["span-locations"] }

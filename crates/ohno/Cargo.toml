@@ -4,7 +4,7 @@
 [package]
 name = "ohno"
 description = "High-quality Rust error handling."
-version = "0.5.5"
+version = "0.5.6"
 readme = "README.md"
 keywords = ["oxidizer", "error", "backtrace"]
 categories = ["data-structures"]
@@ -38,7 +38,7 @@ test-util = []
 # Keep macro-family dependencies in their owning manifests, not the root manifest.
 # Paths support local development; exact versions keep the published family aligned.
 # Publish ohno, ohno_macros, and ohno_macros_impl together at the same version.
-ohno_macros = { path = "../ohno_macros", default-features = false, version = "=0.5.5" }
+ohno_macros = { path = "../ohno_macros", default-features = false, version = "=0.5.6" }
 typeid = { workspace = true }
 
 [dev-dependencies]

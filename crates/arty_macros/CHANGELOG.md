@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0] - 2026-12-09
+
+- Breaking: Generate `ThreadPool::new().async_workers(...)` runtime setup for `arty` `0.8.0`.
+- Support omitting the `arty::task::Context` parameter in `#[arty::main]` and `#[arty::test]`.
+- Update the local requirement for `arty_macros_impl` from `=0.7.0` to `=0.8.0`.
+
 ## [0.7.0] - 2026-11-24
 
 - Update entry-point expansion for runtime policies and panic hooks.

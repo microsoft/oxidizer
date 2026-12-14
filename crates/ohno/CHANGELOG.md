@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.6] - 2026-12-09
+
+- Declare required features on integration test targets, remove `trybuild` tests, and pin `ohno_macros` directly in the crate manifest.
+- Update the local requirement for `ohno_macros` from `=0.5.5` to `=0.5.6`.
+
 ## [0.5.5] - 2026-11-24
 
 - Probe compiler coverage-attribute support for nested builds.

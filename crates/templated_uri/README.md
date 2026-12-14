@@ -228,21 +228,21 @@ and servers based on [`hyper`][__link37] like [`reqwest`][__link38].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/templated_uri">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNdxB6nagHlwbk8WZL_ePQ_wb9I5Hwj1GbIobpVJC3hRnz0ZhZIKCZGh0dHBlMS41LjCCbXRlbXBsYXRlZF91cmllMC43LjI
- [__link0]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
- [__link1]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
- [__link10]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=EscapedString
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNdxB6nagHlwbk8WZL_ePQ_wb9I5Hwj1GbIobpVJC3hRnz0ZhZIKCZGh0dHBlMS41LjCCbXRlbXBsYXRlZF91cmllMC44LjA
+ [__link0]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
+ [__link1]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link10]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=EscapedString
  [__link11]: https://datatracker.ietf.org/doc/html/rfc6570
- [__link12]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Escape
- [__link13]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Raw
+ [__link12]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Escape
+ [__link13]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Raw
  [__link14]: https://datatracker.ietf.org/doc/html/rfc6570#section-2.3
- [__link15]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Origin
- [__link16]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
- [__link17]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
- [__link18]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=UriError
- [__link19]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Origin
- [__link2]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
- [__link20]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
+ [__link15]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link16]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link17]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
+ [__link18]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=UriError
+ [__link19]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link2]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
+ [__link20]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BaseUri
  [__link21]: https://www.rfc-editor.org/rfc/rfc6454.html#section-4
  [__link22]: https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4
  [__link23]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.1
@@ -252,19 +252,19 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link27]: https://www.rfc-editor.org/rfc/rfc9293.html#section-3.1
  [__link28]: https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3
  [__link29]: https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3
- [__link3]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Origin
+ [__link3]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
  [__link30]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3.1
- [__link31]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
+ [__link31]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
  [__link32]: https://www.rfc-editor.org/rfc/rfc3986.html#section-3
  [__link33]: https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3
  [__link34]: https://docs.rs/http/latest/http/
- [__link35]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
+ [__link35]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
  [__link36]: https://docs.rs/http/1.5.0/http/?search=Uri
  [__link37]: https://docs.rs/hyper/latest/hyper/
  [__link38]: https://docs.rs/reqwest/latest/reqwest/
- [__link4]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BasePath
- [__link5]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Origin
- [__link6]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=PathAndQueryTemplate
- [__link7]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Escaped
- [__link8]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=EscapedString
- [__link9]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Escaped
+ [__link4]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=BasePath
+ [__link5]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Origin
+ [__link6]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=PathAndQueryTemplate
+ [__link7]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Escaped
+ [__link8]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=EscapedString
+ [__link9]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Escaped

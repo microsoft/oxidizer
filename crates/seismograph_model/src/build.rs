@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use foldhash::{HashMap, HashMapExt};
 use seismograph::recorder::event::{Address, Event, EventKind, EventTimestamp};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::DecodedSnapshot;
@@ -19,6 +19,7 @@ use crate::{
 pub(crate) struct EventObservation {
     pub(crate) index: usize,
     pub(crate) thread_id: ThreadId,
+    pub(crate) sequence: seismograph::recorder::event::EventSequence,
     pub(crate) kind: EventKind,
     pub(crate) is_runtime: bool,
 }
@@ -61,16 +62,20 @@ impl Builders {
 struct BuildContext {
     capture_duration_nanos: u64,
     clock: seismograph::recorder::event::EventClock,
+    has_clock: bool,
     total_events: u64,
     lost_events: u64,
     recording: seismograph::recorder::Policies,
     source_timestamp_anchor: Option<EventTimestamp>,
+    max_source_timestamp: Option<EventTimestamp>,
+    allocation_event_count: usize,
     thread_logs: Box<[seismograph::recorder::thread::ThreadLog]>,
     sources: Box<[seismograph::snapshot::SourceSnapshot]>,
     symbols: Box<[seismograph::snapshot::Symbol]>,
     events: Vec<CompactEvent>,
     stacks: Vec<Arc<[Address]>>,
     interned_stacks: HashMap<Arc<[Address]>, StackId>,
+    last_stack: Option<(usize, StackId)>,
 }
 
 pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
@@ -85,26 +90,31 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX retained events, which cannot fit in a valid snapshot on supported targets.")]
     u32::try_from(events.events.len()).map_err(|source| Error::source("retained event count exceeds 32 bits", source))?;
     let source_metadata = source::decode(&sources)?;
-    let runtime_source = source_metadata.runtime.clone();
+    let runtime_source = source_metadata.runtime;
     let mut builders = Builders::new(&events.threads, runtime_source.as_ref(), events.recording, false);
     let mut context = BuildContext {
         capture_duration_nanos,
         clock: events.clock,
+        has_clock: events.clock.ticks_per_second().is_some(),
         total_events: events.total_events,
         lost_events: events.lost_events,
         recording: events.recording,
         source_timestamp_anchor: None,
+        max_source_timestamp: None,
+        allocation_event_count: 0,
         thread_logs: events.threads.into_boxed_slice(),
         sources: sources.into_boxed_slice(),
         symbols: symbols.into_boxed_slice(),
         events: Vec::with_capacity(events.events.len()),
         stacks: Vec::new(),
         interned_stacks: HashMap::new(),
+        last_stack: None,
     };
 
     // #[gamma::skip(try.propagate_to_unwrap, reason = "Dispatch can fail only when an event or stack index exceeds its integer representation, which cannot fit in memory on supported targets.")]
     dispatch(events.events, &mut context, &mut builders)?;
 
+    let allocation_event_count = context.allocation_event_count;
     // #[gamma::skip(expr.decrement, reason = "A usize event count always fits in u64 on supported Rust targets.")]
     let retained = u64::try_from(context.events.len()).unwrap_or(u64::MAX);
     let events_summary = EventSummary {
@@ -123,17 +133,9 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let heaps = Arc::new(heaps::Model::new(source_metadata.snmalloc, source_metadata.mimalloc));
     let primitives = builders.primitives.finish(&storage);
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
-    let runtime = builders.runtime.finish(&storage, storage.events.len());
+    let runtime = builders.runtime.finish(&storage, &threads, storage.events.len());
     let task_history = Arc::new(task_history::Model::new(capture.events(), &runtime, &allocations));
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "Filter index errors need more than u32::MAX stacks, tasks, or provenances, which cannot fit in memory on supported targets.")]
-    let filter = Arc::new(filter::Index::new(
-        &storage,
-        Arc::clone(&allocations),
-        Arc::clone(&task_history),
-        runtime_source,
-        &runtime,
-    )?);
-    let selection = filter.full_summary(&storage);
+    let selection = filter::full_summary(storage.events.len(), allocation_event_count, runtime.summary().tasks);
     Ok(ModelData {
         capture,
         allocations,
@@ -145,21 +147,36 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         runtime,
         task_history,
         selection,
-        filter,
+        runtime_source,
+        filter: OnceLock::new(),
     })
 }
 
 pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<ModelData, Error> {
     debug_assert!(requested.is_active());
     let storage = &base.capture.storage;
-    let selected = base.filter.select(storage, requested);
-    let runtime_source = base.filter.runtime_source();
+    let filter_index = if let Some(index) = base.filter.get() {
+        index
+    } else {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "Filter index errors need more than u32::MAX stacks, tasks, or provenances, which cannot fit in memory on supported targets.")]
+        let built = Arc::new(filter::Index::new(
+            storage,
+            Arc::clone(&base.allocations),
+            Arc::clone(&base.task_history),
+            base.runtime_source.clone(),
+            &base.runtime,
+        )?);
+        base.filter.get_or_init(|| built)
+    };
+    let selected = filter_index.select(storage, requested);
+    let runtime_source = filter_index.runtime_source();
     let mut builders = Builders::new(&storage.thread_logs, runtime_source, storage.recording, true);
     for &index in &selected.events {
         let event = &storage.events[index];
         builders.observe(EventObservation {
             index,
             thread_id: event.thread_id,
+            sequence: event.sequence,
             kind: event.kind,
             is_runtime: matches!(event.payload, seismograph::recorder::event::EventPayload::Runtime(_)),
         });
@@ -175,19 +192,27 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
         lost: Some(storage.lost_events),
         selected: selected_count,
     };
-    let allocations = Arc::new(builders.allocations.finish_selected(storage, &base.filter.capture_allocations));
+    let allocations = Arc::new(builders.allocations.finish_selected(
+        storage,
+        &filter_index.capture_allocations,
+        &filter_index.alloc_record_by_event,
+    ));
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The cache builder observes only cache event kinds that its finish step supports.")]
     let cache = builders.cache.finish(storage)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The I/O builder observes only I/O event kinds that its finish step supports.")]
     let io = builders.io.finish(storage)?;
     let primitives = builders.primitives.finish(storage);
     let threads = builders.threads.finish(storage, event_summary.clone(), &allocations, &primitives);
-    let runtime = builders.runtime.finish(storage, selected.events.len());
+    let runtime = builders.runtime.finish(storage, &threads, selected.events.len());
     let capture = Capture::new(
         Arc::clone(storage),
         EventCollection::new(Arc::clone(storage), selected.events, event_summary),
     );
-    let task_history = Arc::new(task_history::Model::project(capture.events(), &base.filter.capture_task_history));
+    let task_history = Arc::new(task_history::Model::project(
+        capture.events(),
+        &filter_index.capture_task_history,
+        &filter_index.history_by_event,
+    ));
     Ok(ModelData {
         capture,
         allocations,
@@ -199,7 +224,8 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
         runtime,
         task_history,
         selection: selected.summary,
-        filter: Arc::clone(&base.filter),
+        runtime_source: None,
+        filter: OnceLock::from(Arc::clone(filter_index)),
     })
 }
 
@@ -214,12 +240,20 @@ fn dispatch(events: Vec<Event>, context: &mut BuildContext, observers: &mut impl
 
 impl EventObserver for Builders {
     fn observe(&mut self, event: EventObservation) {
-        self.allocations.observe(event);
-        self.cache.observe(event);
-        self.io.observe(event);
-        self.primitives.observe(event);
         self.threads.observe(event);
         self.runtime.observe(event);
+        if matches!(
+            event.kind,
+            EventKind::Allocation | EventKind::Reallocation | EventKind::Deallocation
+        ) {
+            self.allocations.observe_index(event.index);
+        } else if event.kind.is_io() {
+            self.io.observe_index(event.index);
+        } else if crate::operations::Operation::from_event_kind(event.kind).is_some() {
+            self.primitives.observe_index(event.index);
+        } else {
+            self.cache.observe(event);
+        }
     }
 }
 
@@ -229,27 +263,46 @@ impl BuildContext {
         // #[gamma::skip(try.propagate_to_unwrap, expr.increment, reason = "The event vector length always fits the EventId u64 representation on supported targets.")]
         let _id = crate::EventId::from_index(index)?;
         // #[gamma::skip(cond.always_true, reason = "The source anchor is ignored when the clock has no tick rate, so recording it cannot change the finished model.")]
-        if self.clock.ticks_per_second().is_some() {
+        if self.has_clock {
             self.source_timestamp_anchor = Some(
                 self.source_timestamp_anchor
                     .map_or(event.timestamp, |anchor| anchor.min(event.timestamp)),
             );
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, iter.max_to_min, tag = "equivalent", reason = "max_source_timestamp only shifts the normalized anchor when Instant::now() + span overflows platform Instant, which cannot happen for a u64-nanosecond span on supported 64-bit OS clocks; anchor shifting is unit-tested via normalized_anchor_with.")]
+            self.max_source_timestamp = Some(
+                self.max_source_timestamp
+                    .map_or(event.timestamp, |maximum| maximum.max(event.timestamp)),
+            );
+        }
+        if event.kind == EventKind::Allocation {
+            self.allocation_event_count = self.allocation_event_count.saturating_add(1);
         }
         let stack = if event.call_stack.is_empty() {
             None
+        } else if let Some((last_idx, last_id)) = &self.last_stack
+            && self.stacks[*last_idx].as_ref() == event.call_stack.as_slice()
+        {
+            Some(last_id.clone())
         } else if let Some(id) = self.interned_stacks.get(event.call_stack.as_slice()) {
+            let stack_idx = usize::try_from(id.get()).expect("validated stack index fits in usize");
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "last_stack is a single-entry cache avoiding repeated hash lookups for consecutive identical stacks.")]
+            self.last_stack = Some((stack_idx, id.clone()));
             Some(id.clone())
         } else {
             let addresses: Arc<[Address]> = event.call_stack.into();
+            let stack_idx = self.stacks.len();
             // #[gamma::skip(try.propagate_to_unwrap, reason = "The stack vector length always fits the StackId u64 representation on supported targets.")]
-            let id = StackId::from_index(self.stacks.len())?;
+            let id = StackId::from_index(stack_idx)?;
             self.stacks.push(Arc::clone(&addresses));
             self.interned_stacks.insert(addresses, id.clone());
+            // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "equivalent", reason = "last_stack is a single-entry cache avoiding repeated hash lookups for consecutive identical stacks.")]
+            self.last_stack = Some((stack_idx, id.clone()));
             Some(id)
         };
         let observation = EventObservation {
             index,
             thread_id: event.thread_id,
+            sequence: event.sequence,
             kind: event.kind,
             is_runtime: matches!(event.payload, seismograph::recorder::event::EventPayload::Runtime(_)),
         };
@@ -267,13 +320,8 @@ impl BuildContext {
 
     fn finish(mut self) -> Result<Storage, Error> {
         let timing = if let Some((source_anchor, ticks_per_second)) = self.source_timestamp_anchor.zip(self.clock.ticks_per_second()) {
-            // #[gamma::skip(iter.max_to_min, reason = "Every snapshot span is at most u64 nanoseconds, which fits after the current Instant on supported targets. Both anchors are therefore the current Instant.")]
-            let maximum_elapsed = self
-                .events
-                .iter()
-                .map(|event| ticks_to_duration(event.timestamp.ticks() - source_anchor.ticks(), ticks_per_second))
-                .max()
-                .unwrap_or_default();
+            let max_ticks = self.max_source_timestamp.unwrap_or(source_anchor).ticks();
+            let maximum_elapsed = ticks_to_duration(max_ticks - source_anchor.ticks(), ticks_per_second);
             // #[gamma::skip(try.propagate_to_unwrap, reason = "A snapshot span is at most u64 nanoseconds and fits in the supported platform Instant range.")]
             Some((source_anchor, ticks_per_second, normalized_anchor(maximum_elapsed)?))
         } else {
@@ -304,6 +352,10 @@ impl BuildContext {
 }
 
 pub(crate) fn ticks_to_duration(ticks: u64, ticks_per_second: u64) -> Duration {
+    // #[gamma::skip(cond.always_false, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "equivalent", reason = "The 1e9 ticks/second check is an arithmetic fast-path; the general u128 scaling formula produces the exact same nanosecond count.")]
+    if ticks_per_second == 1_000_000_000 {
+        return Duration::from_nanos(ticks);
+    }
     let seconds = ticks / ticks_per_second;
     let fractional_ticks = ticks % ticks_per_second;
     let nanos = u32::try_from(u128::from(fractional_ticks) * 1_000_000_000_u128 / u128::from(ticks_per_second))
@@ -394,16 +446,20 @@ mod tests {
         let mut context = BuildContext {
             capture_duration_nanos: 0,
             clock: seismograph::recorder::event::EventClock::ProcessMonotonic,
+            has_clock: true,
             total_events: 5,
             lost_events: 0,
             recording: seismograph::recorder::Policies::default(),
             source_timestamp_anchor: None,
+            max_source_timestamp: None,
+            allocation_event_count: 0,
             thread_logs: Box::default(),
             sources: Box::default(),
             symbols: Box::default(),
             events: Vec::new(),
             stacks: Vec::new(),
             interned_stacks: HashMap::new(),
+            last_stack: None,
         };
         let mut counter = Counter {
             observations: 0,

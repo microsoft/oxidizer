@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3] - 2026-12-09
+
+- Update exact dependency pin for `routerama_build` and align with the `rest_over_grpc` version group at `0.3.3`.
+- Update the local requirement for `routerama_build` from `=0.3.2` to `=0.3.3`.
+
 ## [0.3.2] - 2026-11-24
 
 - Update the private resolver shim for generated route-table support.

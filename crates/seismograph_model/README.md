@@ -21,10 +21,11 @@ Immutable in-memory models for one Seismograph snapshot.
  > Performance is not a focus. Creating a model requires substantial resources.
 
 [`Model::from_snapshot`][__link0] consumes decoded snapshot data and stores each
-source event once. The constructor interns ordered stacks, builds thread
+source event once. The constructor interns ordered stacks and builds thread
 membership, allocation lifetimes, primitive groups, I/O operations, cache
-tiers, thread relationships, and chronological indexes in one source-event
-pass. It also decodes each known runtime and allocator source once.
+tiers, and thread relationships in one source-event pass. Chronological
+indexes are built on demand. It also decodes each known runtime and
+allocator source once.
 A [`Model`][__link1] can represent the complete snapshot or a filtered logical
 selection. Each model exposes read-only domain data with eager summaries.
 Filtered models keep the original capture sources and immutable event
@@ -47,13 +48,13 @@ supports Serde and Jiff duration strings for saved analyzer configuration.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_model">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNeSlNYUloPcbZG6T2pFg6_QbCUZ0f7QKbJYb1gIIeWRqK3hhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
- [__link0]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Model::from_snapshot
- [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/struct.Model.html
- [__link2]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=EventCollection::get
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbriv7NrOowisbNwk2ut4LdcQbSY8Jx6GA_-8beqXJry-mTNdhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMi4w
+ [__link0]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=Model::from_snapshot
+ [__link1]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/struct.Model.html
+ [__link2]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=EventCollection::get
  [__link3]: https://doc.rust-lang.org/stable/std/?search=time::Instant
- [__link4]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Capture::instant_anchor
- [__link5]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/runtime/index.html
- [__link6]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Label::label
- [__link7]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/hotspot/index.html
- [__link8]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=hotspot::Config
+ [__link4]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=Capture::instant_anchor
+ [__link5]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/runtime/index.html
+ [__link6]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=Label::label
+ [__link7]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/hotspot/index.html
+ [__link8]: https://docs.rs/seismograph_model/0.2.0/seismograph_model/?search=hotspot::Config

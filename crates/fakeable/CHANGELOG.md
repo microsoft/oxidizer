@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.6] - 2026-12-09
+
+- Update test configuration and align with the `fakeable` version group at `0.2.6`.
+- Update the local requirement for `fakeable_impl` from `=0.2.5` to `=0.2.6`.
+
 ## [0.2.5] - 2026-11-24
 
 - Expand attribute, lifetime, wrapper-delegation, and mock-generation regression coverage.

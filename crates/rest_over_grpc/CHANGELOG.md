@@ -5,6 +5,14 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `http_path_template` from `^0.2.4` to `^0.2.5`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `routerama` from `^0.3.2` to `^0.3.3`.
+- Update the local requirement for `routerama_build` from `=0.3.2` to `=0.3.3`.
+
 ## [0.3.2] - 2026-11-24
 
 - Update routing generator and http-body-util requirements.

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.4] - 2026-12-09
+
+- Declare required features on integration test targets and reduce Miri test workload.
+
 ## [0.1.3] - 2026-11-24
 
 - Expand scalar, SIMD, portable-dispatch, and URI validation regression coverage.

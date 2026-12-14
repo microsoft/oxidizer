@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph_cli"
-version = "0.6.0"
+version = "0.7.0"
 description = "Command-line tools for inspecting seismograph telemetry."
 readme = "README.md"
 keywords = ["allocator", "memory", "telemetry", "diagnostics"]
@@ -47,6 +47,7 @@ clap = { workspace = true, features = ["color", "derive", "error-context", "help
 crossterm = { workspace = true, optional = true }
 jiff = { workspace = true, default-features = true }
 performables = { workspace = true, features = ["seismograph"], optional = true }
+rallocator = { workspace = true }
 ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"], optional = true }
 seismograph = { workspace = true, features = ["serde"] }
 seismograph_model.workspace = true

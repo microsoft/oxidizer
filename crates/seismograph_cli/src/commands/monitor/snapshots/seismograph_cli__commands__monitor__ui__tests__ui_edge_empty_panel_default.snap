@@ -1,0 +1,10 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui_tests.rs
+expression: "render_frame_sized(50, 5, |frame|\n{\n    let area = frame.area();\n    draw_empty_panel_with_message(frame, area, \" Empty \", None);\n})"
+---
+50x5
+┌ Empty ─────────────────────────────────────────┐
+│No snapshot captured.                           │
+│                                                │
+│                                                │
+└────────────────────────────────────────────────┘

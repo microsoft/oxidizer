@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0] - 2026-12-09
+
+- Breaking: Return `None` from `ExtensionsExt::uri_template_label` for plain non-templated `PathAndQuery` values.
+- Breaking: Public APIs expose types from `bytesbuf`, `seismograph`, and `templated_uri`, which release incompatible versions.
+- Implement `Default` for `HttpBody` and reject invalid URIs with userinfo or out-of-range ports during `resolve_uri`.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+- Update the local requirement for `templated_uri` from `^0.7.2` to `^0.8.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.16.0] - 2026-11-24
 
 - Breaking: Use body-owned options and the new body-builder signatures.

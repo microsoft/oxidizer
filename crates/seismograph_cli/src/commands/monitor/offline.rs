@@ -212,13 +212,13 @@ mod tests {
         );
         assert_eq!(
             (
-                snapshot.test.mimalloc.as_deref(),
-                snapshot.test.native.as_deref(),
+                snapshot.mimalloc_heaps().map(|heaps| heaps.summary().source().session_id()),
+                snapshot.native_heaps().is_some(),
                 snapshot.heap_error,
                 snapshot.captured_at,
                 snapshot.captured_instant,
             ),
-            (Some(&payload), None, None, None, None),
+            (Some(payload.header.session_id), false, None, None, None),
         );
     }
 
@@ -233,10 +233,12 @@ mod tests {
         let loader = Loader::start(path.clone(), File::open(&path).unwrap()).unwrap();
         let snapshot = loader.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
         assert_eq!(snapshot.model().capture().sources()[0].data, data);
+        let has_native = snapshot.native_heaps().is_some();
+        let records_empty = snapshot.model().allocations().records().len() == 0;
         assert_eq!(
             (
-                snapshot.native_heaps().is_some(),
-                snapshot.allocations().is_some(),
+                has_native,
+                records_empty,
                 snapshot.heap_error,
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -328,7 +330,7 @@ mod tests {
             (
                 phases,
                 snapshot.native_heaps().is_none() && snapshot.mimalloc_heaps().is_none(),
-                snapshot.allocations().is_none(),
+                snapshot.model().allocations().records().len() == 0,
                 snapshot.heap_error.is_some(),
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -347,7 +349,7 @@ mod tests {
                 .map(String::from)
                 .to_vec(),
                 true,
-                false,
+                true,
                 true,
                 None,
                 None,
@@ -385,10 +387,10 @@ mod tests {
             "Loaded {} in {:.1}s: {} threads, {} total events, {} retained events, {} allocation hotspots",
             path.display(),
             started.elapsed().as_secs_f64(),
-            snapshot.threads().threads.len(),
-            snapshot.primitives().total_events,
-            snapshot.threads().threads.iter().map(|thread| thread.retained_events).sum::<u64>(),
-            snapshot.allocations().map_or(0, |allocations| allocations.hotspots.len()),
+            snapshot.model().threads().threads().len(),
+            snapshot.source_total_events(),
+            snapshot.model().capture().events().len(),
+            snapshot.model().allocations().hotspots().len(),
         );
         let index = snapshot.filter_index.as_ref().unwrap();
         let filter =
@@ -409,13 +411,13 @@ mod tests {
         assert_eq!(
             (
                 restored.model().selection(),
-                restored.primitives().total_events,
-                restored.primitives().lost_events
+                restored.source_total_events(),
+                restored.source_lost_events(),
             ),
             (
                 snapshot.model().selection(),
-                snapshot.primitives().total_events,
-                snapshot.primitives().lost_events
+                snapshot.source_total_events(),
+                snapshot.source_lost_events(),
             ),
         );
         drop(restored);

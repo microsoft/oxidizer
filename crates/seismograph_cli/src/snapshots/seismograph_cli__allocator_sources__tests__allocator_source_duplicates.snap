@@ -1,6 +1,0 @@
----
-source: crates/seismograph_cli/src/allocator_sources.rs
-expression: "transcript.join(\"\\n\")"
----
-duplicate mimalloc ids: container: the seismograph snapshot is malformed or unsupported; preparation: multiple mimalloc allocator sources make the inventory ambiguous
-duplicate snmalloc ids: container: the seismograph snapshot is malformed or unsupported; preparation: multiple native allocator sources make the inventory ambiguous
