@@ -85,21 +85,21 @@
 //! allocations do not require it. [`core::pin::Pin::new`] also does not require
 //! it for an existing owner whose target is [`Unpin`].
 //!
-//! Each detachable allocation holds one pool-level reference that keeps the
-//! pool's backing storage alive. Cloning an [`Arc`] or [`Rc`] adds only a
-//! per-slot reference, not another pool-level reference. Forgetting a
-//! detachable owner leaks its slot and leaves that pool-level reference
-//! outstanding, preventing teardown of its pool, or of its layout pool in a
-//! [`MultiPool`], unless the caller arranges later cleanup. Other layout pools
-//! can still release their chunks. The reference keeps the stored allocator and
-//! allocated chunks alive, so the
-//! [`Allocator`](allocator_api2::alloc::Allocator) contract preserves the
-//! storage even if `T::drop` never runs.
+//! Each detachable allocation holds one pool-level reference. Cloning an
+//! [`Arc`] or [`Rc`] adds only a per-slot reference, not another pool-level
+//! reference. Forgetting a detachable owner leaks its slot and leaves that
+//! pool-level reference outstanding. That reference prevents Plurality from
+//! tearing down that pool, or its layout pool in a [`MultiPool`], and retains
+//! the stored allocator instance without arranging later cleanup. Other layout
+//! pools can still release their chunks.
 //!
-//! `A: 'static` excludes allocator types with shorter-lived borrows. Otherwise,
-//! an external owner, such as the owner of a borrowed arena, could reclaim a
-//! backing chunk once the borrow ends even while a pool-level reference prevents
-//! pool teardown. It does not require the pool or allocator value to be global.
+//! The pool-level reference alone does not prevent an external owner, such as
+//! the owner of a borrowed arena, from reclaiming externally owned backing
+//! storage after an allocator's borrow ends. However, `A: 'static`, as required
+//! by Plurality's pinned operations, excludes shorter-lived allocator borrows.
+//! In that case, the [`Allocator`](allocator_api2::alloc::Allocator) contract
+//! keeps the allocated chunks valid even if `T::drop` never runs. `A: 'static`
+//! does not require the pool or allocator value to be global.
 //!
 //! # Cargo features
 //!

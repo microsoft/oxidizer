@@ -84,11 +84,19 @@ unaliased owner.
 The `A: 'static` bound excludes allocator types that carry shorter-lived
 borrows; it does not require the pool or allocator value to be global.
 Forgetting a detachable owner leaks its slot and leaves its pool-level
-reference outstanding. That reference retains the `PoolInner`, its stored
-allocator instance (the layout pool's cloned allocator in `MultiPool`), and
-the chunks. It does not arrange later cleanup. The allocator safety contract
-therefore keeps the allocated chunk valid if the forgotten value's `T::drop`
-has not run.
+reference outstanding. That reference prevents Plurality from tearing down the
+affected pool, or its layout pool in `MultiPool`, and retains its
+`PoolInner`, including the stored allocator instance and the chunks. It does
+not arrange later cleanup. Other layout pools can still release their chunks.
+The reference alone does not prevent an external owner, such as the owner of a
+borrowed arena, from reclaiming externally owned backing storage after an
+allocator's borrow ends.
+
+Plurality's pinned operations require `A: 'static`, which excludes
+shorter-lived allocator borrows. Under that bound, the allocator safety
+contract keeps the allocated chunks valid even if the forgotten value's
+`T::drop` never runs. The bound does not require the pool or allocator value
+to be global.
 
 Uniqueness-checked mutable access on ordinary shared owners is compatible with
 this model precisely because pinned shared construction prevents ordinary

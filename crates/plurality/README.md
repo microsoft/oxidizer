@@ -91,21 +91,21 @@ allocating pinned [`Arc`][__link29] or [`Rc`][__link30] owners from an existing 
 allocations do not require it. [`core::pin::Pin::new`][__link39] also does not require
 it for an existing owner whose target is [`Unpin`][__link40].
 
-Each detachable allocation holds one pool-level reference that keeps the
-pool’s backing storage alive. Cloning an [`Arc`][__link41] or [`Rc`][__link42] adds only a
-per-slot reference, not another pool-level reference. Forgetting a
-detachable owner leaks its slot and leaves that pool-level reference
-outstanding, preventing teardown of its pool, or of its layout pool in a
-[`MultiPool`][__link43], unless the caller arranges later cleanup. Other layout pools
-can still release their chunks. The reference keeps the stored allocator and
-allocated chunks alive, so the
-[`Allocator`][__link44] contract preserves the
-storage even if `T::drop` never runs.
+Each detachable allocation holds one pool-level reference. Cloning an
+[`Arc`][__link41] or [`Rc`][__link42] adds only a per-slot reference, not another pool-level
+reference. Forgetting a detachable owner leaks its slot and leaves that
+pool-level reference outstanding. That reference prevents Plurality from
+tearing down that pool, or its layout pool in a [`MultiPool`][__link43], and retains
+the stored allocator instance without arranging later cleanup. Other layout
+pools can still release their chunks.
 
-`A: 'static` excludes allocator types with shorter-lived borrows. Otherwise,
-an external owner, such as the owner of a borrowed arena, could reclaim a
-backing chunk once the borrow ends even while a pool-level reference prevents
-pool teardown. It does not require the pool or allocator value to be global.
+The pool-level reference alone does not prevent an external owner, such as
+the owner of a borrowed arena, from reclaiming externally owned backing
+storage after an allocator’s borrow ends. However, `A: 'static`, as required
+by Plurality’s pinned operations, excludes shorter-lived allocator borrows.
+In that case, the [`Allocator`][__link44] contract
+keeps the allocated chunks valid even if `T::drop` never runs. `A: 'static`
+does not require the pool or allocator value to be global.
 
 ## Cargo features
 
@@ -185,7 +185,7 @@ Runnable programs covering larger scenarios:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/plurality">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbkQbWUPcvtyAbU92ptZHepx4bapec_sS4Ic8b6UMntdosDEthZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbZ214U8PMA6Mb1fRXSITjs-gb08xkpFALRhYbAWFcWEKlvgphZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
  [__link0]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
  [__link1]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link10]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool
