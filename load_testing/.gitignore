@@ -1,5 +1,6 @@
 /bin/
 /results/
+/cloud-auto/.state/
 /load_testing.zip
 /cert.pem
 /key.pem
