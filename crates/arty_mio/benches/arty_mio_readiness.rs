@@ -79,7 +79,7 @@ impl Wake for ReadinessWake {
     }
 }
 
-/// Keeps a real Udp registration and its readiness peer alive.
+/// Keeps a real UDP registration and its readiness peer alive.
 struct UdpReadinessState {
     /// Owns the socket observed by the benchmark.
     registration: Registered<UdpSocket>,

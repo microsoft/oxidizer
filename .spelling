@@ -1149,3 +1149,6 @@ zeroable
 ETW
 Otel
 hardcoded
+datagram
+datagrams
+reacquisition

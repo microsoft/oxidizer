@@ -110,7 +110,7 @@ impl Drop for DriverState {
     }
 }
 
-/// Keeps one real Udp registration among optional lightweight table entries.
+/// Keeps one real UDP registration among optional lightweight table entries.
 struct UdpReadyState {
     /// Receives datagrams and exposes readiness through Arty Mio.
     registration: Registered<UdpSocket>,
@@ -196,7 +196,7 @@ impl Drop for UdpReadyState {
     }
 }
 
-/// Runs repeated fixed-size echo transfers through one registered Tcp stream.
+/// Runs repeated fixed-size echo transfers through one registered TCP stream.
 struct TcpRoundtripState {
     /// Performs all client I/O on the Arty Mio worker.
     registration: Option<Registered<TcpStream>>,

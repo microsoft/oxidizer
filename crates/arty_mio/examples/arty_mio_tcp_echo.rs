@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Runs a one-megabyte Tcp echo transfer through Arty Mio.
+//! Runs a one-megabyte TCP echo transfer through Arty Mio.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener};

@@ -11,7 +11,7 @@
 //!
 //! [`MioContext`] selects the Arty worker that observes a new source.
 //! [`MioContext::register`] returns one [`Registered`] value that owns the
-//! source. Custom [`Source`](mio::event::Source) registration callbacks run on
+//! source. Custom [`mio::event::Source`] registration callbacks run on
 //! the registration calling thread. If deregistration is needed, it runs on the
 //! dropping thread. The source callbacks must finish without waiting for work
 //! on the selected worker, later shutdown steps, or synchronous shutdown of

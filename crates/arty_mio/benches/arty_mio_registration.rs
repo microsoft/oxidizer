@@ -113,11 +113,11 @@ impl Drop for RegistrationState {
     }
 }
 
-/// Keeps the real Udp registration fixture alive.
+/// Keeps the real UDP registration fixture alive.
 struct UdpRegistrationState {
-    /// Provides the context for the measured Udp registration.
+    /// Provides the context for the measured UDP registration.
     io: MioContext,
-    /// Supplies one unregistered Udp socket.
+    /// Supplies one unregistered UDP socket.
     source: Option<UdpSocket>,
     /// Keeps the primary driver alive.
     driver: Option<MioDriver>,
