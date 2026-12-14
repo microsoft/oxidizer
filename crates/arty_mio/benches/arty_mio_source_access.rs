@@ -41,7 +41,7 @@ struct BenchSource {
 }
 
 impl BenchSource {
-    fn read(&mut self, destination: &mut [u8]) -> usize {
+    fn read(&mut self, destination: &mut [u8; BUFFER.len()]) -> usize {
         destination.copy_from_slice(black_box(&BUFFER));
         self.bytes = destination.len();
         self.bytes

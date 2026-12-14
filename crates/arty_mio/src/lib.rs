@@ -12,7 +12,10 @@
 //! [`MioContext`] selects the Arty worker that observes a new source.
 //! [`MioContext::register`] returns one [`Registered`] value that owns the
 //! source. Custom [`Source`](mio::event::Source) callbacks run on the calling
-//! thread.
+//! thread. The source's `register` and `deregister` callbacks must finish
+//! without waiting for work on the selected worker, later shutdown steps, or
+//! synchronous shutdown of the same driver. Shutdown waits for these
+//! callbacks, including registration rollback and drop-time deregistration.
 //!
 //! [`MioContext::register`] returns [`RegisterError`] when registration fails.
 //! [`Registered`] provides shared and exclusive source access. Read and write
@@ -28,14 +31,10 @@
 //! use arty::task::Context;
 //! use arty_mio::{MioContext, MioOptions};
 //! use mio::Interest;
+//! use mio::net::UdpSocket;
 //!
-//! async fn receive(context: &Context) -> io::Result<()> {
+//! async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 //!     let io = context.io().context::<MioContext>(&MioOptions::default());
-//!     let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-//!     let socket = mio::net::UdpSocket::bind(address)?;
-//!     let local_addr = socket.local_addr()?;
-//!     let sender = std::net::UdpSocket::bind(address)?;
-//!     sender.send_to(b"x", local_addr)?;
 //!     let mut registration = io
 //!         .register(socket, Interest::READABLE)
 //!         .map_err(io::Error::other)?;
@@ -48,8 +47,7 @@
 //!             .recv_from(&mut buffer)
 //!         {
 //!             Ok((length, _)) => {
-//!                 assert_eq!(&buffer[..length], b"x");
-//!                 println!("received {length} bytes");
+//!                 println!("received {length} bytes: {:?}", &buffer[..length]);
 //!                 return Ok(());
 //!             }
 //!             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

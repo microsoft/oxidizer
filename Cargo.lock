@@ -364,6 +364,7 @@ dependencies = [
  "criterion",
  "ctor",
  "data_privacy",
+ "libc",
  "metabench",
  "mio",
  "observed",

@@ -7,14 +7,20 @@
 
 testing_aids::init_tracing!();
 
+use std::future::poll_fn;
 use std::io::{self, Read as _, Write as _};
-use std::net::{SocketAddr, TcpStream as StdTcpStream, UdpSocket as StdUdpSocket};
+use std::net::{Shutdown, SocketAddr, TcpStream as StdTcpStream, UdpSocket as StdUdpSocket};
+use std::task::{Context as TaskContext, Poll, Waker};
+use std::time::Duration;
 
 use arty::task::Context;
+use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
 use mio::Interest;
 use mio::event::Source;
 use mio::net::{TcpListener, TcpStream, UdpSocket};
+use thread_aware::ThreadBuilder;
+use thread_aware_core::ThreadAware;
 
 // Short datagram values keep the UDP exchange independent of buffer limits.
 const UDP_REQUEST: &[u8] = b"request-over-udp";
@@ -32,11 +38,14 @@ async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
     peer.connect(receiver.local_addr().unwrap()).unwrap();
     let mut registration = io.register(receiver, Interest::READABLE | Interest::WRITABLE).unwrap();
 
-    peer.send(UDP_REQUEST).unwrap();
-    wait_read_ready(&registration).await.unwrap();
-
     let mut buffer = [0; 64];
-    let (length, address) = registration.source_mut().unwrap().recv_from(&mut buffer).unwrap();
+    assert_eq!(
+        registration.source_mut().unwrap().recv_from(&mut buffer).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    peer.send(UDP_REQUEST).unwrap();
+    let (length, address) = receive_datagram(&mut registration, &mut buffer).await.unwrap();
     assert_eq!(&buffer[..length], UDP_REQUEST);
     assert_eq!(
         registration.source_mut().unwrap().recv_from(&mut buffer).unwrap_err().kind(),
@@ -46,6 +55,34 @@ async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
     send_datagram(&mut registration, UDP_RESPONSE, address).await.unwrap();
     let length = peer.recv(&mut buffer).unwrap();
     assert_eq!(&buffer[..length], UDP_RESPONSE);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn udp_worker_cycle_records_readiness_before_polling() {
+    let mut io = MioContext::new(MioOptions::default());
+    let worker = ThreadBuilder::default().build(std::thread::current().id());
+    io.relocate(None, &worker);
+    let mut driver = io
+        .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
+        .unwrap();
+    let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
+    peer.connect(receiver.local_addr().unwrap()).unwrap();
+    let registration = io.register(receiver, Interest::READABLE).unwrap();
+
+    peer.send(UDP_REQUEST).unwrap();
+    let polled = loop {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
+        let polled = registration.poll_read_ready(&mut TaskContext::from_waker(Waker::noop()));
+        if polled.is_ready() {
+            break polled;
+        }
+    };
+    assert!(matches!(polled, Poll::Ready(Ok(()))));
+
+    drop(registration);
+    driver.shutdown().unwrap();
 }
 
 #[arty::test]
@@ -61,7 +98,7 @@ async fn tcp_listener_accepts_and_transfers_stream_data(context: Context) {
     let request = std::iter::repeat_n(0xA5, TCP_TRANSFER_SIZE).collect::<Vec<_>>();
     let response = std::iter::repeat_n(0x5A, TCP_TRANSFER_SIZE).collect::<Vec<_>>();
     client.write_all(&request).unwrap();
-    client.shutdown(std::net::Shutdown::Write).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
 
     let (stream, _) = accept(&mut listener).await.unwrap();
     drop(listener);
@@ -144,11 +181,25 @@ async fn send_datagram(socket: &mut Registered<UdpSocket>, bytes: &[u8], address
     }
 }
 
+async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    loop {
+        let received = socket.source_mut().map_err(registration_closed)?.recv_from(buffer);
+        match received {
+            Ok(received) => return Ok(received),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                wait_read_ready(&*socket).await?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 async fn wait_read_ready<S>(registration: &Registered<S>) -> io::Result<()>
 where
     S: Source + Send + Sync + 'static,
 {
-    std::future::poll_fn(|context| registration.poll_read_ready(context))
+    poll_fn(|context| registration.poll_read_ready(context))
         .await
         .map_err(registration_closed)
 }
@@ -157,7 +208,7 @@ async fn wait_write_ready<S>(registration: &Registered<S>) -> io::Result<()>
 where
     S: Source + Send + Sync + 'static,
 {
-    std::future::poll_fn(|context| registration.poll_write_ready(context))
+    poll_fn(|context| registration.poll_write_ready(context))
         .await
         .map_err(registration_closed)
 }

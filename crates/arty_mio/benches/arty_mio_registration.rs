@@ -9,6 +9,7 @@
 use std::borrow::{Borrow, BorrowMut};
 use std::hint::black_box;
 use std::io;
+use std::num::NonZeroUsize;
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
@@ -29,10 +30,12 @@ const REGISTER_UDP_GROUP: &str = "arty_mio_registration/register_udp";
 const DEREGISTER_PRIMARY_GROUP: &str = "arty_mio_registration/deregister/primary";
 const DEREGISTER_SECONDARY_GROUP: &str = "arty_mio_registration/deregister/secondary";
 const TELEMETRY_GROUP: &str = "arty_mio_registration/telemetry";
-const LOW_REGISTRATIONS: usize = 1;
-const HIGH_REGISTRATIONS: usize = 1_024;
+// These deliberately arbitrary low and high points compare table scaling.
+// Keep the numeric benchmark case labels synchronized when retuning them.
+const LOW_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1).unwrap();
+const HIGH_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
 
-/// Provides native registration operations without owning operating-system handles.
+/// Stubs OS registration so Arty Mio bookkeeping can be measured independently.
 #[derive(Default)]
 struct BenchSource;
 
@@ -62,9 +65,9 @@ struct RegistrationState {
 
 impl RegistrationState {
     /// Creates state whose next registration reaches `active_count`.
-    fn registering(role: DriverRole, active_count: usize, sink: Option<Sink>) -> Self {
+    fn registering(role: DriverRole, active_count: NonZeroUsize, sink: Option<Sink>) -> Self {
         let mut state = Self::new(role, sink);
-        for _ in 1..active_count {
+        for _ in 1..active_count.get() {
             state
                 .registrations
                 .push(state.io.register(BenchSource, Interest::READABLE).unwrap());
@@ -73,9 +76,9 @@ impl RegistrationState {
     }
 
     /// Creates state with `active_count` registrations for deregistration.
-    fn deregistering(role: DriverRole, active_count: usize) -> Self {
+    fn deregistering(role: DriverRole, active_count: NonZeroUsize) -> Self {
         let mut state = Self::new(role, None);
-        for _ in 0..active_count {
+        for _ in 0..active_count.get() {
             state
                 .registrations
                 .push(state.io.register(BenchSource, Interest::READABLE).unwrap());

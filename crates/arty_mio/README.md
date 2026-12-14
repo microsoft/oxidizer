@@ -18,7 +18,10 @@ Mio I/O integration for the Arty runtime.
 [`MioContext`][__link0] selects the Arty worker that observes a new source.
 [`MioContext::register`][__link1] returns one [`Registered`][__link2] value that owns the
 source. Custom [`Source`][__link3] callbacks run on the calling
-thread.
+thread. The source’s `register` and `deregister` callbacks must finish
+without waiting for work on the selected worker, later shutdown steps, or
+synchronous shutdown of the same driver. Shutdown waits for these
+callbacks, including registration rollback and drop-time deregistration.
 
 [`MioContext::register`][__link4] returns [`RegisterError`][__link5] when registration fails.
 [`Registered`][__link6] provides shared and exclusive source access. Read and write
@@ -34,14 +37,10 @@ use std::io;
 use arty::task::Context;
 use arty_mio::{MioContext, MioOptions};
 use mio::Interest;
+use mio::net::UdpSocket;
 
-async fn receive(context: &Context) -> io::Result<()> {
+async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
     let io = context.io().context::<MioContext>(&MioOptions::default());
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let socket = mio::net::UdpSocket::bind(address)?;
-    let local_addr = socket.local_addr()?;
-    let sender = std::net::UdpSocket::bind(address)?;
-    sender.send_to(b"x", local_addr)?;
     let mut registration = io
         .register(socket, Interest::READABLE)
         .map_err(io::Error::other)?;
@@ -54,8 +53,7 @@ async fn receive(context: &Context) -> io::Result<()> {
             .recv_from(&mut buffer)
         {
             Ok((length, _)) => {
-                assert_eq!(&buffer[..length], b"x");
-                println!("received {length} bytes");
+                println!("received {length} bytes: {:?}", &buffer[..length]);
                 return Ok(());
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -75,7 +73,7 @@ async fn receive(context: &Context) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbnF_gKCwIC5UbQrKm2QGwgHYbk9FgM2-yXcgbJ6W_VD9nPGphZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbISIs6dXj75kbUqjxWK_hiWUbnJD29pZD4icbyLA96CVe37JhZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjQ
  [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
  [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext::register
  [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered

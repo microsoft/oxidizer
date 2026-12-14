@@ -7,18 +7,19 @@
 
 testing_aids::init_tracing!();
 
+use std::error::Error as StdError;
 use std::io;
 use std::net::UdpSocket as StdUdpSocket;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions};
+use arty_mio::{MioContext, MioDriver, MioOptions, Registered, RegistrationClosed};
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
 use observed::Value;
-use observed_testing::{MockProcessor, TEST_ID, test_emitter};
+use observed_testing::{CapturedEvent, MockProcessor, TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
@@ -52,13 +53,13 @@ fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
         .unwrap();
 
     let duplicate = ThreadBuilder::default().build(std::thread::current().id());
-    let _ = io
+    _ = io
         .driver(DriverOptions::new(duplicate, Waker::noop().clone(), DriverRole::Primary))
         .unwrap_err();
     let foreign = std::thread::spawn(|| ThreadBuilder::default().build(std::thread::current().id()))
         .join()
         .unwrap();
-    let _ = io
+    _ = io
         .driver(DriverOptions::new(foreign, Waker::noop().clone(), DriverRole::Primary))
         .unwrap_err();
 
@@ -116,7 +117,7 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
 
     drop(registration);
     let error = driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert!(error.to_string().starts_with("scripted deregistration failure"));
+    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
 
     let source_failure = events_named(&processor, "arty.mio.source.operation_failed");
     assert_eq!(source_failure.len(), 1);
@@ -131,7 +132,7 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     let registration = io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
     drop(registration);
     let error = driver.shutdown().err().unwrap();
-    assert!(error.to_string().starts_with("scripted deregistration failure"));
+    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     assert_eq!(events_named(&processor, "arty.mio.driver.failed").len(), 1);
 }
 
@@ -144,7 +145,7 @@ fn shutdown_reports_an_unreported_driver_failure() {
     drop(registration);
 
     let error = driver.shutdown().err().unwrap();
-    assert!(error.to_string().starts_with("scripted deregistration failure"));
+    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     let failures = events_named(&processor, "arty.mio.driver.failed");
     assert_eq!(failures.len(), 1);
     assert_dimension(&failures[0], "operation", "shutdown");
@@ -200,22 +201,42 @@ fn driver(options: MioOptions, role: DriverRole) -> (MioContext, MioDriver) {
     (io, driver)
 }
 
-fn poll_read_ready<S>(registration: &arty_mio::Registered<S>) -> Poll<Result<(), arty_mio::RegistrationClosed>>
+fn poll_read_ready<S>(registration: &Registered<S>) -> Poll<Result<(), RegistrationClosed>>
 where
     S: Source + Send + 'static,
 {
     registration.poll_read_ready(&mut Context::from_waker(Waker::noop()))
 }
 
+/// Checks that an error exposes both operation context and its retained cause.
+fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str, cause: &str) {
+    assert!(
+        error.to_string().contains(operation),
+        "error did not report operation context {operation:?}: {error}"
+    );
+
+    let mut source = error.source();
+    let mut retained = false;
+    while let Some(error) = source {
+        if error.to_string().contains(cause) {
+            retained = true;
+            break;
+        }
+        source = error.source();
+    }
+
+    assert!(retained, "error chain did not retain cause {cause:?}");
+}
+
 fn event_names(processor: &MockProcessor) -> Vec<String> {
     processor.events().iter().map(|event| event.name().to_owned()).collect()
 }
 
-fn events_named(processor: &MockProcessor, name: &str) -> Vec<observed_testing::CapturedEvent> {
+fn events_named(processor: &MockProcessor, name: &str) -> Vec<CapturedEvent> {
     processor.events().into_iter().filter(|event| event.name() == name).collect()
 }
 
-fn assert_dimension(event: &observed_testing::CapturedEvent, key: &str, expected: &str) {
+fn assert_dimension(event: &CapturedEvent, key: &str, expected: &str) {
     let value = event
         .dimensions()
         .into_iter()

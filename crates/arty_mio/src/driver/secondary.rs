@@ -3,22 +3,26 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::ops::ControlFlow;
 use std::panic::resume_unwind;
 use std::sync::Arc as StdArc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 use mio::event::Event;
-use mio::{Events, Poll, Registry};
+use mio::{Events, Poll, Registry, Waker};
 use performables::arc::Arc;
 use performables::sync::condition::Condvar;
 use performables::sync::mutex::{Mutex, MutexGuard};
 
-use super::poll_wake::PollWake;
-use super::primary::poll_with;
-use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
+use crate::driver::poll_wake::PollWake;
+use crate::driver::primary::poll_with;
+use crate::driver::{EVENT_CAPACITY, EVENT_DISPATCH_BUDGET};
+#[cfg(test)]
+use crate::error::NativePollFailed;
 use crate::error::{
-    SecondaryCreationError, SecondaryCreationStopped, SecondaryDriverClosed, SecondaryThreadStoppedDuringCreation, WorkerFailure,
+    PollCreationFailed, RegistryCloneFailed, SecondaryCreationError, SecondaryCreationStopped, SecondaryDriverClosed,
+    SecondaryThreadSpawnFailed, SecondaryThreadStoppedDuringCreation, WakerCreationFailed, WorkerFailure,
 };
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
@@ -30,7 +34,7 @@ pub(super) struct SecondaryDriver {
     /// Helper thread that owns the blocking Mio poll loop.
     thread: Option<JoinHandle<()>>,
     /// Native waker retained until the helper exits, independently of the public waker slot.
-    shutdown_waker: StdArc<mio::Waker>,
+    shutdown_waker: StdArc<Waker>,
     /// Reused events drained from shared state during one worker cycle.
     events: Vec<Event>,
     /// Reused token-to-registration resolution output for event dispatch.
@@ -40,27 +44,29 @@ pub(super) struct SecondaryDriver {
 impl SecondaryDriver {
     pub(super) fn new() -> Result<(Self, StdArc<PollWake>, Registry), SecondaryCreationError> {
         let shared = Arc::new(SecondaryShared::default());
-        let thread_shared = Arc::clone(&shared);
         // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The channel needs a single startup result; a different bound changes backpressure without changing the API contract.")]
         let (started_tx, started_rx) = mpsc::sync_channel(1);
         // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The diagnostic thread name is not part of the API contract.")]
         let thread_name = "arty-mio-secondary".to_owned();
-        let spawn_result = thread::Builder::new().name(thread_name).spawn(move || {
-            let created = (|| -> io::Result<_> {
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "Native Poll construction failure cannot be injected deterministically.")]
-                let poll = new_poll()?;
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "Native waker construction failure cannot be injected deterministically.")]
-                let (poll_wake, shutdown_waker) = PollWake::new_shared(poll.registry())?;
-                let poll_waker = StdArc::new(poll_wake);
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "Native registry cloning failure cannot be injected deterministically.")]
-                let registry = clone_registry(poll.registry())?;
-                Ok((poll, poll_waker, shutdown_waker, registry))
-            })();
-            // #[gamma::skip(call_result.default, tag = "timeout", reason = "Replacing the helper invocation with its unit default prevents the helper from publishing startup completion.")]
-            run_secondary_thread(created, &thread_shared, &started_tx);
+        let spawn_result = thread::Builder::new().name(thread_name).spawn({
+            let shared = Arc::clone(&shared);
+            move || {
+                let created = (|| -> Result<_, SecondaryCreationError> {
+                    // #[gamma::skip(try.propagate_to_unwrap, reason = "Native Poll construction failure cannot be injected deterministically.")]
+                    let poll = new_poll().map_err(PollCreationFailed::from)?;
+                    // #[gamma::skip(try.propagate_to_unwrap, reason = "Native waker construction failure cannot be injected deterministically.")]
+                    let (poll_waker, shutdown_waker) = PollWake::new_shared(poll.registry()).map_err(WakerCreationFailed::from)?;
+                    let poll_waker = StdArc::new(poll_waker);
+                    // #[gamma::skip(try.propagate_to_unwrap, reason = "Native registry cloning failure cannot be injected deterministically.")]
+                    let registry = clone_registry(poll.registry()).map_err(RegistryCloneFailed::from)?;
+                    Ok((poll, poll_waker, shutdown_waker, registry))
+                })();
+                // #[gamma::skip(call_result.default, tag = "timeout", reason = "Replacing the helper invocation with its unit default prevents the helper from publishing startup completion.")]
+                run_secondary_thread(created, &shared, &started_tx);
+            }
         });
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Thread spawn failure is controlled by the operating system and cannot be injected deterministically.")]
-        let thread = spawn_result?;
+        let thread = spawn_result.map_err(SecondaryThreadSpawnFailed::from)?;
 
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Startup-error behavior is asserted through receive_started; this propagation only forwards its result.")]
         let (poll_waker, shutdown_waker, registry) = receive_started(&shared, &started_rx)?;
@@ -69,8 +75,8 @@ impl SecondaryDriver {
                 shared,
                 thread: Some(thread),
                 shutdown_waker,
-                events: Vec::with_capacity(COMPLETION_BUDGET),
-                resolved: Vec::with_capacity(COMPLETION_BUDGET),
+                events: Vec::with_capacity(EVENT_DISPATCH_BUDGET),
+                resolved: Vec::with_capacity(EVENT_DISPATCH_BUDGET),
             },
             poll_waker,
             registry,
@@ -83,7 +89,7 @@ impl SecondaryDriver {
 
     pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
         let (_, has_events) = drain_secondary_events(&self.shared, &mut self.events);
-        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a paused helper cannot resume after the worker drains the completion batch.")]
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a paused helper cannot resume after the worker drains the event dispatch batch.")]
         self.shared.ready.notify_one();
         if let Some(error) = worker.take_failure() {
             return Err(error);
@@ -99,7 +105,7 @@ impl SecondaryDriver {
     /// Requests helper termination and interrupts a blocked native poll.
     pub(super) fn request_shutdown(&self) {
         self.shared.set_shutdown();
-        let _ = self.shutdown_waker.wake();
+        _ = self.shutdown_waker.wake();
     }
 
     pub(super) fn shutdown(mut self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), WorkerFailure> {
@@ -118,11 +124,11 @@ impl SecondaryDriver {
 }
 
 /// Startup channel result shared by the helper and its worker driver.
-pub(super) type StartedResult = Result<(StdArc<PollWake>, StdArc<mio::Waker>, Registry), SecondaryCreationError>;
+pub(super) type StartedResult = Result<(StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>;
 
 /// Runs the secondary helper after its native resources have been created.
 pub(super) fn run_secondary_thread(
-    created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
+    created: Result<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>,
     thread_shared: &Arc<SecondaryShared>,
     started_tx: &mpsc::SyncSender<StartedResult>,
 ) {
@@ -140,7 +146,7 @@ pub(super) fn run_secondary_thread(
 
             let result = poll.poll(&mut events, None);
             // #[gamma::skip(try.propagate_to_unwrap, reason = "Native polling failure is controlled by the operating system and cannot be injected deterministically in this helper thread.")]
-            poll_with(result, || {
+            poll_with(result, |()| {
                 let mut state = thread_shared.state();
                 state
                     .events
@@ -171,49 +177,50 @@ pub(super) fn run_secondary_thread(
 
 /// Starts the helper runtime after native endpoint creation succeeds.
 pub(super) fn start_secondary(
-    created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
+    created: Result<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>,
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
-) -> Option<(Poll, StdArc<mio::Waker>)> {
+) -> Option<(Poll, StdArc<Waker>)> {
     let (poll, poll_waker, shutdown_waker, registry) = accept_creation(created, shared, started)?;
-    send_started(shared, started, poll_waker, StdArc::clone(&shutdown_waker), registry).then_some((poll, shutdown_waker))
+    match send_started(shared, started, poll_waker, StdArc::clone(&shutdown_waker), registry) {
+        ControlFlow::Continue(()) => Some((poll, shutdown_waker)),
+        ControlFlow::Break(()) => None,
+    }
 }
 
 /// Accepts helper resource creation or reports the first failure to the receiver.
 pub(super) fn accept_creation(
-    created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
+    created: Result<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>,
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
-) -> Option<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)> {
+) -> Option<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry)> {
     match created {
         Ok(created) => Some(created),
         Err(error) => {
-            let error = SecondaryCreationError::from(error);
             // #[gamma::skip(stmt.delete_call, reason = "A buffered startup error is returned directly, and the shared copy is only needed when that channel cannot carry a result.")]
             shared.record_creation_failure(error.clone());
-            let _ = started.send(Err(error));
+            _ = started.send(Err(error));
             None
         }
     }
 }
 
 /// Sends helper startup state and reports when the receiving constructor has gone away.
-// #[gamma::skip(fn_value.bool_true, tag = "timeout", reason = "Returning success after the startup receiver closes can leave the helper waiting for an owner that no longer exists.")]
 pub(super) fn send_started(
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
     poll_waker: StdArc<PollWake>,
-    shutdown_waker: StdArc<mio::Waker>,
+    shutdown_waker: StdArc<Waker>,
     registry: Registry,
-) -> bool {
+) -> ControlFlow<()> {
     let send_result = started.send(Ok((poll_waker, shutdown_waker, registry)));
-    // #[gamma::skip(fn_value.bool_true, fn_value.bool_false, cond.always_false, cond.always_true, cond.negate, result.is_err_to_is_ok, tag = "timeout", reason = "Ignoring a failed startup send leaves the helper waiting for an owner that no longer exists.")]
+    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, result.is_err_to_is_ok, tag = "timeout", reason = "Ignoring a failed startup send leaves the helper waiting for an owner that no longer exists.")]
     if send_result.is_err() {
         // #[gamma::skip(stmt.delete_call, reason = "The closed receiver cannot observe this shared fallback, and it is indistinguishable from the helper-stopped fallback.")]
         shared.record_creation_failure(SecondaryCreationError::from(SecondaryCreationStopped::new()));
-        false
+        ControlFlow::Break(())
     } else {
-        true
+        ControlFlow::Continue(())
     }
 }
 
@@ -235,7 +242,7 @@ pub(super) fn record_runtime_result(result: Result<(), WorkerFailure>, shared: &
 pub(super) fn receive_started(
     shared: &SecondaryShared,
     started_rx: &Receiver<StartedResult>,
-) -> Result<(StdArc<PollWake>, StdArc<mio::Waker>, Registry), SecondaryCreationError> {
+) -> Result<(StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError> {
     match started_rx.recv() {
         Ok(Ok(started)) => Ok(started),
         Ok(Err(error)) => Err(error),
@@ -248,7 +255,7 @@ pub(super) fn receive_started(
 pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<Event>) -> (bool, bool) {
     events.clear();
     let mut state = shared.state();
-    let count = COMPLETION_BUDGET.min(state.events.len());
+    let count = EVENT_DISPATCH_BUDGET.min(state.events.len());
     events.extend(state.events.drain(..count));
     let has_events = !state.events.is_empty();
     let resume = !has_events;
@@ -335,7 +342,7 @@ impl SecondaryShared {
     #[cfg(test)]
     pub(super) fn fail(&self, error: io::Error) {
         let worker = self.try_worker().unwrap();
-        if worker.record_failure(error) {
+        if worker.record_failure(NativePollFailed::from(error)) {
             worker.wake_owner();
         }
     }
@@ -347,6 +354,7 @@ impl SecondaryShared {
 
     fn set_shutdown(&self) {
         let mut state = self.state();
+        // #[gamma::skip(stmt.delete_assign, literal.bool_flip, tag = "timeout", reason = "Without the shutdown transition, a waiter with no worker has no other condition that can release it.")]
         state.shutdown = true;
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this broadcast, waiters cannot observe shutdown after the state transition.")]
         self.ready.notify_all();

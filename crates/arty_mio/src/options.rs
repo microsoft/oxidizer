@@ -21,8 +21,10 @@ impl std::panic::RefUnwindSafe for MioOptions {}
 impl MioOptions {
     /// Sets the telemetry sink for driver lifecycle and failure events.
     ///
-    /// The default is [`Sink::noop`]. Mio does not emit events for successful
-    /// registration, readiness, polling, or I/O operations.
+    /// The default is [`Sink::noop`]. Arty Mio does not emit events to this
+    /// sink for successful registration, readiness, polling, or I/O
+    /// operations.
+    #[inline]
     #[must_use]
     pub fn sink(mut self, sink: Sink) -> Self {
         self.sink = sink;
@@ -35,13 +37,13 @@ impl MioOptions {
 }
 
 impl Default for MioOptions {
+    #[inline]
     fn default() -> Self {
         Self { sink: Sink::noop() }
     }
 }
 
 #[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

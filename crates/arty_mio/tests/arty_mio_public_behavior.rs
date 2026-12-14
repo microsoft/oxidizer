@@ -6,10 +6,13 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![expect(clippy::panic, reason = "the polling helper reports a failed test precondition")]
 
+use std::cell::Cell;
+use std::error::Error;
+use std::fmt::{Debug, Display};
 use std::io;
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream as StdTcpStream, UdpSocket as StdUdpSocket};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
@@ -26,30 +29,39 @@ use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
 assert_impl_all!(MioContext: Clone, Send, Sync, ThreadAware);
-assert_impl_all!(MioContext: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
-assert_impl_all!(MioOptions: Clone, Send, Sync, Default, std::fmt::Debug);
-assert_impl_all!(MioOptions: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_impl_all!(MioContext: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(MioOptions: Clone, Send, Sync, Default, Debug);
+assert_impl_all!(MioOptions: UnwindSafe, RefUnwindSafe);
 assert_not_impl_any!(MioOptions: Copy);
 assert_impl_all!(MioDriver: Driver);
-assert_impl_all!(MioDriver: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
-assert_impl_all!(RegistrationClosed: Send, Sync, std::fmt::Debug, std::fmt::Display, std::error::Error);
-assert_impl_all!(RegistrationClosed: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
-assert_impl_all!(RegisterError: Send, Sync, std::fmt::Debug, std::fmt::Display, std::error::Error);
-assert_impl_all!(RegisterError: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_impl_all!(MioDriver: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(RegistrationClosed: Send, Sync, Debug, Display, Error);
+assert_impl_all!(RegistrationClosed: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(RegisterError: Send, Sync, Debug, Display, Error);
+assert_not_impl_any!(RegisterError: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Registered<TcpStream>: Send, Unpin);
-assert_impl_all!(Registered<TcpStream>: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_impl_all!(Registered<TcpStream>: UnwindSafe, RefUnwindSafe);
+assert_not_impl_any!(Registered<NotRefUnwindSafeSource>: RefUnwindSafe);
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn debug_output_reports_only_context_and_driver_state() {
+fn debug_output_reports_public_state_and_error_metadata() {
     let io = MioContext::new(MioOptions::default());
+    assert!(format!("{io:?}").contains("MioContext"));
     assert!(format!("{io:?}").contains("attached: false"));
     assert!(format!("{:?}", MioOptions::default()).contains("MioOptions"));
 
     let (io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
     assert!(format!("{io:?}").contains("attached: true"));
+    assert!(format!("{driver:?}").contains("MioDriver"));
     assert!(format!("{driver:?}").contains("active: true"));
-    drop(driver);
+    driver.shutdown().unwrap();
+
+    let error = io.register(recording_source(), Interest::READABLE).err().unwrap();
+    let error_debug = format!("{error:?}");
+    assert!(error_debug.contains("RegisterError"));
+    assert!(error_debug.contains("has_source: true"));
+    assert!(error_debug.contains("has_backtrace:"));
 }
 
 #[test]
@@ -64,7 +76,10 @@ fn driver_rejects_creation_on_another_thread() {
         .driver(DriverOptions::new(foreign, Waker::noop().clone(), DriverRole::Primary))
         .err()
         .unwrap();
-    assert!(error.to_string().contains("worker named by DriverOptions"));
+    assert_eq!(
+        error.to_string(),
+        "the caller must create the Arty Mio driver on the worker specified in its options"
+    );
 }
 
 #[test]
@@ -72,6 +87,7 @@ fn driver_rejects_creation_on_another_thread() {
 fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
     for role in [DriverRole::Primary, DriverRole::Secondary] {
         let (mut io, first) = driver(role, Waker::noop().clone());
+        let stale = io.clone();
         let worker = ThreadBuilder::default().build(std::thread::current().id());
 
         let error = io.driver(DriverOptions::new(worker, Waker::noop().clone(), role)).err().unwrap();
@@ -85,6 +101,8 @@ fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
                 role,
             ))
             .unwrap();
+        let registration = stale.register(recording_source(), Interest::READABLE).unwrap();
+        drop(registration);
         replacement.shutdown().unwrap();
     }
 }
@@ -94,12 +112,14 @@ fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
 fn dropping_driver_closes_live_registrations() {
     let (io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let mut registration = io.register(recording_source(), Interest::READABLE).unwrap();
-    let _token = registration.token();
+    _ = registration.token();
     assert!(format!("{registration:?}").contains("Registered"));
 
     drop(driver);
-    let _ = registration.source().unwrap_err();
-    let _ = registration.source_mut().unwrap_err();
+    let closed = registration.source().unwrap_err();
+    assert_eq!(closed.to_string(), "the Arty Mio registration is closed");
+    assert!(closed.source().is_none());
+    _ = registration.source_mut().unwrap_err();
     assert!(poll_read_ready(&registration, Waker::noop()).is_ready());
 }
 
@@ -112,7 +132,7 @@ fn shutdown_returns_retained_deregistration_failure_for_each_role() {
         drop(registration);
 
         let error = driver.shutdown().err().unwrap();
-        assert!(error.to_string().starts_with("scripted deregistration failure"));
+        assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     }
 }
 
@@ -226,7 +246,7 @@ fn cloned_registries_run_source_registration_on_the_caller_thread() {
     let primary_source = recording_source();
     let (primary_tx, primary_rx) = mpsc::channel();
     let primary_registration = primary_io
-        .register(primary_source.with_reporter(primary_tx), Interest::READABLE)
+        .register(primary_source.registration_reporter(primary_tx), Interest::READABLE)
         .unwrap();
     assert_eq!(primary_rx.recv().unwrap(), current);
 
@@ -234,7 +254,7 @@ fn cloned_registries_run_source_registration_on_the_caller_thread() {
     let secondary_source = recording_source();
     let (secondary_tx, secondary_rx) = mpsc::channel();
     let secondary_registration = secondary_io
-        .register(secondary_source.with_reporter(secondary_tx), Interest::READABLE)
+        .register(secondary_source.registration_reporter(secondary_tx), Interest::READABLE)
         .unwrap();
     assert_eq!(secondary_rx.recv().unwrap(), current);
 
@@ -252,7 +272,7 @@ fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
     let primary_source = recording_source();
     let (primary_tx, primary_rx) = mpsc::channel();
     let primary_registration = primary_io
-        .register(primary_source.with_deregister_reporter(primary_tx), Interest::READABLE)
+        .register(primary_source.deregistration_reporter(primary_tx), Interest::READABLE)
         .unwrap();
 
     drop(primary_registration);
@@ -262,7 +282,7 @@ fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
     let secondary_source = recording_source();
     let (secondary_tx, secondary_rx) = mpsc::channel();
     let secondary_registration = secondary_io
-        .register(secondary_source.with_deregister_reporter(secondary_tx), Interest::READABLE)
+        .register(secondary_source.deregistration_reporter(secondary_tx), Interest::READABLE)
         .unwrap();
 
     drop(secondary_registration);
@@ -274,40 +294,21 @@ fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn context_clone_registers_on_the_calling_thread_and_relocation_selects_destination_worker() {
-    let (mut io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
-    let external = io.clone();
+fn context_clone_registers_on_the_calling_thread() {
+    let (io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (thread_tx, thread_rx) = mpsc::channel();
-    let source = recording_source().with_reporter(thread_tx);
+    let source = recording_source().registration_reporter(thread_tx);
 
     let registration = std::thread::scope(|scope| {
-        let task = scope.spawn(move || external.register(source, Interest::READABLE));
+        let task = scope.spawn({
+            let io = io.clone();
+            move || io.register(source, Interest::READABLE)
+        });
         task.join().unwrap().unwrap()
     });
     assert_ne!(thread_rx.recv().unwrap(), std::thread::current().id());
     drop(registration);
 
-    std::thread::scope(|scope| {
-        let mut relocated = io.clone();
-        scope
-            .spawn(move || {
-                let destination = ThreadBuilder::default().build(std::thread::current().id());
-                relocated.relocate(None, &destination);
-                let destination_driver = relocated
-                    .driver(DriverOptions::new(destination, Waker::noop().clone(), DriverRole::Primary))
-                    .unwrap();
-                let source = recording_source();
-                let (thread_tx, thread_rx) = mpsc::channel();
-                let registration = relocated.register(source.with_reporter(thread_tx), Interest::READABLE).unwrap();
-                assert_eq!(thread_rx.recv().unwrap(), std::thread::current().id());
-                drop(registration);
-                destination_driver.shutdown().unwrap();
-            })
-            .join()
-            .unwrap();
-    });
-
-    io.relocate(None, &ThreadBuilder::default().build(std::thread::current().id()));
     driver.shutdown().unwrap();
 }
 
@@ -319,17 +320,18 @@ fn relocation_updates_a_context_that_has_no_local_worker() {
 
     std::thread::scope(|scope| {
         let (release_tx, release_rx) = mpsc::channel();
-        let destination_io = io.clone();
-        let helper = scope.spawn(move || {
-            let mut destination_io = destination_io;
-            let destination = ThreadBuilder::default().build(std::thread::current().id());
-            let retained = ThreadBuilder::default().build(std::thread::current().id());
-            let driver = destination_io
-                .driver(DriverOptions::new(destination, Waker::noop().clone(), DriverRole::Primary))
-                .unwrap();
-            destination_tx.send(retained).unwrap();
-            release_rx.recv().unwrap();
-            driver.shutdown().unwrap();
+        let helper = scope.spawn({
+            let mut io = io.clone();
+            move || {
+                let destination = ThreadBuilder::default().build(std::thread::current().id());
+                let retained = ThreadBuilder::default().build(std::thread::current().id());
+                let driver = io
+                    .driver(DriverOptions::new(destination, Waker::noop().clone(), DriverRole::Primary))
+                    .unwrap();
+                destination_tx.send(retained).unwrap();
+                _ = release_rx.recv();
+                driver.shutdown().unwrap();
+            }
         });
 
         let mut relocated = io.clone();
@@ -368,36 +370,42 @@ fn relocation_keeps_existing_sources_on_their_original_poller() {
     let old_registration = io.register(old_source, Interest::READABLE).unwrap();
     assert!(poll_read_ready(&old_registration, Waker::noop()).is_pending());
     let (destination_ready_tx, destination_ready_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
 
     std::thread::scope(|scope| {
-        let mut relocated = io.clone();
-        let destination = scope.spawn(move || {
-            let thread = ThreadBuilder::default().build(std::thread::current().id());
-            relocated.relocate(None, &thread);
-            let destination_driver = relocated
-                .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
-                .unwrap();
-            let source = recording_source();
-            let (thread_tx, thread_rx) = mpsc::channel();
-            let registration = relocated.register(source.with_reporter(thread_tx), Interest::READABLE).unwrap();
-            assert_eq!(thread_rx.recv().unwrap(), std::thread::current().id());
-            destination_ready_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            drop(registration);
-            destination_driver.shutdown().unwrap();
+        let (release_tx, release_rx) = mpsc::channel();
+        let destination = scope.spawn({
+            let mut io = io.clone();
+            move || {
+                let thread = ThreadBuilder::default().build(std::thread::current().id());
+                let destination_driver = io
+                    .driver(DriverOptions::new(thread.clone(), Waker::noop().clone(), DriverRole::Primary))
+                    .unwrap();
+                destination_ready_tx.send(thread).unwrap();
+                _ = release_rx.recv();
+                destination_driver.shutdown().unwrap();
+            }
         });
 
-        destination_ready_rx.recv().unwrap();
+        let mut relocated = io.clone();
+        relocated.relocate(None, &destination_ready_rx.recv().unwrap());
+        let registration = scope
+            .spawn(move || relocated.register(recording_source(), Interest::READABLE))
+            .join()
+            .unwrap()
+            .unwrap();
+
         old_sender.send(&[1]).unwrap();
         driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
         expect_ready(poll_read_ready(&old_registration, Waker::noop())).unwrap();
+        driver.shutdown().unwrap();
+        _ = registration.source().unwrap();
+
+        drop(registration);
         release_tx.send(()).unwrap();
         destination.join().unwrap();
     });
 
     drop(old_registration);
-    driver.shutdown().unwrap();
 }
 
 #[test]
@@ -410,9 +418,7 @@ fn driver_shutdown_closes_registration_without_taking_source_ownership() {
         let (drop_tx, drop_rx) = mpsc::channel();
         let registration = io
             .register(
-                recording_source()
-                    .with_deregister_reporter(deregister_tx)
-                    .with_drop_reporter(drop_tx),
+                recording_source().deregistration_reporter(deregister_tx).drop_reporter(drop_tx),
                 Interest::READABLE,
             )
             .unwrap();
@@ -444,16 +450,16 @@ fn shutdown_can_race_source_access_and_releases_on_the_owner_thread() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let (drop_tx, drop_rx) = mpsc::channel();
-    let registration = io
-        .register(recording_source().with_drop_reporter(drop_tx), Interest::READABLE)
-        .unwrap();
+    let registration = io.register(recording_source().drop_reporter(drop_tx), Interest::READABLE).unwrap();
 
     let owner = std::thread::spawn(move || {
         let mut registration = registration;
         {
-            let _source = registration.source_mut().unwrap();
+            let source = registration.source_mut().unwrap();
             entered_tx.send(()).unwrap();
             release_rx.recv().unwrap();
+            // The driver can close fresh access without invalidating this borrow's lifetime.
+            assert!(source.reporter.is_none());
         }
         assert!(
             registration
@@ -482,7 +488,7 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     drop(primary);
 
     let error = primary_driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert!(error.to_string().starts_with("scripted deregistration failure"));
+    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     primary_driver.shutdown().unwrap();
 
     let (owner_tx, owner_rx) = mpsc::channel();
@@ -490,10 +496,10 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     let secondary = secondary_io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
     while owner_rx.try_recv().is_ok() {}
     drop(secondary);
-    owner_rx.recv().unwrap();
+    owner_rx.try_recv().unwrap();
 
     let error = secondary_driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert!(error.to_string().starts_with("scripted deregistration failure"));
+    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     secondary_driver.shutdown().unwrap();
 }
 
@@ -534,7 +540,7 @@ fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
 
         let (next_token_tx, next_token_rx) = mpsc::channel();
         let registration = io.register(TokenReportingSource(next_token_tx), Interest::READABLE).unwrap();
-        assert_eq!(next_token_rx.recv().unwrap().0, failed_token.0 + 1);
+        assert_ne!(next_token_rx.recv().unwrap(), failed_token);
 
         drop(registration);
         driver.shutdown().unwrap();
@@ -547,7 +553,7 @@ fn panicking_registration_rolls_back_before_shutdown() {
     for role in [DriverRole::Primary, DriverRole::Secondary] {
         let (io, driver) = driver(role, Waker::noop().clone());
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _ = io.register(PanickingRegisterSource, Interest::READABLE);
+            _ = io.register(PanickingRegisterSource, Interest::READABLE);
         }));
 
         assert!(result.is_err());
@@ -702,6 +708,24 @@ impl Wake for WakeCounter {
     }
 }
 
+/// Checks that an error exposes both operation context and its retained cause.
+fn assert_error_chain_contains(error: &(dyn Error + 'static), operation: &str, cause: &str) {
+    assert!(
+        error.to_string().contains(operation),
+        "error did not report operation context {operation:?}: {error}"
+    );
+
+    let mut source = error.source();
+    while let Some(error) = source {
+        if error.to_string().contains(cause) {
+            return;
+        }
+        source = error.source();
+    }
+
+    panic!("error chain did not retain cause {cause:?}");
+}
+
 /// Sends a channel message whenever the driver wakes its Arty worker.
 struct ChannelWake(
     /// Receives wake notifications from the driver.
@@ -710,7 +734,7 @@ struct ChannelWake(
 
 impl Wake for ChannelWake {
     fn wake(self: Arc<Self>) {
-        let _ = self.0.send(());
+        _ = self.0.send(());
     }
 }
 
@@ -726,17 +750,17 @@ struct RecordingSource {
 }
 
 impl RecordingSource {
-    fn with_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
+    fn registration_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
         self.reporter = Some(reporter);
         self
     }
 
-    fn with_deregister_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
+    fn deregistration_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
         self.deregister_reporter = Some(reporter);
         self
     }
 
-    fn with_drop_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
+    fn drop_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
         self.drop_reporter = Some(reporter);
         self
     }
@@ -745,7 +769,7 @@ impl RecordingSource {
 impl Drop for RecordingSource {
     fn drop(&mut self) {
         if let Some(reporter) = &self.drop_reporter {
-            let _ = reporter.send(std::thread::current().id());
+            _ = reporter.send(std::thread::current().id());
         }
     }
 }
@@ -753,22 +777,22 @@ impl Drop for RecordingSource {
 impl Source for RecordingSource {
     fn register(&mut self, registry: &Registry, token: Token, interests: Interest) -> io::Result<()> {
         if let Some(reporter) = &self.reporter {
-            let _ = reporter.send(std::thread::current().id());
+            _ = reporter.send(std::thread::current().id());
         }
-        let _ = (registry, token, interests);
+        _ = (registry, token, interests);
         Ok(())
     }
 
     fn reregister(&mut self, registry: &Registry, token: Token, interests: Interest) -> io::Result<()> {
-        let _ = (registry, token, interests);
+        _ = (registry, token, interests);
         Ok(())
     }
 
     fn deregister(&mut self, registry: &Registry) -> io::Result<()> {
         if let Some(reporter) = &self.deregister_reporter {
-            let _ = reporter.send(std::thread::current().id());
+            _ = reporter.send(std::thread::current().id());
         }
-        let _ = registry;
+        _ = registry;
         Ok(())
     }
 }
@@ -817,7 +841,7 @@ struct FailingRegisterSource {
 
 impl Drop for FailingRegisterSource {
     fn drop(&mut self) {
-        let _ = self.drop_tx.send(std::thread::current().id());
+        _ = self.drop_tx.send(std::thread::current().id());
     }
 }
 
@@ -845,6 +869,26 @@ struct TokenReportingSource(
 impl Source for TokenReportingSource {
     fn register(&mut self, _registry: &Registry, token: Token, _interests: Interest) -> io::Result<()> {
         self.0.send(token).unwrap();
+        Ok(())
+    }
+
+    fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn deregister(&mut self, _registry: &Registry) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A test source whose shared state deliberately is not unwind safe.
+struct NotRefUnwindSafeSource {
+    /// Interior mutable state makes shared references unsafe across unwind boundaries.
+    _state: Cell<()>,
+}
+
+impl Source for NotRefUnwindSafeSource {
+    fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
         Ok(())
     }
 

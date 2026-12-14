@@ -10,11 +10,10 @@ use mio::{Interest, Token};
 use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
 
-use crate::error::{
-    ClosedRegistration, DriverClosedDuringRegistration, RegisterError, RegistrationClosed, SourceRegistrationFailed, WorkerFailure,
-};
+use crate::error::{DriverClosedDuringRegistration, SourceDeregistrationFailed, SourceRegistrationFailed, WorkerFailure};
 use crate::telemetry::SourceOperation;
 use crate::worker::WorkerState;
+use crate::{RegisterError, RegistrationClosed};
 
 /// Maps Mio event readiness to independent read and write signal bits.
 ///
@@ -34,13 +33,195 @@ const LIO: u8 = 1 << 7;
 const READ_SIGNALS: u8 = READABLE | ERROR | READ_CLOSED | WRITE_CLOSED | PRIORITY | AIO | LIO;
 const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | LIO;
 
-/// Marks a native deregistration operation as finished when control leaves a scope.
-struct RegistryOperation<'a>(&'a WorkerState);
+/// Owns one Mio source and observes its readiness on one driver.
+///
+/// Use at most one pending waiter for each readiness direction. Read and write
+/// waiters can remain pending independently.
+///
+/// The owner accesses the source through ordinary Rust references. Driver
+/// shutdown closes future source access and readiness waiting, but this value
+/// retains ownership of the source until it drops.
+///
+/// Custom [`Source::register`] and [`Source::deregister`] callbacks must
+/// finish without waiting for later work on the owning worker or for later
+/// shutdown steps. This requirement includes rollback and drop-time
+/// deregistration.
+pub struct Registered<S>
+where
+    S: Source + Send + 'static,
+{
+    /// Source owned and directly accessed by the registration owner.
+    source: S,
+    /// Worker state that owns registration metadata for this source.
+    worker: Arc<WorkerState>,
+    /// Token that maps native events back to this registration.
+    token: Token,
+    /// Shared readiness state retained by the event dispatcher.
+    entry: Arc<RegistrationEntry>,
+}
 
-impl Drop for RegistryOperation<'_> {
-    // #[gamma::skip(fn_value.unit, stmt.delete_call, tag = "timeout", reason = "Leaking the active registry operation prevents shutdown from observing an idle registry.")]
+// Registration lock transitions complete before user wakers run. The
+// registration remains either open or closed after unwinding; the source keeps
+// the unwind-safety contract selected by its owner.
+impl<S> std::panic::UnwindSafe for Registered<S> where S: Source + Send + std::panic::UnwindSafe + 'static {}
+
+impl<S> std::panic::RefUnwindSafe for Registered<S> where S: Source + Send + std::panic::RefUnwindSafe + 'static {}
+
+impl<S> fmt::Debug for Registered<S>
+where
+    S: Source + Send + fmt::Debug + 'static,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registered").field("token", &self.token).finish_non_exhaustive()
+    }
+}
+
+impl<S> Registered<S>
+where
+    S: Source + Send + 'static,
+{
+    fn new(source: S, worker: Arc<WorkerState>, token: Token, entry: Arc<RegistrationEntry>) -> Self {
+        Self {
+            source,
+            worker,
+            token,
+            entry,
+        }
+    }
+
+    /// Returns the token scoped to the owning Mio driver.
+    ///
+    /// This value identifies dispatch state within that driver. It is not a
+    /// runtime-wide registration ID.
+    #[must_use]
+    #[inline]
+    pub const fn token(&self) -> Token {
+        self.token
+    }
+
+    /// Returns a shared reference to the source while the driver is open.
+    ///
+    /// A source reference that was returned before shutdown can remain in use
+    /// after shutdown starts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistrationClosed`] if the driver is closed.
+    pub fn source(&self) -> Result<&S, RegistrationClosed> {
+        if self.entry.is_closed() {
+            Err(RegistrationClosed::new())
+        } else {
+            Ok(&self.source)
+        }
+    }
+
+    /// Returns an exclusive reference to the source while the driver is open.
+    ///
+    /// If a nonblocking read or write returns
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), wait for readiness in
+    /// that direction before retrying.
+    ///
+    /// A source operation that starts before driver shutdown can finish after
+    /// shutdown starts. The driver never accesses or drops the source.
+    ///
+    /// The source remains the endpoint registered with Mio. Operate on that
+    /// endpoint through this reference. Do not replace it. To change endpoints,
+    /// drop this registration and register the new source separately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistrationClosed`] if the driver is closed.
+    pub fn source_mut(&mut self) -> Result<&mut S, RegistrationClosed> {
+        if self.entry.is_closed() {
+            Err(RegistrationClosed::new())
+        } else {
+            Ok(&mut self.source)
+        }
+    }
+
+    /// Polls for read readiness or driver shutdown.
+    ///
+    /// After a read returns [`WouldBlock`](std::io::ErrorKind::WouldBlock), wait
+    /// here before retrying. The source must have read interest to receive
+    /// normal read readiness. A readiness signal is a hint and can be spurious.
+    ///
+    /// Notifications coalesce into one pending read signal. A successful poll
+    /// consumes that signal, and later notifications can signal the same open
+    /// registration again.
+    ///
+    /// A successful poll does not guarantee that a later `source` or
+    /// `source_mut` call will succeed. Repeated polls can replace the pending
+    /// read waiter, but a read waiter does not replace a write waiter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistrationClosed`] when the driver is closed and no
+    /// previously recorded read signal remains.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "the poll API follows Future::poll and accepts the caller's task context"
+    )]
+    #[inline]
+    pub fn poll_read_ready(&self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
+        self.entry.poll_read(context.waker())
+    }
+
+    /// Polls for write readiness or driver shutdown.
+    ///
+    /// After a write returns [`WouldBlock`](std::io::ErrorKind::WouldBlock),
+    /// wait here before retrying. The source must have write interest to
+    /// receive normal write readiness. A readiness signal is a hint and can be
+    /// spurious.
+    ///
+    /// A caller that performs a nonblocking connection can wait for writable
+    /// readiness before the first write. It must then check socket status to
+    /// determine whether the connection succeeded or remains pending.
+    ///
+    /// Notifications coalesce into one pending write signal. A successful poll
+    /// consumes that signal, and later notifications can signal the same open
+    /// registration again.
+    ///
+    /// A successful poll does not guarantee that a later `source` or
+    /// `source_mut` call will succeed. Repeated polls can replace the pending
+    /// write waiter, but a write waiter does not replace a read waiter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistrationClosed`] when the driver is closed and no
+    /// previously recorded write signal remains.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "the poll API follows Future::poll and accepts the caller's task context"
+    )]
+    #[inline]
+    pub fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
+        self.entry.poll_write(context.waker())
+    }
+}
+
+impl<S> Drop for Registered<S>
+where
+    S: Source + Send + 'static,
+{
     fn drop(&mut self) {
-        self.0.finish_registry_operation();
+        let close = CloseRegistration(&self.entry);
+        let Some(operation) = self.worker.begin_deregistration(self.token, &self.entry) else {
+            return;
+        };
+        let failure = if let Err(error) = self.worker.registry().deregister(&mut self.source) {
+            let failure = WorkerFailure::from(SourceDeregistrationFailed::from(error));
+            let first = self.worker.record_failure(failure.clone());
+            Some((failure, first))
+        } else {
+            None
+        };
+        drop(operation);
+
+        let _wake_owner = failure.as_ref().and_then(|(_, first)| first.then(|| WakeOwner(&self.worker)));
+        if let Some((failure, _)) = &failure {
+            self.worker.report_source_failure(SourceOperation::Deregistration, failure);
+        }
+        drop(close);
     }
 }
 
@@ -107,331 +288,42 @@ enum WaiterUpdate {
     Replaced(Option<Waker>),
 }
 
-/// Stores readiness, waiters, and closure state for one registered source.
-pub(crate) struct RegistrationEntry {
-    /// Readiness and waiter state updated from worker event delivery and task polls.
-    inner: Mutex<RegistrationInner>,
-    /// Fast closure flag used by source access before it locks detailed state.
-    closed: AtomicBool,
+/// Selects the independent readiness state used by one poll direction.
+#[derive(Clone, Copy)]
+enum Direction {
+    Read,
+    Write,
 }
 
-impl Default for RegistrationEntry {
-    fn default() -> Self {
-        Self {
-            inner: Mutex::new(RegistrationInner::default()),
-            closed: AtomicBool::new(false),
-        }
-    }
-}
-
-impl RegistrationEntry {
-    pub(crate) fn notify(&self, event: &mio::event::Event) {
-        self.notify_signals(event_signals(event));
-    }
-
-    fn notify_signals(&self, signals: u8) {
-        let (read_waiter, write_waiter) = {
-            let mut inner = self.inner.lock();
-            if inner.closed {
-                return;
-            }
-            let wake_read = signals & READ_SIGNALS != 0;
-            let wake_write = signals & WRITE_SIGNALS != 0;
-            if wake_read {
-                inner.read_ready = true;
-            }
-            if wake_write {
-                inner.write_ready = true;
-            }
-            (
-                wake_read.then(|| inner.read_waiter.take()).flatten(),
-                wake_write.then(|| inner.write_waiter.take()).flatten(),
-            )
-        };
-        if let Some(waiter) = read_waiter {
-            waiter.wake();
-        }
-        if let Some(waiter) = write_waiter {
-            waiter.wake();
-        }
-    }
-
-    pub(crate) fn close(&self) {
-        let (read_waiter, write_waiter) = self.close_and_take_waiters();
-        if let Some(waiter) = read_waiter {
-            waiter.wake();
-        }
-        if let Some(waiter) = write_waiter {
-            waiter.wake();
-        }
-    }
-
-    pub(crate) fn close_and_take_waiters(&self) -> (Option<Waker>, Option<Waker>) {
-        self.closed.store(true, Ordering::Release);
-        let mut inner = self.inner.lock();
-        inner.closed = true;
-        (inner.read_waiter.take(), inner.write_waiter.take())
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
-        let replace = {
-            let mut inner = self.inner.lock();
-            if std::mem::take(&mut inner.read_ready) {
-                return Poll::Ready(Ok(()));
-            }
-            // #[gamma::skip(cond.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
-            if inner.closed {
-                return Poll::Ready(Err(ClosedRegistration::new().into()));
-            }
-            inner.read_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
-        };
-        // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
-        if !replace {
-            return Poll::Pending;
-        }
-
-        let replacement = waker.clone();
-        let update = {
-            let mut inner = self.inner.lock();
-            if std::mem::take(&mut inner.read_ready) {
-                WaiterUpdate::Ready(replacement)
-            } else if inner.closed {
-                WaiterUpdate::Closed(replacement)
-            // #[gamma::skip(cond.always_false, reason = "Replacing an equivalent read waiter is permitted and preserves the returned Pending result.")]
-            } else if inner.read_waiter.as_ref().is_some_and(|waiter| waiter.will_wake(waker)) {
-                WaiterUpdate::Unchanged(replacement)
-            } else {
-                WaiterUpdate::Replaced(inner.read_waiter.replace(replacement))
-            }
-        };
-        match update {
-            WaiterUpdate::Ready(unused) => {
-                drop(unused);
-                Poll::Ready(Ok(()))
-            }
-            WaiterUpdate::Unchanged(unused) => {
-                drop(unused);
-                Poll::Pending
-            }
-            WaiterUpdate::Closed(unused) => {
-                drop(unused);
-                Poll::Ready(Err(ClosedRegistration::new().into()))
-            }
-            WaiterUpdate::Replaced(displaced) => {
-                drop(displaced);
-                Poll::Pending
-            }
-        }
-    }
-
-    pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
-        let replace = {
-            let mut inner = self.inner.lock();
-            // #[gamma::skip(cond.always_false, reason = "The second lock consumes the signal and returns Ready after cloning, so skipping the earlier fast check preserves the poll result.")]
-            if std::mem::take(&mut inner.write_ready) {
-                return Poll::Ready(Ok(()));
-            }
-            // #[gamma::skip(cond.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
-            if inner.closed {
-                return Poll::Ready(Err(ClosedRegistration::new().into()));
-            }
-            inner.write_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
-        };
-        // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
-        if !replace {
-            return Poll::Pending;
-        }
-
-        let replacement = waker.clone();
-        let update = {
-            let mut inner = self.inner.lock();
-            if std::mem::take(&mut inner.write_ready) {
-                WaiterUpdate::Ready(replacement)
-            } else if inner.closed {
-                WaiterUpdate::Closed(replacement)
-            // #[gamma::skip(cond.always_false, reason = "Replacing an equivalent write waiter is permitted and preserves the returned Pending result.")]
-            } else if inner.write_waiter.as_ref().is_some_and(|waiter| waiter.will_wake(waker)) {
-                WaiterUpdate::Unchanged(replacement)
-            } else {
-                WaiterUpdate::Replaced(inner.write_waiter.replace(replacement))
-            }
-        };
-        match update {
-            WaiterUpdate::Ready(unused) => {
-                drop(unused);
-                Poll::Ready(Ok(()))
-            }
-            WaiterUpdate::Unchanged(unused) => {
-                drop(unused);
-                Poll::Pending
-            }
-            WaiterUpdate::Closed(unused) => {
-                drop(unused);
-                Poll::Ready(Err(ClosedRegistration::new().into()))
-            }
-            WaiterUpdate::Replaced(displaced) => {
-                drop(displaced);
-                Poll::Pending
-            }
-        }
-    }
-}
-
+/// Stores the mutually exclusive waiting and ready states for one direction.
 #[derive(Default)]
-/// Readiness state protected by a registration entry's mutex.
-struct RegistrationInner {
-    /// One coalesced read-ready signal waiting to be consumed.
-    read_ready: bool,
-    /// One coalesced write-ready signal waiting to be consumed.
-    write_ready: bool,
-    /// Most recent task waiting for read readiness.
-    read_waiter: Option<Waker>,
-    /// Most recent task waiting for write readiness.
-    write_waiter: Option<Waker>,
-    /// Terminal closure state observed by readiness polls.
-    closed: bool,
+enum DirectionState {
+    /// No readiness hint or waiter is present.
+    #[default]
+    Idle,
+    /// One task is waiting for readiness.
+    Waiting(Waker),
+    /// One readiness hint is available for the next poll.
+    Ready,
 }
 
-/// Owns one Mio source and observes its readiness on one driver.
-///
-/// Use at most one pending waiter for each readiness direction. Read and write
-/// waiters can remain pending independently.
-///
-/// The owner accesses the source through ordinary Rust references. Driver
-/// shutdown closes future source access and readiness waiting, but this value
-/// retains ownership of the source until it drops.
-pub struct Registered<S>
-where
-    S: Source + Send + 'static,
-{
-    /// Source owned and directly accessed by the registration owner.
-    source: S,
-    /// Worker state that owns registration metadata for this source.
-    worker: Arc<WorkerState>,
-    /// Token that maps native events back to this registration.
-    token: Token,
-    /// Shared readiness state retained by the event dispatcher.
-    entry: Arc<RegistrationEntry>,
-}
-
-// Registration lock transitions complete before user wakers run. The
-// registration remains either open or closed after unwinding; the source keeps
-// the unwind-safety contract selected by its owner.
-impl<S> std::panic::UnwindSafe for Registered<S> where S: Source + Send + std::panic::UnwindSafe + 'static {}
-
-impl<S> std::panic::RefUnwindSafe for Registered<S> where S: Source + Send + std::panic::RefUnwindSafe + 'static {}
-
-impl<S> fmt::Debug for Registered<S>
-where
-    S: Source + Send + fmt::Debug + 'static,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Registered").field("token", &self.token).finish_non_exhaustive()
-    }
-}
-
-impl<S> Registered<S>
-where
-    S: Source + Send + 'static,
-{
-    fn new(source: S, worker: Arc<WorkerState>, token: Token, entry: Arc<RegistrationEntry>) -> Self {
-        Self {
-            source,
-            worker,
-            token,
-            entry,
+impl DirectionState {
+    fn mark_ready(&mut self) -> Option<Waker> {
+        match std::mem::replace(self, Self::Ready) {
+            Self::Idle | Self::Ready => None,
+            Self::Waiting(waker) => Some(waker),
         }
     }
 
-    /// Returns the Mio token assigned to this source.
-    #[must_use]
-    pub const fn token(&self) -> Token {
-        self.token
-    }
-
-    /// Returns a shared reference to the source while the driver is open.
-    ///
-    /// A source reference that was returned before shutdown can remain in use
-    /// after shutdown starts.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RegistrationClosed`] if the driver is closed.
-    pub fn source(&self) -> Result<&S, RegistrationClosed> {
-        if self.entry.is_closed() {
-            Err(ClosedRegistration::new().into())
-        } else {
-            Ok(&self.source)
+    fn take_waiter(&mut self) -> Option<Waker> {
+        match std::mem::replace(self, Self::Idle) {
+            Self::Idle => None,
+            Self::Waiting(waker) => Some(waker),
+            Self::Ready => {
+                *self = Self::Ready;
+                None
+            }
         }
-    }
-
-    /// Returns an exclusive reference to the source while the driver is open.
-    ///
-    /// Read or write until the operation returns
-    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). Then wait for new readiness.
-    ///
-    /// A source operation that starts before driver shutdown can finish after
-    /// shutdown starts. The driver never accesses or drops the source.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RegistrationClosed`] if the driver is closed.
-    pub fn source_mut(&mut self) -> Result<&mut S, RegistrationClosed> {
-        if self.entry.is_closed() {
-            Err(ClosedRegistration::new().into())
-        } else {
-            Ok(&mut self.source)
-        }
-    }
-
-    /// Polls for read readiness or driver shutdown.
-    ///
-    /// Call this method only after a read operation returns
-    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). A readiness signal is a hint
-    /// and can be spurious. This method consumes at most one recorded read
-    /// signal for this registration.
-    ///
-    /// A successful poll does not guarantee that a later `source` or
-    /// `source_mut` call will succeed. Repeated polls can replace the pending
-    /// read waiter, but a read waiter does not replace a write waiter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RegistrationClosed`] when the driver is closed and no
-    /// previously recorded read signal remains.
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "the poll API follows Future::poll and accepts the caller's task context"
-    )]
-    pub fn poll_read_ready(&self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
-        self.entry.poll_read(context.waker())
-    }
-
-    /// Polls for write readiness or driver shutdown.
-    ///
-    /// Call this method only after a write operation returns
-    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). A readiness signal is a hint
-    /// and can be spurious. This method consumes at most one recorded write
-    /// signal for this registration.
-    ///
-    /// A successful poll does not guarantee that a later `source` or
-    /// `source_mut` call will succeed. Repeated polls can replace the pending
-    /// write waiter, but a write waiter does not replace a read waiter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RegistrationClosed`] when the driver is closed and no
-    /// previously recorded write signal remains.
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "the poll API follows Future::poll and accepts the caller's task context"
-    )]
-    pub fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
-        self.entry.poll_write(context.waker())
     }
 }
 
@@ -483,30 +375,166 @@ fn readiness_signals(
         | (if lio { LIO } else { 0 })
 }
 
-impl<S> Drop for Registered<S>
-where
-    S: Source + Send + 'static,
-{
-    fn drop(&mut self) {
-        let close = CloseRegistration(&self.entry);
-        if !self.worker.begin_deregistration(self.token, &self.entry) {
-            return;
-        }
-        let operation = RegistryOperation(&self.worker);
-        let failure = if let Err(error) = self.worker.registry().deregister(&mut self.source) {
-            let failure = WorkerFailure::from(error);
-            let first = self.worker.record_failure(failure.clone());
-            Some((failure, first))
-        } else {
-            None
-        };
-        drop(operation);
+/// Stores readiness, waiters, and closure state for one registered source.
+pub(crate) struct RegistrationEntry {
+    /// Readiness and waiter state updated from worker event delivery and task polls.
+    inner: Mutex<RegistrationInner>,
+    /// Fast closure flag used by source access before it locks detailed state.
+    closed: AtomicBool,
+}
 
-        let _wake_owner = failure.as_ref().and_then(|(_, first)| first.then(|| WakeOwner(&self.worker)));
-        if let Some((failure, _)) = &failure {
-            self.worker.report_source_failure(SourceOperation::Deregistration, failure);
+impl Default for RegistrationEntry {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(RegistrationInner::default()),
+            closed: AtomicBool::new(false),
         }
-        drop(close);
+    }
+}
+
+impl RegistrationEntry {
+    pub(crate) fn notify(&self, event: &mio::event::Event) {
+        self.notify_signals(event_signals(event));
+    }
+
+    fn notify_signals(&self, signals: u8) {
+        let (read_waiter, write_waiter) = {
+            let mut inner = self.inner.lock();
+            if inner.closed {
+                return;
+            }
+            let wake_read = signals & READ_SIGNALS != 0;
+            let wake_write = signals & WRITE_SIGNALS != 0;
+            (
+                if wake_read { inner.read.mark_ready() } else { None },
+                if wake_write { inner.write.mark_ready() } else { None },
+            )
+        };
+        if let Some(waiter) = read_waiter {
+            waiter.wake();
+        }
+        if let Some(waiter) = write_waiter {
+            waiter.wake();
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        let (read_waiter, write_waiter) = self.close_and_take_waiters();
+        if let Some(waiter) = read_waiter {
+            waiter.wake();
+        }
+        if let Some(waiter) = write_waiter {
+            waiter.wake();
+        }
+    }
+
+    pub(crate) fn close_and_take_waiters(&self) -> (Option<Waker>, Option<Waker>) {
+        // The release store gates fresh source access only. It does not publish
+        // completion of the later mutex-protected closure or waiter removal.
+        self.closed.store(true, Ordering::Release);
+        let mut inner = self.inner.lock();
+        inner.closed = true;
+        (inner.read.take_waiter(), inner.write.take_waiter())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
+        self.poll_direction(waker, Direction::Read)
+    }
+
+    pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
+        self.poll_direction(waker, Direction::Write)
+    }
+
+    fn poll_direction(&self, waker: &Waker, direction: Direction) -> Poll<Result<(), RegistrationClosed>> {
+        loop {
+            let replace = {
+                let mut inner = self.inner.lock();
+                let closed = inner.closed;
+                let state = inner.direction_mut(direction);
+                if matches!(state, DirectionState::Ready) {
+                    *state = DirectionState::Idle;
+                    return Poll::Ready(Ok(()));
+                }
+                // #[gamma::skip(cond.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
+                if closed {
+                    return Poll::Ready(Err(RegistrationClosed::new()));
+                }
+                match state {
+                    DirectionState::Waiting(waiter) => !waiter.will_wake(waker),
+                    DirectionState::Idle => true,
+                    DirectionState::Ready => unreachable!("ready state returns from this lock scope above"),
+                }
+            };
+            // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
+            if !replace {
+                return Poll::Pending;
+            }
+
+            let replacement = waker.clone();
+            let update = {
+                let mut inner = self.inner.lock();
+                let closed = inner.closed;
+                let state = inner.direction_mut(direction);
+                if matches!(state, DirectionState::Ready) {
+                    WaiterUpdate::Ready(replacement)
+                } else if closed {
+                    WaiterUpdate::Closed(replacement)
+                // #[gamma::skip(cond.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
+                } else if matches!(state, DirectionState::Waiting(waiter) if waiter.will_wake(waker)) {
+                    WaiterUpdate::Unchanged(replacement)
+                } else {
+                    let displaced = match std::mem::replace(state, DirectionState::Waiting(replacement)) {
+                        DirectionState::Waiting(waiter) => Some(waiter),
+                        DirectionState::Idle => None,
+                        DirectionState::Ready => unreachable!("ready state selects its own update above"),
+                    };
+                    WaiterUpdate::Replaced(displaced)
+                }
+            };
+            match update {
+                WaiterUpdate::Ready(unused) => {
+                    // Keep Ready set until this drop succeeds. A panic allows a
+                    // later poll to consume the readiness hint.
+                    drop(unused);
+                }
+                WaiterUpdate::Unchanged(unused) => {
+                    drop(unused);
+                    return Poll::Pending;
+                }
+                WaiterUpdate::Closed(unused) => {
+                    drop(unused);
+                    return Poll::Ready(Err(RegistrationClosed::new()));
+                }
+                WaiterUpdate::Replaced(displaced) => {
+                    drop(displaced);
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+/// Readiness state protected by a registration entry's mutex.
+struct RegistrationInner {
+    /// Read readiness and waiter state.
+    read: DirectionState,
+    /// Write readiness and waiter state.
+    write: DirectionState,
+    /// Terminal closure state observed by readiness polls.
+    closed: bool,
+}
+
+impl RegistrationInner {
+    fn direction_mut(&mut self, direction: Direction) -> &mut DirectionState {
+        match direction {
+            Direction::Read => &mut self.read,
+            Direction::Write => &mut self.write,
+        }
     }
 }
 
@@ -542,7 +570,7 @@ where
     // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Reporting a successful native registration as unsuccessful can make the registration rollback path block shutdown.")]
     if !worker.finish_registration(token, &entry, true) {
         let failure = if let Err(error) = worker.registry().deregister(&mut source) {
-            let failure = WorkerFailure::from(error);
+            let failure = WorkerFailure::from(SourceDeregistrationFailed::from(error));
             let first = worker.record_failure(failure.clone());
             Some((failure, first))
         } else {
@@ -564,55 +592,48 @@ where
 }
 
 #[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex as StdMutex, mpsc};
-    use std::task::{RawWaker, RawWakerVTable, Wake, Waker};
+    use std::sync::{Arc as StdArc, Mutex as StdMutex, mpsc};
+    use std::task::{Poll as StdPoll, RawWaker, RawWakerVTable, Wake, Waker};
 
     use mio::event::Source;
     use mio::{Interest, Poll, Registry, Token};
     use observed_testing::{MockProcessor, TEST_ID, test_emitter};
     use performables::arc::Arc;
 
-    use super::{
-        AIO, ERROR, LIO, PRIORITY, READ_CLOSED, READ_SIGNALS, READABLE, RegistrationEntry, WRITABLE, WRITE_CLOSED, WRITE_SIGNALS,
-        readiness_signals, register,
-    };
+    use super::{AIO, ERROR, LIO, PRIORITY, READ_CLOSED, READABLE, RegistrationEntry, WRITABLE, WRITE_CLOSED, readiness_signals, register};
     use crate::worker::WorkerState;
 
     #[test]
     fn mio_signals_map_to_the_expected_directions() {
-        for (signal, read, write) in [
-            (READABLE, true, false),
-            (WRITABLE, false, true),
-            (ERROR, true, true),
-            (READ_CLOSED, true, true),
-            (WRITE_CLOSED, true, true),
-            (PRIORITY, true, false),
-            (AIO, true, true),
-            (LIO, true, true),
+        for ((readable, writable, error, read_closed, write_closed, priority, aio, lio), signal, read, write) in [
+            ((true, false, false, false, false, false, false, false), READABLE, true, false),
+            ((false, true, false, false, false, false, false, false), WRITABLE, false, true),
+            ((false, false, true, false, false, false, false, false), ERROR, true, true),
+            ((false, false, false, true, false, false, false, false), READ_CLOSED, true, true),
+            ((false, false, false, false, true, false, false, false), WRITE_CLOSED, true, true),
+            ((false, false, false, false, false, true, false, false), PRIORITY, true, false),
+            ((false, false, false, false, false, false, true, false), AIO, true, true),
+            ((false, false, false, false, false, false, false, true), LIO, true, true),
         ] {
-            assert_eq!(signal & READ_SIGNALS != 0, read);
-            assert_eq!(signal & WRITE_SIGNALS != 0, write);
-        }
-        for (signals, expected) in [
-            ((true, false, false, false, false, false, false, false), READABLE),
-            ((false, true, false, false, false, false, false, false), WRITABLE),
-            ((false, false, true, false, false, false, false, false), ERROR),
-            ((false, false, false, true, false, false, false, false), READ_CLOSED),
-            ((false, false, false, false, true, false, false, false), WRITE_CLOSED),
-            ((false, false, false, false, false, true, false, false), PRIORITY),
-            ((false, false, false, false, false, false, true, false), AIO),
-            ((false, false, false, false, false, false, false, true), LIO),
-        ] {
+            let state = RegistrationEntry::default();
+            let read_wake = StdArc::new(WakeCount::default());
+            let write_wake = StdArc::new(WakeCount::default());
+            assert!(state.poll_read(&Waker::from(StdArc::clone(&read_wake))).is_pending());
+            assert!(state.poll_write(&Waker::from(StdArc::clone(&write_wake))).is_pending());
+
             assert_eq!(
-                readiness_signals(
-                    signals.0, signals.1, signals.2, signals.3, signals.4, signals.5, signals.6, signals.7
-                ),
-                expected
+                readiness_signals(readable, writable, error, read_closed, write_closed, priority, aio, lio),
+                signal
             );
+            state.notify_signals(signal);
+
+            assert_eq!(read_wake.count(), usize::from(read));
+            assert_eq!(write_wake.count(), usize::from(write));
+            assert_eq!(state.poll_read(Waker::noop()).is_ready(), read);
+            assert_eq!(state.poll_write(Waker::noop()).is_ready(), write);
         }
     }
 
@@ -621,9 +642,9 @@ mod tests {
         let state = RegistrationEntry::default();
         state.notify_signals(ERROR);
 
-        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Ok(()))));
         assert!(state.poll_read(Waker::noop()).is_pending());
-        assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(matches!(state.poll_write(Waker::noop()), StdPoll::Ready(Ok(()))));
         assert!(state.poll_write(Waker::noop()).is_pending());
     }
 
@@ -633,7 +654,7 @@ mod tests {
         state.notify_signals(READABLE);
         state.notify_signals(READABLE);
 
-        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Ok(()))));
         assert!(state.poll_read(Waker::noop()).is_pending());
     }
 
@@ -658,32 +679,32 @@ mod tests {
     #[test]
     fn readable_and_writable_waiters_are_independent() {
         let state = RegistrationEntry::default();
-        let read = std::sync::Arc::new(WakeCount::default());
-        let write = std::sync::Arc::new(WakeCount::default());
-        let read_waker = Waker::from(std::sync::Arc::clone(&read));
-        let write_waker = Waker::from(std::sync::Arc::clone(&write));
+        let read = StdArc::new(WakeCount::default());
+        let write = StdArc::new(WakeCount::default());
+        let read_waker = Waker::from(StdArc::clone(&read));
+        let write_waker = Waker::from(StdArc::clone(&write));
 
         assert!(state.poll_read(&read_waker).is_pending());
         assert!(state.poll_write(&write_waker).is_pending());
         state.notify_signals(READABLE);
 
         assert_eq!((read.count(), write.count()), (1, 0));
-        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Ok(()))));
         assert!(state.poll_write(&write_waker).is_pending());
         assert!(state.poll_read(&read_waker).is_pending());
 
         state.notify_signals(WRITABLE);
         assert_eq!((read.count(), write.count()), (1, 1));
-        assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(matches!(state.poll_write(Waker::noop()), StdPoll::Ready(Ok(()))));
     }
 
     #[test]
     fn writable_signal_does_not_wake_a_read_waiter() {
         let state = RegistrationEntry::default();
-        let read = std::sync::Arc::new(WakeCount::default());
-        let write = std::sync::Arc::new(WakeCount::default());
-        assert!(state.poll_read(&Waker::from(std::sync::Arc::clone(&read))).is_pending());
-        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&write))).is_pending());
+        let read = StdArc::new(WakeCount::default());
+        let write = StdArc::new(WakeCount::default());
+        assert!(state.poll_read(&Waker::from(StdArc::clone(&read))).is_pending());
+        assert!(state.poll_write(&Waker::from(StdArc::clone(&write))).is_pending());
 
         state.notify_signals(WRITABLE);
 
@@ -694,24 +715,24 @@ mod tests {
     #[test]
     fn close_wakes_both_waiters_and_makes_later_signals_inert() {
         let state = RegistrationEntry::default();
-        let read = std::sync::Arc::new(WakeCount::default());
-        let write = std::sync::Arc::new(WakeCount::default());
-        assert!(state.poll_read(&Waker::from(std::sync::Arc::clone(&read))).is_pending());
-        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&write))).is_pending());
+        let read = StdArc::new(WakeCount::default());
+        let write = StdArc::new(WakeCount::default());
+        assert!(state.poll_read(&Waker::from(StdArc::clone(&read))).is_pending());
+        assert!(state.poll_write(&Waker::from(StdArc::clone(&write))).is_pending());
 
         state.close();
         state.notify_signals(READABLE | WRITABLE);
 
         assert_eq!((read.count(), write.count()), (1, 1));
-        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Err(_))));
-        assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Err(_))));
+        assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Err(_))));
+        assert!(matches!(state.poll_write(Waker::noop()), StdPoll::Ready(Err(_))));
     }
 
     #[test]
     fn polling_with_the_same_waker_keeps_it_unchanged() {
         let state = RegistrationEntry::default();
-        let read = Waker::from(std::sync::Arc::new(WakeCount::default()));
-        let write = Waker::from(std::sync::Arc::new(WakeCount::default()));
+        let read = Waker::from(StdArc::new(WakeCount::default()));
+        let write = Waker::from(StdArc::new(WakeCount::default()));
 
         assert!(state.poll_read(&read).is_pending());
         assert!(state.poll_read(&read).is_pending());
@@ -722,11 +743,11 @@ mod tests {
     #[test]
     fn polling_for_write_with_a_different_waker_replaces_the_waiter() {
         let state = RegistrationEntry::default();
-        let first = std::sync::Arc::new(WakeCount::default());
-        let second = std::sync::Arc::new(WakeCount::default());
+        let first = StdArc::new(WakeCount::default());
+        let second = StdArc::new(WakeCount::default());
 
-        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&first))).is_pending());
-        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&second))).is_pending());
+        assert!(state.poll_write(&Waker::from(StdArc::clone(&first))).is_pending());
+        assert!(state.poll_write(&Waker::from(StdArc::clone(&second))).is_pending());
         state.notify_signals(WRITABLE);
 
         assert_eq!((first.count(), second.count()), (0, 1));
@@ -735,9 +756,9 @@ mod tests {
     #[test]
     fn poll_rechecks_readiness_after_cloning_replacement_waker() {
         for direction in [READABLE, WRITABLE] {
-            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let state = StdArc::new(RegistrationEntry::default());
             let waker = clone_hook_waker({
-                let state = std::sync::Arc::clone(&state);
+                let state = StdArc::clone(&state);
                 move |_| state.notify_signals(direction)
             });
 
@@ -746,32 +767,60 @@ mod tests {
             } else {
                 state.poll_write(&waker)
             };
-            assert!(matches!(result, std::task::Poll::Ready(Ok(()))));
+            assert!(matches!(result, StdPoll::Ready(Ok(()))));
         }
     }
 
     #[test]
     fn poll_rechecks_closure_after_cloning_replacement_waker() {
         for read in [true, false] {
-            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let state = StdArc::new(RegistrationEntry::default());
             let waker = clone_hook_waker({
-                let state = std::sync::Arc::clone(&state);
+                let state = StdArc::clone(&state);
                 move |_| state.close()
             });
 
             let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
-            assert!(matches!(result, std::task::Poll::Ready(Err(_))));
+            assert!(matches!(result, StdPoll::Ready(Err(_))));
+        }
+    }
+
+    #[test]
+    fn panicking_unused_waker_drop_preserves_readiness() {
+        for direction in [READABLE, WRITABLE] {
+            let state = StdArc::new(RegistrationEntry::default());
+            let waker = panic_drop_clone_waker({
+                let state = StdArc::clone(&state);
+                move || state.notify_signals(direction)
+            });
+
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                if direction == READABLE {
+                    state.poll_read(&waker)
+                } else {
+                    state.poll_write(&waker)
+                }
+            }));
+            _ = result.unwrap_err();
+            assert!(matches!(
+                if direction == READABLE {
+                    state.poll_read(Waker::noop())
+                } else {
+                    state.poll_write(Waker::noop())
+                },
+                StdPoll::Ready(Ok(()))
+            ));
         }
     }
 
     #[test]
     fn poll_rechecks_an_unchanged_waiter_after_cloning() {
         for read in [true, false] {
-            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let state = StdArc::new(RegistrationEntry::default());
             let waker = clone_hook_waker({
-                let state = std::sync::Arc::clone(&state);
-                move |hook: &std::sync::Arc<CloneHook>| {
-                    let installed = std::sync::Arc::clone(hook).into_waker();
+                let state = StdArc::clone(&state);
+                move |hook: &StdArc<CloneHook>| {
+                    let installed = StdArc::clone(hook).into_waker();
                     if read {
                         assert!(state.poll_read(&installed).is_pending());
                     } else {
@@ -788,11 +837,11 @@ mod tests {
     #[test]
     fn poll_replaces_a_waiter_installed_while_cloning() {
         for read in [true, false] {
-            let state = std::sync::Arc::new(RegistrationEntry::default());
-            let displaced = std::sync::Arc::new(WakeCount::default());
-            let displaced_waker = Waker::from(std::sync::Arc::clone(&displaced));
-            let waker = clone_hook_waker({
-                let state = std::sync::Arc::clone(&state);
+            let state = StdArc::new(RegistrationEntry::default());
+            let displaced = StdArc::new(WakeCount::default());
+            let displaced_waker = Waker::from(StdArc::clone(&displaced));
+            let hook = clone_hook({
+                let state = StdArc::clone(&state);
                 move |_| {
                     if read {
                         assert!(state.poll_read(&displaced_waker).is_pending());
@@ -801,11 +850,54 @@ mod tests {
                     }
                 }
             });
+            let waker = StdArc::clone(&hook).into_waker();
 
             let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
             assert!(result.is_pending());
             state.notify_signals(if read { READABLE } else { WRITABLE });
             assert_eq!(displaced.count(), 0);
+            assert_eq!(hook.wake_count(), 1);
+        }
+    }
+
+    #[test]
+    fn readiness_waiters_handoff_across_threads() {
+        for (read, close) in [(true, false), (false, false), (true, true), (false, true)] {
+            let state = StdArc::new(RegistrationEntry::default());
+            let wake = StdArc::new(WakeCount::default());
+            let (installed_tx, installed_rx) = mpsc::channel();
+
+            std::thread::scope(|scope| {
+                scope.spawn({
+                    let state = StdArc::clone(&state);
+                    let wake = StdArc::clone(&wake);
+                    move || {
+                        let waker = Waker::from(wake);
+                        let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
+                        assert!(result.is_pending());
+                        installed_tx.send(()).unwrap();
+                    }
+                });
+
+                installed_rx.recv().unwrap();
+                if close {
+                    state.close();
+                } else {
+                    state.notify_signals(if read { READABLE } else { WRITABLE });
+                }
+            });
+
+            assert_eq!(wake.count(), 1);
+            let result = if read {
+                state.poll_read(Waker::noop())
+            } else {
+                state.poll_write(Waker::noop())
+            };
+            if close {
+                assert!(matches!(result, StdPoll::Ready(Err(_))));
+            } else {
+                assert!(matches!(result, StdPoll::Ready(Ok(()))));
+            }
         }
     }
 
@@ -827,7 +919,52 @@ mod tests {
         let registration = super::Registered::new(PanickingDeregisterSource, worker, token, Arc::clone(&entry));
 
         assert!(catch_unwind(AssertUnwindSafe(|| drop(registration))).is_err());
-        assert!(matches!(entry.poll_read(Waker::noop()), std::task::Poll::Ready(Err(_))));
+        assert!(matches!(entry.poll_read(Waker::noop()), StdPoll::Ready(Err(_))));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn shutdown_waits_for_registered_drop_deregistration() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let poll = Poll::new().unwrap();
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            observed::Sink::noop(),
+        ));
+        let token = worker.allocate_token().unwrap();
+        let entry = Arc::new(RegistrationEntry::default());
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(worker.finish_registration(token, &entry, true));
+        worker.commit_registration();
+        let registration = super::Registered::new(
+            BlockingDeregisterSource { entered_tx, release_rx },
+            Arc::clone(&worker),
+            token,
+            Arc::clone(&entry),
+        );
+
+        let drop_thread = std::thread::spawn(move || drop(registration));
+        entered_rx.recv().unwrap();
+        let (close_checkpoint_tx, close_checkpoint_rx) = mpsc::channel();
+        worker.set_close_registrations_checkpoint(close_checkpoint_tx);
+        let shutdown_thread = std::thread::spawn({
+            let worker = Arc::clone(&worker);
+            move || {
+                worker.close_registrations();
+                worker.take_failure()
+            }
+        });
+        let observed_closed = close_checkpoint_rx.recv().unwrap();
+        release_tx.send(()).unwrap();
+
+        let failure = shutdown_thread.join().unwrap().unwrap().to_string();
+        assert!(observed_closed);
+        assert!(failure.contains("scripted drop deregistration failure"));
+        drop_thread.join().unwrap();
+        assert!(matches!(entry.poll_read(Waker::noop()), StdPoll::Ready(Err(_))));
     }
 
     #[test]
@@ -843,27 +980,31 @@ mod tests {
             Waker::noop().clone(),
             observed::Sink::noop(),
         ));
-        let registration_worker = Arc::clone(&worker);
-        let registration_thread = std::thread::spawn(move || {
-            register(
-                BlockingSource {
-                    entered_tx,
-                    release_rx,
-                    deregister_tx,
-                    fail_deregister: false,
-                },
-                Interest::READABLE,
-                registration_worker,
-            )
+        let registration_thread = std::thread::spawn({
+            let worker = Arc::clone(&worker);
+            move || {
+                register(
+                    BlockingSource {
+                        entered_tx,
+                        release_rx,
+                        deregister_tx,
+                        fail_deregister: false,
+                    },
+                    Interest::READABLE,
+                    worker,
+                )
+            }
         });
         let registration_thread_id = registration_thread.thread().id();
 
         entered_rx.recv().unwrap();
-        let shutdown_worker = Arc::clone(&worker);
-        let shutdown_thread = std::thread::spawn(move || shutdown_worker.close_registrations());
-        while !worker.registrations_are_closed() {
-            std::thread::yield_now();
-        }
+        let (close_checkpoint_tx, close_checkpoint_rx) = mpsc::channel();
+        worker.set_close_registrations_checkpoint(close_checkpoint_tx);
+        let shutdown_thread = std::thread::spawn({
+            let worker = Arc::clone(&worker);
+            move || worker.close_registrations()
+        });
+        let observed_closed = close_checkpoint_rx.recv().unwrap();
         release_tx.send(()).unwrap();
 
         assert!(
@@ -876,6 +1017,7 @@ mod tests {
                 .starts_with("the Arty Mio driver closed while it registered the source")
         );
         shutdown_thread.join().unwrap();
+        assert!(observed_closed);
         assert_eq!(deregister_rx.recv().unwrap(), registration_thread_id);
     }
 
@@ -893,38 +1035,39 @@ mod tests {
             Waker::noop().clone(),
             sink,
         ));
-        let registration_worker = Arc::clone(&worker);
-        let registration_thread = std::thread::spawn(move || {
-            register(
-                BlockingSource {
-                    entered_tx,
-                    release_rx,
-                    deregister_tx,
-                    fail_deregister: true,
-                },
-                Interest::READABLE,
-                registration_worker,
-            )
+        let registration_thread = std::thread::spawn({
+            let worker = Arc::clone(&worker);
+            move || {
+                register(
+                    BlockingSource {
+                        entered_tx,
+                        release_rx,
+                        deregister_tx,
+                        fail_deregister: true,
+                    },
+                    Interest::READABLE,
+                    worker,
+                )
+            }
         });
         let registration_thread_id = registration_thread.thread().id();
         entered_rx.recv().unwrap();
-        let shutdown_worker = Arc::clone(&worker);
-        let shutdown_thread = std::thread::spawn(move || shutdown_worker.close_registrations());
-        while !worker.registrations_are_closed() {
-            std::thread::yield_now();
-        }
+        let (close_checkpoint_tx, close_checkpoint_rx) = mpsc::channel();
+        worker.set_close_registrations_checkpoint(close_checkpoint_tx);
+        let shutdown_thread = std::thread::spawn({
+            let worker = Arc::clone(&worker);
+            move || worker.close_registrations()
+        });
+        let observed_closed = close_checkpoint_rx.recv().unwrap();
         release_tx.send(()).unwrap();
 
         assert!(registration_thread.join().unwrap().is_err());
         shutdown_thread.join().unwrap();
+        assert!(observed_closed);
         assert_eq!(deregister_rx.recv().unwrap(), registration_thread_id);
-        assert!(
-            worker
-                .take_failure()
-                .unwrap()
-                .to_string()
-                .starts_with("scripted deregistration failure")
-        );
+        let failure = worker.take_failure().unwrap().to_string();
+        assert!(failure.starts_with("the Arty Mio driver could not deregister a native source"));
+        assert!(failure.contains("scripted deregistration failure"));
         assert_source_failure(&processor, "registration");
         assert_source_failure(&processor, "deregistration");
     }
@@ -962,6 +1105,14 @@ mod tests {
     /// A source that panics during cleanup to exercise registration closure.
     struct PanickingDeregisterSource;
 
+    /// A source that holds drop-time deregistration open for a shutdown race.
+    struct BlockingDeregisterSource {
+        /// Signals that drop entered native deregistration.
+        entered_tx: mpsc::Sender<()>,
+        /// Keeps native deregistration pending until the test releases it.
+        release_rx: mpsc::Receiver<()>,
+    }
+
     #[derive(Default)]
     struct WakeCount(AtomicUsize);
 
@@ -972,75 +1123,147 @@ mod tests {
     }
 
     impl Wake for WakeCount {
-        fn wake(self: std::sync::Arc<Self>) {
+        fn wake(self: StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
 
-        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        fn wake_by_ref(self: &StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     struct CloneHook {
         action: StdMutex<Option<CloneHookAction>>,
+        wake_count: AtomicUsize,
     }
 
-    type CloneHookAction = Box<dyn FnOnce(&std::sync::Arc<CloneHook>) + Send>;
+    type CloneHookAction = Box<dyn FnOnce(&StdArc<CloneHook>) + Send>;
 
     impl CloneHook {
-        fn action(self: &std::sync::Arc<Self>) {
+        fn action(self: &StdArc<Self>) {
             let action = self.action.lock().unwrap().take();
             if let Some(action) = action {
                 action(self);
             }
         }
 
-        fn into_waker(self: std::sync::Arc<Self>) -> Waker {
+        fn into_waker(self: StdArc<Self>) -> Waker {
             // `Arc::into_raw` transfers this strong reference to the raw waker.
             // Every vtable callback reconstructs exactly that ownership.
-            let data = std::sync::Arc::into_raw(self).cast();
+            let data = StdArc::into_raw(self).cast();
             // SAFETY: The raw data comes from `Arc::into_raw` and the vtable
             // preserves the one-owner-per-raw-waker contract.
             unsafe { Waker::from_raw(RawWaker::new(data, &CLONE_HOOK_VTABLE)) }
         }
+
+        fn wake_count(&self) -> usize {
+            self.wake_count.load(Ordering::Relaxed)
+        }
     }
 
-    fn clone_hook_waker(action: impl FnOnce(&std::sync::Arc<CloneHook>) + Send + 'static) -> Waker {
-        std::sync::Arc::new(CloneHook {
+    fn clone_hook_waker(action: impl FnOnce(&StdArc<CloneHook>) + Send + 'static) -> Waker {
+        clone_hook(action).into_waker()
+    }
+
+    fn clone_hook(action: impl FnOnce(&StdArc<CloneHook>) + Send + 'static) -> StdArc<CloneHook> {
+        StdArc::new(CloneHook {
             action: StdMutex::new(Some(Box::new(action))),
+            wake_count: AtomicUsize::new(0),
         })
-        .into_waker()
+    }
+
+    /// Runs a readiness transition when this raw waker is cloned.
+    struct PanicDropCloneHook {
+        /// One-time clone action shared by all raw copies.
+        action: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    /// Holds ownership for one raw waker clone.
+    struct PanicDropRawWaker {
+        /// Shared clone action.
+        hook: StdArc<PanicDropCloneHook>,
+        /// Marks the cloned raw waker whose destruction must panic.
+        panic_on_drop: bool,
+    }
+
+    fn panic_drop_clone_waker(action: impl FnOnce() + Send + 'static) -> Waker {
+        let raw = Box::new(PanicDropRawWaker {
+            hook: StdArc::new(PanicDropCloneHook {
+                action: StdMutex::new(Some(Box::new(action))),
+            }),
+            panic_on_drop: false,
+        });
+        let data = Box::into_raw(raw).cast();
+        // SAFETY: `data` owns one `PanicDropRawWaker`, and every vtable callback
+        // preserves the raw-waker ownership contract.
+        unsafe { Waker::from_raw(RawWaker::new(data, &PANIC_DROP_CLONE_VTABLE)) }
+    }
+
+    unsafe fn panic_drop_clone(data: *const ()) -> RawWaker {
+        // SAFETY: `data` is owned by the original raw waker for the duration of
+        // this callback, so taking a shared reference does not transfer it.
+        let original = unsafe { &*data.cast::<PanicDropRawWaker>() };
+        let action = original.hook.action.lock().unwrap().take();
+        if let Some(action) = action {
+            action();
+        }
+        let clone = Box::new(PanicDropRawWaker {
+            hook: StdArc::clone(&original.hook),
+            panic_on_drop: true,
+        });
+        RawWaker::new(Box::into_raw(clone).cast(), &PANIC_DROP_CLONE_VTABLE)
+    }
+
+    unsafe fn panic_drop_wake(data: *const ()) {
+        // SAFETY: The wake callback owns the same raw allocation as a drop
+        // callback and must release it through the drop path.
+        unsafe {
+            panic_drop_destroy(data);
+        }
+    }
+
+    unsafe fn panic_drop_wake_by_ref(_data: *const ()) {}
+
+    unsafe fn panic_drop_destroy(data: *const ()) {
+        // SAFETY: every wake or drop callback owns its raw allocation exactly
+        // once, so reconstructing this Box completes that callback's ownership.
+        let raw = unsafe { Box::from_raw(data.cast::<PanicDropRawWaker>().cast_mut()) };
+        assert!(!raw.panic_on_drop, "scripted clone waker drop panic");
     }
 
     unsafe fn clone_hook_clone(data: *const ()) -> RawWaker {
         // SAFETY: `data` was produced by `Arc::into_raw` and remains owned by
         // the original raw waker. `ManuallyDrop` preserves that ownership if
         // the callback panics.
-        let hook = std::mem::ManuallyDrop::new(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
-        let clone = std::sync::Arc::clone(&hook);
+        let hook = std::mem::ManuallyDrop::new(unsafe { StdArc::from_raw(data.cast::<CloneHook>()) });
+        let clone = StdArc::clone(&hook);
         clone.action();
-        RawWaker::new(std::sync::Arc::into_raw(clone).cast(), &CLONE_HOOK_VTABLE)
+        RawWaker::new(StdArc::into_raw(clone).cast(), &CLONE_HOOK_VTABLE)
     }
 
     unsafe fn clone_hook_wake(data: *const ()) {
         // SAFETY: `data` owns the strong Arc retained for this wake callback.
-        drop(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
+        let hook = unsafe { StdArc::from_raw(data.cast::<CloneHook>()) };
+        hook.wake_count.fetch_add(1, Ordering::Relaxed);
     }
 
     unsafe fn clone_hook_wake_by_ref(data: *const ()) {
         // SAFETY: `data` remains owned by the raw waker. `ManuallyDrop` avoids
         // decrementing that ownership if the callback panics.
-        let hook = std::mem::ManuallyDrop::new(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
+        let hook = std::mem::ManuallyDrop::new(unsafe { StdArc::from_raw(data.cast::<CloneHook>()) });
+        hook.wake_count.fetch_add(1, Ordering::Relaxed);
         hook.action();
     }
 
     unsafe fn clone_hook_drop(data: *const ()) {
         // SAFETY: `data` owns the strong Arc retained for this raw waker.
-        drop(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
+        drop(unsafe { StdArc::from_raw(data.cast::<CloneHook>()) });
     }
 
     static CLONE_HOOK_VTABLE: RawWakerVTable =
         RawWakerVTable::new(clone_hook_clone, clone_hook_wake, clone_hook_wake_by_ref, clone_hook_drop);
+    static PANIC_DROP_CLONE_VTABLE: RawWakerVTable =
+        RawWakerVTable::new(panic_drop_clone, panic_drop_wake, panic_drop_wake_by_ref, panic_drop_destroy);
 
     impl Source for PanickingDeregisterSource {
         fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
@@ -1053,6 +1276,22 @@ mod tests {
 
         fn deregister(&mut self, _registry: &Registry) -> std::io::Result<()> {
             panic!("scripted deregistration panic");
+        }
+    }
+
+    impl Source for BlockingDeregisterSource {
+        fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn deregister(&mut self, _registry: &Registry) -> std::io::Result<()> {
+            self.entered_tx.send(()).unwrap();
+            self.release_rx.recv().unwrap();
+            Err(std::io::Error::other("scripted drop deregistration failure"))
         }
     }
 

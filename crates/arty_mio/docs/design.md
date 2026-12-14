@@ -51,14 +51,26 @@ registered them.
 ## Source ownership
 
 `MioContext::register` takes ownership of a `Source + Send + 'static` and runs
-Mio's registration callbacks synchronously on the calling thread.
+Mio's registration and deregistration callbacks synchronously on the calling
+thread.
 
 - On success, the returned `Registered<S>` owns the source, exposes its
   assigned Mio `Token`, and grants shared (`source`) and exclusive
-  (`source_mut`) borrows while the driver remains open.
+  (`source_mut`) borrows while that registration remains open. The caller may
+  operate on the registered endpoint through these borrows but must not
+  replace it through `source_mut`. To switch endpoints, the caller drops the
+  old `Registered<S>` and registers the new source separately.
 - On failure—whether due to an unattached context, a closed driver, token-space
   exhaustion, or a native Mio registration error—`register` consumes and drops
   the source and returns `RegisterError`.
+
+Custom `Source::register` and `Source::deregister` callbacks must be able to
+finish without progress from the worker that owns the driver. In particular,
+they must not wait synchronously for worker work or readiness dispatch, depend
+on a later shutdown step, or synchronously shut down or drop the same driver.
+This rule also applies to deregistration during registration rollback and when
+the caller drops `Registered<S>`. Shutdown waits for these callbacks while the
+native registry remains usable.
 
 The caller constructs the source, executes every I/O operation directly through
 those borrows, and owns all decisions around partial transfers, cancellation,
@@ -75,10 +87,18 @@ waiter, but never disturbs the opposite direction.
 
 Callers follow a try-then-wait loop:
 
-1. Attempt the nonblocking operation directly on the source.
-2. If the operation returns `io::ErrorKind::WouldBlock`, poll readiness for
-   that direction.
-3. Once readiness arrives, retry the operation.
+1. Register the source with `Interest::READABLE` before waiting for read
+   readiness, `Interest::WRITABLE` before waiting for write readiness, or both
+   interests before waiting in both directions.
+2. Attempt the nonblocking operation directly on the source.
+3. If the operation returns `io::ErrorKind::WouldBlock`, poll readiness for
+   that direction. Readiness polling does not add Mio interests to an existing
+   registration.
+4. Once readiness arrives, retry the operation.
+
+Callers may omit an interest for a direction that they never expect to wait on.
+An initially successful operation in that direction does not make later
+readiness polling subscribe to its interest.
 
 Readiness is strictly a progress hint, not an operation result. Spurious
 wakeups can occur, a retry may encounter `WouldBlock` again, and repeated
@@ -89,11 +109,21 @@ the source, or drop `Registered<S>`.
 
 ## Shutdown and closure
 
-Driver shutdown closes the worker's registration set, rejecting new
-registrations and fresh `source()` / `source_mut()` borrows with
-`RegistrationClosed`. Borrows already acquired before shutdown began may
-continue for their normal Rust lifetime, because the driver never accesses or
-drops the source.
+Shutdown has two distinct transitions. First, it closes registration
+admission: new registration attempts are rejected, and a registration already
+performing its native callback either commits or rolls back at a final
+locked check. Admission rejection and rollback are reported through
+`RegisterError`.
+
+After in-flight native registry operations finish, shutdown closes each
+existing registration. A fresh `source()` or `source_mut()` borrow then returns
+`RegistrationClosed`. A registration that commits can become closed before its
+caller observes `Ok(Registered<S>)`, because releasing the registry-operation
+permit permits shutdown to close it. A fresh borrow can also still succeed in
+the interval after admission closes and before its individual registration is
+closed. Borrows already acquired before registration closure may continue for
+their normal Rust lifetime, because the driver never accesses or drops the
+source.
 
 Readiness polling honors a per-direction drain of pre-closure signals: if the
 driver recorded a readiness signal for a direction before closure, one
@@ -105,6 +135,10 @@ Because shutdown can run concurrently with caller tasks, a successful readiness
 poll does not guarantee that an immediately following `source()` or
 `source_mut()` call will succeed. Native socket and protocol errors continue to
 surface through the caller's own I/O operations.
+
+Shutdown waits without a timeout for in-flight `Source` callbacks to return,
+so each callback must satisfy the progress-independent rule in
+[Source ownership](#source-ownership).
 
 ## Driver failures and telemetry
 

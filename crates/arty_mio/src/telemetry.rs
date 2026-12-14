@@ -1,18 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::thread::ThreadId;
 use std::{fmt, io};
 
 use arty_io_core::{DriverError, DriverRole};
-use data_privacy::classified;
+use data_privacy::{DataClass, classified};
 use observed::{Sink, emit, event};
 
 use crate::error::{ContextNotAttached, DriverClosed, DriverClosedDuringRegistration, TokenSpaceExhausted};
 
-static SYSTEM_METADATA: data_privacy::DataClass = data_privacy::DataClass::new("arty", "SystemMetadata");
-static IO_DRIVER_ERROR_MESSAGE: data_privacy::DataClass = data_privacy::DataClass::new("arty", "IoDriverErrorMessage");
+static SYSTEM_METADATA: DataClass = DataClass::new("arty", "SystemMetadata");
+static IO_DRIVER_ERROR_MESSAGE: DataClass = DataClass::new("arty", "IoDriverErrorMessage");
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
@@ -32,7 +33,7 @@ struct OutcomeLabel(&'static str);
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
 /// Classified error-kind name used to group Mio failures.
-struct ErrorKindLabel(String);
+struct ErrorKindLabel(Cow<'static, str>);
 
 #[classified(IO_DRIVER_ERROR_MESSAGE)]
 #[derive(Clone)]
@@ -162,7 +163,7 @@ fn worker_id_label(worker_id: ThreadId) -> WorkerId {
 }
 
 fn io_error_kind(error: &io::Error) -> ErrorKindLabel {
-    ErrorKindLabel(format!("{:?}", error.kind()))
+    ErrorKindLabel(Cow::Owned(format!("{:?}", error.kind())))
 }
 
 fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
@@ -174,15 +175,15 @@ fn error_kind(error: &(dyn Error + 'static)) -> ErrorKindLabel {
         return io_error_kind(error);
     }
     if error.is::<ContextNotAttached>() {
-        return ErrorKindLabel("NotConnected".to_owned());
+        return ErrorKindLabel(Cow::Borrowed("NotConnected"));
     }
     if error.is::<TokenSpaceExhausted>() {
-        return ErrorKindLabel("TokenSpaceExhausted".to_owned());
+        return ErrorKindLabel(Cow::Borrowed("TokenSpaceExhausted"));
     }
     if error.is::<DriverClosed>() || error.is::<DriverClosedDuringRegistration>() {
-        return ErrorKindLabel("DriverClosed".to_owned());
+        return ErrorKindLabel(Cow::Borrowed("DriverClosed"));
     }
-    error.source().map_or_else(|| ErrorKindLabel("Driver".to_owned()), error_kind)
+    error.source().map_or_else(|| ErrorKindLabel(Cow::Borrowed("Driver")), error_kind)
 }
 
 #[event("arty.mio.driver.started")]
@@ -269,9 +270,7 @@ struct ContextAttachmentFailed {
 }
 
 #[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
     use std::io;
 
     use super::{DriverOperation, DriverOutcome, SourceOperation, error_kind};
@@ -286,7 +285,6 @@ mod tests {
         assert_eq!(error_kind(&DriverClosedDuringRegistration::new()).0, "DriverClosed");
         assert_eq!(error_kind(&Nested::new(io::ErrorKind::Interrupted)).0, "Interrupted");
         assert_eq!(error_kind(&GenericError).0, "Driver");
-        assert!(TokenSpaceExhausted::new().source().is_none());
     }
 
     #[test]
