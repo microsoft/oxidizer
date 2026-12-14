@@ -32,10 +32,11 @@ use performables::arc::Arc;
 ///
 /// # Example
 ///
-/// ```no_run
+/// ```
 /// use data_privacy::DataClass;
 /// use data_privacy::simple_redactor::SimpleRedactor;
-/// use observed_otel::RedactionPolicy;
+/// use observed_destination_stdout::stdout_logs;
+/// use observed_otel::{LogDestinationExt, RedactionPolicy};
 ///
 /// const PUBLIC: DataClass = DataClass::new("test", "public");
 /// const DEBUG: DataClass = DataClass::new("test", "debug");
@@ -43,7 +44,12 @@ use performables::arc::Arc;
 /// let baseline = RedactionPolicy::new().class(PUBLIC, SimpleRedactor::new());
 ///
 /// let debug_overlay = RedactionPolicy::new().class(DEBUG, SimpleRedactor::new());
-/// // pass `baseline` to the sink builder, `debug_overlay` to the destination
+///
+/// let sink = observed_otel::builder()
+///     .redaction(baseline)
+///     .log(stdout_logs().extend_redaction(debug_overlay))
+///     .build()?;
+/// # Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
 /// ```
 #[derive(Clone, Default)]
 pub struct RedactionPolicy {

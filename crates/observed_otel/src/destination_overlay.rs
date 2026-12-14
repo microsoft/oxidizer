@@ -28,15 +28,38 @@ use crate::sampling::LogSampler;
 /// [`crate::LogDestinationExt`] extension traits.
 /// Chain multiple calls to set several overlays:
 ///
-/// ```ignore
-/// stdout_logs()
-///     .level(Info)
-///     .extend_redaction(debug_passthrough_policy)
-///     .extend_resource(extra_attrs_resource)
+/// ```
+/// use data_privacy::DataClass;
+/// use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
+/// use log::LevelFilter;
+/// use observed_destination_stdout::{stdout_logs, stdout_metrics};
+/// use observed_otel::{LogDestinationExt, MetricDestinationExt, RedactionPolicy};
+/// use opentelemetry::{InstrumentationScope, KeyValue};
+/// use opentelemetry_sdk::Resource;
 ///
-/// stdout_metrics()
+/// const DEBUG: DataClass = DataClass::new("example", "debug");
+///
+/// let debug_passthrough_policy = RedactionPolicy::new().class(
+///     DEBUG,
+///     SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough),
+/// );
+/// let extra_attrs_resource = Resource::builder_empty()
+///     .with_attribute(KeyValue::new("service.namespace", "example"))
+///     .build();
+/// let my_instrumentation_scope = InstrumentationScope::builder("my.library").build();
+/// let metric_redaction_policy = RedactionPolicy::new();
+///
+/// let logs = stdout_logs()
+///     .level(LevelFilter::Info)
+///     .extend_redaction(debug_passthrough_policy)
+///     .extend_resource(extra_attrs_resource);
+///
+/// let metrics = stdout_metrics()
 ///     .with_scope(my_instrumentation_scope)
-///     .extend_redaction(metric_redaction_policy)
+///     .extend_redaction(metric_redaction_policy);
+///
+/// let sink = observed_otel::builder().log(logs).metric(metrics).build()?;
+/// # Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
 /// ```
 ///
 /// When passed to [`crate::Builder::log`] or [`crate::Builder::metric`], the builder
