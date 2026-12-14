@@ -10,6 +10,8 @@
 
 testing_aids::init_tracing!();
 
+mod support;
+
 use std::ops::ControlFlow;
 use std::sync::Arc as StdArc;
 
@@ -18,7 +20,7 @@ use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
 use observed::{Enrichment, FlushError, Sink, SinkId};
 use observed_destination_memory::memory_logs;
-use observed_otel::{RedactionPolicy, builder};
+use observed_otel::{RedactionPolicy, processor_builder};
 use observed_tracing::EnrichedTracingBridge;
 use opentelemetry::logs::{AnyValue, Severity};
 use opentelemetry_sdk::logs::in_memory_exporter::LogDataWithResource;
@@ -27,6 +29,8 @@ use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
 use tick::SimpleClock;
 use tracing::{Level, event, subscriber};
+
+use crate::support::with_sdk_processors;
 
 #[test]
 fn tracing_bridge_preserves_event_names_for_processors() {
@@ -152,29 +156,30 @@ fn tracing_bridge_events_reach_log_processor() {
         request_id: i64,
     }
 
-    let (sink, exporter) = log_sink();
-    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+    with_log_sink(|sink, exporter| {
+        let subscriber = EnrichedTracingBridge::new(sink).build_subscriber();
 
-    subscriber::with_default(subscriber, || {
-        (|| {
-            tracing::info!(request_id = 42i64, "hello from tracing");
-        })
-        .enrich(&sink, RequestContext { request_id: 123 })();
-        tracing::info!("outside request");
+        subscriber::with_default(subscriber, || {
+            (|| {
+                tracing::info!(request_id = 42i64, "hello from tracing");
+            })
+            .enrich(sink, RequestContext { request_id: 123 })();
+            tracing::info!("outside request");
+        });
+
+        let logs = exporter.get_emitted_logs().unwrap();
+        assert_eq!(logs.len(), 2);
+        let enriched = &logs[0].record;
+        let outside = &logs[1].record;
+
+        assert_eq!(enriched.body(), Some(&AnyValue::from("hello from tracing")));
+        assert!(attribute(enriched, "message").is_none());
+        assert_eq!(attribute(enriched, "request_id"), Some(&AnyValue::Int(42)));
+        assert_eq!(attribute(enriched, "request.id"), Some(&AnyValue::Int(123)));
+
+        assert_eq!(outside.body(), Some(&AnyValue::from("outside request")));
+        assert!(attribute(outside, "request.id").is_none());
     });
-
-    let logs = exporter.get_emitted_logs().unwrap();
-    assert_eq!(logs.len(), 2);
-    let enriched = &logs[0].record;
-    let outside = &logs[1].record;
-
-    assert_eq!(enriched.body(), Some(&AnyValue::from("hello from tracing")));
-    assert!(attribute(enriched, "message").is_none());
-    assert_eq!(attribute(enriched, "request_id"), Some(&AnyValue::Int(42)));
-    assert_eq!(attribute(enriched, "request.id"), Some(&AnyValue::Int(123)));
-
-    assert_eq!(outside.body(), Some(&AnyValue::from("outside request")));
-    assert!(attribute(outside, "request.id").is_none());
 }
 
 #[test]
@@ -183,20 +188,21 @@ fn tracing_bridge_events_reach_log_processor() {
     ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn tracing_bridge_filters_events_by_target() {
-    let (sink, exporter) = log_sink();
-    let subscriber = EnrichedTracingBridge::new(&sink)
-        .with_filter(|meta| meta.target() != "ignored")
-        .build_subscriber();
+    with_log_sink(|sink, exporter| {
+        let subscriber = EnrichedTracingBridge::new(sink)
+            .with_filter(|meta| meta.target() != "ignored")
+            .build_subscriber();
 
-    subscriber::with_default(subscriber, || {
-        tracing::error!(target: "accepted", "accepted message");
-        tracing::error!(target: "ignored", "filtered message");
+        subscriber::with_default(subscriber, || {
+            tracing::error!(target: "accepted", "accepted message");
+            tracing::error!(target: "ignored", "filtered message");
+        });
+
+        // The accepted event is a control: rejecting every event must also fail.
+        let logs = exporter.get_emitted_logs().unwrap();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].record.body(), Some(&AnyValue::from("accepted message")));
     });
-
-    // The accepted event is a control: rejecting every event must also fail.
-    let logs = exporter.get_emitted_logs().unwrap();
-    assert_eq!(logs.len(), 1);
-    assert_eq!(logs[0].record.body(), Some(&AnyValue::from("accepted message")));
 }
 
 #[test]
@@ -276,26 +282,33 @@ fn tracing_bridge_uses_literal_message_as_body() {
     assert!(attribute(record, "message").is_none());
 }
 
-fn log_sink() -> (Sink, InMemoryLogExporter) {
+/// Runs `test` with an SDK-backed log sink and destroys the SDK outside tracing locks.
+fn with_log_sink(test: impl FnOnce(&Sink, &InMemoryLogExporter)) {
     let exporter = InMemoryLogExporter::default();
-    let sink = builder()
+    let processors = processor_builder()
         .log(memory_logs(exporter.clone()))
         .redaction(RedactionPolicy::new())
-        .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
-    (sink, exporter)
+    with_sdk_processors(processors, |processors| {
+        let sink = Sink::builder(SinkId::new("tracing-bridge-logs"))
+            .processors(processors.into_iter().map(Arc::into_std_arc).collect())
+            .clock(SimpleClock::new_frozen())
+            .build();
+        test(&sink, &exporter);
+    });
 }
 
 fn capture_logs(action: impl FnOnce()) -> Vec<LogDataWithResource> {
-    let (sink, exporter) = log_sink();
-    let subscriber = EnrichedTracingBridge::new(&sink).build_subscriber();
+    let mut logs = Vec::new();
+    with_log_sink(|sink, exporter| {
+        // Keep subscriber state local so tests can emit concurrently.
+        subscriber::with_default(EnrichedTracingBridge::new(sink).build_subscriber(), action);
 
-    // Keep subscriber state local so tests can emit concurrently.
-    subscriber::with_default(subscriber, action);
-
-    // Memory destinations export synchronously; no flush is needed.
-    exporter.get_emitted_logs().unwrap()
+        // Memory destinations export synchronously; no flush is needed.
+        logs = exporter.get_emitted_logs().unwrap();
+    });
+    logs
 }
 
 fn attribute<'a>(record: &'a SdkLogRecord, key: &str) -> Option<&'a AnyValue> {
