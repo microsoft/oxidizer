@@ -1688,14 +1688,11 @@ mod tests {
 
     impl ConnectSocket for ScriptedConnectSocket {
         fn poll_write_ready(&self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.readiness
-                .borrow_mut()
-                .pop_front()
-                .expect("test must script every readiness poll")
+            self.readiness.borrow_mut().pop_front().unwrap()
         }
 
         fn check_connect(&self) -> ConnectStep {
-            self.steps.borrow_mut().pop_front().expect("test must script every socket check")
+            self.steps.borrow_mut().pop_front().unwrap()
         }
     }
 
