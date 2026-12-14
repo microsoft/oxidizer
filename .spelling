@@ -1144,3 +1144,6 @@ warmup
 winhttp
 xorshift
 zeroable
+ETW
+Otel
+hardcoded

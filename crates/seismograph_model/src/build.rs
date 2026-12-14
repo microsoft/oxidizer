@@ -485,6 +485,7 @@ mod tests {
         assert_eq!(maximum_supported_subtraction(0, |_| false), 0);
         assert_eq!(ticks_to_duration(1, 3), Duration::from_nanos(333_333_333));
         assert_eq!(ticks_to_duration(2, 3), Duration::from_nanos(666_666_666));
+        assert_eq!(ticks_to_duration(3, 2), Duration::from_millis(1500));
         assert_eq!(ticks_to_duration(1_000_000_001, 1_000_000_000), Duration::new(1, 1));
         assert_eq!(
             normalized_anchor_with(

@@ -14,7 +14,7 @@ Generated recipes live in `.anvil/` and the root `justfile` imports
 GitHub actions live in `.anvil/github/actions/`.
 Workflow entry points remain in `.github/workflows/`.
 The adopted release is Cargo Anvil 0.33.4.
-Repository-specific workflows use the generated setup action at its new path.
+Repository-specific workflows use the generated `.anvil/github/actions/setup` action.
 The root `justfile` enables unstable Just features because the generated
 recipes use lazy evaluation.
 
@@ -72,7 +72,7 @@ remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
 The workspace includes every crate under `crates/`.
 
 Spelling checks use Cargo Spellotron with the shared `.spelling` word list.
-The configuration retains the previous documentation-comment and README scope.
+Spellotron checks Rust doc comments and crate README prose.
 The repository does not keep a second Cargo Spellcheck configuration.
 The check covers Rust files and crate README files, not unrelated repository prose.
 Rustdoc checks Rust links. Spellotron's filesystem link check is disabled

@@ -287,11 +287,12 @@ fn draw_capture(
         .lock()
         .map_err(|error| format!("The I/O cache is unavailable after a panic: {error}"))?;
     let model = snapshot.model().io();
+    let sort = resource_sort(view);
     let resources = queries.resources.load(
         // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "This immutable snapshot has one I/O resource table source; any fixed source key identifies the same cached rows.")]
         Source::single(0),
-        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Adding a constant to all distinct sort-cache keys preserves invalidation and does not change the comparator or displayed sort column.")]
-        resource_sort(view),
+        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Adding one to every cache sort key preserves equality. The displayed sort uses the original index.")]
+        sort,
         view.resource_descending,
         || {
             model
@@ -332,7 +333,7 @@ fn draw_capture(
                 ),
                 empty: "No instrumented I/O was retained in this capture.",
                 columns: RESOURCE_COLUMNS,
-                sort: resource_sort(view),
+                sort,
                 descending: view.resource_descending,
                 selected: view.resource_selected,
                 focused: view.focus == IoFocus::Resources,
@@ -701,6 +702,7 @@ mod tests {
         };
         assert_eq!(operation_style(&pending, 2).fg, Some(Color::Yellow));
         assert_eq!(operation_style(&pending, 1), Style::default());
+        assert_eq!(operation_style(&operation(1, None), 2), Style::default());
     }
 
     #[test]
