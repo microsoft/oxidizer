@@ -1,29 +1,20 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Compares boxed readiness futures with direct readiness polling.
+//! Compares a discarded boxed wait with direct eager I/O retries.
 
 #![allow(missing_docs, reason = "benchmark code")]
-#![expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "benchmark fixture failures provide sufficient context"
-)]
+#![expect(clippy::panic, reason = "benchmark fixture failures provide sufficient context")]
 
 use std::hint::black_box;
 use std::io::{self, IoSlice};
-use std::mem::MaybeUninit;
+use std::mem::{MaybeUninit, take};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use criterion::{BatchSize, Criterion};
-use hyper::rt::ReadBuf;
-
-#[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
-#[path = "../src/stream.rs"]
-mod production;
-
+use hyper::rt::{ReadBuf, ReadBufCursor};
 use production::{StreamCore, StreamIo};
 
 const READ_GROUP: &str = "fetch_mio_readiness/read";
@@ -106,8 +97,8 @@ fn direct_write_input() -> WriteInput<StreamCore<ScriptedIo>> {
     }
 }
 
-#[metabench::benchmark(READ_BOXED, READ_GROUP, "boxed_future")]
-#[bench::would_block_ready_retry(boxed_read_input())]
+#[metabench::benchmark(READ_BOXED, READ_GROUP, "boxed_discarded_wait_eager_retry")]
+#[bench::pending_then_eager_retry(boxed_read_input())]
 fn read_boxed(mut input: ReadInput<BoxedCore<ScriptedIo>>) -> ReadOutput<BoxedCore<ScriptedIo>> {
     {
         let mut buffer = ReadBuf::new(&mut input.destination);
@@ -120,8 +111,8 @@ fn read_boxed(mut input: ReadInput<BoxedCore<ScriptedIo>>) -> ReadOutput<BoxedCo
     ReadOutput { input, pending_polls: 1 }
 }
 
-#[metabench::benchmark(READ_DIRECT, READ_GROUP, "direct_poll")]
-#[bench::would_block_ready_retry(direct_read_input())]
+#[metabench::benchmark(READ_DIRECT, READ_GROUP, "direct_eager_retry")]
+#[bench::pending_then_eager_retry(direct_read_input())]
 fn read_direct(mut input: ReadInput<StreamCore<ScriptedIo>>) -> ReadOutput<StreamCore<ScriptedIo>> {
     {
         let mut buffer = ReadBuf::new(&mut input.destination);
@@ -134,8 +125,8 @@ fn read_direct(mut input: ReadInput<StreamCore<ScriptedIo>>) -> ReadOutput<Strea
     ReadOutput { input, pending_polls: 1 }
 }
 
-#[metabench::benchmark(WRITE_BOXED, WRITE_GROUP, "boxed_future")]
-#[bench::would_block_ready_retry(boxed_write_input())]
+#[metabench::benchmark(WRITE_BOXED, WRITE_GROUP, "boxed_discarded_wait_eager_retry")]
+#[bench::pending_then_eager_retry(boxed_write_input())]
 fn write_boxed(mut input: WriteInput<BoxedCore<ScriptedIo>>) -> WriteOutput<BoxedCore<ScriptedIo>> {
     let mut context = Context::from_waker(Waker::noop());
     assert!(input.core.poll_write(&mut context, &[42]).is_pending());
@@ -150,8 +141,8 @@ fn write_boxed(mut input: WriteInput<BoxedCore<ScriptedIo>>) -> WriteOutput<Boxe
     }
 }
 
-#[metabench::benchmark(WRITE_DIRECT, WRITE_GROUP, "direct_poll")]
-#[bench::would_block_ready_retry(direct_write_input())]
+#[metabench::benchmark(WRITE_DIRECT, WRITE_GROUP, "direct_eager_retry")]
+#[bench::pending_then_eager_retry(direct_write_input())]
 fn write_direct(mut input: WriteInput<StreamCore<ScriptedIo>>) -> WriteOutput<StreamCore<ScriptedIo>> {
     let mut context = Context::from_waker(Waker::noop());
     assert!(input.core.poll_write(&mut context, &[42]).is_pending());
@@ -166,8 +157,8 @@ fn write_direct(mut input: WriteInput<StreamCore<ScriptedIo>>) -> WriteOutput<St
     }
 }
 
-#[metabench::benchmark(WRITE_VECTORED_DIRECT, WRITE_GROUP, "direct_poll_vectored")]
-#[bench::would_block_ready_retry(direct_write_input())]
+#[metabench::benchmark(WRITE_VECTORED_DIRECT, WRITE_GROUP, "direct_vectored_eager_retry")]
+#[bench::pending_then_eager_retry(direct_write_input())]
 fn write_vectored_direct(mut input: WriteInput<StreamCore<ScriptedIo>>) -> WriteOutput<StreamCore<ScriptedIo>> {
     let mut context = Context::from_waker(Waker::noop());
     let buffers = [IoSlice::new(&[42])];
@@ -267,11 +258,13 @@ impl<I> BoxedCore<I> {
 }
 
 impl BoxedCore<ScriptedIo> {
-    fn poll_read(&mut self, context: &mut Context<'_>, mut buffer: hyper::rt::ReadBufCursor<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(&mut self, context: &mut Context<'_>, mut buffer: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
         loop {
             // SAFETY: `ScriptedIo::read` initializes the returned byte count.
             match self.io.read(unsafe { buffer.as_mut() }) {
                 Ok(length) => {
+                    // The eager retry succeeds before the stored boxed wait is
+                    // polled to completion, so it is deliberately discarded.
                     self.read_wait = None;
                     // SAFETY: `ScriptedIo::read` initialized `length` bytes.
                     unsafe {
@@ -301,6 +294,8 @@ impl BoxedCore<ScriptedIo> {
         loop {
             match self.io.write(buffer) {
                 Ok(length) => {
+                    // The eager retry succeeds before the stored boxed wait is
+                    // polled to completion, so it is deliberately discarded.
                     self.write_wait = None;
                     return Poll::Ready(Ok(length));
                 }
@@ -363,7 +358,9 @@ impl ScriptedIo {
     }
 }
 
-impl StreamIo for ScriptedIo {
+// SAFETY: Successful reads initialize the first byte before returning a count
+// of one, and all failure paths initialize no bytes.
+unsafe impl StreamIo for ScriptedIo {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         self.read_calls += 1;
         if self.read_calls == 1 {
@@ -416,8 +413,11 @@ struct SignalState {
 
 impl Signal {
     fn poll_ready(&self, context: &Context<'_>) -> Poll<io::Result<()>> {
-        let mut state = self.state.lock().unwrap();
-        if std::mem::take(&mut state.ready) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("benchmark readiness state cannot be poisoned because polling code cannot panic while holding it");
+        if take(&mut state.ready) {
             return Poll::Ready(Ok(()));
         }
         if state.waker.as_ref().is_none_or(|waker| !waker.will_wake(context.waker())) {
@@ -428,7 +428,10 @@ impl Signal {
 
     fn signal(&self) {
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .expect("benchmark readiness state cannot be poisoned because wake publication cannot panic while holding it");
             state.ready = true;
             state.waker.take()
         };
@@ -466,3 +469,7 @@ metabench::main!(
     benchmarks = [READ_BOXED, READ_DIRECT, WRITE_BOXED, WRITE_DIRECT, WRITE_VECTORED_DIRECT],
     allocator = std::alloc::System,
 );
+
+#[expect(dead_code, unreachable_pub, reason = "the benchmark reuses the production stream core")]
+#[path = "../src/stream.rs"]
+mod production;

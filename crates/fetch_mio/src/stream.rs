@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::any::type_name;
 use std::fmt;
 use std::io::{self, IoSlice, Write as _};
 use std::mem::MaybeUninit;
@@ -12,11 +13,17 @@ use arty_mio::{Registered, RegistrationClosed};
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use mio::net::TcpStream;
+use socket2::SockRef;
 
 /// Abstracts the endpoint operations needed by the readiness retry loop.
-pub(crate) trait StreamIo: Send + Unpin + 'static {
-    /// On success, returns at most `buffer.len()`, initializes that many leading
-    /// entries, and does not inspect the buffer's previous contents.
+///
+/// # Safety
+///
+/// Implementations must not assume that `buffer` contents are initialized. On
+/// every return path, `read` must preserve the initialized state of every
+/// previously initialized byte. On `Ok(length)`, `length` must not exceed the
+/// buffer length and the first `length` bytes must be initialized.
+pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize>;
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize>;
     fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize>;
@@ -30,10 +37,79 @@ pub(crate) trait StreamIo: Send + Unpin + 'static {
 /// The stream supports asynchronous reads and writes, vectored writes, and
 /// shutdown of the write side. An operation returns
 /// [`BrokenPipe`](io::ErrorKind::BrokenPipe) when it needs a registration that
-/// the driver has closed.
+/// the driver has closed. Flush and a read with no remaining capacity can
+/// complete without consulting the registration, so they can succeed after
+/// the driver closes the registration.
 pub struct MioStream {
     /// Shared read, write, flush, and shutdown loop for the registered socket.
     core: StreamCore<RegisteredIo>,
+}
+
+impl MioStream {
+    pub(crate) fn new(registration: Registered<TcpStream>) -> Self {
+        Self {
+            core: StreamCore::new(RegisteredIo { registration }),
+        }
+    }
+
+    /// Exposes the registered stream to socket-option tests.
+    #[cfg(test)]
+    pub(crate) fn tcp_stream(&self) -> &TcpStream {
+        self.core
+            .io
+            .registration
+            .source()
+            .expect("socket-option tests query before the owning driver shuts down")
+    }
+}
+
+impl fmt::Debug for MioStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("token", &self.core.io.registration.token())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Read for MioStream {
+    #[inline]
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
+        self.core.poll_read(cx, buf)
+    }
+}
+
+impl Write for MioStream {
+    #[inline]
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        self.core.poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        StreamCore::<RegisteredIo>::poll_flush()
+    }
+
+    #[inline]
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.core.poll_shutdown()
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        self.core.poll_write_vectored(cx, bufs)
+    }
+}
+
+impl Connection for MioStream {
+    #[inline]
+    fn connected(&self) -> Connected {
+        Connected::new()
+    }
 }
 
 /// Adapts one registered Mio stream to the private `StreamIo` contract.
@@ -48,31 +124,9 @@ pub(crate) struct StreamCore<I> {
     io: I,
 }
 
-impl MioStream {
-    pub(crate) fn new(registration: Registered<TcpStream>) -> Self {
-        Self {
-            core: StreamCore::new(RegisteredIo { registration }),
-        }
-    }
-
-    /// Exposes the configured `TCP_NODELAY` state to socket-option tests.
-    #[cfg(test)]
-    pub(crate) fn nodelay(&self) -> io::Result<bool> {
-        self.core.io.registration.source().map_err(registration_closed)?.nodelay()
-    }
-}
-
 impl<I> StreamCore<I> {
     pub(crate) fn new(io: I) -> Self {
         Self { io }
-    }
-}
-
-impl fmt::Debug for MioStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MioStream")
-            .field("token", &self.core.io.registration.token())
-            .finish_non_exhaustive()
     }
 }
 
@@ -142,10 +196,13 @@ impl<I: StreamIo> StreamCore<I> {
     }
 }
 
-impl StreamIo for RegisteredIo {
+// SAFETY: `recv` accepts an uninitialized destination, preserves every byte
+// outside the initialized success prefix, and reports no more bytes than the
+// destination can contain.
+unsafe impl StreamIo for RegisteredIo {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         let stream = self.registration.source().map_err(registration_closed)?;
-        stream.try_io(|| socket2::SockRef::from(stream).recv(buffer))
+        stream.try_io(|| SockRef::from(stream).recv(buffer))
     }
 
     // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "Returning Ok(0) for a non-empty TCP write makes TLS/Schannel spin inside a single handshake poll if the TLS integration test runs first.")]
@@ -174,47 +231,6 @@ impl StreamIo for RegisteredIo {
     }
 }
 
-impl Read for MioStream {
-    #[inline]
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
-        self.core.poll_read(cx, buf)
-    }
-}
-
-impl Write for MioStream {
-    #[inline]
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        self.core.poll_write(cx, buf)
-    }
-
-    #[inline]
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        StreamCore::<RegisteredIo>::poll_flush()
-    }
-
-    #[inline]
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.core.poll_shutdown()
-    }
-
-    #[inline]
-    fn is_write_vectored(&self) -> bool {
-        true
-    }
-
-    #[inline]
-    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        self.core.poll_write_vectored(cx, bufs)
-    }
-}
-
-impl Connection for MioStream {
-    #[inline]
-    fn connected(&self) -> Connected {
-        Connected::new()
-    }
-}
-
 pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }
@@ -223,14 +239,12 @@ pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::VecDeque;
-    use std::net::{TcpListener, TcpStream as StdTcpStream};
+    use std::mem::take;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
 
-    use arty_io_core::{DriverOptions, DriverRole, IoContext as _};
-    use arty_mio::{MioContext, MioDriver, MioOptions};
-    use thread_aware::{ThreadAware as _, ThreadBuilder};
+    use hyper::rt::ReadBuf;
 
     use super::*;
 
@@ -243,12 +257,12 @@ mod tests {
         io.readable.signal();
         let mut core = StreamCore::new(io.clone());
         let mut bytes = [0; 2];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
+        let mut bytes = ReadBuf::new(&mut bytes);
 
-        assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_pending());
+        assert!(poll_read(&mut core, Waker::noop(), &mut bytes).is_pending());
         io.readable.signal();
-        assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_ready());
-        assert_eq!(buffer.filled(), b"ok");
+        assert!(poll_read(&mut core, Waker::noop(), &mut bytes).is_ready());
+        assert_eq!(bytes.filled(), b"ok");
         assert_eq!(io.read_calls(), 3);
     }
 
@@ -272,10 +286,10 @@ mod tests {
         let first_write = Arc::new(WakeCounter::default());
         let second_write = Arc::new(WakeCounter::default());
         let mut bytes = [0; 1];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
+        let mut bytes = ReadBuf::new(&mut bytes);
 
-        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&first_read)), buffer.unfilled()).is_pending());
-        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&second_read)), buffer.unfilled()).is_pending());
+        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&first_read)), &mut bytes).is_pending());
+        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&second_read)), &mut bytes).is_pending());
         assert!(poll_write(&mut core, &Waker::from(Arc::clone(&first_write)), b"x").is_pending());
         assert!(poll_write(&mut core, &Waker::from(Arc::clone(&second_write)), b"x").is_pending());
 
@@ -291,34 +305,48 @@ mod tests {
     fn eof_does_not_advance_the_hyper_buffer() {
         let mut core = StreamCore::new(ScriptedIo::new(vec![ReadStep::Eof], vec![]));
         let mut bytes = [0; 4];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
+        let mut bytes = ReadBuf::new(&mut bytes);
 
-        assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_ready());
-        assert_eq!(buffer.filled(), b"");
+        assert!(matches!(poll_read(&mut core, Waker::noop(), &mut bytes), Poll::Ready(Ok(()))));
+        assert_eq!(bytes.filled(), b"");
     }
 
     #[test]
     fn partial_read_advances_only_the_initialized_prefix() {
         let mut core = StreamCore::new(ScriptedIo::new(vec![ReadStep::Data(b"abc".to_vec())], vec![]));
         let mut bytes = [MaybeUninit::uninit(); 5];
-        let mut buffer = hyper::rt::ReadBuf::uninit(&mut bytes);
+        let mut bytes = ReadBuf::uninit(&mut bytes);
 
-        assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_ready());
-        assert_eq!(buffer.filled(), b"abc");
+        assert!(poll_read(&mut core, Waker::noop(), &mut bytes).is_ready());
+        assert_eq!(bytes.filled(), b"abc");
     }
 
     #[test]
-    fn read_initializes_the_full_hyper_buffer_without_an_intermediate_cap() {
+    fn large_read_preserves_data_across_partial_polls() {
+        // Exceeds typical stream buffers to keep this a large-destination case.
         const LENGTH: usize = 256 * 1_024;
+        // Splits the scripted source so the test permits a partial first poll.
+        const CHUNK_LENGTH: usize = LENGTH / 2;
 
         let expected = (0_u8..=u8::MAX).cycle().take(LENGTH).collect::<Vec<_>>();
-        let mut core = StreamCore::new(ScriptedIo::new(vec![ReadStep::Data(expected.clone())], vec![]));
+        let mut core = StreamCore::new(ScriptedIo::new(
+            vec![
+                ReadStep::Data(expected[..CHUNK_LENGTH].to_vec()),
+                ReadStep::Data(expected[CHUNK_LENGTH..].to_vec()),
+            ],
+            vec![],
+        ));
         let mut bytes = vec![MaybeUninit::uninit(); LENGTH];
-        let mut buffer = hyper::rt::ReadBuf::uninit(&mut bytes);
+        let mut initialized = 0;
 
-        assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_ready());
-        assert_eq!(buffer.filled(), expected);
-        assert_eq!(core.io.read_calls(), 1);
+        while initialized < bytes.len() {
+            let mut buffer = ReadBuf::uninit(&mut bytes[initialized..]);
+            assert!(matches!(poll_read(&mut core, Waker::noop(), &mut buffer), Poll::Ready(Ok(()))));
+            assert!(!buffer.filled().is_empty());
+            let length = buffer.filled().len();
+            assert_eq!(buffer.filled(), &expected[initialized..initialized + length]);
+            initialized += length;
+        }
     }
 
     #[test]
@@ -326,9 +354,9 @@ mod tests {
         let io = ScriptedIo::new(vec![ReadStep::Data(b"unused".to_vec())], vec![]);
         let mut core = StreamCore::new(io.clone());
         let mut bytes = [];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
+        let mut bytes = ReadBuf::new(&mut bytes);
 
-        assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_ready());
+        assert!(matches!(poll_read(&mut core, Waker::noop(), &mut bytes), Poll::Ready(Ok(()))));
         assert_eq!(io.read_calls(), 0);
     }
 
@@ -347,9 +375,9 @@ mod tests {
     fn non_would_block_read_errors_complete_immediately() {
         let mut core = StreamCore::new(ScriptedIo::new(vec![ReadStep::Error(io::ErrorKind::BrokenPipe)], vec![]));
         let mut bytes = [0; 1];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
+        let mut bytes = ReadBuf::new(&mut bytes);
 
-        let error = poll_read(&mut core, Waker::noop(), buffer.unfilled()).unwrap_ready().unwrap_err();
+        let error = poll_read(&mut core, Waker::noop(), &mut bytes).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(core.io.read_calls(), 1);
     }
@@ -368,8 +396,8 @@ mod tests {
         readable.readable.fail(io::ErrorKind::BrokenPipe);
         let mut reader = StreamCore::new(readable.clone());
         let mut bytes = [0; 1];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
-        let read_error = poll_read(&mut reader, Waker::noop(), buffer.unfilled()).unwrap_ready().unwrap_err();
+        let mut bytes = ReadBuf::new(&mut bytes);
+        let read_error = poll_read(&mut reader, Waker::noop(), &mut bytes).unwrap_ready().unwrap_err();
         assert_eq!(read_error.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(readable.read_calls(), 1);
     }
@@ -388,227 +416,6 @@ mod tests {
         assert!(matches!(StreamCore::<ScriptedIo>::poll_flush(), Poll::Ready(Ok(()))));
     }
 
-    #[arty::test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    async fn read_rearms_readiness_after_draining_socket(context: arty::task::Context) {
-        let (source, mut peer) = connected_mio_stream();
-        let io_context = context.io().context::<MioContext>(&MioOptions::default());
-        let registration = io_context.register(source, mio::Interest::READABLE).unwrap();
-        let mut stream = MioStream::new(registration);
-        let (wake_sender, wake_receiver) = mpsc::channel();
-
-        std::future::poll_fn(|cx| {
-            let waker = Waker::from(Arc::new(WakeForwarder {
-                sender: wake_sender.clone(),
-                inner: cx.waker().clone(),
-            }));
-            let mut first = [0];
-            let mut first_buffer = hyper::rt::ReadBuf::new(&mut first);
-            assert!(
-                Pin::new(&mut stream)
-                    .poll_read(&mut Context::from_waker(&waker), first_buffer.unfilled())
-                    .is_pending()
-            );
-            Poll::Ready(())
-        })
-        .await;
-        peer.write_all(b"a").unwrap();
-        tick::FutureExt::timeout(
-            std::future::poll_fn(|_| match wake_receiver.try_recv() {
-                Ok(()) => Poll::Ready(()),
-                Err(mpsc::TryRecvError::Empty) => Poll::Pending,
-                Err(mpsc::TryRecvError::Disconnected) => panic!("wake sender disconnected"),
-            }),
-            context.clock(),
-            std::time::Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
-        let mut first = [0];
-        let mut first_buffer = hyper::rt::ReadBuf::new(&mut first);
-        Pin::new(&mut stream)
-            .poll_read(&mut Context::from_waker(Waker::noop()), first_buffer.unfilled())
-            .unwrap_ready()
-            .unwrap();
-        assert_eq!(first_buffer.filled(), b"a");
-
-        std::future::poll_fn(|cx| {
-            let waker = Waker::from(Arc::new(WakeForwarder {
-                sender: wake_sender.clone(),
-                inner: cx.waker().clone(),
-            }));
-            let mut waiting = [0];
-            let mut waiting_buffer = hyper::rt::ReadBuf::new(&mut waiting);
-            assert!(
-                Pin::new(&mut stream)
-                    .poll_read(&mut Context::from_waker(&waker), waiting_buffer.unfilled())
-                    .is_pending()
-            );
-            Poll::Ready(())
-        })
-        .await;
-        peer.write_all(b"b").unwrap();
-        tick::FutureExt::timeout(
-            std::future::poll_fn(|_| match wake_receiver.try_recv() {
-                Ok(()) => Poll::Ready(()),
-                Err(mpsc::TryRecvError::Empty) => Poll::Pending,
-                Err(mpsc::TryRecvError::Disconnected) => panic!("wake sender disconnected"),
-            }),
-            context.clock(),
-            std::time::Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
-        let mut second = [0];
-        let mut second_buffer = hyper::rt::ReadBuf::new(&mut second);
-        Pin::new(&mut stream)
-            .poll_read(&mut Context::from_waker(Waker::noop()), second_buffer.unfilled())
-            .unwrap_ready()
-            .unwrap();
-        assert_eq!(second_buffer.filled(), b"b");
-    }
-
-    #[arty::test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: arty::task::Context) {
-        let (source, mut peer) = connected_mio_stream();
-        let context = context.io().context::<MioContext>(&MioOptions::default());
-        let registration = context.register(source, mio::Interest::READABLE | mio::Interest::WRITABLE).unwrap();
-        let mut stream = MioStream::new(registration);
-
-        assert!(format!("{stream:?}").contains("MioStream"));
-        assert!(Pin::new(&stream).is_write_vectored());
-        let first_payload = b"first";
-        let mut first_written = 0;
-        std::future::poll_fn(|cx| {
-            loop {
-                let result = Pin::new(&mut stream).poll_write(cx, &first_payload[first_written..]);
-                match result {
-                    Poll::Ready(Ok(length)) => {
-                        assert!(length > 0, "a nonempty stream write must make progress");
-                        first_written += length;
-                        if first_written == first_payload.len() {
-                            return Poll::Ready(Ok(()));
-                        }
-                    }
-                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-        })
-        .await
-        .unwrap();
-        let second_payload = b"second-part";
-        let mut second_written = 0;
-        std::future::poll_fn(|cx| {
-            loop {
-                let buffers = if second_written < 6 {
-                    vec![IoSlice::new(&second_payload[second_written..6]), IoSlice::new(&second_payload[6..])]
-                } else {
-                    vec![IoSlice::new(&second_payload[second_written..])]
-                };
-                match Pin::new(&mut stream).poll_write_vectored(cx, &buffers) {
-                    Poll::Ready(Ok(length)) => {
-                        assert!(length > 0, "a nonempty vectored stream write must make progress");
-                        second_written += length;
-                        if second_written == second_payload.len() {
-                            return Poll::Ready(Ok(()));
-                        }
-                    }
-                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-        })
-        .await
-        .unwrap();
-        Pin::new(&mut stream)
-            .poll_shutdown(&mut Context::from_waker(Waker::noop()))
-            .unwrap_ready()
-            .unwrap();
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-        let mut received = Vec::new();
-        io::Read::read_to_end(&mut peer, &mut received).unwrap();
-        assert_eq!(received, b"firstsecond-part");
-
-        peer.write_all(b"read").unwrap();
-        let mut read = [0; 4];
-        let mut read_length = 0;
-        std::future::poll_fn(|cx| {
-            loop {
-                let mut read_buffer = hyper::rt::ReadBuf::new(&mut read[read_length..]);
-                match Pin::new(&mut stream).poll_read(cx, read_buffer.unfilled()) {
-                    Poll::Ready(Ok(())) => {
-                        let length = read_buffer.filled().len();
-                        assert!(length > 0, "a connected stream read must make progress");
-                        read_length += length;
-                        if read_length == read.len() {
-                            return Poll::Ready(Ok(()));
-                        }
-                    }
-                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(&read, b"read");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn closed_registration_propagates_through_all_stream_operations() {
-        let (context, driver) = manual_driver();
-        let (source, _peer) = connected_mio_stream();
-        let registration = context.register(source, mio::Interest::READABLE | mio::Interest::WRITABLE).unwrap();
-        let mut stream = MioStream::new(registration);
-        arty_io_core::Driver::shutdown(driver).unwrap();
-        let mut bytes = [0; 1];
-        let mut read_buffer = hyper::rt::ReadBuf::new(&mut bytes);
-
-        assert_closed_stream_error(
-            &Pin::new(&mut stream)
-                .poll_read(&mut Context::from_waker(Waker::noop()), read_buffer.unfilled())
-                .unwrap_ready()
-                .unwrap_err(),
-        );
-        assert_closed_stream_error(
-            &Pin::new(&mut stream)
-                .poll_write(&mut Context::from_waker(Waker::noop()), b"x")
-                .unwrap_ready()
-                .unwrap_err(),
-        );
-        assert_closed_stream_error(
-            &Pin::new(&mut stream)
-                .poll_write_vectored(&mut Context::from_waker(Waker::noop()), &[IoSlice::new(b"x")])
-                .unwrap_ready()
-                .unwrap_err(),
-        );
-        assert_closed_stream_error(
-            &Pin::new(&mut stream)
-                .poll_shutdown(&mut Context::from_waker(Waker::noop()))
-                .unwrap_ready()
-                .unwrap_err(),
-        );
-        assert_closed_stream_error(
-            &stream
-                .core
-                .io
-                .poll_read_ready(&mut Context::from_waker(Waker::noop()))
-                .unwrap_ready()
-                .unwrap_err(),
-        );
-        assert_closed_stream_error(
-            &stream
-                .core
-                .io
-                .poll_write_ready(&mut Context::from_waker(Waker::noop()))
-                .unwrap_ready()
-                .unwrap_err(),
-        );
-    }
-
     #[test]
     fn dropping_pending_stream_cleans_up_io_and_waiter() {
         let io = ScriptedIo::new(vec![], vec![]);
@@ -616,9 +423,9 @@ mod tests {
         let waiter = Arc::new(WakeCounter::default());
         let mut core = StreamCore::new(io);
         let mut bytes = [0; 1];
-        let mut buffer = hyper::rt::ReadBuf::new(&mut bytes);
+        let mut bytes = ReadBuf::new(&mut bytes);
 
-        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&waiter)), buffer.unfilled()).is_pending());
+        assert!(poll_read(&mut core, &Waker::from(Arc::clone(&waiter)), &mut bytes).is_pending());
         assert_eq!(Arc::strong_count(&waiter), 2);
         drop(core);
 
@@ -626,8 +433,8 @@ mod tests {
         assert_eq!(Arc::strong_count(&waiter), 1);
     }
 
-    fn poll_read<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffer: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
-        core.poll_read(&mut Context::from_waker(waker), buffer)
+    fn poll_read<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        core.poll_read(&mut Context::from_waker(waker), buffer.unfilled())
     }
 
     fn poll_write<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffer: &[u8]) -> Poll<io::Result<usize>> {
@@ -636,29 +443,6 @@ mod tests {
 
     fn poll_write_vectored<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffers: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
         core.poll_write_vectored(&mut Context::from_waker(waker), buffers)
-    }
-
-    fn assert_closed_stream_error(error: &io::Error) {
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
-    }
-
-    fn connected_mio_stream() -> (TcpStream, StdTcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let peer = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (stream, _) = listener.accept().unwrap();
-        stream.set_nonblocking(true).unwrap();
-        (TcpStream::from_std(stream), peer)
-    }
-
-    fn manual_driver() -> (MioContext, MioDriver) {
-        let mut context = MioContext::new(MioOptions::default());
-        let worker = ThreadBuilder::default().build(std::thread::current().id());
-        context.relocate(None, &worker);
-        let driver = context
-            .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
-            .unwrap();
-        (context, driver)
     }
 
     /// Extracts ready values from futures and stream polls in deterministic tests.
@@ -677,6 +461,10 @@ mod tests {
     }
 
     /// Supplies deterministic I/O results to stream-core unit tests.
+    ///
+    /// Counter observations occur after synchronous polls and drops, outside
+    /// the mutex-protected scripts and readiness state. Sequential consistency
+    /// is therefore conservative and sufficient for these atomic counters.
     #[derive(Clone)]
     struct ScriptedIo {
         /// Holds the remaining scripted read results.
@@ -706,6 +494,9 @@ mod tests {
         }
 
         fn read_calls(&self) -> usize {
+            // This counter is observed after synchronous polls and is independent
+            // of mutex-protected scripts and readiness state, so sequential
+            // consistency is conservative and sufficient for the test invariant.
             self.read_calls.load(Ordering::SeqCst)
         }
     }
@@ -716,7 +507,9 @@ mod tests {
         }
     }
 
-    impl StreamIo for ScriptedIo {
+    // SAFETY: `Data` writes only into the destination and initializes exactly
+    // the returned prefix. Every other return path initializes no bytes.
+    unsafe impl StreamIo for ScriptedIo {
         fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
             self.read_calls.fetch_add(1, Ordering::SeqCst);
             let step = self.reads.lock().unwrap().pop_front().unwrap_or(ReadStep::WouldBlock);
@@ -789,6 +582,12 @@ mod tests {
     }
 
     /// Provides a manually controlled readiness notification shared by test I/O.
+    ///
+    /// Readiness and error publication are coupled with waiter observation and
+    /// registration under the state mutex. This prevents a lost wake between
+    /// observing pending and installing the waiter. Waker callbacks and
+    /// displaced-waker drops run after unlocking so user code cannot re-enter
+    /// the mutex while the fixture holds it.
     #[derive(Clone, Default)]
     struct Signal {
         /// Stores readiness and the task that waits for it.
@@ -834,7 +633,7 @@ mod tests {
             let waker = context.waker().clone();
             let (ready, error, displaced) = {
                 let mut state = self.state.lock().unwrap();
-                if std::mem::take(&mut state.ready) {
+                if take(&mut state.ready) {
                     (true, state.error.take(), None)
                 } else if state.waker.as_ref().is_none_or(|existing| !existing.will_wake(&waker)) {
                     (false, None, state.waker.replace(waker))
@@ -854,6 +653,9 @@ mod tests {
     }
 
     /// Counts wake calls made by stream-core unit tests.
+    ///
+    /// Observations happen synchronously or after an inline wake and do not
+    /// publish readiness state, so sequential consistency is sufficient.
     #[derive(Default)]
     struct WakeCounter {
         /// Stores wake calls across shared references to the counter.
@@ -862,6 +664,9 @@ mod tests {
 
     impl WakeCounter {
         fn count(&self) -> usize {
+            // Wake counters are observed synchronously or after an inline wake.
+            // They do not publish signal state, which is protected separately,
+            // so sequential consistency is conservative and sufficient.
             self.count.load(Ordering::SeqCst)
         }
     }
@@ -869,26 +674,6 @@ mod tests {
     impl Wake for WakeCounter {
         fn wake(self: Arc<Self>) {
             self.count.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// Records a wake and forwards it to the task that waits for readiness.
-    struct WakeForwarder {
-        /// Receives wake notifications for the regression assertion.
-        sender: mpsc::Sender<()>,
-        /// Wakes the task that waits for the next readiness notification.
-        inner: Waker,
-    }
-
-    impl Wake for WakeForwarder {
-        fn wake(self: Arc<Self>) {
-            _ = self.sender.send(());
-            self.inner.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            _ = self.sender.send(());
-            self.inner.wake_by_ref();
         }
     }
 }

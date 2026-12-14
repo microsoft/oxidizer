@@ -3,6 +3,9 @@
 
 use std::future::poll_fn;
 use std::io;
+use std::iter::repeat_with;
+use std::marker::PhantomData;
+use std::mem::replace;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -23,49 +26,22 @@ use tick::Clock;
 
 use crate::MioStream;
 use crate::error::{
-    AttemptFailure, AttemptPhase, LABEL_DNS, LABEL_RUNTIME, LABEL_SCHEME_NOT_ALLOWED, NoSocketAddresses, UnsupportedScheme,
-    connect_failures, io_error,
+    AttemptFailure, AttemptPhase, LABEL_DNS, LABEL_RUNTIME, LABEL_SCHEME_NOT_ALLOWED, NoSocketAddresses, SocketOptionFailure,
+    UnsupportedScheme, connect_failures, io_error,
 };
 use crate::stream::registration_closed;
 
-/// Gives the first connection attempt a brief chance to progress before the
-/// connector starts another address attempt.
+/// Staggers another address attempt while a connection remains pending.
 ///
 /// This is the recommended default Connection Attempt Delay from RFC 8305 Section 5.
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 
-/// Resolves an endpoint host into addresses for connection attempts.
-trait Resolver {
-    fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<Vec<SocketAddr>>> + Send + 'static;
-}
-
-/// Starts one connection attempt and exposes a single-stream result.
-trait Dialer {
-    /// Stream returned by a successful connection attempt.
-    type Stream;
-    /// Unpinned connection future stored in the attempt set.
-    type Future: Future<Output = std::result::Result<Self::Stream, AttemptFailure>> + Send + Unpin;
-
-    fn connect(&self, address: SocketAddr) -> Self::Future;
-}
-
-/// Configuration for [`MioConnector`].
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
-pub struct MioConnectorOptions {
-    /// Socket settings for every outbound TCP connection.
-    pub socket: SocketOptions,
-}
-
-impl MioConnectorOptions {
-    /// Sets the socket settings for every outbound TCP connection.
-    #[must_use]
-    #[inline]
-    pub fn socket(mut self, socket: SocketOptions) -> Self {
-        self.socket = socket;
-        self
-    }
-}
+/// Bounds consecutive interrupt retries in debug builds without a clock.
+///
+/// This arbitrary limit gives mutation tests a deterministic progress check
+/// while production connection attempts continue retrying interrupted calls.
+#[cfg(debug_assertions)]
+const MAX_INTERRUPT_RETRIES: u8 = 64;
 
 /// A cloneable service that opens Arty Mio TCP streams for Hyper.
 ///
@@ -95,7 +71,11 @@ pub struct MioConnector {
 
 impl MioConnector {
     /// Creates a connector for one Arty worker.
+    ///
+    /// The supplied context must be associated with an active Mio driver, as
+    /// demonstrated in the crate-level example.
     #[must_use]
+    #[inline]
     pub const fn new(context: MioContext, scheduler: Scheduler, clock: Clock, options: MioConnectorOptions) -> Self {
         Self {
             context,
@@ -109,7 +89,6 @@ impl MioConnector {
 impl Service<BaseUri> for MioConnector {
     type Out = Result<MioStream>;
 
-    #[inline]
     async fn execute(&self, input: BaseUri) -> Self::Out {
         validate_scheme(&input)?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "validate_scheme restricts the URI to http or https, both of which always have an effective port.")]
@@ -133,6 +112,57 @@ impl Service<BaseUri> for MioConnector {
             &dialer,
         )
         .await
+    }
+}
+
+/// Configuration for [`MioConnector`].
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct MioConnectorOptions {
+    /// Socket settings for every outbound TCP connection.
+    pub socket: SocketOptions,
+}
+
+impl MioConnectorOptions {
+    /// Sets the socket settings for every outbound TCP connection.
+    #[must_use]
+    #[inline]
+    pub fn socket(mut self, socket: SocketOptions) -> Self {
+        self.socket = socket;
+        self
+    }
+}
+
+/// Resolves an endpoint host into a nonempty address set.
+trait Resolver {
+    fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<ResolvedAddresses>> + Send + 'static;
+}
+
+/// Starts one connection attempt and exposes a single-stream result.
+trait Dialer {
+    /// Stream returned by a successful connection attempt.
+    type Stream;
+    /// Unpinned connection future stored in the attempt set.
+    type Future: Future<Output = std::result::Result<Self::Stream, AttemptFailure>> + Send + Unpin;
+
+    fn connect(&self, address: SocketAddr) -> Self::Future;
+}
+
+/// Stores a successful resolution result that contains at least one address.
+#[derive(Debug)]
+struct ResolvedAddresses {
+    /// Ordered addresses passed to the connection race.
+    addresses: Vec<SocketAddr>,
+}
+
+impl ResolvedAddresses {
+    /// Rejects an empty result at the resolver boundary.
+    fn try_new(addresses: Vec<SocketAddr>) -> io::Result<Self> {
+        if addresses.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, NoSocketAddresses::new()));
+        }
+
+        Ok(Self { addresses })
     }
 }
 
@@ -169,6 +199,9 @@ where
 }
 
 /// Moves blocking system name resolution off the Arty async worker.
+///
+/// Dropping the returned future stops the wait and prevents later dialing. It
+/// does not cancel a lookup already submitted to the blocking pool.
 #[derive(Clone, Copy)]
 struct SystemResolver<'a> {
     /// Arty task scheduler used to run blocking name resolution.
@@ -176,7 +209,7 @@ struct SystemResolver<'a> {
 }
 
 impl Resolver for SystemResolver<'_> {
-    fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<Vec<SocketAddr>>> + Send + 'static {
+    fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<ResolvedAddresses>> + Send + 'static {
         let scheduler = self.scheduler.clone();
         async move {
             let join_result = scheduler
@@ -192,18 +225,16 @@ impl Resolver for SystemResolver<'_> {
     }
 }
 
-fn collect_socket_addrs(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<Vec<SocketAddr>> {
-    let addresses = addresses.collect::<Vec<_>>();
-    if addresses.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, NoSocketAddresses::new()));
-    }
-    Ok(addresses)
+fn collect_socket_addrs(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<ResolvedAddresses> {
+    ResolvedAddresses::try_new(addresses.collect())
 }
 
 /// Validates and orders the addresses returned by a blocking name lookup.
-fn prepare_socket_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<Vec<SocketAddr>> {
+fn prepare_socket_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<ResolvedAddresses> {
     let addresses = collect_socket_addrs(addresses)?;
-    Ok(order_addresses(addresses))
+    Ok(ResolvedAddresses {
+        addresses: order_addresses(addresses.addresses),
+    })
 }
 
 /// Converts a blocking-task abort into the connector's runtime error.
@@ -211,13 +242,13 @@ fn blocking_join_error(error: JoinError) -> HttpError {
     HttpError::other(error, RecoveryInfo::unavailable(), LABEL_RUNTIME)
 }
 
-fn order_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     if addresses.len() <= 1 {
         return addresses;
     }
 
     let mut unique = Vec::with_capacity(addresses.len());
-    for address in addresses {
+    for &address in &addresses {
         if !unique.contains(&address) {
             unique.push(address);
         }
@@ -226,31 +257,29 @@ fn order_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     let prefer_ipv6 = unique.first().is_some_and(SocketAddr::is_ipv6);
     let mut ipv4 = unique.iter().copied().filter(SocketAddr::is_ipv4);
     let mut ipv6 = unique.iter().copied().filter(SocketAddr::is_ipv6);
-    let mut ordered = Vec::with_capacity(unique.len());
+    addresses.clear();
 
-    while ordered.len() < unique.len() {
-        let before = ordered.len();
+    while addresses.len() < unique.len() {
+        let before = addresses.len();
         let first = if prefer_ipv6 { ipv6.next() } else { ipv4.next() };
         let second = if prefer_ipv6 { ipv4.next() } else { ipv6.next() };
-        ordered.extend(first);
-        ordered.extend(second);
-        debug_assert!(ordered.len() > before, "interleaving must advance while unique addresses remain");
+        addresses.extend(first);
+        addresses.extend(second);
+        debug_assert!(
+            addresses.len() > before,
+            "the disjoint IPv4 and IPv6 iterators must contain an address while unique addresses remain unordered"
+        );
     }
 
-    ordered
+    addresses
 }
 
-async fn race_connections<D>(clock: &Clock, addresses: Vec<SocketAddr>, dialer: &D) -> Result<D::Stream>
+async fn race_connections<D>(clock: &Clock, addresses: ResolvedAddresses, dialer: &D) -> Result<D::Stream>
 where
     D: Dialer + Sync,
     D::Stream: Send,
 {
-    if addresses.is_empty() {
-        return Err(io_error(
-            io::Error::new(io::ErrorKind::AddrNotAvailable, NoSocketAddresses::new()),
-            LABEL_DNS,
-        ));
-    }
+    let addresses = addresses.addresses;
 
     if let [address] = addresses.as_slice() {
         return dial_single(dialer, *address).await;
@@ -258,7 +287,7 @@ where
 
     // #[gamma::skip(expr.increment, reason = "Extra unused None slots are ignored by active-count tracking and flatten().")]
     let mut attempts = Attempts::new(addresses.len());
-    let mut failures = std::iter::repeat_with(|| None)
+    let mut failures = repeat_with(|| None)
         // #[gamma::skip(expr.increment, reason = "Extra unused None slots are ignored by active-count tracking and flatten().")]
         .take(addresses.len())
         .collect::<Vec<Option<AttemptFailure>>>();
@@ -283,25 +312,17 @@ where
             if let Some((index, result)) = attempt {
                 match result {
                     Ok(stream) => return Ok(stream),
-                    Err(error) => {
-                        failures[index] = Some(error);
-                        launch(&mut attempts, next, addresses[next], dialer);
-                        next += 1;
-                        // #[gamma::skip(cond.always_true, expr.increment, reason = "Arming an unused delay after the final launch affects timer construction but cannot change connector behavior; the remaining-address boundary is tested directly.")]
-                        if has_unlaunched_addresses(next, addresses.len()) {
-                            delay = clock.delay(HAPPY_EYEBALLS_DELAY);
-                        }
-                    }
+                    Err(error) => failures[index] = Some(error),
                 }
-            } else {
-                launch(&mut attempts, next, addresses[next], dialer);
-                next += 1;
-                // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_false, cond.always_true, cond.negate, expr.decrement, expr.increment, reason = "The helper's remaining-address boundary and stagger behavior are tested directly; these call-site mutants duplicate the covered guard.")]
-                if has_unlaunched_addresses(next, addresses.len()) {
-                    // The completed delay needs replacement only when another address remains.
-                    // #[gamma::skip(stmt.delete_assign, reason = "The controlled Delay has already completed, and its subsequent poll recreates the same launch boundary as replacing it.")]
-                    delay = clock.delay(HAPPY_EYEBALLS_DELAY);
-                }
+            }
+
+            launch(&mut attempts, next, addresses[next], dialer);
+            next += 1;
+            // The completed delay needs replacement only when another address remains.
+            // #[gamma::skip(cond.always_true, cond.always_false, cond.negate, reason = "The helper's remaining-address boundary is tested directly, and both launch triggers share this transition.")]
+            if has_unlaunched_addresses(next, addresses.len()) {
+                // #[gamma::skip(stmt.delete_assign, reason = "The controlled Delay has already completed, and its subsequent poll recreates the same launch boundary as replacing it.")]
+                delay = clock.delay(HAPPY_EYEBALLS_DELAY);
             }
         }
     }
@@ -345,7 +366,7 @@ where
 
 /// Creates Mio TCP connection futures with the connector's worker state.
 struct MioDialer<'a> {
-    /// Worker-bound context that registers connected sockets.
+    /// Mio context used to register sockets for connection attempts.
     context: &'a MioContext,
     /// Socket configuration copied into each connection attempt.
     options: SocketOptions,
@@ -387,15 +408,16 @@ enum MioConnectState<'a> {
 impl Future for MioConnectFuture<'_> {
     type Output = std::result::Result<MioStream, AttemptFailure>;
 
+    #[expect(clippy::panic, reason = "polling a completed private future violates its Future lifecycle")]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let registration = match std::mem::replace(&mut this.state, MioConnectState::Done) {
+        let registration = match replace(&mut this.state, MioConnectState::Done) {
             MioConnectState::Start(context) => match start_connection(context, this.address, this.options) {
                 Ok(registration) => registration,
                 Err(error) => return Poll::Ready(Err(error)),
             },
             MioConnectState::Connecting(registration) => registration,
-            MioConnectState::Done => return Poll::Ready(Err(completed_dial_error(this.address))),
+            MioConnectState::Done => panic!("MioConnectFuture was polled after it returned Ready"),
         };
 
         match poll_complete_connect(&registration, cx) {
@@ -413,10 +435,6 @@ impl Future for MioConnectFuture<'_> {
     }
 }
 
-fn completed_dial_error(address: SocketAddr) -> AttemptFailure {
-    AttemptFailure::from_completed_dial(address)
-}
-
 /// Creates and registers the socket used by one connection attempt.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn start_connection(
@@ -427,7 +445,7 @@ fn start_connection(
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The OS controls immediate TCP connect failures and provides no deterministic fault injection.")]
     let stream = TcpStream::connect(address).map_err(|error| AttemptFailure::from_io(address, AttemptPhase::Connect, error))?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The OS controls socket-option rejection without deterministic fault injection.")]
-    apply_buffer_options(&stream, options).map_err(|error| AttemptFailure::from_io(address, AttemptPhase::SocketOption, error))?;
+    apply_buffer_options(&stream, options).map_err(|error| AttemptFailure::from_socket_option(address, error))?;
     context
         .register(stream, Interest::READABLE | Interest::WRITABLE)
         .map_err(|error| AttemptFailure::from_registration(address, error))
@@ -444,28 +462,35 @@ fn finish_connection(
             .source()
             .map_err(registration_closed)
             .and_then(|source| source.set_nodelay(no_delay))
-            .map_err(|error| AttemptFailure::from_io(address, AttemptPhase::SocketOption, error))?;
+            .map_err(|error| AttemptFailure::from_socket_option(address, SocketOptionFailure::no_delay(no_delay, error)))?;
     }
 
     Ok(MioStream::new(registration))
 }
 
-// #[gamma::skip(fn_value.ok, reason = "The real-socket smoke test cannot observe set-buffer requests through host-specific OS rounding, while apply_buffer_options_with tests exact values and error propagation.")]
-fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> io::Result<()> {
-    let socket = SockRef::from(stream);
+fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> std::result::Result<(), SocketOptionFailure> {
+    let stream = SockRef::from(stream);
     apply_buffer_options_with(
         options,
-        |size| socket.set_recv_buffer_size(size),
-        |size| socket.set_send_buffer_size(size),
+        |size| {
+            stream
+                .set_recv_buffer_size(size)
+                .map_err(|error| SocketOptionFailure::receive_buffer_size(size, error))
+        },
+        |size| {
+            stream
+                .set_send_buffer_size(size)
+                .map_err(|error| SocketOptionFailure::send_buffer_size(size, error))
+        },
     )
 }
 
 /// Applies configured buffer sizes through supplied socket operations.
-fn apply_buffer_options_with(
+fn apply_buffer_options_with<E>(
     options: SocketOptions,
-    set_recv: impl FnOnce(usize) -> io::Result<()>,
-    set_send: impl FnOnce(usize) -> io::Result<()>,
-) -> io::Result<()> {
+    set_recv: impl FnOnce(usize) -> std::result::Result<(), E>,
+    set_send: impl FnOnce(usize) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     if let Some(size) = options.receive_buffer_size {
         set_recv(size as usize)?;
     }
@@ -503,7 +528,10 @@ impl ConnectSocket for Registered<TcpStream> {
 }
 
 fn poll_complete_connect_with(socket: &impl ConnectSocket, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-    loop {
+    #[cfg(debug_assertions)]
+    let mut interrupts = 0_u8;
+
+    'readiness: loop {
         match socket.poll_write_ready(context) {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
@@ -513,8 +541,24 @@ fn poll_complete_connect_with(socket: &impl ConnectSocket, context: &mut Context
         loop {
             match socket.check_connect() {
                 ConnectStep::Ready => return Poll::Ready(Ok(())),
-                ConnectStep::Retry => {}
-                ConnectStep::Wait => break,
+                ConnectStep::Retry => {
+                    // Progress check for mutation testing so a mutated check cannot spin forever.
+                    #[cfg(debug_assertions)]
+                    {
+                        debug_assert!(
+                            interrupts < MAX_INTERRUPT_RETRIES,
+                            "connection check exceeded {MAX_INTERRUPT_RETRIES} consecutive interrupted retries"
+                        );
+                        interrupts = interrupts.saturating_add(1);
+                    }
+                }
+                ConnectStep::Wait => {
+                    #[cfg(debug_assertions)]
+                    {
+                        interrupts = 0;
+                    }
+                    continue 'readiness;
+                }
                 ConnectStep::Fail(error) => return Poll::Ready(Err(error)),
             }
         }
@@ -584,12 +628,12 @@ fn finish_failures(failures: Vec<Option<AttemptFailure>>) -> HttpError {
 
 /// Stores one future per resolved address until it succeeds or fails.
 struct Attempts<T, F> {
-    /// Indexed futures aligned with the addresses in resolution order.
+    /// Futures indexed by attempt order, matching the race's address list.
     slots: Vec<Option<F>>,
     /// Number of futures that still can produce a terminal result.
     active: usize,
     /// Carries the stream type through the collection's state type.
-    _stream: std::marker::PhantomData<fn() -> T>,
+    _stream: PhantomData<fn() -> T>,
 }
 
 impl<T, F> Attempts<T, F>
@@ -599,9 +643,9 @@ where
     fn new(capacity: usize) -> Self {
         Self {
             // #[gamma::skip(expr.increment, reason = "Extra unused None slots are ignored by active-count tracking and flatten().")]
-            slots: std::iter::repeat_with(|| None).take(capacity).collect(),
+            slots: repeat_with(|| None).take(capacity).collect(),
             active: 0,
-            _stream: std::marker::PhantomData,
+            _stream: PhantomData,
         }
     }
 
@@ -638,9 +682,18 @@ where
     }
 }
 
-#[cfg(feature = "benchmark")]
+#[cfg(any(test, feature = "benchmark"))]
 #[doc(hidden)]
+#[cfg_attr(
+    not(feature = "benchmark"),
+    allow(
+        unreachable_pub,
+        reason = "the normal feature build re-exports this module while unit tests compile it privately"
+    )
+)]
 pub mod benchmark {
+    use std::any::type_name;
+    use std::hint::black_box;
     use std::net::SocketAddr;
     use std::pin::{Pin, pin};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -650,7 +703,8 @@ pub mod benchmark {
     use http_extensions::Result;
     use tick::{Clock, ClockControl};
 
-    use super::{AttemptFailure, AttemptPhase, Dialer, HAPPY_EYEBALLS_DELAY, Resolver, connect_with, order_addresses};
+    use crate::connector::{Dialer, HAPPY_EYEBALLS_DELAY, ResolvedAddresses, Resolver, connect_with, order_addresses};
+    use crate::error::{AttemptFailure, AttemptPhase};
 
     /// A deterministic connector path for benchmarks.
     #[derive(Clone, Copy, Debug)]
@@ -678,12 +732,14 @@ pub mod benchmark {
         }
 
         pub(crate) fn addresses(self) -> Vec<SocketAddr> {
-            let mut addresses = vec![SocketAddr::from(([192, 0, 2, 1], 443))];
-            if !matches!(self, Self::OneAddress) {
+            let first = SocketAddr::from(([192, 0, 2, 1], 443));
+            if matches!(self, Self::OneAddress) {
+                vec![first]
+            } else {
                 // #[gamma::skip(collection.reverse_array, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, reason = "Documentation addresses and their port provide scenario labels; changing one numeric component remains behaviorally equivalent for the in-memory benchmark.")]
-                addresses.push(SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 443)));
+                let second = SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 443));
+                vec![first, second]
             }
-            addresses
         }
 
         const fn needs_delay_advance(self) -> bool {
@@ -721,7 +777,9 @@ pub mod benchmark {
 
     impl fmt::Debug for Harness {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("Harness").field("scenario", &self.scenario).finish_non_exhaustive()
+            f.debug_struct(type_name::<Self>())
+                .field("scenario", &self.scenario)
+                .finish_non_exhaustive()
         }
     }
 
@@ -755,7 +813,7 @@ pub mod benchmark {
 
     impl fmt::Debug for Output {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("Output")
+            f.debug_struct(type_name::<Self>())
                 .field("harness", &self.harness)
                 .field("result", &self.result)
                 .field("launches", &self.launches)
@@ -779,8 +837,8 @@ pub mod benchmark {
         /// Keeps the prepared state alive until after measurement.
         // #[gamma::skip(fn_value.unit, stmt.delete_call, reason = "Black-box retention intentionally has no observable behavior.")]
         pub fn retain(self) {
-            std::hint::black_box(self.harness);
-            let _ = std::hint::black_box(self.result);
+            black_box(self.harness);
+            let _ = black_box(self.result);
         }
     }
 
@@ -803,6 +861,8 @@ pub mod benchmark {
             poll_benchmark(scenario, &harness.control, future.as_mut())
         };
 
+        // The counter only records same-thread observations after synchronous
+        // polling. It does not publish associated state or synchronize tasks.
         let launches = harness.dialer.launches.load(Ordering::Relaxed);
         Output { harness, result, launches }
     }
@@ -847,9 +907,13 @@ pub mod benchmark {
     }
 
     impl Resolver for ScriptedResolver {
-        fn resolve(&self, _host: String, _port: u16) -> impl Future<Output = Result<Vec<SocketAddr>>> + Send + 'static {
+        fn resolve(&self, _host: String, _port: u16) -> impl Future<Output = Result<ResolvedAddresses>> + Send + 'static {
             let scenario = self.scenario;
-            async move { Ok(order_addresses(scenario.addresses())) }
+            async move {
+                Ok(ResolvedAddresses {
+                    addresses: order_addresses(scenario.addresses()),
+                })
+            }
         }
     }
 
@@ -868,7 +932,10 @@ pub mod benchmark {
     struct ScriptedDialer {
         /// Defines the result of each attempt in launch order.
         scripts: &'static [AttemptScript],
-        /// Counts launched attempts so the benchmark can report connector behavior.
+        /// Counts launches for a same-thread benchmark observation after polling.
+        ///
+        /// Relaxed ordering is sufficient because this counter does not publish
+        /// other state and is never used to synchronize the benchmark's polling.
         launches: AtomicUsize,
     }
 
@@ -925,7 +992,18 @@ pub mod benchmark {
     #[cfg(test)]
     #[cfg_attr(coverage_nightly, coverage(off))]
     mod tests {
+        use std::panic::{RefUnwindSafe, UnwindSafe};
+
+        use static_assertions::{assert_impl_all, assert_not_impl_any};
+
         use super::*;
+
+        assert_impl_all!(Scenario: UnwindSafe, RefUnwindSafe);
+        // The controlled clock exposes interior-mutability timer state, so an
+        // unwind cannot promise that externally coordinated state is unchanged.
+        assert_not_impl_any!(Harness: UnwindSafe, RefUnwindSafe);
+        // Output retains the controlled clock and an opaque HttpError cause.
+        assert_not_impl_any!(Output: UnwindSafe, RefUnwindSafe);
 
         #[test]
         #[should_panic(expected = "cannot launch attempt")]
@@ -946,55 +1024,46 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::error::Error as _;
+    use std::future::{pending, ready};
+    use std::iter::empty;
+    #[cfg(debug_assertions)]
+    use std::iter::once;
     use std::net::{TcpListener, TcpStream as StdTcpStream};
-    #[cfg(feature = "benchmark")]
     use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::task::Waker;
+    use std::task::{Wake, Waker};
 
     use arty_io_core::{Driver as _, DriverOptions, DriverRole, IoContext as _};
     use arty_mio::{MioDriver, MioOptions};
     use future_assert::FutureTestExt as _;
     use ohno::Labeled as _;
     use seatbelt::{Recovery as _, RecoveryKind};
-    use socket2::{Domain, Socket, Type};
     use thread_aware::{ThreadAware as _, ThreadBuilder};
     use tick::ClockControl;
 
     use super::*;
+    use crate::error::{ConnectFailures, SocketOptionKind, SocketOptionValue};
 
-    #[cfg(feature = "benchmark")]
     #[test]
     #[should_panic(expected = "remained pending")]
     fn benchmark_poll_rejects_unexpected_pending() {
         let control = ClockControl::new();
 
-        benchmark::poll_benchmark(benchmark::Scenario::OneAddress, &control, pin!(std::future::pending::<()>()));
+        benchmark::poll_benchmark(benchmark::Scenario::OneAddress, &control, pin!(pending::<()>()));
     }
 
-    #[cfg(feature = "benchmark")]
     #[test]
     #[should_panic(expected = "remained pending")]
     fn benchmark_poll_does_not_advance_clock_for_immediate_scenario() {
         let control = ClockControl::new();
         let mut polls = 0;
-        let future = std::future::poll_fn(move |_| {
+        let future = poll_fn(move |_| {
             polls += 1;
             if polls == 1 { Poll::Pending } else { Poll::Ready(()) }
         });
 
         benchmark::poll_benchmark(benchmark::Scenario::OneAddress, &control, pin!(future));
-    }
-
-    #[test]
-    fn connector_options_preserve_socket_settings() {
-        let socket = SocketOptions::default()
-            .no_delay(true)
-            .receive_buffer_size(65_536)
-            .send_buffer_size(65_536);
-
-        assert_eq!(MioConnectorOptions::default().socket(socket).socket, socket);
     }
 
     #[test]
@@ -1101,6 +1170,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "consecutive interrupted retries")]
+    fn retry_burst_has_deterministic_progress_bound() {
+        let socket = ScriptedConnectSocket::new(
+            [Poll::Ready(Ok(()))],
+            repeat_with(|| ConnectStep::Retry).take(usize::from(MAX_INTERRUPT_RETRIES) + 1),
+        );
+
+        _ = poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop()));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn bounded_retry_burst_succeeds() {
+        let socket = ScriptedConnectSocket::new(
+            [Poll::Ready(Ok(()))],
+            repeat_with(|| ConnectStep::Retry)
+                .take(usize::from(MAX_INTERRUPT_RETRIES))
+                .chain(once(ConnectStep::Ready)),
+        );
+
+        assert!(matches!(
+            poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
+        socket.assert_exhausted();
+    }
+
+    #[test]
     fn wait_polls_readiness_again_without_rechecking_socket() {
         let socket = ScriptedConnectSocket::new([Poll::Ready(Ok(())), Poll::Pending], [ConnectStep::Wait]);
 
@@ -1145,24 +1243,36 @@ mod tests {
     #[test]
     fn socket_address_collection_rejects_empty_iterators_and_collects_values() {
         let address = "192.0.2.1:443".parse().unwrap();
-        let error = collect_socket_addrs(std::iter::empty()).unwrap_err();
+        let error = collect_socket_addrs(empty()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
         assert!(error.get_ref().unwrap().downcast_ref::<NoSocketAddresses>().is_some());
         assert_eq!(
-            prepare_socket_addresses(std::iter::empty()).unwrap_err().kind(),
+            prepare_socket_addresses(empty()).unwrap_err().kind(),
             io::ErrorKind::AddrNotAvailable
         );
-        assert_eq!(collect_socket_addrs([address].into_iter()).unwrap(), vec![address]);
-        assert_eq!(prepare_socket_addresses([address].into_iter()).unwrap(), vec![address]);
+        assert_eq!(collect_socket_addrs([address].into_iter()).unwrap().addresses, vec![address]);
+        assert_eq!(prepare_socket_addresses([address].into_iter()).unwrap().addresses, vec![address]);
     }
 
     #[test]
-    fn resolver_seam_returns_scripted_addresses_without_dns() {
-        let expected = vec!["192.0.2.1:443".parse().unwrap(), "[2001:db8::1]:443".parse().unwrap()];
-        let resolver = ScriptedResolver::success(expected.clone());
+    fn resolver_success_reaches_the_dialer_without_dns() {
+        let expected = "192.0.2.1:443".parse().unwrap();
+        let resolver = ScriptedResolver::success(vec![expected]);
+        let dialer = ScriptedDialer::new(vec![AttemptScript::Success("connected")]);
 
-        assert_eq!(resolver.resolve("unused.invalid".to_owned(), 443).unwrap_ready().unwrap(), expected);
+        let stream = connect_with(
+            &ClockControl::new().to_clock(),
+            "unused.invalid".to_owned(),
+            443,
+            &resolver,
+            &dialer,
+        )
+        .unwrap_ready()
+        .unwrap();
+
+        assert_eq!(stream, "connected");
         assert_eq!(resolver.calls(), vec![("unused.invalid".to_owned(), 443)]);
+        assert_eq!(dialer.launches(), vec![expected]);
     }
 
     #[test]
@@ -1224,11 +1334,11 @@ mod tests {
             options,
             |size| {
                 receive.replace(Some(size));
-                Ok(())
+                Ok::<(), io::Error>(())
             },
             |size| {
                 send.replace(Some(size));
-                Ok(())
+                Ok::<(), io::Error>(())
             },
         )
         .unwrap();
@@ -1241,12 +1351,17 @@ mod tests {
             options,
             |size| {
                 assert_eq!(size, 8_192);
-                Err(receive_error)
+                Err(SocketOptionFailure::receive_buffer_size(size, receive_error))
             },
             |_| panic!("send option must not run after receive option failure"),
         )
         .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.kind(), SocketOptionKind::ReceiveBufferSize);
+        assert_eq!(error.value(), SocketOptionValue::Bytes(8_192));
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
 
         let send_error = io::Error::new(io::ErrorKind::InvalidInput, "send option failed");
         let error = apply_buffer_options_with(
@@ -1257,20 +1372,50 @@ mod tests {
             },
             |size| {
                 assert_eq!(size, 16_384);
-                Err(send_error)
+                Err(SocketOptionFailure::send_buffer_size(size, send_error))
             },
         )
         .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.kind(), SocketOptionKind::SendBufferSize);
+        assert_eq!(error.value(), SocketOptionValue::Bytes(16_384));
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
-    #[test]
+    #[arty::test]
     #[cfg_attr(miri, ignore = "socket option queries use operating-system APIs")]
-    fn buffer_options_are_applied_to_the_socket() {
-        let (stream, _peer) = connected_mio_stream();
-        let options = SocketOptions::default().receive_buffer_size(8_192).send_buffer_size(8_192);
+    async fn configured_socket_options_reach_the_registered_socket(context: arty::task::Context) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let options = SocketOptions::default()
+            .no_delay(true)
+            .receive_buffer_size(32_768)
+            .send_buffer_size(65_536);
+        let connector = MioConnector::new(
+            context.io().context::<MioContext>(&MioOptions::default()),
+            context.scheduler().clone(),
+            context.clock().clone(),
+            MioConnectorOptions::default().socket(options),
+        );
+        let stream = connector.execute(format!("http://{address}/").parse().unwrap()).await.unwrap();
+        let baseline = StdTcpStream::connect(address).unwrap();
+        let baseline_socket = SockRef::from(&baseline);
+        baseline_socket.set_recv_buffer_size(32_768).unwrap();
+        baseline_socket.set_send_buffer_size(65_536).unwrap();
+        baseline.set_nodelay(true).unwrap();
 
-        apply_buffer_options(&stream, options).unwrap();
+        let configured_socket = SockRef::from(stream.tcp_stream());
+        assert_eq!(
+            configured_socket.recv_buffer_size().unwrap(),
+            baseline_socket.recv_buffer_size().unwrap()
+        );
+        assert_eq!(
+            configured_socket.send_buffer_size().unwrap(),
+            baseline_socket.send_buffer_size().unwrap()
+        );
+        assert_eq!(stream.tcp_stream().nodelay().unwrap(), baseline.nodelay().unwrap());
     }
 
     #[arty::test]
@@ -1287,60 +1432,7 @@ mod tests {
 
         let error = future.as_mut().await.unwrap_err();
         assert_eq!(error.phase(), &AttemptPhase::Registration);
-        let (peer, _) = listener.accept().unwrap();
-        drop(peer);
-
-        let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(matches!(polled, Poll::Ready(Err(error)) if error.phase() == &AttemptPhase::Connect));
-        drop(context);
-    }
-
-    #[arty::test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    async fn refused_connection_completes_and_repoll_reports_completion(context: arty::task::Context) {
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-        socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
-        let address = socket.local_addr().unwrap().as_socket().unwrap();
-        let io = context.io().context::<MioContext>(&MioOptions::default());
-        let mut future = Box::pin(MioConnectFuture {
-            address,
-            options: SocketOptions::default(),
-            state: MioConnectState::Start(&io),
-        });
-
-        let error = future.as_mut().await.unwrap_err();
-        assert_eq!(error.phase(), &AttemptPhase::Connect);
-        assert_eq!(
-            error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
-            io::ErrorKind::ConnectionRefused
-        );
-        let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(matches!(polled, Poll::Ready(Err(error)) if error.phase() == &AttemptPhase::Connect));
-        drop(socket);
-    }
-
-    #[arty::test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    async fn configured_connection_completes_and_repoll_reports_completion(context: arty::task::Context) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let io = context.io().context::<MioContext>(&MioOptions::default());
-        let options = SocketOptions::default()
-            .no_delay(true)
-            .receive_buffer_size(65_536)
-            .send_buffer_size(65_536);
-        let mut future = Box::pin(MioConnectFuture {
-            address,
-            options,
-            state: MioConnectState::Start(&io),
-        });
-
-        let stream = future.as_mut().await.unwrap();
-        let (peer, _) = listener.accept().unwrap();
-        assert!(stream.nodelay().unwrap());
-        let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(matches!(polled, Poll::Ready(Err(error)) if error.phase() == &AttemptPhase::Connect));
-        drop((peer, stream));
+        drop((listener, context));
     }
 
     #[test]
@@ -1354,8 +1446,11 @@ mod tests {
         let error = finish_connection(registration, "192.0.2.1:443".parse().unwrap(), Some(true)).unwrap_err();
 
         assert_eq!(error.phase(), &AttemptPhase::SocketOption);
+        let cause = error.source().unwrap().downcast_ref::<SocketOptionFailure>().unwrap();
+        assert_eq!(cause.kind(), SocketOptionKind::NoDelay);
+        assert_eq!(cause.value(), SocketOptionValue::Enabled(true));
         assert_eq!(
-            error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            cause.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::BrokenPipe
         );
     }
@@ -1379,7 +1474,6 @@ mod tests {
         socket.assert_exhausted();
     }
 
-    #[cfg(feature = "benchmark")]
     #[test]
     fn benchmark_scenarios_cover_harness_outputs() {
         let scenarios = [
@@ -1403,16 +1497,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_address_race_reports_dns_failure() {
-        let error = race_connections(&ClockControl::new().to_clock(), Vec::new(), &ScriptedDialer::new(Vec::new()))
-            .unwrap_ready()
-            .unwrap_err();
+    fn empty_resolution_reports_dns_failure() {
+        let error = ResolvedAddresses::try_new(Vec::new()).unwrap_err();
 
-        assert_eq!(error.label().as_str(), "dns");
-        assert_eq!(
-            error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
-            io::ErrorKind::AddrNotAvailable
-        );
+        assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
+        assert!(error.get_ref().unwrap().downcast_ref::<NoSocketAddresses>().is_some());
     }
 
     #[test]
@@ -1421,7 +1510,7 @@ mod tests {
         let expected = three_addresses();
 
         assert_eq!(
-            race_connections(&ClockControl::new().to_clock(), expected.clone(), &dialer)
+            race_connections(&ClockControl::new().to_clock(), resolved(expected.clone()), &dialer)
                 .unwrap_ready()
                 .unwrap(),
             "first"
@@ -1431,12 +1520,12 @@ mod tests {
 
     #[test]
     fn happy_eyeballs_launches_second_address_after_250_ms() {
-        let first = ManualAttempt::new(AttemptPhase::Connect);
+        let first = ManualAttempt::new();
         let dialer = ScriptedDialer::new(vec![AttemptScript::Pending(first.future()), AttemptScript::Success("second")]);
         let control = ClockControl::new();
         let clock = control.to_clock();
         let addresses = addresses();
-        let mut future = std::pin::pin!(race_connections(&clock, addresses.clone(), &dialer));
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
 
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), vec![addresses[0]]);
@@ -1459,22 +1548,25 @@ mod tests {
         ]);
         let clock = ClockControl::new().to_clock();
 
-        assert_eq!(race_connections(&clock, addresses(), &dialer).unwrap_ready().unwrap(), "second");
+        assert_eq!(
+            race_connections(&clock, resolved(addresses()), &dialer).unwrap_ready().unwrap(),
+            "second"
+        );
         assert_eq!(dialer.launches().len(), 2);
     }
 
     #[test]
     fn fast_failure_restarts_delay_before_third_launch() {
-        let first = ManualAttempt::new(AttemptPhase::Connect);
+        let first = ManualAttempt::new();
         let dialer = ScriptedDialer::new(vec![
-            AttemptScript::FailureAfterPoll(AttemptPhase::Connect, io::ErrorKind::ConnectionRefused),
+            AttemptScript::FailureAfterPolls(1, AttemptPhase::Connect, io::ErrorKind::ConnectionRefused),
             AttemptScript::Pending(first.future()),
             AttemptScript::Success("third"),
         ]);
         let control = ClockControl::new();
         let clock = control.to_clock();
         let addresses = three_addresses();
-        let mut future = std::pin::pin!(race_connections(&clock, addresses.clone(), &dialer));
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
 
         assert!(poll(future.as_mut()).is_pending());
         assert_eq!(dialer.launches(), addresses[..1]);
@@ -1492,8 +1584,8 @@ mod tests {
 
     #[test]
     fn pending_attempts_launch_on_successive_delays() {
-        let first = ManualAttempt::new(AttemptPhase::Connect);
-        let second = ManualAttempt::new(AttemptPhase::Connect);
+        let first = ManualAttempt::new();
+        let second = ManualAttempt::new();
         let dialer = ScriptedDialer::new(vec![
             AttemptScript::Pending(first.future()),
             AttemptScript::Pending(second.future()),
@@ -1502,7 +1594,7 @@ mod tests {
         let control = ClockControl::new();
         let clock = control.to_clock();
         let addresses = three_addresses();
-        let mut future = std::pin::pin!(race_connections(&clock, addresses.clone(), &dialer));
+        let mut future = pin!(race_connections(&clock, resolved(addresses.clone()), &dialer));
 
         assert!(poll(future.as_mut()).is_pending());
         control.advance(Duration::from_millis(249));
@@ -1522,62 +1614,81 @@ mod tests {
 
     #[test]
     fn final_delayed_launch_leaves_no_trailing_timer() {
-        let first = ManualAttempt::new(AttemptPhase::Connect);
-        let second = ManualAttempt::new(AttemptPhase::Connect);
+        let first = ManualAttempt::new();
+        let second = ManualAttempt::new();
         let dialer = ScriptedDialer::new(vec![
             AttemptScript::Pending(first.future()),
             AttemptScript::Pending(second.future()),
         ]);
         let control = ClockControl::new();
         let clock = control.to_clock();
-        let mut future = std::pin::pin!(race_connections(&clock, addresses(), &dialer));
+        let wake_counter = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&wake_counter));
+        let mut future = pin!(race_connections(&clock, resolved(addresses()), &dialer));
 
-        assert!(poll(future.as_mut()).is_pending());
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
         control.advance(HAPPY_EYEBALLS_DELAY);
-        assert!(poll(future.as_mut()).is_pending());
-        assert!(
-            format!("{control:?}").contains("timers: 0"),
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
+        let wakes_after_final_launch = wake_counter.count();
+
+        control.advance(HAPPY_EYEBALLS_DELAY);
+        assert_eq!(
+            wake_counter.count(),
+            wakes_after_final_launch,
             "the final launch must not arm another delay"
         );
     }
 
     #[test]
     fn final_failure_launch_drops_armed_stagger_timer() {
-        let second = ManualAttempt::new(AttemptPhase::Connect);
+        let second = ManualAttempt::new();
         let dialer = ScriptedDialer::new(vec![
-            AttemptScript::FailureAfterPoll(AttemptPhase::Connect, io::ErrorKind::ConnectionRefused),
+            AttemptScript::FailureAfterPolls(1, AttemptPhase::Connect, io::ErrorKind::ConnectionRefused),
             AttemptScript::Pending(second.future()),
         ]);
         let control = ClockControl::new();
         let clock = control.to_clock();
-        let mut future = std::pin::pin!(race_connections(&clock, addresses(), &dialer));
+        let wake_counter = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&wake_counter));
+        let mut future = pin!(race_connections(&clock, resolved(addresses()), &dialer));
 
-        assert!(poll(future.as_mut()).is_pending());
-        assert!(format!("{control:?}").contains("timers: 1"));
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
 
-        assert!(poll(future.as_mut()).is_pending());
+        assert!(poll_with(future.as_mut(), &waker).is_pending());
         assert_eq!(dialer.launches(), addresses());
-        assert!(
-            format!("{control:?}").contains("timers: 0"),
-            "the final launch must unregister the completed-but-armed stagger delay"
-        );
+        let wakes_after_final_launch = wake_counter.count();
 
         control.advance(HAPPY_EYEBALLS_DELAY);
-        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(
+            wake_counter.count(),
+            wakes_after_final_launch,
+            "the final launch must unregister the armed stagger delay"
+        );
     }
 
     #[test]
-    fn all_address_failures_keep_last_recovery_and_connect_label() {
+    fn all_address_failures_select_last_indexed_result_after_reversed_completion() {
         let dialer = ScriptedDialer::new(vec![
-            AttemptScript::Failure(AttemptPhase::Registration, io::ErrorKind::BrokenPipe),
+            AttemptScript::FailureAfterPolls(3, AttemptPhase::Registration, io::ErrorKind::BrokenPipe),
             AttemptScript::Failure(AttemptPhase::Connect, io::ErrorKind::NetworkUnreachable),
         ]);
-        let clock = ClockControl::new().to_clock();
-        let error = race_connections(&clock, addresses(), &dialer).unwrap_ready().unwrap_err();
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let mut future = pin!(race_connections(&clock, resolved(addresses()), &dialer));
+
+        assert!(poll(future.as_mut()).is_pending());
+        control.advance(HAPPY_EYEBALLS_DELAY);
+        let error = poll(future.as_mut()).unwrap_ready().unwrap_err();
 
         assert_eq!(error.label().as_str(), "connect");
         assert_eq!(error.recovery().kind(), RecoveryKind::Unavailable);
-        assert!(error.to_string().contains("all 2 connection attempts failed"));
+        let aggregate = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
+        let representative = aggregate.source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
+        assert_eq!(representative.phase(), &AttemptPhase::Connect);
+        assert_eq!(
+            representative.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::NetworkUnreachable
+        );
     }
 
     #[test]
@@ -1585,15 +1696,13 @@ mod tests {
         let address = addresses()[0];
         let dialer = ScriptedDialer::new(vec![AttemptScript::Failure(AttemptPhase::Registration, io::ErrorKind::BrokenPipe)]);
 
-        let error = race_connections(&ClockControl::new().to_clock(), vec![address], &dialer)
+        let error = race_connections(&ClockControl::new().to_clock(), resolved(vec![address]), &dialer)
             .unwrap_ready()
             .unwrap_err();
 
         assert_eq!(error.label().as_str(), "connect.registration");
         assert_eq!(error.recovery().kind(), RecoveryKind::Retry);
-        assert!(error.to_string().contains("all 1 connection attempts failed"));
         let failure = error.source().unwrap().source().unwrap().downcast_ref::<AttemptFailure>().unwrap();
-        assert!(failure.to_string().contains(&address.to_string()));
         assert_eq!(failure.phase(), &AttemptPhase::Registration);
         assert_eq!(
             failure.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
@@ -1602,21 +1711,23 @@ mod tests {
     }
 
     #[test]
-    fn dropping_registration_and_connect_attempts_cleans_them_up() {
-        for phase in [AttemptPhase::Registration, AttemptPhase::Connect] {
-            let attempt = ManualAttempt::new(phase.clone());
-            let dialer = ScriptedDialer::new(vec![AttemptScript::Pending(attempt.future())]);
-            let clock = ClockControl::new().to_clock();
-            let mut future = Box::pin(race_connections(&clock, vec![addresses()[0]], &dialer));
+    fn dropping_a_pending_connection_attempt_cleans_it_up() {
+        let attempt = ManualAttempt::new();
+        let dialer = ScriptedDialer::new(vec![AttemptScript::Pending(attempt.future())]);
+        let clock = ClockControl::new().to_clock();
+        let mut future = Box::pin(race_connections(&clock, resolved(vec![addresses()[0]]), &dialer));
 
-            assert!(poll(future.as_mut()).is_pending());
-            drop(future);
-            assert_eq!(attempt.dropped_phases(), vec![phase]);
-        }
+        assert!(poll(future.as_mut()).is_pending());
+        drop(future);
+        assert_eq!(attempt.dropped(), 1);
     }
 
     fn addresses() -> Vec<SocketAddr> {
         vec!["192.0.2.1:443".parse().unwrap(), "192.0.2.2:443".parse().unwrap()]
+    }
+
+    fn resolved(addresses: Vec<SocketAddr>) -> ResolvedAddresses {
+        ResolvedAddresses::try_new(addresses).unwrap()
     }
 
     fn three_addresses() -> Vec<SocketAddr> {
@@ -1646,7 +1757,31 @@ mod tests {
     }
 
     fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-        future.poll(&mut Context::from_waker(Waker::noop()))
+        poll_with(future, Waker::noop())
+    }
+
+    fn poll_with<F: Future>(future: Pin<&mut F>, waker: &Waker) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(waker))
+    }
+
+    /// Counts readiness wakes without introducing cross-thread coordination.
+    #[derive(Default)]
+    struct WakeCounter(AtomicUsize);
+
+    impl WakeCounter {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Extracts ready values from futures in deterministic tests.
@@ -1700,7 +1835,7 @@ mod tests {
     #[derive(Clone)]
     struct ScriptedResolver {
         /// Stores the one result that the next resolution request consumes.
-        result: Arc<Mutex<Option<Result<Vec<SocketAddr>>>>>,
+        result: Arc<Mutex<Option<Result<ResolvedAddresses>>>>,
         /// Records hosts and ports passed to the resolver.
         calls: Arc<Mutex<Vec<(String, u16)>>>,
     }
@@ -1708,7 +1843,9 @@ mod tests {
     impl ScriptedResolver {
         fn success(addresses: Vec<SocketAddr>) -> Self {
             Self {
-                result: Arc::new(Mutex::new(Some(Ok(addresses)))),
+                result: Arc::new(Mutex::new(Some(
+                    ResolvedAddresses::try_new(addresses).map_err(|error| io_error(error, LABEL_DNS)),
+                ))),
                 calls: Arc::default(),
             }
         }
@@ -1721,16 +1858,26 @@ mod tests {
         }
 
         fn calls(&self) -> Vec<(String, u16)> {
-            self.calls.lock().unwrap().clone()
+            self.calls
+                .lock()
+                .unwrap_or_else(|_| panic!("resolver call log lock was poisoned"))
+                .clone()
         }
     }
 
     impl Resolver for ScriptedResolver {
-        fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<Vec<SocketAddr>>> + Send + 'static {
-            self.calls.lock().unwrap().push((host, port));
-            let result = self.result.lock().unwrap().take();
+        fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<ResolvedAddresses>> + Send + 'static {
+            self.calls
+                .lock()
+                .unwrap_or_else(|_| panic!("resolver call log lock was poisoned"))
+                .push((host, port));
+            let result = self
+                .result
+                .lock()
+                .unwrap_or_else(|_| panic!("resolver result lock was poisoned"))
+                .take();
             let result = result.unwrap();
-            std::future::ready(result)
+            ready(result)
         }
     }
 
@@ -1742,8 +1889,8 @@ mod tests {
         Success(&'static str),
         /// Completes with an error in the selected connection phase.
         Failure(AttemptPhase, io::ErrorKind),
-        /// Waits for one poll, then completes with an error.
-        FailureAfterPoll(AttemptPhase, io::ErrorKind),
+        /// Waits for the selected number of polls, then completes with an error.
+        FailureAfterPolls(usize, AttemptPhase, io::ErrorKind),
     }
 
     /// Delivers attempt scripts in launch order and records each address.
@@ -1764,7 +1911,10 @@ mod tests {
         }
 
         fn launches(&self) -> Vec<SocketAddr> {
-            self.launches.lock().unwrap().clone()
+            self.launches
+                .lock()
+                .unwrap_or_else(|_| panic!("dialer launch log lock was poisoned"))
+                .clone()
         }
     }
 
@@ -1773,8 +1923,15 @@ mod tests {
         type Future = ScriptedAttemptFuture;
 
         fn connect(&self, address: SocketAddr) -> Self::Future {
-            self.launches.lock().unwrap().push(address);
-            let script = self.scripts.lock().unwrap().pop_front();
+            self.launches
+                .lock()
+                .unwrap_or_else(|_| panic!("dialer launch log lock was poisoned"))
+                .push(address);
+            let script = self
+                .scripts
+                .lock()
+                .unwrap_or_else(|_| panic!("dialer script queue lock was poisoned"))
+                .pop_front();
             let script = script.unwrap();
             match script {
                 AttemptScript::Pending(future) => ScriptedAttemptFuture::Pending(future),
@@ -1782,8 +1939,8 @@ mod tests {
                 AttemptScript::Failure(phase, kind) => {
                     ScriptedAttemptFuture::Ready(Some(Err(AttemptFailure::from_io(address, phase, io::Error::from(kind)))))
                 }
-                AttemptScript::FailureAfterPoll(phase, kind) => ScriptedAttemptFuture::FailureAfterPoll {
-                    pending: true,
+                AttemptScript::FailureAfterPolls(pending_polls, phase, kind) => ScriptedAttemptFuture::FailureAfterPolls {
+                    pending_polls,
                     failure: Some(Err(AttemptFailure::from_io(address, phase, io::Error::from(kind)))),
                 },
             }
@@ -1797,10 +1954,10 @@ mod tests {
         /// Supplies a one-shot result from an immediate script.
         Ready(Option<std::result::Result<&'static str, AttemptFailure>>),
         /// Waits for one poll before supplying its scripted failure.
-        FailureAfterPoll {
-            /// States whether the first poll remains pending.
-            pending: bool,
-            /// Supplies the failure from the second poll.
+        FailureAfterPolls {
+            /// Counts polls that must remain pending before returning the failure.
+            pending_polls: usize,
+            /// Supplies the failure after the pending polls.
             failure: Option<std::result::Result<&'static str, AttemptFailure>>,
         },
     }
@@ -1812,8 +1969,9 @@ mod tests {
             match &mut *self {
                 Self::Pending(future) => Pin::new(future).poll(cx),
                 Self::Ready(result) => Poll::Ready(result.take().unwrap()),
-                Self::FailureAfterPoll { pending, failure } => {
-                    if std::mem::take(pending) {
+                Self::FailureAfterPolls { pending_polls, failure } => {
+                    if *pending_polls > 0 {
+                        *pending_polls -= 1;
                         Poll::Pending
                     } else {
                         Poll::Ready(failure.take().unwrap())
@@ -1825,16 +1983,13 @@ mod tests {
 
     /// Creates pending attempts and observes when the connector cancels them.
     struct ManualAttempt {
-        /// Records which connection phase the future represents.
-        phase: AttemptPhase,
         /// Counts cancellation observations from the one future created by this handle.
         dropped: Arc<AtomicUsize>,
     }
 
     impl ManualAttempt {
-        fn new(phase: AttemptPhase) -> Self {
+        fn new() -> Self {
             Self {
-                phase,
                 dropped: Arc::new(AtomicUsize::new(0)),
             }
         }
@@ -1846,13 +2001,10 @@ mod tests {
         }
 
         fn dropped(&self) -> usize {
-            // A sequentially consistent load makes the test observe the drop
-            // counter update even if the future was destroyed on another thread.
-            self.dropped.load(Ordering::SeqCst)
-        }
-
-        fn dropped_phases(&self) -> Vec<AttemptPhase> {
-            vec![self.phase.clone(); self.dropped()]
+            // The test observes after synchronous polling or an explicit drop.
+            // That sequencing establishes destruction before this same-thread
+            // relaxed load; the counter is not a cross-thread completion signal.
+            self.dropped.load(Ordering::Relaxed)
         }
     }
 
@@ -1872,9 +2024,9 @@ mod tests {
 
     impl Drop for ManualAttemptFuture {
         fn drop(&mut self) {
-            // A sequentially consistent update makes destruction visible to the
-            // matching test observation without locking the failure path.
-            self.dropped.fetch_add(1, Ordering::SeqCst);
+            // The test's poll/drop sequencing controls when this count is
+            // observed. The atomic records a count and publishes no other state.
+            self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
