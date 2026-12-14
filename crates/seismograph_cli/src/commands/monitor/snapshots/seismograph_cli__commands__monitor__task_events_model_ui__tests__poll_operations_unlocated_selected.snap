@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/task_events_model_ui.rs
+expression: buffer_text(&terminal)
+---
+100x12
+Task #1 | poll 1 | capture: 0 unassigned, 0 ambiguous | Shift+Up/Down: scroll stack | F1: details
+┌ Poll operations · 1-2 of 2 ──────────────────────────────────────────────────────────────────────┐
+│Operation                 Since previous             Object Location                              │
+│Mutex acquisition                   10ns               0x11 src/worker.rs:88:13                   │
+│Mutex release                       10ns               0x11 not captured                          │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Event stack ─────────────────────────────────────────────────────────────────────────────────────┐
+│MutexRelease | address observation (lifetime not recorded)                                        │
+│Location: not captured                                                                            │
+│Same-family address observations, not a guaranteed single object lifetime; address reuse can be pr│
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

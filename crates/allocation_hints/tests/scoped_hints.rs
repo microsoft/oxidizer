@@ -34,6 +34,13 @@ fn unused_prospective_heaps_require_no_backend() {
 }
 
 #[test]
+#[cfg_attr(
+    false,
+    allow(
+        evaluate::m_tautological_tests,
+        reason = "Separate calls must reuse the current thread's heap and publish its owner request; this checks thread_heap's identity contract, not a copied implementation."
+    )
+)]
 fn thread_heap_captures_the_originating_thread() {
     let first = thread_heap();
     let second = thread_heap();

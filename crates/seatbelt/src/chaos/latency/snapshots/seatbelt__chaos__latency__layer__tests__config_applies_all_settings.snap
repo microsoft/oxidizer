@@ -10,9 +10,12 @@ LatencyLayer {
             alive: true,
             ..
         },
-        name: "test_pipeline",
-        meter: None,
-        logs_enabled: false,
+        name: Static(
+            "test_pipeline",
+        ),
+        sink: observed::sink::core::Sink {
+            variant: "Noop",
+        },
         _in: PhantomData<fn() -> alloc::string::String>,
         _out: PhantomData<fn() -> alloc::string::String>,
     },
@@ -24,10 +27,15 @@ LatencyLayer {
     ),
     enable_if: Disabled,
     telemetry: TelemetryHelper {
-        pipeline_name: "test_pipeline",
-        strategy_name: "test",
-        event_reporter: None,
-        logs_enabled: false,
+        sink: observed::sink::core::Sink {
+            variant: "Noop",
+        },
+        pipeline_name: Static(
+            "test_pipeline",
+        ),
+        strategy_name: Static(
+            "test",
+        ),
     },
     rnd: Real,
     _state: PhantomData<fn(alloc::string::String, seatbelt::typestates::Set, seatbelt::typestates::Set) -> alloc::string::String>,

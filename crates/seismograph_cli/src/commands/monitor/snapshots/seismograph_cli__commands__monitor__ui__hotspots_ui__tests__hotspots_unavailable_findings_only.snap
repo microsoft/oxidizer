@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: output(&terminal)
+---
+80x12
+┌ Hotspots ────────────────────────────────────────────────────────────────────┐
+│snapshot unavailable                                                          │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

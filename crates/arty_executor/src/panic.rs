@@ -60,7 +60,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nov4_repeated_payload_disposal_requests_abort_after_exactly_32_attempts() {
+    fn repeated_payload_disposal_requests_abort_after_exactly_32_attempts() {
         struct Repeats {
             attempts: Arc<AtomicUsize>,
             keep_panicking: Arc<std::sync::atomic::AtomicBool>,

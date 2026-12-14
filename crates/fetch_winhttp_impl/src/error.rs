@@ -147,7 +147,7 @@ impl fmt::Display for WinHttpError {
 impl std::error::Error for WinHttpError {}
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod formatting_tests {
     use std::fmt::Write as _;
 
     use super::{WinHttpError, WinHttpOperation};
@@ -168,7 +168,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_operation_descriptions_are_exact() {
+    fn operation_descriptions_are_exact() {
         for (operation, description) in [
             (WinHttpOperation::CloseHandle, "closing a WinHTTP handle"),
             (WinHttpOperation::Connect, "creating a WinHTTP connection handle"),
@@ -189,7 +189,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_error_display_propagates_writer_failure() {
+    fn error_display_propagates_writer_failure() {
         let error = WinHttpError::new(5, WinHttpOperation::Open).with_secure_failure_flags(0x8000_0001);
         assert_eq!(
             error.to_string(),

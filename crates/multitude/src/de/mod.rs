@@ -207,11 +207,11 @@ mod containers;
 mod deserialize_in;
 mod deserialize_in_seed;
 mod deserialize_seed;
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 mod json;
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 mod json_each_error;
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 mod json_error;
 mod limit_exceeded;
 mod limits;
@@ -238,9 +238,9 @@ pub use deserialize_in::DeserializeIn;
 pub use deserialize_in_seed::DeserializeInSeed;
 #[doc(hidden)]
 pub use deserialize_seed::DeserializeSeed;
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 pub use json_each_error::JsonEachError;
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 pub use json_error::JsonError;
 pub use limit_exceeded::{DeserializationResource, LimitExceeded};
 pub use limits::DeserializationLimits;
@@ -403,7 +403,7 @@ deserialize_via_serde!(
     f64
 );
 
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 deserialize_via_serde!(&'de serde_json::value::RawValue);
 
 impl<'de, T, A> DeserializeIn<'de, A> for Option<T>

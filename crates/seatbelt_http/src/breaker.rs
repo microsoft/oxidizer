@@ -149,11 +149,13 @@ pub(crate) mod sealed {
 /// This lets the breaker track state per origin so that failures targeting
 /// one host do not affect circuits for others.
 ///
-/// If the origin cannot be extracted (e.g. a relative URI), a fallback ID of
+/// If the origin cannot be extracted (for example, a relative URI or an
+/// authority containing userinfo or an invalid port), a fallback ID of
 /// `"default"` is returned.
 fn create_breaker_id(uri: &Uri) -> BreakerId {
     match (uri.scheme(), uri.authority()) {
-        (Some(scheme), Some(authority)) => Origin::from_parts(scheme.clone(), authority.clone()).to_string().into(),
+        (Some(scheme), Some(authority)) => Origin::try_from_parts(scheme.clone(), authority.clone())
+            .map_or_else(|_| BreakerId::from("default"), |origin| origin.to_string().into()),
         _ => BreakerId::from("default"),
     }
 }
@@ -200,6 +202,19 @@ mod tests {
     #[test]
     fn create_breaker_id_falls_back_to_default() {
         assert_eq!(breaker_id("/relative/path"), BreakerId::from("default"));
+    }
+
+    #[test]
+    fn create_breaker_id_falls_back_for_userinfo() {
+        let with_userinfo = breaker_id("https://user:secret@example.com/path");
+        assert_eq!(with_userinfo, BreakerId::from("default"));
+        assert!(!format!("{with_userinfo:?}").contains("secret"));
+    }
+
+    #[test]
+    fn create_breaker_id_falls_back_for_invalid_ports() {
+        assert_eq!(breaker_id("https://example.com:65536/path"), BreakerId::from("default"));
+        assert_eq!(breaker_id("https://example.com:abc/path"), BreakerId::from("default"));
     }
 
     #[test]

@@ -188,7 +188,7 @@ fn unknown_key(shape: &Shape, key: &Member) -> String {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod conversion_tests {
     use syn::parse_quote;
 
     use super::Conversion;
@@ -197,7 +197,7 @@ mod gamma_survivor_tests {
     use crate::diagnostics::Errors;
 
     #[test]
-    fn gamma_survivor_invalid_conversion_never_builds_initializers() {
+    fn invalid_conversion_never_builds_initializers() {
         let mut errors = Errors::default();
         let ast = parse(
             parse_quote!(

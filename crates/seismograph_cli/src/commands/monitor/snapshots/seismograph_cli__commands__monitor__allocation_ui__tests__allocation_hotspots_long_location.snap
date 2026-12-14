@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
+expression: "render(Some(&narrow_snapshot), None,\n[Rect::new(0, 0, 108, 6), Rect::new(0, 6, 108, 6)], view(false),)"
+---
+110x20
+┌ Hotspots · 1-2 of 2 · source 2 accepted / 0 overwritten ─────────────────────────────────────────────────┐
+│ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                  │
+│            1     4.00 KiB     4.00 KiB     4.00 KiB             1     4.00 KiB …pools/slab_buffer.rs:91:5│
+│            1     2.00 KiB     2.00 KiB     2.00 KiB             1     2.00 KiB long_crate::module::alloca│
+│                                                                                                          │
+└ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ──────┘
+┌ Stack Trace · application frames · crates/my_service/src/allocators/pools/slab_buffer.rs:91:5 ───────────┐
+│Location: crates/my_service/src/allocators/pools/slab_buffer.rs:91:5                                      │
+│Backtraces were not captured for this hotspot.                                                            │
+│                                                                                                          │
+│                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────┘

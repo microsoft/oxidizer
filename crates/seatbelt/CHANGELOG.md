@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.14.0] - 2026-12-09
+
+- Breaking: Emit resilience telemetry through `observed` (`ResilienceContext::sink(sink: Sink)`), removing `ResilienceContext::use_logs()`, `ResilienceContext::use_metrics()`, the `logs` and `metrics` features, and the `tracing`/`opentelemetry` dependencies; add `observed` (`^0.32.0`) as a required dependency and unify attribute keys under the `resilience.` prefix.
+- Breaking: Propagate panics during abandoned circuit-breaker call recording instead of discarding them with `catch_unwind`.
+- Breaking: Public APIs expose types from `observed` (`0.32.0`) and `tick` (`0.11.0`).
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.13.0] - 2026-11-24
 
 - Breaking: Update resilience timing integration to the new Tick contracts.

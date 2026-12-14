@@ -1,0 +1,160 @@
+---
+source: crates/seismograph_cli/src/commands/capture/timed.rs
+expression: observed
+---
+[
+    (
+        1,
+        Hello,
+    ),
+    (
+        1,
+        Hello,
+    ),
+    (
+        2,
+        SetRecording(
+            RecordingConfiguration {
+                allocations: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                general_events: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                arc_dereferences: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                runtime_tasks: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                io: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                cache: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                event_capacity_per_thread: 65536,
+            },
+        ),
+    ),
+    (
+        1,
+        Hello,
+    ),
+    (
+        1,
+        Hello,
+    ),
+    (
+        2,
+        SetRecording(
+            RecordingConfiguration {
+                allocations: RecordingPolicy {
+                    enabled: true,
+                    capture_backtraces: true,
+                    sampling_one_in: 1,
+                },
+                general_events: RecordingPolicy {
+                    enabled: true,
+                    capture_backtraces: true,
+                    sampling_one_in: 1,
+                },
+                arc_dereferences: RecordingPolicy {
+                    enabled: true,
+                    capture_backtraces: true,
+                    sampling_one_in: 1,
+                },
+                runtime_tasks: RecordingPolicy {
+                    enabled: true,
+                    capture_backtraces: true,
+                    sampling_one_in: 1,
+                },
+                io: RecordingPolicy {
+                    enabled: true,
+                    capture_backtraces: true,
+                    sampling_one_in: 1,
+                },
+                cache: RecordingPolicy {
+                    enabled: true,
+                    capture_backtraces: true,
+                    sampling_one_in: 1,
+                },
+                event_capacity_per_thread: 65536,
+            },
+        ),
+    ),
+    (
+        1,
+        Hello,
+    ),
+    (
+        1,
+        Hello,
+    ),
+    (
+        2,
+        CaptureSnapshot(
+            SnapshotOptions {
+                event_buffers: Retain,
+            },
+        ),
+    ),
+    (
+        1,
+        Hello,
+    ),
+    (
+        2,
+        SetRecording(
+            RecordingConfiguration {
+                allocations: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                general_events: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                arc_dereferences: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                runtime_tasks: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                io: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                cache: RecordingPolicy {
+                    enabled: false,
+                    capture_backtraces: false,
+                    sampling_one_in: 1,
+                },
+                event_capacity_per_thread: 65536,
+            },
+        ),
+    ),
+    (
+        1,
+        Hello,
+    ),
+]

@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: render(&app)
+---
+180x60
+┌ blob capture.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Snapshot file ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Snapshot                                                                                                                                                                          │
+│Monitor version   : 98.76.54                                                                                                                                                      │
+│Server version    : unknown (not recorded in snapshot)                                                                                                                            │
+│File              : blob capture.seismograph                                                                                                                                      │
+│Mode              : offline snapshot · read-only                                                                                                                                  │
+│Capture time      : not recorded in the snapshot                                                                                                                                  │
+│Connection        : none; recording and capture controls are disabled                                                                                                             │
+│Contents                                                                                                                                                                          │
+│Source events     : 10 accepted · 1 overwritten · 3 threads                                                                                                                       │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

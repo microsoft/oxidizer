@@ -1,0 +1,37 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
+expression: "render(&app, 70, 32)"
+---
+70x32
+┌ backend-fixture.seismograph · offline · read-only ─────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Thr│
+└────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc state · b switches backend when both exist ───────────────┐
+│Mimalloc · session 7 · round 5 · capture 100 ns · publication enable│
+│Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated · acti│
+│Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1    │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation│
+└────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc global backend ───────────────────────────────────────────┐
+│Mimalloc · session 7 · round 5 · capture 100 ns · publication       │
+│enabled                                                             │
+│Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated ·     │
+│active 8 · exited 2                                                 │
+│Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1    │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation│
+│10240 B (arenas + direct OS, metadata already included)             │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated                 │
+│OS reservation: 10240 B (arenas + direct OS, metadata already       │
+│included)                                                           │
+│Arena reservation: 8192 B                                           │
+│Arena bitmap commitment: 4096 B (includes tracked arena metadata)   │
+│Arena metadata: 512 B (already included, do not add again)          │
+│Arena free slices: 3                                                │
+│Pending purge slices: 2 (bits awaiting an attempt, not guaranteed   │
+│purgeable)                                                          │
+│Direct OS reservations: 1                                           │
+│Direct OS reserved: 2048 B (includes metadata and padding)          │
+│Direct OS data committed: 1024 B (excludes metadata commitment)     │
+│Total OS commitment: UNKNOWN (direct OS metadata commitment is not  │
+└────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag bor

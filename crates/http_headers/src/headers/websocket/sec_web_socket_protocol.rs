@@ -103,7 +103,7 @@ impl fmt::Display for SecWebSocketProtocolOwned {
 }
 
 impl SecWebSocketProtocolOwned {
-    #[cfg(all(feature = "serde", feature = "headers-websocket"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-websocket")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }
@@ -424,6 +424,10 @@ mod tests {
     use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, TestSink};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-substitution oracle; native and cargo-careful runs retain every substitution while compact WebSocket protocol tests exercise token scanning under Miri"
+    )]
     fn cached_protocol_substitutions_match_token_scanning() {
         for literal in [
             b"graphql-ws".as_slice(),

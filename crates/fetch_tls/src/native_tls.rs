@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover certificate parsing and platform TLS FFI")]
-    fn november4_native_roots_are_applied_to_the_materialized_connector() {
+    fn native_roots_are_applied_to_the_materialized_connector() {
         let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
         let expected = certificate.to_der().unwrap();
         let options = NativeTlsOptions {
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover connector construction and platform TLS FFI")]
-    fn november4_native_connector_build_failure_is_returned_without_panicking() {
+    fn native_connector_build_failure_is_returned_without_panicking() {
         let (result, observed) = calls::record(true, || {
             NativeTlsOptions::new().build(&TlsBackendBuilder::new(), &SharedOptions::default())
         });
@@ -318,7 +318,7 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn november4_native_identity_reencodes_each_certificate_with_its_required_label() {
+    fn native_identity_reencodes_each_certificate_with_its_required_label() {
         let mut certificates = TEST_CERT_PEM.to_vec();
         certificates.extend_from_slice(TEST_CERT_PEM);
         let identity = ClientIdentity::from_pem(&certificates, TEST_KEY_PEM).unwrap();
@@ -330,7 +330,7 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn gamma_round2_native_identity_accepts_the_existing_certificate_and_key_fixture() {
+    fn native_identity_accepts_the_existing_certificate_and_key_fixture() {
         let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
         identity.build_native_identity().unwrap();
     }
@@ -352,7 +352,7 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn gamma_round2_root_certificate_setter_retains_the_exact_certificate() {
+    fn root_certificate_setter_retains_the_exact_certificate() {
         let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
         let expected = certificate.to_der().unwrap();
         let builder = TlsOptions::builder_native_tls().root_certificate(certificate);

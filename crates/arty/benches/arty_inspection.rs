@@ -30,8 +30,8 @@ use std::task::{Context as PollContext, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
+use arty::runtime::policy::MonitorPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::JoinHandle;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use seismograph::recorder::{Configuration, Policy};
@@ -105,8 +105,7 @@ impl Case {
             MonitorPolicy::enabled()
         };
         let runtime = Runtime::builder()
-            .workers(WorkersPolicy::exactly(workers))
-            .blocking_pool(BlockingPoolPolicy::shared().max(4))
+            .thread_pool(ThreadPool::new().async_workers(workers).max_blocking_threads(4))
             .monitor(policy)
             .build()
             .expect("benchmark runtime configuration is valid");
@@ -132,10 +131,7 @@ impl Case {
             collector
         });
         if matches!(mode, Mode::Recording) {
-            seismograph::recorder(Configuration {
-                runtime_tasks: Policy::all(false),
-                ..Configuration::default()
-            });
+            seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         }
         let mut case = Self {
             runtime,

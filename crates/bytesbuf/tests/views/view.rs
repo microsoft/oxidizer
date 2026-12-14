@@ -994,13 +994,20 @@ fn hash_write_sequence_is_identical_regardless_of_segmentation() {
     };
 
     // Compare empty, short, and longer inputs across several segment sizes.
-    for len in [0_usize, 1, 63, 64, 65, 128, 130, 200] {
+    let lengths: &[usize] = if cfg!(miri) {
+        &[0, 1, 64, 65]
+    } else {
+        &[0, 1, 63, 64, 65, 128, 130, 200]
+    };
+    let segment_lens: &[usize] = if cfg!(miri) { &[1, 7, 64] } else { &[1, 7, 63, 64, 65, 100] };
+
+    for &len in lengths {
         let content: Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
 
         let single = BytesView::from(content.clone());
         let baseline = record(&single);
 
-        for segment_len in [1, 7, 63, 64, 65, 100] {
+        for &segment_len in segment_lens {
             let segmented = segmented_view(&content, segment_len);
 
             assert_eq!(single, segmented, "len {len}, segment {segment_len}");

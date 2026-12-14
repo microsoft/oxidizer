@@ -4,9 +4,9 @@
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::SnapshotOptions;
-use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
+use seismograph_runtime::snapshot::RuntimeState;
 
-use crate::runtime::policy::{MonitorPolicy, WorkersPolicy};
+use crate::runtime::policy::MonitorPolicy;
 use crate::runtime::{Runtime, RuntimeBuilder};
 
 struct RecorderGuard;
@@ -28,7 +28,7 @@ fn runtime(name: &str) -> Runtime {
     RuntimeBuilder::new()
         .name(name)
         .monitor(MonitorPolicy::enabled())
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
         .build()
         .unwrap()
 }
@@ -56,7 +56,7 @@ fn runtimes() -> Vec<seismograph_runtime::snapshot::Runtime> {
 }
 
 #[test]
-fn enabled_monitoring_registers_runtime_and_workers() {
+fn enabled_monitoring_registers_runtime() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
     let runtime = runtime("registered-workers");
@@ -65,7 +65,6 @@ fn enabled_monitoring_registers_runtime_and_workers() {
 
     assert_eq!(active.name, "registered-workers");
     assert_eq!(active.state, RuntimeState::Running);
-    assert!(active.workers.iter().any(|worker| worker.state != WorkerState::Stopped));
 
     runtime.stop().unwrap();
     let stopped = monitoring.capture();
@@ -93,10 +92,7 @@ fn disabled_monitoring_registers_no_runtime() {
 fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
-    });
+    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
     let runtime = runtime("complete-lifecycle");
     let runtime_id = runtime.monitoring().id();
 
@@ -104,8 +100,7 @@ fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
     let events = events(runtime_id);
 
     for kind in [
-        EventKind::TaskEnqueued,
-        EventKind::TaskMaterialized,
+        EventKind::TaskSpawned,
         EventKind::TaskPollStarted,
         EventKind::TaskPollFinished,
         EventKind::TaskCompleted,
@@ -119,10 +114,7 @@ fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
 fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
-    });
+    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
     let runtime = runtime("blocking-lifecycle");
     let runtime_id = runtime.monitoring().id();
 
@@ -131,6 +123,6 @@ fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
     let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted).unwrap();
     let completed = events.iter().find(|event| event.kind == EventKind::BlockingTaskCompleted).unwrap();
 
-    assert_eq!(started.runtime().unwrap().worker_id, completed.runtime().unwrap().worker_id);
+    assert_eq!(started.thread_id, completed.thread_id);
     runtime.stop().unwrap();
 }

@@ -8,6 +8,7 @@ use std::task::Waker;
 use crate::sync::effects::fence;
 use crate::sync::raw_mutex::RawMutex;
 use crate::sync::slot_list::{Key, SlotList};
+use crate::sync::wait_queue::WakeList;
 
 // Watch wakes every subscriber, so it does not need a globally ordered FIFO.
 // Eight cache-line-separated shards avoid one registration/cancellation lock;
@@ -107,16 +108,14 @@ impl Broadcast {
             }
             let wakers = {
                 let mut waiters = shard.waiters.lock();
-                let mut wakers = Vec::with_capacity(waiters.len());
+                let mut wakers = WakeList::new();
                 while let Some(waker) = waiters.pop_front() {
-                    wakers.push(waker);
+                    wakers.push(waker, waiters.len());
                 }
                 shard.pending.store(false, Ordering::Release);
                 wakers
             };
-            for waker in wakers {
-                waker.wake();
-            }
+            wakers.wake();
         }
     }
 
@@ -152,11 +151,11 @@ impl Shard {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod registration_tests {
     use super::*;
 
     #[test]
-    fn nov4_drained_broadcast_cancellation_and_empty_broadcast_do_not_lock_shards() {
+    fn drained_broadcast_cancellation_and_empty_broadcast_do_not_lock_shards() {
         let broadcast = Broadcast::new();
         let mut registration = None;
         assert!(!broadcast.register(&mut registration, Waker::noop(), || false));
@@ -171,7 +170,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn nov4_broadcast_registration_and_publication_dispatch_their_fences() {
+    fn broadcast_registration_and_publication_dispatch_their_fences() {
         let broadcast = Broadcast::new();
         let mut registration = None;
         crate::sync::effects::take();
@@ -182,7 +181,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_ready_registration_does_not_hide_an_older_waiter() {
+    fn ready_registration_does_not_hide_an_older_waiter() {
         use std::sync::Arc;
         use std::sync::atomic::AtomicUsize;
         use std::task::Wake;
@@ -211,7 +210,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_broadcast_pending_hint_matches_live_registrations_after_each_transition() {
+    fn broadcast_pending_hint_matches_live_registrations_after_each_transition() {
         let broadcast = Broadcast::new();
         let mut first = None;
         let mut second = None;

@@ -5,14 +5,14 @@ mod define_fn_wrapper;
 use std::sync::Arc;
 
 pub(crate) use define_fn_wrapper::define_fn_wrapper;
+use observed::{Sink, Text};
 
-#[cfg(any(feature = "metrics", test))]
-mod attributes;
-#[cfg(any(feature = "metrics", test))]
-pub(crate) use attributes::*;
-
-mod telemetry_helper;
-pub(crate) use telemetry_helper::TelemetryHelper;
+#[derive(Debug, Clone)]
+pub(crate) struct TelemetryHelper {
+    pub(crate) sink: Sink,
+    pub(crate) pipeline_name: Text,
+    pub(crate) strategy_name: Text,
+}
 
 /// Controls whether a middleware is enabled for a given input.
 ///

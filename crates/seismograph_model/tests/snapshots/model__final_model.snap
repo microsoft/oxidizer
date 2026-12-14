@@ -1,0 +1,356 @@
+---
+source: crates/seismograph_model/tests/model.rs
+expression: final_model(&model)
+---
+Model {
+    events_summary: EventSummary {
+        reported: Some(
+            9,
+        ),
+        retained: 5,
+        lost: Some(
+            2,
+        ),
+        selected: 5,
+    },
+    capture_duration_nanos: 18446744073709551615,
+    clock: ProcessMonotonic,
+    instant_anchor_available: true,
+    recording: Policies {
+        allocations: Policy {
+            enabled: true,
+            capture_backtraces: true,
+            event_sampling: EventSampling(
+                1,
+            ),
+        },
+        general_events: Policy {
+            enabled: true,
+            capture_backtraces: false,
+            event_sampling: EventSampling(
+                1,
+            ),
+        },
+        arc_dereferences: Policy {
+            enabled: false,
+            capture_backtraces: false,
+            event_sampling: EventSampling(
+                1,
+            ),
+        },
+        runtime_tasks: Policy {
+            enabled: true,
+            capture_backtraces: true,
+            event_sampling: EventSampling(
+                1,
+            ),
+        },
+        io: Policy {
+            enabled: false,
+            capture_backtraces: false,
+            event_sampling: EventSampling(
+                1,
+            ),
+        },
+        cache: Policy {
+            enabled: false,
+            capture_backtraces: false,
+            event_sampling: EventSampling(
+                1,
+            ),
+        },
+    },
+    thread_logs: [
+        ThreadLog {
+            thread_id: ThreadId(
+                7,
+            ),
+            total_events: 9,
+            lost_events: 2,
+            name: "worker",
+        },
+        ThreadLog {
+            thread_id: ThreadId(
+                7,
+            ),
+            total_events: 8,
+            lost_events: 1,
+            name: "duplicate metadata",
+        },
+        ThreadLog {
+            thread_id: ThreadId(
+                8,
+            ),
+            total_events: 0,
+            lost_events: 0,
+            name: "metadata only",
+        },
+    ],
+    sources: [
+        SourceSnapshot {
+            id: SourceId(
+                99,
+            ),
+            name: "opaque",
+            schema_version: 41,
+            data: [
+                0,
+                255,
+                7,
+            ],
+        },
+        SourceSnapshot {
+            id: SourceId(
+                99,
+            ),
+            name: "opaque duplicate",
+            schema_version: 42,
+            data: [
+                8,
+                9,
+            ],
+        },
+    ],
+    symbols: [
+        Symbol {
+            address: Address(
+                11,
+            ),
+            name: Some(
+                "example::work",
+            ),
+            filename: None,
+            line: Some(
+                1,
+            ),
+            column: Some(
+                2,
+            ),
+        },
+        Symbol {
+            address: Address(
+                11,
+            ),
+            name: None,
+            filename: Some(
+                "duplicate.rs",
+            ),
+            line: None,
+            column: None,
+        },
+    ],
+    events: [
+        Event {
+            id: 0,
+            thread_id: 7,
+            sequence: 5,
+            elapsed_nanos: Some(
+                0,
+            ),
+            kind: Allocation,
+            payload: Allocation(
+                Allocation {
+                    allocation_id: AllocationId(
+                        18446744073709551615,
+                    ),
+                    event_thread_id: EventThreadId(
+                        18446744073709551614,
+                    ),
+                    heap_id: HeapId(
+                        18446744073709551613,
+                    ),
+                    heap_kind: Thread,
+                    freed_after_heap_release: true,
+                    address: Address(
+                        18446744073709551615,
+                    ),
+                    size: 18446744073709551615,
+                    alignment: 64,
+                },
+            ),
+            stack_id: Some(
+                0,
+            ),
+            stack: Some(
+                [
+                    11,
+                    22,
+                    11,
+                ],
+            ),
+        },
+        Event {
+            id: 1,
+            thread_id: 7,
+            sequence: 6,
+            elapsed_nanos: Some(
+                1,
+            ),
+            kind: TaskReady,
+            payload: Runtime(
+                RuntimeEvent {
+                    runtime_id: RuntimeId(
+                        18446744073709551615,
+                    ),
+                    subject_id: 18446744073709551615,
+                    related_id: 18446744073709551614,
+                    value_0: 18446744073709551613,
+                    value_1: 18446744073709551612,
+                },
+            ),
+            stack_id: Some(
+                0,
+            ),
+            stack: Some(
+                [
+                    11,
+                    22,
+                    11,
+                ],
+            ),
+        },
+        Event {
+            id: 2,
+            thread_id: 7,
+            sequence: 7,
+            elapsed_nanos: Some(
+                2,
+            ),
+            kind: IoReadFinished,
+            payload: Io(
+                IoEvent {
+                    operation_id: IoOperationId(
+                        18446744073709551615,
+                    ),
+                    resource_id: IoResourceId(
+                        18446744073709551614,
+                    ),
+                    buffer_id: None,
+                    requested_bytes: 18446744073709551615,
+                    completed_bytes: 18446744073709551614,
+                    buffer_len: 18446744073709551613,
+                    buffer_span_count: 4294967295,
+                    resource_kind: TcpStream,
+                    outcome: Success,
+                },
+            ),
+            stack_id: Some(
+                1,
+            ),
+            stack: Some(
+                [
+                    11,
+                    11,
+                    22,
+                ],
+            ),
+        },
+        Event {
+            id: 3,
+            thread_id: 7,
+            sequence: 8,
+            elapsed_nanos: Some(
+                3,
+            ),
+            kind: CacheHit,
+            payload: Numeric(
+                NumericEvent {
+                    object_id: ObjectId(
+                        18446744073709551615,
+                    ),
+                    value: 18446744073709551615,
+                },
+            ),
+            stack_id: None,
+            stack: None,
+        },
+        Event {
+            id: 4,
+            thread_id: 18446744073709551615,
+            sequence: 18446744073709551615,
+            elapsed_nanos: Some(
+                18446744073709551565,
+            ),
+            kind: MutexAccess,
+            payload: Object(
+                ObjectId(
+                    18446744073709551615,
+                ),
+            ),
+            stack_id: None,
+            stack: None,
+        },
+    ],
+    threads_summary: Summary {
+        threads: 3,
+        metadata_threads: 2,
+        event_threads: 2,
+        events: EventSummary {
+            reported: Some(
+                9,
+            ),
+            retained: 5,
+            lost: Some(
+                2,
+            ),
+            selected: 5,
+        },
+    },
+    threads: [
+        Thread {
+            id: 7,
+            name: Some(
+                "worker",
+            ),
+            events_summary: EventSummary {
+                reported: Some(
+                    9,
+                ),
+                retained: 4,
+                lost: Some(
+                    2,
+                ),
+                selected: 4,
+            },
+            operation_groups: 1,
+            event_ids: [
+                0,
+                1,
+                2,
+                3,
+            ],
+        },
+        Thread {
+            id: 8,
+            name: Some(
+                "metadata only",
+            ),
+            events_summary: EventSummary {
+                reported: Some(
+                    0,
+                ),
+                retained: 0,
+                lost: Some(
+                    0,
+                ),
+                selected: 0,
+            },
+            operation_groups: 0,
+            event_ids: [],
+        },
+        Thread {
+            id: 18446744073709551615,
+            name: None,
+            events_summary: EventSummary {
+                reported: None,
+                retained: 1,
+                lost: None,
+                selected: 1,
+            },
+            operation_groups: 1,
+            event_ids: [
+                4,
+            ],
+        },
+    ],
+}

@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/grid.rs
+expression: buffer_text(&terminal)
+---
+44x8
+┌ Items · 1-2 of 2 · cached ───────────────┐
+│Name▼         Count                       │
+│alpha            10                       │
+│beta             20                       │
+│                                          │
+│                                          │
+│                                          │
+└ details ─────────────────────────────────┘

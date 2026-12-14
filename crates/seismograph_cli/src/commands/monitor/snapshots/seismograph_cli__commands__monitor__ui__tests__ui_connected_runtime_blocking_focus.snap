@@ -1,0 +1,33 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui_tests.rs
+expression: rendered
+---
+140x28
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+Runtime: runtime #1 (#1) | Async workers | Blocking workers                         ┌ Blocking Worker Activity ────────────────────────────┐
+┌ Blocking Workers · 1-1 of 1 · 0 live tasks ──────────────────────────────────────┐│Thread           : -                                  │
+│Thread▲                Runs  Succeeded    Max queue     Max exec                  ││Current task     : -                                  │
+│#3                        0          0            -            -                  ││Queue samples    : 0                                  │
+│                                                                                  ││Total queue time : -                                  │
+│                                                                                  ││Execution samples: 0                                  │
+│                                                                                  ││Total execution  : -                                  │
+│                                                                                  ││                                                      │
+└──────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────────────┘
+┌ Blocking Task Types · #3 · 1-1 of 1 · 1 spawned · 0 unclassified ────────────────────────────────────────────────────────────────────────┐
+│Location                                    Closure B    Total     Live      Runs▼    Max queue     Max exec                              │
+│not captured                                       16        1        0          0            -            -                              │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Tasks · 1-1 of 1 ─────────────────────────────────────────────────────────┐┌ Selection Details ──────────────────────────────────────────┐
+│Task▲    State           Ops        Queue    Execution                     ││Select a task type or task.                                  │
+│#20      Completed         0            -            -                     ││                                                             │
+│                                                                           ││                                                             │
+└───────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag borders to resize │

@@ -151,7 +151,7 @@ impl CacheTelemetry {
     }
 
     #[cfg_attr(
-        all(not(feature = "logs"), not(test)),
+        all(not(test), not(feature = "logs")),
         expect(clippy::unused_self, reason = "self.logging_enabled is used when logs is enabled")
     )]
     // The body is a no-op when `logs` is off; under `--no-default-features`
@@ -175,7 +175,7 @@ impl CacheTelemetry {
     }
 
     #[cfg_attr(
-        all(not(feature = "logs"), not(test)),
+        all(not(test), not(feature = "logs")),
         expect(clippy::unused_self, reason = "self.logging_enabled is used when logs is enabled")
     )]
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -195,7 +195,7 @@ impl CacheTelemetry {
     }
 
     #[cfg_attr(
-        all(not(feature = "logs"), not(test)),
+        all(not(test), not(feature = "logs")),
         expect(clippy::unused_self, reason = "self.logging_enabled is used when logs is enabled")
     )]
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -442,7 +442,7 @@ impl CacheTelemetry {
     /// Like [`record_eviction`](Self::record_eviction), the request ID is
     /// read from the thread-local (non-zero when triggered synchronously
     /// during a cache operation).
-    #[cfg(feature = "memory")]
+    #[cfg(any(test, feature = "memory"))]
     pub(crate) fn record_background_expired(&self, cache_name: CacheName) {
         record_cache_event!(cache_name, false, CacheExpired);
         #[cfg(any(feature = "logs", test))]
@@ -508,7 +508,7 @@ impl CacheTelemetry {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_disabled_error_logging_does_not_format_or_emit_a_trace() {
+    fn disabled_error_logging_does_not_format_or_emit_a_trace() {
         use tracing_subscriber::util::SubscriberInitExt;
 
         let capture = testing_aids::tracing_logs::Capture::new();
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_insert_rejection_callbacks_preserve_the_fallback_role() {
+    fn insert_rejection_callbacks_preserve_the_fallback_role() {
         #[derive(Clone)]
         struct Roles(std::sync::Arc<std::sync::Mutex<Vec<(bool, std::time::Duration)>>>);
 
@@ -551,9 +551,9 @@ mod tests {
         capture.subscriber()
     }
 
-    #[cfg(feature = "memory")]
+    #[cfg(any(test, feature = "memory"))]
     #[test]
-    fn gamma_survivor_private_memory_notifications_emit_standalone_nonfallback_callbacks() {
+    fn private_memory_notifications_emit_standalone_nonfallback_callbacks() {
         type RecordedEvent = (String, bool, Duration, RequestId);
 
         #[derive(Clone, Default)]

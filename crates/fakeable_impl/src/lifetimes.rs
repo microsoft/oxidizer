@@ -122,7 +122,7 @@ fn add_lifetime_to_nested_references(ty: &mut syn::Type, lifetime: &syn::Lifetim
     syn::visit_mut::VisitMut::visit_type_mut(&mut visitor, ty);
 }
 
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 pub(super) fn type_contains_bound_lifetimes(ty: &syn::Type) -> bool {
     struct BoundLifetimeVisitor {
         found: bool,
@@ -139,7 +139,7 @@ pub(super) fn type_contains_bound_lifetimes(ty: &syn::Type) -> bool {
     visitor.found
 }
 
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 pub(super) fn type_contains_implicit_higher_ranked_elision(ty: &syn::Type) -> bool {
     struct ElidedReferenceVisitor {
         found: bool,
@@ -201,7 +201,7 @@ mod tests {
     };
 
     #[test]
-    fn gamma_survivor_nested_reference_helpers_preserve_outer_elision() {
+    fn nested_reference_helpers_preserve_outer_elision() {
         let mut ty: syn::Type = parse_quote!(&Option<&str>);
         let lifetime = parse_quote!('chosen);
         assert_eq!(count_nested_elided_references(&ty, false), 1);

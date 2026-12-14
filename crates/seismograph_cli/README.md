@@ -13,10 +13,34 @@
 
 </div>
 
-The Seismograph CLI shows thread activity, task execution, and memory allocations in your terminal.
-For live data, [start a monitor in your application][__link0]
-before running `seismograph monitor`.
-To open a saved snapshot, run `seismograph view capture.seismograph`.
+Command-line access to Seismograph monitoring and snapshot data.
+
+<img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seismograph/docs/images/seismograph-monitor.png" alt="Seismograph live monitor connected to an Arty runtime, showing live event rates, connection info, and worker thread activity" />
+
+## Installation
+
+```sh
+cargo install seismograph_cli
+```
+
+## Usage
+
+```sh
+seismograph monitor                            # open the live terminal UI
+seismograph view capture.seismograph           # open a saved snapshot in the UI
+seismograph list                               # list processes with live monitors
+seismograph capture timed 1234 --duration 10s  # capture a timed snapshot
+seismograph hotspot capture.seismograph        # write a Markdown hotspot report
+```
+
+## Human vs AI Analysis
+
+The interactive `monitor` and `view` commands are for human inspection of
+live activity and saved snapshots. For AI agents and automated tools, use
+[`seismograph_protocol`][__link0] to connect to
+a monitored process and [`seismograph_model`][__link1]
+to analyze recordings from code. You can also run `seismograph hotspot`
+to produce a Markdown summary without an interactive terminal.
 
 
 <hr/>
@@ -24,4 +48,5 @@ To open a saved snapshot, run `seismograph view capture.seismograph`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__link0]: https://github.com/microsoft/oxidizer/blob/main/crates/seismograph/README.md#live-monitoring
+ [__link0]: https://docs.rs/seismograph_protocol
+ [__link1]: https://docs.rs/seismograph_model

@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui_tests.rs
+expression: "render_sized(&app, 120, 24)"
+---
+120x24
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 1-2 of 2 · source 10 accepted / 1 overwritten ────────────────────────────────────────────────────────────┐
+│ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                              │
+│            1          0 B          0 B          0 B             0          0 B not captured                          │
+│            1          0 B          0 B          0 B             0          0 B app::allocate (app.rs:10)             │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ──────────────────┘
+┌ Stack Trace · all frames · not captured ─────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                │
+│Backtraces were not captured for this hotspot.                                                                        │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag

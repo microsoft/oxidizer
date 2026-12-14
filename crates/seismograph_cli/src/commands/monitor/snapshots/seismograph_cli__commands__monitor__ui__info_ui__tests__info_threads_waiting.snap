@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/info_ui.rs
+expression: buffer_text(&terminal)
+---
+80x12
+┌ Thread activity · live ──────────────────────────────────────────────────────┐
+│Waiting for live recorder counters...                                         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ 0/0 threads ─────────────────────────────────────────────────────────────────┘

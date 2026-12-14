@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use std::io::IoSlice;
 
 use bytes::Buf;
@@ -17,7 +17,7 @@ impl Buf for BytesView {
         self.first_slice()
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     fn chunks_vectored<'a>(&'a self, dst: &mut [IoSlice<'a>]) -> usize {
         // #[gamma::skip(cond.always_false, reason = "An empty output already makes slice_count zero, performs no loop iterations, and returns zero")]
         if dst.is_empty() {

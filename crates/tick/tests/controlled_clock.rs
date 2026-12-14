@@ -511,8 +511,9 @@ fn automatic_timer_advance_completes_delay_and_records_elapsed_time() {
 fn automatic_timer_advance_handles_many_sequential_deadlines() {
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
     let start = clock.instant();
+    let deadlines = if cfg!(miri) { 16 } else { 1_000 };
 
-    for millis in 1..=1_000 {
+    for millis in 1..=deadlines {
         futures::executor::block_on(clock.delay(Duration::from_millis(millis)));
     }
 

@@ -121,11 +121,11 @@ fn new_block(len: NonZero<BlockSize>) -> NonNull<StdAllocBlock> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod allocation_layout_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_std_block_layout_and_balanced_references() {
+    fn std_block_layout_and_balanced_references() {
         for length in [1, 16, 127, 4096] {
             let length = NonZero::new(length).unwrap();
             assert_eq!(byte_array_layout(length).size(), length.get() as usize);

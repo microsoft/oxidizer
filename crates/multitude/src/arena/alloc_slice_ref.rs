@@ -22,11 +22,11 @@ use super::{Arena, ExpectAlloc};
 use crate::{Alloc, AllocError};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod allocation_boundary_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_slice_cold_helpers_refill_before_returning_none() {
+    fn slice_cold_helpers_refill_before_returning_none() {
         let copy = Arena::new();
         assert!(copy.refill_or_alloc_oversized_slice_copy(&[1_u8, 2, 3]).unwrap().is_none());
         assert!(copy.current().try_alloc_bytes(1).is_some());
@@ -43,7 +43,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_exact_reference_slice_hint_boundaries() {
+    fn exact_reference_slice_hint_boundaries() {
         check::<()>();
         check::<u8>();
         check::<u16>();

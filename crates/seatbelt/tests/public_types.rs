@@ -194,5 +194,3 @@ mod breaker {
         }
     }
 }
-
-testing_aids::init_tracing!();

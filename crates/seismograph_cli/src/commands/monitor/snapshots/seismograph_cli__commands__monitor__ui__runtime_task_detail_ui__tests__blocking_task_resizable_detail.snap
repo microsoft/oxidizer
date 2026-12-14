@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: buffer_text(&terminal)
+---
+160x20
+┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
+│Location          ││Backtrace         ││This is not an asynchronous task.     ││This is not an asynchronous task.     ││This is not an asynchronous task.     │
+│  blocking.rs:5:4 ││unavailable for   ││                                      ││                                      ││                                      │
+│Spawn hierarchy   ││this task.        ││                                      ││                                      ││                                      │
+│  0  #12          ││                  ││                                      ││                                      ││                                      │
+│blocking.rs:5:4   ││                  ││                                      ││                                      ││                                      │
+│[selected]        ││                  ││                                      ││                                      ││                                      │
+│Lifecycle         ││                  ││                                      ││                                      ││                                      │
+│Started           ││                  ││                                      ││                                      ││                                      │
+│: no              ││                  ││                                      ││                                      ││                                      │
+│Timing            ││                  ││                                      ││                                      ││                                      │
+│Queue time        ││                  ││                                      ││                                      ││                                      │
+│: -               ││                  ││                                      ││                                      ││                                      │
+│Execution         ││                  ││                                      ││                                      ││                                      │
+│duration: -       ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+│                  ││                  ││                                      ││                                      ││                                      │
+└──────────────────┘└──────────────────┘└──────────────────────────────────────┘└──────────────────────────────────────┘└──────────────────────────────────────┘

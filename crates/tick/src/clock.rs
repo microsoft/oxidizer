@@ -501,7 +501,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_clock_relocation_preserves_isolated_source_storage_without_time_queries() {
+    fn clock_relocation_preserves_isolated_source_storage_without_time_queries() {
         let builder = thread_aware::ThreadBuilder::default();
         let source = builder.build(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
         let destination = builder.build(std::thread::current().id());

@@ -1,0 +1,6 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/info_ui.rs
+expression: buffer_text(&row)
+---
+80x1
+#1 worker-1            ring released                32/s    █

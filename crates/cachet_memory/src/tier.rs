@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_optional_capacity_configuration_forwards_the_exact_request_and_skips_an_absent_one() {
+    fn optional_capacity_configuration_forwards_the_exact_request_and_skips_an_absent_one() {
         for requested in [None, Some(17), Some(131)] {
             let mut capacities = Vec::new();
             let result = super::configure_initial_capacity(43, requested, |builder, capacity| {
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_absent_removal_observers_do_not_register_an_empty_listener() {
+    fn absent_removal_observers_do_not_register_an_empty_listener() {
         assert_eq!(
             super::configure_removal_listener(43, false, false, |_| panic!(
                 "no callback was requested, so no listener may be registered"
@@ -345,16 +345,14 @@ mod tests {
         miri,
         ignore = "native tests cover backing cache construction; crossbeam-epoch violates Stacked Borrows"
     )]
-    fn gamma_round2_builder_name_reaches_the_backing_cache() {
-        let cache = super::InMemoryCache::<u32, u32>::builder()
-            .name("round2 named cache")
-            .build_unchecked();
-        assert_eq!(cache.inner.name(), Some("round2 named cache"));
+    fn builder_name_reaches_the_backing_cache() {
+        let cache = super::InMemoryCache::<u32, u32>::builder().name("named cache").build_unchecked();
+        assert_eq!(cache.inner.name(), Some("named cache"));
     }
 
     #[tokio::test]
     #[cfg_attr(miri, ignore = "native tests cover cache removal; crossbeam-epoch violates Stacked Borrows")]
-    async fn gamma_round2_observer_without_value_listener_receives_explicit_removal() {
+    async fn observer_without_value_listener_receives_explicit_removal() {
         use std::sync::{Arc, Mutex};
 
         let observed = Arc::new(Mutex::new(Vec::new()));

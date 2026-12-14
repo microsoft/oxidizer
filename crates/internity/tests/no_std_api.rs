@@ -12,7 +12,7 @@ fn no_std_local_freeze_and_checked_resolution() {
     let first = lexicon.intern("café");
     let second = lexicon.intern_bytes(b"second").unwrap();
     assert_eq!(lexicon.intern("café"), first);
-    assert!(lexicon.intern_bytes(&[0xff]).is_err());
+    _ = lexicon.intern_bytes(&[0xff]).unwrap_err();
     let live: &dyn Reader = &lexicon;
     assert_eq!(live.try_resolve(first), Some("café"));
     let reader = lexicon.freeze();

@@ -624,7 +624,8 @@ fn a_burst_of_publishers_yields_to_another_component_and_converges() {
     receive(&waiting).unwrap();
 
     let mut component = aggregator.component("clients");
-    let publishers: Vec<_> = (0..512).map(|_| component.publisher()).collect();
+    let burst_size = if cfg!(miri) { 32 } else { 512 };
+    let publishers: Vec<_> = (0..burst_size).map(|_| component.publisher()).collect();
     let mut probe = aggregator.component("probe");
     let (probe_entered, probe_waiting) = mpsc::channel();
     let (probe_release, probe_resume) = mpsc::channel();
@@ -652,11 +653,12 @@ fn concurrent_publishers_converge_to_latest_signals() {
     let aggregator = Aggregator::new(Sink::noop());
     let mut monitor = aggregator.monitor();
     let mut component = aggregator.component("database");
+    let rounds = if cfg!(miri) { 25 } else { 1_000 };
     let workers: Vec<_> = (0..4)
         .map(|_| {
             let mut publisher = component.publisher();
             thread::spawn(move || {
-                for round in 0..1_000 {
+                for round in 0..rounds {
                     if round % 2 == 0 {
                         publisher.degraded("flapping");
                     } else {

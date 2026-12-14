@@ -220,7 +220,7 @@ mod tests {
     use crate::Arena;
 
     #[test]
-    fn gamma_round2_in_place_zeroed_growth_does_not_overwrite_initialized_spare_bytes() {
+    fn in_place_zeroed_growth_does_not_overwrite_initialized_spare_bytes() {
         use allocator_api2::alloc::Allocator;
 
         let arena = Arena::new();

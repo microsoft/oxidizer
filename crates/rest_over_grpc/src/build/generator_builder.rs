@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::Generator;
-#[cfg(feature = "build-openapi")]
+#[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 
 /// Builder for a [`Generator`], configuring its code-generation options.
@@ -22,7 +22,7 @@ use super::OpenApiInfo;
 #[derive(Debug, Clone)]
 pub struct GeneratorBuilder {
     emit_tonic: bool,
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     openapi: Option<OpenApiInfo>,
 }
 
@@ -30,7 +30,7 @@ impl Default for GeneratorBuilder {
     fn default() -> Self {
         Self {
             emit_tonic: true,
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             openapi: None,
         }
     }
@@ -62,7 +62,7 @@ impl GeneratorBuilder {
     /// [`openapi_document` example] for generation and consumption.
     ///
     /// [`openapi_document` example]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/examples/build/openapi_document.rs
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "build-openapi")))]
     #[must_use]
     pub fn emit_openapi_spec(mut self, info: Option<OpenApiInfo>) -> Self {
@@ -76,7 +76,7 @@ impl GeneratorBuilder {
         Generator {
             services: Vec::new(),
             emit_tonic: self.emit_tonic,
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             openapi: self.openapi,
         }
     }

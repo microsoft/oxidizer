@@ -8,7 +8,7 @@ use std::fmt::{Debug, Display};
 use std::net::IpAddr;
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize};
 
-#[cfg(feature = "uuid")]
+#[cfg(any(test, feature = "uuid"))]
 use uuid::Uuid;
 
 /// A wrapper that proves the inner value is already escaped for use in URI templates.
@@ -21,7 +21,7 @@ use uuid::Uuid;
 /// For strings, use the encoding/validating constructors on [`Escaped<Cow<'static, str>>`]
 /// (aliased as [`EscapedString`]).
 #[derive(Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(test, feature = "serde"), derive(serde::Serialize))]
 pub struct Escaped<T>(T);
 
 impl<T> Escaped<T> {
@@ -77,7 +77,7 @@ impl_uri_escaped_from!(
     IpAddr
 );
 
-#[cfg(feature = "uuid")]
+#[cfg(any(test, feature = "uuid"))]
 impl_uri_escaped_from!(Uuid);
 
 /// A URI-escaped string whose content is guaranteed to contain only characters
@@ -366,7 +366,7 @@ impl AsRef<str> for EscapedString {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> serde::Deserialize<'de> for EscapedString {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
@@ -379,7 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_encoder_reserves_clean_length_plus_headroom() {
+    fn encoder_reserves_clean_length_plus_headroom() {
         let input = " abcdefghijklmnopqrst";
         let encoded = percent_encode(input, 0);
         assert_eq!(encoded, "%20abcdefghijklmnopqrst");
@@ -723,7 +723,7 @@ mod tests {
         let _ = EscapedString::from_static("hello%3-world");
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     mod serde_tests {
         use super::*;
 

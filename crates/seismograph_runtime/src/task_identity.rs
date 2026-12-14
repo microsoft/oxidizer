@@ -3,7 +3,7 @@
 
 use std::panic::Location;
 
-use seismograph::recorder::runtime::{TaskId, TypeDescriptorId};
+use seismograph::recorder::runtime::TaskId;
 
 /// Identifies one task and the source location used to create its identity.
 ///
@@ -12,15 +12,13 @@ use seismograph::recorder::runtime::{TaskId, TypeDescriptorId};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TaskIdentity {
     id: TaskId,
-    descriptor: TypeDescriptorId,
     location: &'static Location<'static>,
 }
 
 impl TaskIdentity {
-    /// Creates a new task ID and a descriptor from the static location's address.
+    /// Creates a new task ID associated with the given static source location.
     ///
-    /// Each call creates a distinct task ID. Calls with the same location
-    /// reference share a descriptor ID. This does not start or register a task.
+    /// Each call creates a distinct task ID. This does not start or register a task.
     ///
     /// # Panics
     ///
@@ -29,8 +27,6 @@ impl TaskIdentity {
     pub fn from_location(location: &'static Location<'static>) -> Self {
         Self {
             id: crate::runtime::allocate_task_id(),
-            descriptor: TypeDescriptorId::from_raw(std::ptr::from_ref(location).addr() as u64)
-                .expect("a static location reference has a nonzero address"),
             location,
         }
     }
@@ -40,13 +36,6 @@ impl TaskIdentity {
     #[must_use]
     pub const fn id(self) -> TaskId {
         self.id
-    }
-
-    /// Returns the descriptor ID derived from the source location's address.
-    #[inline]
-    #[must_use]
-    pub const fn descriptor(self) -> TypeDescriptorId {
-        self.descriptor
     }
 
     /// Returns the source location supplied when this identity was created.
@@ -62,14 +51,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identities_share_the_exact_descriptor_for_the_same_static_location() {
+    fn identities_allocate_distinct_ids_for_the_same_static_location() {
         let location = Location::caller();
         let first = TaskIdentity::from_location(location);
         let second = TaskIdentity::from_location(location);
 
         assert_ne!(first.id(), second.id());
-        assert_eq!(first.descriptor(), second.descriptor());
-        assert_eq!(first.descriptor().get(), std::ptr::from_ref(location).addr() as u64);
         assert!(std::ptr::eq(first.location(), location));
+        assert!(std::ptr::eq(second.location(), location));
     }
 }

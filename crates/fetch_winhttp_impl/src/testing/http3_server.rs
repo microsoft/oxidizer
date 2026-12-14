@@ -393,7 +393,7 @@ fn prepare_response(
 }
 
 #[cfg(test)]
-mod november4_response_tests {
+mod response_tests {
     use std::collections::VecDeque;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
@@ -410,7 +410,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november6_http3_request_loop_continues_after_success_and_stops_at_failure_or_eof() {
+    fn http3_request_loop_continues_after_success_and_stops_at_failure_or_eof() {
         struct Cycle {
             outcomes: VecDeque<Option<bool>>,
             calls: usize,
@@ -504,7 +504,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november6_http3_request_dispatch_preserves_the_scripted_stall_choice() {
+    fn http3_request_dispatch_preserves_the_scripted_stall_choice() {
         for stall in [false, true] {
             let mut plan = ResponsePlan::status(http::StatusCode::CREATED)
                 .header(http::HeaderName::from_static("x-response"), HeaderValue::from_static("preserved"));
@@ -541,7 +541,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november4_http3_shutdown_sends_exactly_one_success_code_and_reason() {
+    fn http3_shutdown_sends_exactly_one_success_code_and_reason() {
         #[derive(Default)]
         struct Shutdown(Mutex<Vec<(u64, Vec<u8>)>>);
 
@@ -577,7 +577,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november4_http3_request_body_stops_at_eof_and_preserves_every_frame() {
+    fn http3_request_body_stops_at_eof_and_preserves_every_frame() {
         let mut trailers = http::HeaderMap::new();
         trailers.insert("x-request-trailer", HeaderValue::from_static("preserved"));
         let mut reader = Reader {
@@ -605,7 +605,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november4_http3_request_read_failures_never_advance_past_the_failed_stage() {
+    fn http3_request_read_failures_never_advance_past_the_failed_stage() {
         for data_failed in [true, false] {
             let mut reader = Reader {
                 data: [if data_failed { Err(()) } else { Ok(None) }].into(),
@@ -679,7 +679,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november4_http3_response_stops_at_each_exact_failed_operation() {
+    fn http3_response_stops_at_each_exact_failed_operation() {
         let expected = ["response", "data", "data", "trailers", "finish"];
         for fail_at in 0..=expected.len() {
             let mut writer = Writer {
@@ -696,7 +696,7 @@ mod november4_response_tests {
     }
 
     #[test]
-    fn november4_http3_stall_sends_all_frames_but_never_finishes() {
+    fn http3_stall_sends_all_frames_but_never_finishes() {
         let mut writer = Writer::default();
         {
             let mut future = pin!(send_response_frames(&mut writer, response(), frames(), true));
@@ -709,11 +709,11 @@ mod november4_response_tests {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod startup_tests {
     use std::cell::Cell;
     use std::thread;
 
-    use super::super::startup::gamma_round2::{GammaLauncher, tls_config};
+    use super::super::startup::startup_test_util::{ScriptedLauncher, tls_config};
     use super::*;
 
     #[test]
@@ -721,7 +721,7 @@ mod gamma_survivor_tests {
         miri,
         ignore = "native tests cover TLS fixture initialization and ALPN; the crypto provider requires foreign functions"
     )]
-    fn gamma_round2_http3_endpoint_configures_localhost_h3_and_ephemeral_loopback() {
+    fn http3_endpoint_configures_localhost_h3_and_ephemeral_loopback() {
         let configured = Cell::new(0);
         let endpoint = create_endpoint_with(
             |names| {
@@ -740,7 +740,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_http3_startup_announces_address_and_retains_worker_state_and_shutdown() {
+    fn http3_startup_announces_address_and_retains_worker_state_and_shutdown() {
         let address: SocketAddr = "127.0.0.1:5123".parse().unwrap();
         let worker_state = Arc::new(Mutex::new(None));
         let shutdown_receiver = Arc::new(Mutex::new(None));
@@ -759,7 +759,7 @@ mod gamma_survivor_tests {
                     captured_served.fetch_add(1, Ordering::SeqCst);
                 }
             },
-            GammaLauncher {
+            ScriptedLauncher {
                 name: "fetch-winhttp-http3-test-server",
                 worker: 79,
             },
@@ -777,7 +777,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_http3_plan_preparation_records_exact_requests_and_sequence() {
+    fn http3_plan_preparation_records_exact_requests_and_sequence() {
         let mut server = stopped_server(None);
         Arc::get_mut(&mut server.state).unwrap().script = ResponseScript::Sequence(vec![
             ResponsePlan::status(http::StatusCode::CREATED),
@@ -817,7 +817,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_http3_framing_distinguishes_stalls_and_existing_lengths() {
+    fn http3_framing_distinguishes_stalls_and_existing_lengths() {
         for (plan, expected, stalled) in [
             (ResponsePlan::ok("abc"), Some("3"), false),
             (ResponsePlan::ok("abc").stall_after_frames(), None, true),
@@ -862,7 +862,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_http3_finish_waits_before_taking_snapshot() {
+    fn http3_finish_waits_before_taking_snapshot() {
         let (sender, receiver) = oneshot::channel();
         let mut server = stopped_server(Some(sender));
         let state = Arc::clone(&server.state);
@@ -874,15 +874,15 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_http3_stop_propagates_a_worker_panic() {
+    fn http3_stop_propagates_a_worker_panic() {
         let mut server = stopped_server(None);
-        server.thread = Some(thread::spawn(|| panic!("gamma_round2_worker")));
+        server.thread = Some(thread::spawn(|| panic!("worker")));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.stop())).is_err());
         assert!(server.thread.is_none());
     }
 
     #[test]
-    fn gamma_survivor_stopped_http3_url_and_shutdown_sender_are_exact() {
+    fn stopped_http3_url_and_shutdown_sender_are_exact() {
         let (sender, mut receiver) = oneshot::channel();
         let mut server = stopped_server(Some(sender));
         assert_eq!(server.url("/h3?q=1"), "https://localhost:8123/h3?q=1");

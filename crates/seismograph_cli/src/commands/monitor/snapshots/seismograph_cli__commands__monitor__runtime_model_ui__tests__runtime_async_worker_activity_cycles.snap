@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+80x12
+┌ Async Worker Activity ───────────────────────────────────────────────────────┐
+│Thread         : -                                                            │
+│Current task   : -                                                            │
+│Park events    : 0                                                            │
+│Unpark events  : 0                                                            │
+│Avg busy period: - (1 period, 2.0 cycles)                                     │
+│Avg cycle      : 40ns (2 cycles)                                              │
+│Avg cycle tasks: 3.5 (1.5 new, 2.0 woken)                                     │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
+│No completed duration samples.        ││No completed duration samples.        │
+└ n=0 · min - · mean - · max - ────────┘└ n=0 · min - · mean - · max - ────────┘

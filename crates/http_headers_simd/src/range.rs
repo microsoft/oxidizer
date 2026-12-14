@@ -309,13 +309,13 @@ pub(super) fn oracle(payload: &[u8]) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_nov6_one_member_can_start_at_the_lowest_window_lane() {
+    fn one_member_can_start_at_the_lowest_window_lane() {
         assert!(scan(b"123456789012345-"));
         assert!(!scan(b"123456789012345x"));
     }
 
     #[test]
-    fn gamma_survivor_range_window_padding_and_callback_bounds() {
+    fn range_window_padding_and_callback_bounds() {
         for len in 8..=16 {
             let input: Vec<u8> = (0..len).map(|index| u8::try_from(index).unwrap()).collect();
             let mut window = [super::FILLER; 16];
@@ -460,13 +460,13 @@ mod tests {
 
         // The wide alphabet covers every class, and the narrow one reaches the
         // lengths that hold two specifications and a separator between them.
-        let wide_max = if cfg!(miri) { 3 } else { 5 };
-        let narrow_max = if cfg!(miri) { 6 } else { 8 };
+        let wide_max = if cfg!(miri) { 2 } else { 5 };
+        let narrow_range = if cfg!(miri) { 5..=5 } else { 6..=8 };
         sweep(ALPHABET, 0..=wide_max);
         // Miri keeps the two-specification topology. The wide sweep and direct
         // grammar tests cover whitespace and digit classes; native runs retain
         // every combination of those classes in the longer inputs.
-        sweep(if cfg!(miri) { b"0-," } else { NARROW }, 6..=narrow_max);
+        sweep(if cfg!(miri) { b"0-," } else { NARROW }, narrow_range);
     }
 
     #[test]

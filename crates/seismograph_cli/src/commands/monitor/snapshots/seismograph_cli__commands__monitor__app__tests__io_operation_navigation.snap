@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/app_tests.rs
+expression: "super::super::test_ui::buffer_text(&terminal)"
+---
+120x12
+┌ I/O Resources · 1-1 of 1 · 4 retained I/O events · capture: 4 accepted, 0 overwritten (0.0%) ────────────────────────┐
+│Resource              Kind             Reads    Writes            Requested           Completed▼    Errors            │
+│#1                    File                 2         0                 16 B                 16 B         1            │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 1-2 of 2 ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Operation     Type   Outcome       Thread                          Requested            Completed            Interval▼│
+│#2            Read   error         #1                                    8 B                  8 B                    -│
+│#1            Read   success       #1                                    8 B                  8 B                    -│
+│                                                                                                                      │
+└ Location: not captured · buffer #1 · 8 B across 1 span(s) · resource File ───────────────────────────────────────────┘

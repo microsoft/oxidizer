@@ -489,7 +489,7 @@ mod tests {
     )]
 
     #[test]
-    fn gamma_afternoon_tag_comparisons_propagate_the_other_tags_invalid_bounds() {
+    fn tag_comparisons_propagate_the_other_tags_invalid_bounds() {
         let valid = super::ETagOwned::strong("left").unwrap();
         let invalid = super::ETagOwned {
             value: crate::FieldValue::from_static(""),
@@ -501,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_opaque_word_scan_matches_the_byte_grammar_at_every_offset() {
+    fn opaque_word_scan_matches_the_byte_grammar_at_every_offset() {
         for length in [0, 1, 7, 8, 9, 15, 16, 17, 24, 25] {
             let valid = vec![b'a'; length];
             assert!(super::opaque_is_valid(&valid));

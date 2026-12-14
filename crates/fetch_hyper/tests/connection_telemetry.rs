@@ -13,7 +13,7 @@ use anyspawn::Spawner;
 use fetch_hyper::{HyperTransport, HyperTransportBuilder};
 use fetch_options::{RequestFilter, TransportOptions};
 use future_assert::FutureTestExt;
-use http_extensions::{HttpRequest, HttpRequestBuilder, Result};
+use http_extensions::{HttpBodyBuilder, HttpRequest, HttpRequestBuilder, Result};
 use hyper_util::rt::TokioIo;
 use layered::Service as _;
 use observed::enrichment::EnrichFutureExt;
@@ -100,9 +100,16 @@ async fn request_dropped_during_panic_reports_no_abandoned_connection() {
 fn transport(control: &ClockControl, sink: Sink) -> HyperTransport {
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
-    HyperTransportBuilder::new(PendingConnector, Spawner::new_tokio(None), control.to_clock(), options, sink)
-        .client_attributes("tokio", "hyper", "books")
-        .build(native_tls::TlsConnector::new().unwrap().into())
+    HyperTransportBuilder::new(
+        PendingConnector,
+        Spawner::new_tokio(None),
+        control.to_clock(),
+        HttpBodyBuilder::new_fake(),
+        options,
+        sink,
+    )
+    .client_attributes("tokio", "hyper", "books")
+    .build(native_tls::TlsConnector::new().unwrap().into())
 }
 
 fn request() -> HttpRequest {

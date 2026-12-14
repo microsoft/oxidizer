@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+120x20
+Runtime: runtime #1 (#1) | Async workers | Blocking workers
+┌ Async Worker Activity ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Thread         : -                                                                                                    │
+│Current task   : -                                                                                                    │
+│Park events    : 0                                                                                                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Async Task Types · #1 · 1-1 of 1 · 1 spawned ────────────────────────────────────────────────────────────────────────┐
+│Location                                     Future B    Total     Live     Polls▼     Max poll                       │
+│…ime/schedulers/background_worker.rs:128:9          -        1        1          1          1ns                       │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Tasks · 1-1 of 1 ────────────────────────────────────────┐
+│Task▲    State           Ops        Polls     Max poll    │
+│#5       Waiting           0            1          1ns    │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘

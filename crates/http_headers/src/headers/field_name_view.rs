@@ -88,7 +88,7 @@ impl<'a> FieldNameView<'a> {
     ///
     /// Returns the external constructor's error if its constraints reject
     /// the token. This conversion may allocate.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[inline]
     pub fn try_to_http_header_name(self) -> Result<http::HeaderName, http::header::InvalidHeaderName> {
         http::HeaderName::from_bytes(self.as_bytes())

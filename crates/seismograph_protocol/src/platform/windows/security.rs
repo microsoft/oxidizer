@@ -894,7 +894,7 @@ fn denied(message: &'static str) -> io::Error {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov6_directory_name_extent_uses_the_actual_record_limit_without_native_io() {
+    fn directory_name_extent_uses_the_actual_record_limit_without_native_io() {
         let row = directory_row(&[u16::from(b'x')]);
         assert_eq!(directory_names(&row).unwrap(), [OsString::from("x")]);
         let mut invalid = row;
@@ -924,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn november_directory_walk_propagates_each_open_validation_and_traversal_failure_with_exact_ownership() {
+    fn directory_walk_propagates_each_open_validation_and_traversal_failure_with_exact_ownership() {
         for case in ["root-open", "root-verify", "child-open", "child-verify", "traversal", "success"] {
             assert_directory_walk(case);
         }
@@ -1004,8 +1004,13 @@ mod tests {
     }
 
     #[test]
-    fn november_drive_query_preserves_zero_failure_and_exact_full_capacity_utf16_bounds() {
-        for case in ["error", "empty", "unterminated", "ordinary", "capacity"] {
+    fn drive_query_preserves_zero_failure_and_exact_full_capacity_utf16_bounds() {
+        let cases: &[&str] = if cfg!(miri) {
+            &["error", "empty", "unterminated", "ordinary"]
+        } else {
+            &["error", "empty", "unterminated", "ordinary", "capacity"]
+        };
+        for &case in cases {
             let prefix = r"\Device\HarddiskVolume";
             let mapping = if case == "capacity" {
                 format!("{prefix}{}", "7".repeat(32_768 - prefix.len() - 1))
@@ -1046,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn november_native_directory_enumeration_propagates_parser_failures_and_preserves_partial_os_errors() {
+    fn native_directory_enumeration_propagates_parser_failures_and_preserves_partial_os_errors() {
         const NAME: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
         const LENGTH: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
         for case in ["success", "malformed", "native-error"] {
@@ -1108,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn november_directory_name_extent_models_32_bit_overflow_without_large_native_records() {
+    fn directory_name_extent_models_32_bit_overflow_without_large_native_records() {
         assert_eq!(directory_name_end(68, 4, 72).unwrap(), 72);
         for (start, length, maximum) in [
             (68, 4, 71),
@@ -1122,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn november_directory_creation_preserves_parent_open_and_validation_failures_with_owned_handles() {
+    fn directory_creation_preserves_parent_open_and_validation_failures_with_owned_handles() {
         for case in ["parent", "open", "verify", "success"] {
             let releases = Cell::new(0);
             let result = make_directory_with(
@@ -1174,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn november_handle_owner_preserves_query_and_sid_errors_and_frees_only_owned_descriptors() {
+    fn handle_owner_preserves_query_and_sid_errors_and_frees_only_owned_descriptors() {
         for case in ["query-error", "sid-error", "success"] {
             let releases = Cell::new(0);
             let result = handle_owner_with(
@@ -1218,7 +1223,7 @@ mod tests {
     }
 
     #[test]
-    fn november_security_attributes_release_their_owned_descriptor_exactly_once() {
+    fn security_attributes_release_their_owned_descriptor_exactly_once() {
         let releases = Arc::new(AtomicUsize::new(0));
         let attributes = Attributes {
             descriptor: LocalAllocation::Injected(Arc::clone(&releases)),
@@ -1243,7 +1248,7 @@ mod tests {
     }
 
     #[test]
-    fn november_descriptor_creation_keeps_attributes_live_and_releases_partial_ownership_on_error() {
+    fn descriptor_creation_keeps_attributes_live_and_releases_partial_ownership_on_error() {
         let owner = MonitorOwner::WindowsSid("S-1-5-21".into());
         for case in ["parent", "directory", "attributes", "name", "create", "success"] {
             let dropped = RefCell::new(Vec::new());
@@ -1338,7 +1343,7 @@ mod tests {
     }
 
     #[test]
-    fn november_descriptor_read_admits_only_ordinary_files_and_verifies_both_retained_handles() {
+    fn descriptor_read_admits_only_ordinary_files_and_verifies_both_retained_handles() {
         for case in [
             "parent",
             "directory",
@@ -1467,7 +1472,7 @@ mod tests {
     }
 
     #[test]
-    fn november_handle_admission_rejects_both_invalid_sentinels_before_taking_ownership() {
+    fn handle_admission_rejects_both_invalid_sentinels_before_taking_ownership() {
         let valid = ptr::dangling_mut::<u8>().cast();
         for handle in [ptr::null_mut(), INVALID_HANDLE_VALUE, valid] {
             let errors = Cell::new(0);
@@ -1497,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn november_native_open_passes_exact_access_sharing_flags_names_and_status_ownership() {
+    fn native_open_passes_exact_access_sharing_flags_names_and_status_ownership() {
         for options in [0, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE] {
             for (access, expected_access) in [(0, 0x0010_0000), (GENERIC_READ, 0x8010_0000)] {
                 for status in [i32::MIN, -1, 0, 1] {
@@ -1569,8 +1574,12 @@ mod tests {
     }
 
     #[test]
-    fn november_native_open_rejects_invalid_names_without_entering_the_native_adapter() {
-        for name in [OsString::from("a\0b"), OsString::from("a".repeat(32_768))] {
+    fn native_open_rejects_invalid_names_without_entering_the_native_adapter() {
+        let mut names = vec![OsString::from("a\0b")];
+        if !cfg!(miri) {
+            names.push(OsString::from("a".repeat(32_768)));
+        }
+        for name in names {
             let error = open_native_with::<u8>(
                 NativeOpenRequest {
                     directory: ptr::null_mut(),
@@ -1598,7 +1607,7 @@ mod tests {
     }
 
     #[test]
-    fn november_sid_conversion_scans_every_code_unit_and_frees_after_success_or_decode_error() {
+    fn sid_conversion_scans_every_code_unit_and_frees_after_success_or_decode_error() {
         for (units, expected) in [
             (vec![0], Some("")),
             ("S-1-5-21".encode_utf16().chain([0]).collect(), Some("S-1-5-21")),
@@ -1654,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn november_process_owner_queries_size_before_storage_and_preserves_every_failure() {
+    fn process_owner_queries_size_before_storage_and_preserves_every_failure() {
         let size = u32::try_from(std::mem::size_of::<TOKEN_USER>()).unwrap();
         for case in ["token", "zero", "short", "query", "sid", "exact", "rounded"] {
             let dropped = Cell::new(0);
@@ -1725,7 +1734,7 @@ mod tests {
     }
 
     #[test]
-    fn november_elevation_queries_preserve_token_lifetime_errors_and_nonzero_boolean_values() {
+    fn elevation_queries_preserve_token_lifetime_errors_and_nonzero_boolean_values() {
         for (token_ok, query_ok, value) in [
             (false, true, 0),
             (true, false, 1),
@@ -1795,7 +1804,7 @@ mod tests {
     }
 
     #[test]
-    fn november_native_access_validates_owned_descriptors_and_each_ace_before_extracting_grants() {
+    fn native_access_validates_owned_descriptors_and_each_ace_before_extracting_grants() {
         for case in [
             "query",
             "descriptor",
@@ -1896,7 +1905,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_directory_metadata_rejects_reparse_points_and_preserves_failures() {
+    fn directory_metadata_rejects_reparse_points_and_preserves_failures() {
         ordinary_directory_with_attributes(|| Ok(FILE_ATTRIBUTE_DIRECTORY)).unwrap();
         for attributes in [
             0,
@@ -1912,7 +1921,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_dos_mapping_decode_respects_reported_length_and_utf16() {
+    fn dos_mapping_decode_respects_reported_length_and_utf16() {
         let text = r"\Device\HarddiskVolume12";
         let short = text.encode_utf16().chain([0]).collect::<Vec<_>>();
         assert_eq!(
@@ -1936,7 +1945,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_acl_entry_header_requires_allowed_type_full_size_and_effective_grant() {
+    fn acl_entry_header_requires_allowed_type_full_size_and_effective_grant() {
         let size = u16::try_from(std::mem::size_of::<ACCESS_ALLOWED_ACE>()).unwrap();
         for (kind, flags, size, accepted) in [
             (0, 0, size, true),
@@ -1961,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_attributes_do_not_inherit_handles() {
+    fn native_attributes_do_not_inherit_handles() {
         let attributes = std::mem::ManuallyDrop::new(Attributes {
             descriptor: LocalAllocation::Native(ptr::null_mut()),
         });
@@ -1972,18 +1981,20 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_name_validation_returns_errors_before_opening_handles() {
+    fn native_name_validation_returns_errors_before_opening_handles() {
         let error = open_native(None, OsStr::new("x\0y"), 0, 0, 0, None).unwrap_err();
         assert_eq!(
             (error.kind(), error.to_string()),
             (io::ErrorKind::InvalidInput, "native name contains a null character".into())
         );
-        let name = "x".repeat(32_768);
-        let error = open_native(None, OsStr::new(&name), 0, 0, 0, None).unwrap_err();
-        assert_eq!(
-            (error.kind(), error.to_string()),
-            (io::ErrorKind::InvalidInput, "native file name is too long".into())
-        );
+        if !cfg!(miri) {
+            let name = "x".repeat(32_768);
+            let error = open_native(None, OsStr::new(&name), 0, 0, 0, None).unwrap_err();
+            assert_eq!(
+                (error.kind(), error.to_string()),
+                (io::ErrorKind::InvalidInput, "native file name is too long".into())
+            );
+        }
         let attributes = std::mem::ManuallyDrop::new(Attributes {
             descriptor: LocalAllocation::Native(ptr::null_mut()),
         });
@@ -1998,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_directory_records_validate_empty_names_and_overlapping_offsets() {
+    fn directory_records_validate_empty_names_and_overlapping_offsets() {
         const NAME: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
         const LENGTH: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
         let mut bytes = vec![0; NAME + 8];
@@ -2026,7 +2037,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_security_validation_reports_exact_pure_errors() {
+    fn security_validation_reports_exact_pure_errors() {
         assert_eq!(
             owner_sid(&MonitorOwner::UnixUser(1)).unwrap_err().to_string(),
             "a Windows monitor requires a Windows user SID"
@@ -2098,7 +2109,7 @@ mod tests {
     }
 
     #[test]
-    fn november_directory_header_fields_fit_before_the_smallest_nonempty_name() {
+    fn directory_header_fields_fit_before_the_smallest_nonempty_name() {
         let name = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
         let length = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
         assert!(length + size_of::<u32>() < name);
@@ -2116,7 +2127,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_directory_record_offsets_reject_overlapping_next_rows() {
+    fn directory_record_offsets_reject_overlapping_next_rows() {
         let mut row = directory_row(&[120]);
         row[..4].copy_from_slice(&8_u32.to_ne_bytes());
         assert_eq!(directory_names(&row).unwrap_err().to_string(), "invalid native directory entry");
@@ -2126,7 +2137,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_directory_rows_keep_names_filter_dots_and_reject_truncated_or_component_names() {
+    fn directory_rows_keep_names_filter_dots_and_reject_truncated_or_component_names() {
         for units in [&[46_u16][..], &[46, 46][..]] {
             assert!(directory_names(&directory_row(units)).unwrap().is_empty());
         }
@@ -2153,7 +2164,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_file_path_rejection_precedes_any_handle_open() {
+    fn native_file_path_rejection_precedes_any_handle_open() {
         let owner = MonitorOwner::WindowsSid("S-1-5-21-1-2-3-1001".into());
         assert_eq!(
             create_descriptor(Path::new(""), &owner).unwrap_err().to_string(),
@@ -2578,7 +2589,7 @@ mod tests {
         open_directory(&child, &owner).unwrap();
     }
     #[test]
-    fn gamma_round2_native_security_pointer_checks_reject_each_missing_component_without_dereferencing() {
+    fn native_security_pointer_checks_reject_each_missing_component_without_dereferencing() {
         let pointer = NonNull::<c_void>::dangling().as_ptr();
         validate_descriptor_presence(pointer, pointer).unwrap();
         for (descriptor, owner) in [

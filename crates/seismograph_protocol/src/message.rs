@@ -412,18 +412,18 @@ fn finish_activity_size(size: usize) -> Result<usize, Error> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod activity_boundary_tests {
     use super::*;
 
     #[test]
-    fn nov6_activity_size_rejects_the_first_invalid_wire_length() {
+    fn activity_size_rejects_the_first_invalid_wire_length() {
         assert_eq!(finish_activity_size(u32::MAX as usize).unwrap(), u32::MAX as usize);
         #[cfg(target_pointer_width = "64")]
         assert!(matches!(finish_activity_size(u32::MAX as usize + 1), Err(Error::MessageTooLarge)));
     }
 
     #[test]
-    fn nov6_activity_decode_accepts_the_exact_minimum_thread_extent() {
+    fn activity_decode_accepts_the_exact_minimum_thread_extent() {
         let mut activity = RecorderActivity::default();
         activity.threads.push(ThreadRecorderStatistics::default());
         let bytes = encode_activity(&activity).unwrap();
@@ -438,7 +438,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_activity_size_matches_fixed_header_and_thread_name_bytes() {
+    fn activity_size_matches_fixed_header_and_thread_name_bytes() {
         let mut activity = RecorderActivity::default();
         assert_eq!(activity_size(&activity).unwrap(), 148);
         activity.threads.push(ThreadRecorderStatistics::default());
@@ -650,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn november_activity_scalar_admission_and_reservation_errors_are_preserved_without_large_fixtures() {
+    fn activity_scalar_admission_and_reservation_errors_are_preserved_without_large_fixtures() {
         if let Some(too_large) = (u32::MAX as usize).checked_add(1) {
             assert!(matches!(finish_activity_size(too_large), Err(Error::MessageTooLarge)));
             assert!(matches!(
@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn november_recording_capacity_boundary_neighbors_are_rejected_by_the_power_of_two_contract() {
+    fn recording_capacity_boundary_neighbors_are_rejected_by_the_power_of_two_contract() {
         for capacity in [
             MIN_EVENT_CAPACITY_PER_THREAD - 1,
             MIN_EVENT_CAPACITY_PER_THREAD,

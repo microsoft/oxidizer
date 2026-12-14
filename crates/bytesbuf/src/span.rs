@@ -200,7 +200,7 @@ unsafe impl Sync for Span {}
 mod tests {
     // Span operations and layout are private and cannot be called through the public API.
     #[test]
-    fn gamma_nov4_inclusive_span_end_before_start_returns_none() {
+    fn inclusive_span_end_before_start_returns_none() {
         use core::ops::Bound::{Included, Unbounded};
 
         use crate::BytesView;
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_span_checked_overflow_and_debug_prefix() {
+    fn span_checked_overflow_and_debug_prefix() {
         use core::ops::Bound::{Excluded, Included, Unbounded};
 
         use crate::BytesView;

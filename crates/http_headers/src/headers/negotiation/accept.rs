@@ -267,7 +267,7 @@ pub(super) fn validate_media_range(bytes: &[u8]) -> Result<(), DecodeError> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_accept_plain_and_quoted_paths_preserve_quality_state() {
+    fn accept_plain_and_quoted_paths_preserve_quality_state() {
         for relaxed in [false, true] {
             super::validate_accept_parameter(b"q=0.5", &mut false, relaxed).unwrap();
             super::validate_accept_parameter(b"qx=0.5", &mut false, relaxed).unwrap();
@@ -286,7 +286,7 @@ mod tests {
         }
     }
     #[test]
-    fn gamma_round2_accept_parameter_fallback_returns_errors_instead_of_panicking() {
+    fn accept_parameter_fallback_returns_errors_instead_of_panicking() {
         for bytes in [b"text/plain;q=2".as_slice(), b"text/plain;a", b"text/plain;a=\"unterminated"] {
             assert!(super::validate_accept_quoted(bytes, false).err().is_some(), "{bytes:?}");
         }
@@ -415,6 +415,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive 4-byte alphabet Cartesian sweep; native and cargo-careful runs retain it while realistic_lines_are_recognized exercises the accelerated recognizer under Miri"
+    )]
     fn recognized_short_lines_satisfy_the_member_grammar() {
         let recognized = assert_recognition_is_sound(&exhaustive(b"a*/;,=qQ01. ", 4));
         assert!(

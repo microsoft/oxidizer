@@ -54,7 +54,7 @@ let result = service.execute("input data".to_string()).await;
 Network operations can fail for a short time.
 A server can restart, a connection can close, or a response can take too long.
 Seatbelt provides middleware that handles these failures in a consistent way.
-It also provides metrics and structured logs for resilience events.
+It also emits [telemetry](#telemetry) events for logs and metrics.
 The middleware does not depend on a specific async runtime.
 
 ## Overview
@@ -136,38 +136,45 @@ let service = ServiceBuilder::new()
     .service_fn(|input: String| async move { Ok::<_, String>(format!("processed: {input}")) });
 ```
 
+## Telemetry
+
+The middleware emits its events through the `observed` [`Sink`][__link16] that
+[`ResilienceContext::sink`][__link17] sets. Each event is a log record and adds 1 to the
+`resilience.event` counter. The processors of the sink export the logs and the metrics.
+The default sink drops all events.
+
+The telemetry section of each middleware module lists its events and their fields.
+
 ## Examples
 
-* [`timeout`][__link16] limits the duration of an operation.
-* [`timeout_advanced`][__link17] uses dynamic durations and callbacks.
-* [`retry`][__link18] retries recoverable output.
-* [`retry_advanced`][__link19] clones input and adds attempt data.
-* [`retry_outage`][__link20] restores input from an error.
-* [`breaker`][__link21] opens a circuit after repeated failures.
-* [`hedging`][__link22] starts parallel attempts for slow operations.
-* [`fallback`][__link23] replaces invalid output.
-* [`resilience_pipeline`][__link24] combines retry, timeout, and metrics.
-* [`tower`][__link25] uses Tower `ServiceBuilder`.
-* [`config`][__link26] loads a [JSON file][__link27].
-* [`chaos_injection`][__link28] replaces output at a configured rate.
-* [`chaos_injection_advanced`][__link29] simulates a longer outage.
-* [`chaos_latency`][__link30] adds artificial delay.
+* [`timeout`][__link18] limits the duration of an operation.
+* [`timeout_advanced`][__link19] uses dynamic durations and callbacks.
+* [`retry`][__link20] retries recoverable output.
+* [`retry_advanced`][__link21] clones input and adds attempt data.
+* [`retry_outage`][__link22] restores input from an error.
+* [`breaker`][__link23] opens a circuit after repeated failures.
+* [`hedging`][__link24] starts parallel attempts for slow operations.
+* [`fallback`][__link25] replaces invalid output.
+* [`resilience_pipeline`][__link26] combines retry, timeout, and telemetry.
+* [`tower`][__link27] uses Tower `ServiceBuilder`.
+* [`config`][__link28] loads a [JSON file][__link29].
+* [`chaos_injection`][__link30] replaces output at a configured rate.
+* [`chaos_injection_advanced`][__link31] simulates a longer outage.
+* [`chaos_latency`][__link32] adds artificial delay.
 
 ## Features
 
 Enable the features that the service needs:
 
-* `timeout` enables [`timeout`][__link31].
-* `retry` enables [`retry`][__link32].
-* `hedging` enables [`hedging`][__link33].
-* `breaker` enables [`breaker`][__link34].
-* `fallback` enables [`fallback`][__link35].
-* `chaos-injection` enables [`chaos::injection`][__link36].
-* `chaos-latency` enables [`chaos::latency`][__link37].
-* `metrics` enables the OpenTelemetry metrics API.
-* `logs` enables structured logs through `tracing`.
+* `timeout` enables [`timeout`][__link33].
+* `retry` enables [`retry`][__link34].
+* `hedging` enables [`hedging`][__link35].
+* `breaker` enables [`breaker`][__link36].
+* `fallback` enables [`fallback`][__link37].
+* `chaos-injection` enables [`chaos::injection`][__link38].
+* `chaos-latency` enables [`chaos::latency`][__link39].
 * `serde` adds serialization for configuration types.
-* `tower-service` adds [`tower_service::Service`][__link38] implementations.
+* `tower-service` adds [`tower_service::Service`][__link40] implementations.
 
 
 <hr/>
@@ -175,43 +182,45 @@ Enable the features that the service needs:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb7WqNjwQtD-QbvaVVSN7eg28b7hfMEtlLHZ0baahRf6tsJIJhZIWCZ2xheWVyZWRmMC4zLjEwgmtyZWNvdmVyYWJsZWUwLjMuMYJoc2VhdGJlbHRmMC4xMy4wgmR0aWNrZjAuMTAuMINtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
- [__link0]: https://crates.io/crates/layered/0.3.10
- [__link1]: https://docs.rs/layered/0.3.10/layered/?search=Stack
- [__link10]: https://docs.rs/seatbelt/0.13.0/seatbelt/hedging/index.html
- [__link11]: https://docs.rs/seatbelt/0.13.0/seatbelt/breaker/index.html
- [__link12]: https://docs.rs/seatbelt/0.13.0/seatbelt/fallback/index.html
- [__link13]: https://docs.rs/seatbelt/0.13.0/seatbelt/chaos/index.html
- [__link14]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::injection
- [__link15]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::latency
- [__link16]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout.rs
- [__link17]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout_advanced.rs
- [__link18]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry.rs
- [__link19]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry_advanced.rs
- [__link2]: https://docs.rs/tick/0.10.0/tick/?search=Clock
- [__link20]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry_outage.rs
- [__link21]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/breaker.rs
- [__link22]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/hedging.rs
- [__link23]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/fallback.rs
- [__link24]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/resilience_pipeline.rs
- [__link25]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/tower.rs
- [__link26]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.rs
- [__link27]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.json
- [__link28]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection.rs
- [__link29]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection_advanced.rs
- [__link3]: https://crates.io/crates/tick/0.10.0
- [__link30]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_latency.rs
- [__link31]: https://docs.rs/seatbelt/0.13.0/seatbelt/timeout/index.html
- [__link32]: https://docs.rs/seatbelt/0.13.0/seatbelt/retry/index.html
- [__link33]: https://docs.rs/seatbelt/0.13.0/seatbelt/hedging/index.html
- [__link34]: https://docs.rs/seatbelt/0.13.0/seatbelt/breaker/index.html
- [__link35]: https://docs.rs/seatbelt/0.13.0/seatbelt/fallback/index.html
- [__link36]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::injection
- [__link37]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=chaos::latency
- [__link38]: https://docs.rs/tower-service/0.3.3/tower_service/?search=Service
- [__link4]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext
- [__link5]: https://docs.rs/seatbelt/0.13.0/seatbelt/?search=ResilienceContext
- [__link6]: https://docs.rs/recoverable/0.3.1/recoverable/?search=RecoveryInfo
- [__link7]: https://docs.rs/recoverable/0.3.1/recoverable/?search=Recovery
- [__link8]: https://docs.rs/seatbelt/0.13.0/seatbelt/timeout/index.html
- [__link9]: https://docs.rs/seatbelt/0.13.0/seatbelt/retry/index.html
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCa3JlY292ZXJhYmxlZTAuMy4ygmhzZWF0YmVsdGYwLjE0LjCCZHRpY2tmMC4xMS4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
+ [__link0]: https://crates.io/crates/layered/0.3.11
+ [__link1]: https://docs.rs/layered/0.3.11/layered/?search=Stack
+ [__link10]: https://docs.rs/seatbelt/0.14.0/seatbelt/hedging/index.html
+ [__link11]: https://docs.rs/seatbelt/0.14.0/seatbelt/breaker/index.html
+ [__link12]: https://docs.rs/seatbelt/0.14.0/seatbelt/fallback/index.html
+ [__link13]: https://docs.rs/seatbelt/0.14.0/seatbelt/chaos/index.html
+ [__link14]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::injection
+ [__link15]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::latency
+ [__link16]: https://docs.rs/observed/0.32.0/observed/?search=Sink
+ [__link17]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext::sink
+ [__link18]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout.rs
+ [__link19]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/timeout_advanced.rs
+ [__link2]: https://docs.rs/tick/0.11.0/tick/?search=Clock
+ [__link20]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry.rs
+ [__link21]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry_advanced.rs
+ [__link22]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/retry_outage.rs
+ [__link23]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/breaker.rs
+ [__link24]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/hedging.rs
+ [__link25]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/fallback.rs
+ [__link26]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/resilience_pipeline.rs
+ [__link27]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/tower.rs
+ [__link28]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.rs
+ [__link29]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/config.json
+ [__link3]: https://crates.io/crates/tick/0.11.0
+ [__link30]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection.rs
+ [__link31]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_injection_advanced.rs
+ [__link32]: https://github.com/microsoft/oxidizer/blob/main/crates/seatbelt/examples/chaos_latency.rs
+ [__link33]: https://docs.rs/seatbelt/0.14.0/seatbelt/timeout/index.html
+ [__link34]: https://docs.rs/seatbelt/0.14.0/seatbelt/retry/index.html
+ [__link35]: https://docs.rs/seatbelt/0.14.0/seatbelt/hedging/index.html
+ [__link36]: https://docs.rs/seatbelt/0.14.0/seatbelt/breaker/index.html
+ [__link37]: https://docs.rs/seatbelt/0.14.0/seatbelt/fallback/index.html
+ [__link38]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::injection
+ [__link39]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=chaos::latency
+ [__link4]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext
+ [__link40]: https://docs.rs/tower-service/0.3.3/tower_service/?search=Service
+ [__link5]: https://docs.rs/seatbelt/0.14.0/seatbelt/?search=ResilienceContext
+ [__link6]: https://docs.rs/recoverable/0.3.2/recoverable/?search=RecoveryInfo
+ [__link7]: https://docs.rs/recoverable/0.3.2/recoverable/?search=Recovery
+ [__link8]: https://docs.rs/seatbelt/0.14.0/seatbelt/timeout/index.html
+ [__link9]: https://docs.rs/seatbelt/0.14.0/seatbelt/retry/index.html

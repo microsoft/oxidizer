@@ -1,0 +1,5 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: error
+---
+snapshot file 'capture.seismograph': retained I/O event does not contain an I/O payload

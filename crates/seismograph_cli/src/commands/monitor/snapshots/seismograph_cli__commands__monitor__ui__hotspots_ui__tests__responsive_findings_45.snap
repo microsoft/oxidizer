@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: rendered
+---
+45x8
+┌ Hotspots · 1 findings ────────────────────┐
+│Severity  Finding▲                         │
+│High      allocation                       │
+│                                           │
+│                                           │
+│                                           │
+│                                           │
+└ Retained evidence only; absence does not p┘

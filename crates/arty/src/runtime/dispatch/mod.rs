@@ -8,7 +8,7 @@
 
 mod client;
 mod core;
-pub(crate) use core::WorkerIndex;
+pub(crate) use core::WorkerRef;
 pub(super) use core::{DispatcherCore, WorkerEndpoint};
 
 pub(crate) use client::DispatcherClient;

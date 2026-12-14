@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/cache_ui.rs
+expression: output
+---
+100x16
+┌ Cache Tiers · 1-2 of 2 · 4 retained cache events · capture: 5 accepted, 1 overwritten (20.0%) ───┐
+│Tier identity       Role         Events▲      Hits    Misses    Errors  Hit rate                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Outcomes · 1-3 of 3 ─────────────────────────────────────────────────────────────────────────────┐
+│Outcome                           Events▲                                                         │
+│Get error                               1                                                         │
+│Hit                                     1                                                         │
+│Miss                                    1                                                         │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

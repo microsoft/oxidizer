@@ -44,7 +44,8 @@ impl RuntimeDriverHost {
         )
     }
 
-    pub(crate) fn uninstall() -> Self {
+    /// Removes the host of the current worker. Returns `None` after thread exit destroyed it.
+    pub(crate) fn uninstall() -> Option<Self> {
         LocalWorker::uninstall_driver_host()
     }
 
@@ -163,9 +164,7 @@ mod tests {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let runtime = IoRuntime::new(observed::Sink::noop());
         let dispatcher = DispatcherClient::for_test(&thread);
-        let monitoring = dispatcher
-            .monitoring()
-            .async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let monitoring = dispatcher.monitoring().clone();
         let io = Io::new(runtime.clone(), dispatcher.clone(), thread.clone());
         let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
         let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
@@ -199,7 +198,7 @@ mod tests {
     fn uninstall_removes_current_host() {
         let (runtime, thread, mut host) = host();
 
-        let uninstalled = RuntimeDriverHost::uninstall();
+        let uninstalled = RuntimeDriverHost::uninstall().unwrap();
         host.installed = false;
 
         assert!(RuntimeDriverHost::with_current(&runtime, &thread, |_| ()).is_none());

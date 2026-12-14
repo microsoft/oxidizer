@@ -468,20 +468,22 @@ mod host {
             <Host as Field>::owned(&source).unwrap_err().kind(),
             DecodeErrorKind::UnexpectedMultipleValues
         );
-        source.values = vec![FieldValue::try_from("a".repeat(MAX_CUSTOM_FIELD_BYTES)).unwrap()];
-        assert_eq!(
-            <Host as Field>::view(&source).unwrap().unwrap().host().len(),
-            MAX_CUSTOM_FIELD_BYTES
-        );
-        source.values = vec![FieldValue::try_from("a".repeat(MAX_CUSTOM_FIELD_BYTES + 1)).unwrap()];
-        assert_eq!(
-            <Host as Field>::view(&source).unwrap_err().kind(),
-            DecodeErrorKind::SourceLimitExceeded
-        );
-        assert_eq!(
-            <Host as Field>::owned(&source).unwrap_err().kind(),
-            DecodeErrorKind::SourceLimitExceeded
-        );
+        if !cfg!(miri) {
+            source.values = vec![FieldValue::try_from("a".repeat(MAX_CUSTOM_FIELD_BYTES)).unwrap()];
+            assert_eq!(
+                <Host as Field>::view(&source).unwrap().unwrap().host().len(),
+                MAX_CUSTOM_FIELD_BYTES
+            );
+            source.values = vec![FieldValue::try_from("a".repeat(MAX_CUSTOM_FIELD_BYTES + 1)).unwrap()];
+            assert_eq!(
+                <Host as Field>::view(&source).unwrap_err().kind(),
+                DecodeErrorKind::SourceLimitExceeded
+            );
+            assert_eq!(
+                <Host as Field>::owned(&source).unwrap_err().kind(),
+                DecodeErrorKind::SourceLimitExceeded
+            );
+        }
     }
 
     #[test]
@@ -851,20 +853,22 @@ mod origin {
             <AccessControlAllowOrigin as Field>::owned(&source).unwrap_err().kind(),
             DecodeErrorKind::UnexpectedMultipleValues
         );
-        source.values = vec![FieldValue::try_from(format!("{}*", " ".repeat(MAX_CUSTOM_FIELD_BYTES - 1))).unwrap()];
-        assert_eq!(
-            <AccessControlAllowOrigin as Field>::view(&source).unwrap().unwrap().kind(),
-            AccessControlAllowOriginKind::Wildcard
-        );
-        source.values = vec![FieldValue::try_from(format!("{}*", " ".repeat(MAX_CUSTOM_FIELD_BYTES))).unwrap()];
-        assert_eq!(
-            <AccessControlAllowOrigin as Field>::view(&source).unwrap_err().kind(),
-            DecodeErrorKind::SourceLimitExceeded
-        );
-        assert_eq!(
-            <AccessControlAllowOrigin as Field>::owned(&source).unwrap_err().kind(),
-            DecodeErrorKind::SourceLimitExceeded
-        );
+        if !cfg!(miri) {
+            source.values = vec![FieldValue::try_from(format!("{}*", " ".repeat(MAX_CUSTOM_FIELD_BYTES - 1))).unwrap()];
+            assert_eq!(
+                <AccessControlAllowOrigin as Field>::view(&source).unwrap().unwrap().kind(),
+                AccessControlAllowOriginKind::Wildcard
+            );
+            source.values = vec![FieldValue::try_from(format!("{}*", " ".repeat(MAX_CUSTOM_FIELD_BYTES))).unwrap()];
+            assert_eq!(
+                <AccessControlAllowOrigin as Field>::view(&source).unwrap_err().kind(),
+                DecodeErrorKind::SourceLimitExceeded
+            );
+            assert_eq!(
+                <AccessControlAllowOrigin as Field>::owned(&source).unwrap_err().kind(),
+                DecodeErrorKind::SourceLimitExceeded
+            );
+        }
         source.values = vec![FieldValue::from_bytes(b"\xff").unwrap()];
         assert_eq!(
             <AccessControlAllowOrigin as Field>::view(&source).unwrap_err().kind(),

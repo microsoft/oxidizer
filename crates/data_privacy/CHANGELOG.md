@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.4] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `data_privacy_core` from `^0.1.4` to `^0.1.5`.
+- Update the local requirement for `data_privacy_macros` from `=0.13.3` to `=0.13.4`.
+
 ## [0.13.3] - 2026-11-24
 
 - Expand redaction-engine and sensitive-value formatting regression coverage.

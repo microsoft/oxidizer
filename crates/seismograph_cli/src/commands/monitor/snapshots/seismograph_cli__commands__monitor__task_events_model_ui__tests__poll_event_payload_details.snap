@@ -1,0 +1,7 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/task_events_model_ui.rs
+expression: details
+---
+requested=64 B align=16 address=0x1000 heap=2 after heap release
+resize 0x1000 / 64 B -> 0x1000 / 128 B align=16 heap=2 (in place)
+value=42

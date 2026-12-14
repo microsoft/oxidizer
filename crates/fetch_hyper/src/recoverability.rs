@@ -65,7 +65,7 @@ mod tests {
     use crate::testing::{TestError, create_hyper_error};
 
     #[test]
-    fn gamma_round2_unknown_wrapper_respects_nested_explicit_recovery() {
+    fn unknown_wrapper_respects_nested_explicit_recovery() {
         let nested = HttpError::other(
             std::io::Error::new(ErrorKind::TimedOut, "inner-timeout"),
             RecoveryInfo::never(),
@@ -76,7 +76,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_dropped_connection_reports_retryable_cancellation() {
+    fn dropped_connection_reports_retryable_cancellation() {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             let (io, _peer) = tokio::io::duplex(128);
             let (mut sender, connection) =
@@ -97,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_short_outgoing_body_is_a_retryable_write_abort() {
+    fn short_outgoing_body_is_a_retryable_write_abort() {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             let body = http_body_util::StreamBody::new(futures::stream::empty::<
                 std::result::Result<hyper::body::Frame<bytes::Bytes>, std::convert::Infallible>,
@@ -119,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_unknown_http_wrapper_defers_to_inner_recovery() {
+    fn unknown_http_wrapper_defers_to_inner_recovery() {
         let error = HttpError::other(
             std::io::Error::new(ErrorKind::TimedOut, "timeout-marker"),
             RecoveryInfo::unknown(),

@@ -37,10 +37,7 @@ fn capture(_context: SnapshotContext<'_>) -> Result<SourceData, seismograph::Err
 fn allocator_backed_capture_recovers_after_source_error_and_panic() {
     let retained = vec![0xa5; 32_768];
     seismograph::snapshot::register_source(&SOURCE);
-    seismograph::recorder(seismograph::recorder::Configuration {
-        allocations: seismograph::recorder::Policy::all(false),
-        ..Default::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled()));
     for (mode, message) in [(0, "injected source failure"), (1, "source panicked")] {
         MODE.store(mode, Ordering::Relaxed);
         let error = seismograph::snapshot(SnapshotOptions::default()).unwrap_err();

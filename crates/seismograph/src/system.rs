@@ -163,8 +163,8 @@ thread_local! {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/gamma_survivor_system.rs"]
-mod gamma_survivor_system;
+#[path = "../tests/support/system_storage_tests.rs"]
+mod system_storage_tests;
 
 #[cfg(test)]
 mod tests {
@@ -263,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn november_system_storage_forwards_exact_layout_and_zeroing_and_returns_none_on_allocation_failure() {
+    fn system_storage_forwards_exact_layout_and_zeroing_and_returns_none_on_allocation_failure() {
         for fail in [false, true] {
             for length in [1, 7] {
                 let layout = Layout::array::<u8>(length).unwrap();
@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn november_system_storage_releases_exact_allocation_once_on_success_and_initializer_unwind_but_never_for_zst() {
+    fn system_storage_releases_exact_allocation_once_on_success_and_initializer_unwind_but_never_for_zst() {
         let layout = Layout::array::<u32>(3).unwrap();
         {
             let _scope = AllocationScope::new(layout, false);
@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn empty_storage_and_mutable_access_are_supported() {
         let empty = SystemSlice::<u32>::from_fn(0, |_| unreachable!());
-        assert_eq!(&*empty, &[]);
+        assert_eq!(&*empty, &[] as &[u32]);
         drop(empty);
 
         let mut storage = SystemSlice::from_fn(2, |index| index);

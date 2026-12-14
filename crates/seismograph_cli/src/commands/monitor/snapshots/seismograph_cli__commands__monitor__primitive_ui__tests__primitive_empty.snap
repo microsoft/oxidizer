@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
+expression: rendered
+---
+100x16
+┌ Primitive Types · 0 of 0 · 0 retained primitive · 0 source accepted · 0 overwritten ─────────────┐
+│No instrumented primitive activity matches the selection.                                         │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 0 of 0 ─────────────────────────────────────────────────────────────────────────────┐
+│Select a primitive type to inspect its operations.                                                │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 0 of 0 ───────────────────────────────────────────────────────────────────────────────┐
+│Select a primitive type to inspect its operations.                                                │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace · 0 of 0 ────────────────────────────────────────────────────────────────────────────┐
+│Select a primitive type to inspect its operations.                                                │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -1,0 +1,43 @@
+---
+source: crates/seismograph_model/tests/hotspot.rs
+expression: report
+---
+Report {
+    findings: [
+        Finding {
+            severity: Medium,
+            kind: LongAsyncPoll,
+            title: "Long async task polls",
+            evidence: "Recorded poll durations: 3; mean 500ns; longest 500ns.",
+            location: "src/task1.rs:7:3",
+            explanation: "This task held a worker during a poll. Adding workers does not shorten that poll.",
+            next_step: "Profile the code run by this task, starting with synchronous I/O and long CPU loops. Compare the longest poll and request latency after moving or splitting that work.",
+            score: 500,
+            source: None,
+        },
+        Finding {
+            severity: Medium,
+            kind: LongPollDelay,
+            title: "Ready tasks waited for an async worker",
+            evidence: "Recorded ready-to-poll delays: 3; mean 5µs; longest 5µs.",
+            location: "src/task1.rs:7:3",
+            explanation: "This is time waiting to run, not time executing. Other tasks can hold workers in long polls, or the workload can exceed available worker capacity.",
+            next_step: "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare poll delay at the same load.",
+            score: 5000,
+            source: None,
+        },
+        Finding {
+            severity: Medium,
+            kind: BlockingQueue,
+            title: "Blocking pool queue time",
+            evidence: "3 runs. Queue time: 60ms mean, 60ms longest. Execution: 10ms longest.",
+            location: "src/task2.rs:7:3",
+            explanation: "Blocking work waited for a worker before it started. If the wait persists at normal load, the blocking pool may be too small.",
+            next_step: "Test more blocking workers at the same load. Keep the higher limit if queue time and request latency fall without overloading the downstream service.",
+            score: 60000000,
+            source: None,
+        },
+    ],
+    omitted: 0,
+    capture_warning: None,
+}

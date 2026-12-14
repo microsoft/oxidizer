@@ -331,7 +331,7 @@ fn dynamic_agrees_with_static_over_a_generated_path_space() {
     // but under Miri it re-interprets the same few resolver code paths tens of
     // thousands of times for no additional aliasing coverage, so cap the depth.
     #[cfg(miri)]
-    let max_depth = 2;
+    let max_depth = 1;
     #[cfg(not(miri))]
     let max_depth = 4;
 

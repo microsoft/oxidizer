@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/mod.rs
+expression: "super::test_ui::buffer_text(&terminal)"
+---
+80x12
+┌ Seismograph applications ────────────────────────────────────────────────────┐
+┌ F1 Help: Applications ───────────────────────────────────────────────────────┐
+│APPLICATIONS                                                                  │
+│                                                                              │
+│  * Application / instance                                                    │
+│    Discovered application name, with an optional instance name in            │
+│    parentheses.                                                              │
+│                                                                              │
+│  * pid                                                                       │
+│    Operating-system process ID of the application.                           │
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 1-8 / 54 ──────────────────────┘
+ F1 help    ↑/↓ select  Enter connect  r refresh  q quit

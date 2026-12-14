@@ -159,7 +159,7 @@ mod tests {
     use crate::monitor::{InstanceId, MonitorEndpoint};
 
     #[test]
-    fn gamma_survivor_directory_cached_owner_mismatch_reports_exact_error() {
+    fn directory_cached_owner_mismatch_reports_exact_error() {
         let (io, _) = MonitorIo::new_mocked();
         let mut directory = Directory::current(&io).unwrap();
         let instance_id = InstanceId::from_bytes([8; 16]);

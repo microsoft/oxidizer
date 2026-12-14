@@ -80,7 +80,7 @@ mod tests {
     use crate::{DecodeError, DecodeErrorKind, FieldName};
 
     #[test]
-    fn gamma_afternoon_collected_members_propagate_invalid_serialized_bytes() {
+    fn collected_members_propagate_invalid_serialized_bytes() {
         let error = super::collect_members([()], &FieldName::Accept, |()| Ok(1), |(), bytes| bytes.push(0))
             .expect_err("an invalid serialized field value must not be retained");
         assert_eq!(error.header(), &FieldName::Accept);

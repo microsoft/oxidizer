@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: markdown(&default_report)
+---
+# Hotspot report
+
+Findings shown: 0 (high: 0, medium: 0).
+
+> **Capture loss:** The recorder overwrote 1 of 2 accepted events (50.0%). Counts, timings, and percentages below describe only retained events.
+
+No retained evidence met the thresholds. This does not rule out performance problems.

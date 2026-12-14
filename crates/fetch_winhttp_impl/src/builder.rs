@@ -172,7 +172,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
+    use bytesbuf::mem::{CallbackMemory, HasMemory as _, Memory as _, OpaqueMemory};
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, PoolSelection};
     use fetch::tls::TlsOptions;
     use fetch::{Recovery, RecoveryInfo};
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn into_custom_deps_forwards_sink() {
-        let deps = WinHttpDeps::builder(clock(), OpaqueMemory::new(GlobalPool::new()), Sink::builder("winhttp_test").build()).build();
+        let deps = WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), Sink::builder("winhttp_test").build()).build();
 
         assert_eq!(into_custom_deps(deps).sink.id(), SinkId::new("winhttp_test"));
     }
@@ -234,7 +234,7 @@ mod tests {
             .expect_open()
             .times(1)
             .returning(|_, _| Err(WinHttpError::new(12029, WinHttpOperation::Open)));
-        let deps = WinHttpDeps::builder(clock(), OpaqueMemory::new(GlobalPool::new()), sink).build();
+        let deps = WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), sink).build();
 
         let _client = create_builder_with_bindings(deps, BindingsFacade::mock(Arc::new(bindings)))
             .name("books")
@@ -261,7 +261,7 @@ mod tests {
             unaware(Arc::clone(&reservations)),
             |reservations, min_bytes| {
                 reservations.lock().unwrap().push(min_bytes);
-                GlobalPool::new().reserve(min_bytes)
+                crate::testing::MEMORY.clone().reserve(min_bytes)
             },
         ));
         let deps = WinHttpDeps::builder(clock(), memory, Sink::noop()).build();
@@ -383,7 +383,7 @@ mod tests {
     }
 
     fn complete_builder() -> WinHttpDepsBuilder {
-        WinHttpDeps::builder(clock(), OpaqueMemory::new(GlobalPool::new()), Sink::noop())
+        WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), Sink::noop())
     }
 
     fn clock() -> Clock {

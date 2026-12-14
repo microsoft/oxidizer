@@ -110,9 +110,9 @@ unsafe impl Bindings for BindingsFacade {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod debug_tests {
     #[test]
-    fn gamma_survivor_real_facade_debug_does_not_call_native_bindings() {
+    fn real_facade_debug_does_not_call_native_bindings() {
         assert_eq!(format!("{:?}", super::BindingsFacade::real()), "BindingsFacade::Real");
     }
 }

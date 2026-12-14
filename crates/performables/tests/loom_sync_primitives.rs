@@ -10,8 +10,10 @@
 #![allow(clippy::unwrap_used, reason = "poisoning requires a prior model failure")]
 
 use std::collections::VecDeque;
+use std::task::Poll;
 
-use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+use loom::cell::UnsafeCell;
+use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering, fence};
 use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;
 
@@ -1320,5 +1322,176 @@ fn once_initialization_publishes_exactly_one_value() {
             assert_eq!(worker.join().unwrap(), 42);
         }
         assert_eq!(initializations.load(Ordering::Relaxed), 1);
+    });
+}
+
+// The oneshot channel hands its value and waker slots between the endpoints
+// with single read-modify-write transitions on one state byte. Loom's cells
+// report any slot access that these transitions do not order. Wakers are
+// modeled by nonzero identities, and `woken` records the identity woken last.
+const ONESHOT_WAKER: u8 = 1;
+const ONESHOT_COMPLETE: u8 = 2;
+const ONESHOT_CLOSED: u8 = 4;
+
+struct Oneshot {
+    state: AtomicU8,
+    value: UnsafeCell<Option<usize>>,
+    waker: UnsafeCell<Option<usize>>,
+    woken: AtomicUsize,
+}
+
+impl Oneshot {
+    fn new() -> Self {
+        Self {
+            state: AtomicU8::new(0),
+            value: UnsafeCell::new(None),
+            waker: UnsafeCell::new(None),
+            woken: AtomicUsize::new(0),
+        }
+    }
+
+    // The caller's completion observed a published waker and no closure.
+    fn wake_registered(&self) {
+        // SAFETY: that completion transferred the waker slot to the sender,
+        // and an open receiver keeps a waker there while ONESHOT_WAKER is set.
+        let waker = self.waker.with_mut(|slot| unsafe { (*slot).take() }).unwrap();
+        self.woken.store(waker, Ordering::Release);
+    }
+
+    fn send(&self, value: usize) -> Result<(), usize> {
+        // SAFETY: before completion only the sender accesses the value slot.
+        self.value.with_mut(|slot| unsafe { *slot = Some(value) });
+        let previous = self.state.fetch_or(ONESHOT_COMPLETE, Ordering::AcqRel);
+        if previous & ONESHOT_CLOSED != 0 {
+            // SAFETY: the receiver closed first and never reads the value slot.
+            return Err(self.value.with_mut(|slot| unsafe { (*slot).take() }).unwrap());
+        }
+        if previous & ONESHOT_WAKER != 0 {
+            self.wake_registered();
+        }
+        Ok(())
+    }
+
+    fn drop_sender(&self) {
+        let previous = self.state.fetch_or(ONESHOT_COMPLETE, Ordering::AcqRel);
+        if previous & (ONESHOT_WAKER | ONESHOT_CLOSED) == ONESHOT_WAKER {
+            self.wake_registered();
+        }
+    }
+
+    fn finish(&self, registered: &mut usize) -> Option<usize> {
+        *registered = 0;
+        // SAFETY: after completion only the receiver accesses the value slot.
+        self.value.with_mut(|slot| unsafe { (*slot).take() })
+    }
+
+    // Mirrors `OneshotReceiver::poll`.
+    fn poll(&self, registered: &mut usize, waker: usize) -> Poll<Option<usize>> {
+        let state = self.state.load(Ordering::Acquire);
+        if state & ONESHOT_COMPLETE != 0 {
+            return Poll::Ready(self.finish(registered));
+        }
+        if state & ONESHOT_WAKER != 0 {
+            if *registered == waker {
+                return Poll::Pending;
+            }
+            let previous = self.state.fetch_and(!ONESHOT_WAKER, Ordering::AcqRel);
+            if previous & ONESHOT_COMPLETE != 0 {
+                return Poll::Ready(self.finish(registered));
+            }
+        }
+        // SAFETY: the waker flag is clear, so the receiver owns the waker slot.
+        self.waker.with_mut(|slot| unsafe { *slot = Some(waker) });
+        let previous = self.state.fetch_or(ONESHOT_WAKER, Ordering::AcqRel);
+        if previous & ONESHOT_COMPLETE != 0 {
+            // SAFETY: that completion did not observe the waker, so the receiver still owns the slot.
+            self.waker.with_mut(|slot| unsafe { *slot = None });
+            return Poll::Ready(self.finish(registered));
+        }
+        *registered = waker;
+        Poll::Pending
+    }
+
+    fn drop_receiver(&self) -> Option<usize> {
+        let previous = self.state.fetch_or(ONESHOT_CLOSED, Ordering::AcqRel);
+        if previous & ONESHOT_COMPLETE == 0 {
+            // SAFETY: the sender has not completed and checks closure before touching the slot.
+            self.waker.with_mut(|slot| unsafe { *slot = None });
+            None
+        } else {
+            // SAFETY: after completion only the receiver accesses the value slot.
+            self.value.with_mut(|slot| unsafe { (*slot).take() })
+        }
+    }
+
+    // Polls with `waker`, then waits for that waker before polling again.
+    fn receive(&self, registered: &mut usize, waker: usize) -> Option<usize> {
+        loop {
+            if let Poll::Ready(result) = self.poll(registered, waker) {
+                return result;
+            }
+            while self.woken.load(Ordering::Acquire) != waker {
+                thread::yield_now();
+            }
+        }
+    }
+}
+
+#[test]
+fn oneshot_send_racing_a_receiver_registration_delivers_the_value() {
+    loom::model(|| {
+        let channel = Arc::new(Oneshot::new());
+        let sender = {
+            let channel = Arc::clone(&channel);
+            thread::spawn(move || channel.send(7))
+        };
+        let mut registered = 0;
+        assert_eq!(channel.receive(&mut registered, 1), Some(7));
+        assert_eq!(sender.join().unwrap(), Ok(()));
+    });
+}
+
+#[test]
+fn oneshot_sender_drop_racing_a_receiver_registration_reports_closure() {
+    loom::model(|| {
+        let channel = Arc::new(Oneshot::new());
+        let sender = {
+            let channel = Arc::clone(&channel);
+            thread::spawn(move || channel.drop_sender())
+        };
+        let mut registered = 0;
+        assert_eq!(channel.receive(&mut registered, 1), None);
+        sender.join().unwrap();
+    });
+}
+
+#[test]
+fn oneshot_waker_replacement_racing_a_send_wakes_a_current_waker() {
+    loom::model(|| {
+        let channel = Arc::new(Oneshot::new());
+        let mut registered = 0;
+        assert_eq!(channel.poll(&mut registered, 1), Poll::Pending);
+        let sender = {
+            let channel = Arc::clone(&channel);
+            thread::spawn(move || channel.send(7))
+        };
+        assert_eq!(channel.receive(&mut registered, 2), Some(7));
+        assert_eq!(sender.join().unwrap(), Ok(()));
+    });
+}
+
+#[test]
+fn oneshot_receiver_drop_racing_a_send_accounts_for_the_value_once() {
+    loom::model(|| {
+        let channel = Arc::new(Oneshot::new());
+        let mut registered = 0;
+        assert_eq!(channel.poll(&mut registered, 1), Poll::Pending);
+        let sender = {
+            let channel = Arc::clone(&channel);
+            thread::spawn(move || channel.send(7))
+        };
+        let dropped = channel.drop_receiver();
+        let sent = sender.join().unwrap();
+        assert_eq!((sent, dropped), if sent.is_ok() { (Ok(()), Some(7)) } else { (Err(7), None) });
     });
 }

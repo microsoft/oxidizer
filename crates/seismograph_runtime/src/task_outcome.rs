@@ -3,9 +3,9 @@
 
 /// Terminal outcome shared by asynchronous and blocking tasks.
 ///
-/// Pass this value to [`crate::asynchronous::Poll::finished`] or
-/// [`crate::blocking::Execution::finished`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Pass this value to [`crate::asynchronous::Task::complete`] or
+/// [`crate::blocking::Task::complete`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TaskOutcome {
     /// The task returned normally.

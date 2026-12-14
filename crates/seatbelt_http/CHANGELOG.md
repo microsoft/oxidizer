@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `bytesbuf`, `http_extensions`, `seismograph`, and `templated_uri`, which release incompatible versions.
+- Use `Origin::try_from_parts` when building circuit breaker IDs so URIs with userinfo or invalid ports fall back to `"default"`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `seatbelt` from `^0.13.0` to `^0.14.0`.
+- Update the local requirement for `templated_uri` from `^0.7.2` to `^0.8.0`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.11.0`.
+
 ## [0.14.0] - 2026-11-24
 
 - Breaking: Update HTTP resilience middleware to the new body and timing contracts.

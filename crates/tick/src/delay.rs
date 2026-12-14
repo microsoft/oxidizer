@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_completion_clears_the_registration_in_both_paths() {
+    fn completion_clears_the_registration_in_both_paths() {
         for driver_removed in [false, true] {
             let control = ClockControl::new();
             let clock = control.to_clock();
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_finite_overflow_delay_sets_never_complete_sentinel() {
+    fn finite_overflow_delay_sets_never_complete_sentinel() {
         let clock = ClockControl::new().to_clock();
         let mut delay = Delay::new(&clock, Duration::MAX - Duration::from_nanos(1));
         assert!(Pin::new(&mut delay).poll(&mut Context::from_waker(Waker::noop())).is_pending());

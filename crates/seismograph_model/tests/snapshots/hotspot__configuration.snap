@@ -1,0 +1,23 @@
+---
+source: crates/seismograph_model/tests/hotspot.rs
+expression: config
+---
+Config {
+    large_allocation_bytes: 262144,
+    very_large_allocation_bytes: 1048576,
+    high_allocation_count: 1000,
+    high_allocated_bytes: 8388608,
+    contention_events: 1,
+    long_async_poll: 5000000ns,
+    very_long_async_poll: 50000000ns,
+    slow_task_poll: 250000ns,
+    slow_task_poll_percent: 10,
+    long_blocking_queue: 25000000ns,
+    very_long_blocking_queue: 500000000ns,
+    long_blocking_execution: 250000000ns,
+    cache_lookups: 100,
+    cache_miss_percent: 50,
+    max_category_findings: 8,
+    max_slow_poll_task_findings: 5,
+    max_findings: 40,
+}

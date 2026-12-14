@@ -138,11 +138,11 @@ impl Shard {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod generation_tests {
     use super::Shard;
 
     #[test]
-    fn gamma_survivor_generation_counts_only_distinct_insertions() {
+    fn generation_counts_only_distinct_insertions() {
         let shard = Shard::with_capacity(0, 0);
         assert_eq!(shard.generation(), 0);
         let first = shard.intern(0, 7, "first");

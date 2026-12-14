@@ -152,7 +152,7 @@ fn echoing_stack() -> Telemetry<Echoing> {
 /// in several frames.
 fn response_logging_stack() -> Telemetry<Echoing> {
     let stack = Telemetry::client(reading_sink(2))
-        .response_body_media_types(["application/json"])
+        .log_response_bodies(["application/json"], PUBLIC)
         .expect("application/json is a media type")
         .layer(Echoing(StatusCode::OK));
     read_to_end(&stack, json(in_memory(b"{}")));
@@ -164,7 +164,7 @@ fn response_logging_stack() -> Telemetry<Echoing> {
 /// already got one request.
 fn sending_stack() -> Telemetry<Sending> {
     let stack = Telemetry::client(reading_sink(2)).layer(Sending(HttpBodyBuilder::new_fake()));
-    drop(send(&stack, get()));
+    drop(send(&stack, post("application/json", streamed_bytes(1024))));
     stack
 }
 
@@ -172,7 +172,7 @@ fn sending_stack() -> Telemetry<Sending> {
 /// read every field, in front of [`Sending`]. The stack already got one request.
 fn request_logging_stack() -> Telemetry<Sending> {
     let stack = Telemetry::client(reading_sink(2))
-        .request_body_media_types(["application/json"])
+        .log_request_bodies(["application/json"], PUBLIC)
         .expect("application/json is a media type")
         .layer(Sending(HttpBodyBuilder::new_fake()));
     drop(send(&stack, post("application/json", streamed_bytes(1024))));
@@ -313,8 +313,8 @@ fn fields_complete_with_request_body<S: Borrow<Telemetry<Sending>>>(
 
 #[metabench::benchmark(FIELDS_COMPLETE_READ_TWICE, FIELDS, "complete_read_twice")]
 #[bench::redacted_path(
-    Box::new(responding_stack(&Telemetry::client(Sink::composite([passthrough_sink(), passthrough_sink()])), get())),
-    get()
+    Box::new(responding_stack(&Telemetry::client(Sink::composite([passthrough_sink(), passthrough_sink()])), plain_path())),
+    plain_path()
 )]
 #[bench::method_original(Box::new(responding_stack(&Telemetry::client(reading_sink(2)), get())), common::purge())]
 fn fields_complete_read_twice<S: Borrow<Telemetry<Responding>>>(stack: S, request: HttpRequest) -> (Result<HttpResponse, HttpError>, S) {
@@ -464,11 +464,18 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
             },
         );
     }
-    let stack = responding_stack(&Telemetry::client(Sink::composite([passthrough_sink(), passthrough_sink()])), get());
+    let stack = responding_stack(
+        &Telemetry::client(Sink::composite([passthrough_sink(), passthrough_sink()])),
+        plain_path(),
+    );
     group.bench_function(
         BenchmarkId::new(FIELDS_COMPLETE_READ_TWICE.benchmark_name(), "redacted_path"),
         |bencher| {
-            bencher.iter_batched(get, |request| fields_complete_read_twice(&stack, request).0, BatchSize::SmallInput);
+            bencher.iter_batched(
+                plain_path,
+                |request| fields_complete_read_twice(&stack, request).0,
+                BatchSize::SmallInput,
+            );
         },
     );
     let stack = responding_stack(&Telemetry::client(reading_sink(2)), get());

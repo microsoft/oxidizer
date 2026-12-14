@@ -46,11 +46,11 @@ use crate::internal::constants::buffer_freezable;
 use crate::{AllocError, Arena};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod capacity_tests {
     use super::*;
 
     #[test]
-    fn gamma_nov6_local_growth_preserves_exact_capacity_and_the_current_chunk() {
+    fn local_growth_preserves_exact_capacity_and_the_current_chunk() {
         #[repr(align(32768))]
         struct Wide {
             _value: u8,
@@ -73,7 +73,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_vector_iterator_lower_bound_reserves_exact_target() {
+    fn vector_iterator_lower_bound_reserves_exact_target() {
         let arena = Arena::new();
         let mut owned = arena.alloc_vec::<u8>();
         owned.extend([1, 2, 3, 4, 5]);
@@ -89,9 +89,9 @@ mod gamma_survivor_tests {
         assert_eq!(checked.as_slice(), &[1, 2, 3, 4, 5]);
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
-    fn gamma_survivor_vector_reclaim_exact_capacity_and_failure_state() {
+    fn vector_reclaim_exact_capacity_and_failure_state() {
         let arena = Arena::builder().with_capacity(4096).build();
         let mut values = arena.alloc_vec_with_capacity::<u64>(8);
         values.extend_from_slice([1, 2, 3]);
@@ -269,7 +269,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
                         .expect("dedicated oversized chunk sized to fit growable buffer")
                         .into_raw_buffer()
                 })?;
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 if old_cap > 0 {
                     self.arena.record_relocation();
                 }
@@ -287,7 +287,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
             }
             self.arena.refill(refill_hint)?;
         };
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         if old_cap > 0 {
             self.arena.record_relocation();
         }

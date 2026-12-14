@@ -73,6 +73,10 @@ pub struct Executor {
 
 trait PollMode: Copy {
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()>;
+
+    fn cycle_started(self, shared: &ExecutorShared);
+
+    fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize);
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +86,10 @@ impl PollMode for SilentPoll {
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll(shared)
     }
+
+    fn cycle_started(self, _: &ExecutorShared) {}
+
+    fn cycle_finished(self, _: &ExecutorShared, _: usize, _: usize) {}
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +98,24 @@ struct RecordedPoll;
 impl PollMode for RecordedPoll {
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll_recorded(shared)
+    }
+
+    fn cycle_started(self, shared: &ExecutorShared) {
+        shared
+            .monitoring()
+            .expect("execute_cycle selects RecordedPoll only when monitoring is present")
+            .cycle_started(seismograph_runtime::CycleProperties::new());
+    }
+
+    fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize) {
+        shared
+            .monitoring()
+            .expect("execute_cycle selects RecordedPoll only when monitoring is present")
+            .cycle_finished(
+                seismograph_runtime::CycleProperties::new()
+                    .new_tasks(new_tasks)
+                    .woken_tasks(woken_tasks),
+            );
     }
 }
 
@@ -105,7 +131,7 @@ impl Executor {
         owner_waker: task::Waker,
         thread_id: ThreadId,
         panic_policy: crate::PanicPolicy,
-        monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+        monitoring: Option<seismograph_runtime::Runtime>,
     ) -> Self {
         let shared = ExecutorShared::new_with_monitoring(owner_waker, thread_id, panic_policy, monitoring);
         let stopwatch = Stopwatch::new_coarse(SimpleClock::new_system());
@@ -157,11 +183,7 @@ impl Executor {
     /// continue to use the executor after such a panic.
     #[must_use]
     pub fn execute_cycle(&mut self) -> CycleOutcome {
-        if self
-            .shared
-            .monitoring()
-            .is_some_and(seismograph_runtime::asynchronous::Worker::is_recording)
-        {
+        if self.shared.monitoring().is_some_and(seismograph_runtime::Runtime::is_recording) {
             self.execute_cycle_with(RecordedPoll)
         } else {
             self.execute_cycle_with(SilentPoll)
@@ -171,12 +193,19 @@ impl Executor {
     fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
         let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
         self.start_cycle();
-        self.accept_new_tasks();
-        self.activate_awakened_tasks();
+        let record_cycle = self.has_work_to_do();
+        if record_cycle {
+            mode.cycle_started(&self.shared);
+        }
+        let new_tasks = self.accept_new_tasks();
+        let woken_tasks = self.activate_awakened_tasks();
         self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
         let outcome = self.cycle_outcome();
         self.finish_cycle();
+        if record_cycle {
+            mode.cycle_finished(&self.shared, new_tasks, woken_tasks);
+        }
         outcome
     }
 
@@ -197,11 +226,12 @@ impl Executor {
         EXECUTOR_PUSHER.with(MetricsPusher::push);
     }
 
-    fn accept_new_tasks(&mut self) {
+    fn accept_new_tasks(&mut self) -> usize {
         let accepted = self.shared.accept_new_tasks(&mut self.active);
         if let Some(accepted) = NonZeroUsize::new(accepted) {
             TASKS_ACCEPTED.with(|event| event.observe(accepted.get()));
         }
+        accepted
     }
 
     fn cancel_if_shutting_down(&mut self) {
@@ -224,7 +254,7 @@ impl Executor {
         }
     }
 
-    fn activate_awakened_tasks(&mut self) {
+    fn activate_awakened_tasks(&mut self) -> usize {
         self.shared.drain_remote_wakes();
 
         let first_awakened = self.active.len();
@@ -234,6 +264,7 @@ impl Executor {
             unsafe { task_handle.as_task() }.clear_queued_notification();
             TASKS_ACTIVATED_VIA_AWAKENED_SET.with(Event::observe_once);
         }
+        self.active.len().saturating_sub(first_awakened)
     }
 
     fn poll_active_tasks(&mut self, mode: impl PollMode) {
@@ -385,7 +416,7 @@ const TASKS_TOUCHED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 const TASKS_MANAGED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod shutdown_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::task::Poll;
@@ -413,7 +444,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn nov4_finish_drop_cancels_only_during_unwinding_without_recording_drop_metrics() {
+    fn finish_drop_cancels_only_during_unwinding_without_recording_drop_metrics() {
         #[derive(Debug)]
         struct CountCancellation(Rc<std::cell::Cell<usize>>);
         impl crate::TaskCompletion<()> for CountCancellation {
@@ -452,13 +483,13 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_new_executor_uses_a_coarse_stopwatch() {
+    fn new_executor_uses_a_coarse_stopwatch() {
         let executor = Executor::builder().build();
         assert!(format!("{:?}", executor.stopwatch).contains("Coarse"));
     }
 
     #[test]
-    fn gamma_round2_empty_accept_preserves_the_active_queue_allocation() {
+    fn empty_accept_preserves_the_active_queue_allocation() {
         let executor = Executor::builder().build();
         let mut active = VecDeque::with_capacity(23);
         assert_eq!(executor.shared.accept_new_tasks(&mut active), 0);
@@ -543,7 +574,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_poll_metric_counts_and_magnitudes_are_exact_including_zero() {
+    fn poll_metric_counts_and_magnitudes_are_exact_including_zero() {
         for (pending, completed) in [(0, 0), (1, 0), (0, 1), (3, 2)] {
             let inactive_before = metric(&TASKS_INACTIVATED);
             let completed_before = metric(&TASKS_COMPLETED);
@@ -571,7 +602,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
+    fn accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
@@ -628,7 +659,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_during_poll_counts_and_cancels_every_remaining_task() {
+    fn shutdown_during_poll_counts_and_cancels_every_remaining_task() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let shutdown = executor.shutdown();
@@ -660,7 +691,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
+    fn executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         executor
@@ -681,7 +712,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_finish_cycle_records_time_advanced_by_a_polled_task() {
+    fn finish_cycle_records_time_advanced_by_a_polled_task() {
         let control = tick::ClockControl::new_at(SystemTime::UNIX_EPOCH);
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(control.to_simple_clock());
@@ -707,7 +738,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_abort_preparation_clears_queued_wakes_before_task_retirement() {
+    fn abort_preparation_clears_queued_wakes_before_task_retirement() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
@@ -743,7 +774,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_cancellation_reports_its_normal_drop_metric() {
+    fn shutdown_cancellation_reports_its_normal_drop_metric() {
         let mut executor = Executor::builder().build();
         executor
             .tasks()
@@ -763,7 +794,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_remote_only_wakes_keep_the_executor_runnable() {
+    fn remote_only_wakes_keep_the_executor_runnable() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));

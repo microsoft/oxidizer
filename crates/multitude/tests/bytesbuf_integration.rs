@@ -187,7 +187,7 @@ fn single_ref_drop_after_arena_dropped() {
     drop(view); // exercises full cleanup with arena gone
 }
 
-mod from_coverage_extras_bytesbuf {
+mod buffer_lifetimes_and_failures {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]

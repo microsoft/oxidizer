@@ -100,4 +100,4 @@ just anvil-pr
 This runs the same generated validation tier used by the Anvil pull request
 workflow. Use `just anvil-pr-fast` when partial, faster feedback is sufficient.
 
-PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) format (e.g., `feat: add validation method`, `fix: resolve memory leak`).
+For pull request title requirements, breaking-change `!` rules, and how titles affect generated changelogs, see [Pull Requests in `AGENTS.md`](AGENTS.md#pull-requests).

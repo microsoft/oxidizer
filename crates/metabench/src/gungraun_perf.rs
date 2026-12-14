@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_section_sets_and_clears_thread_state() {
+    fn section_sets_and_clears_thread_state() {
         let lock = Mutex::new(());
         assert!(!ACTIVE.get());
         let section = SectionLock::acquire(&lock);

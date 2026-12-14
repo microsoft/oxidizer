@@ -1,0 +1,23 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: output(&terminal)
+---
+32x18
+┌ Finding Details ─────────────┐
+│Medium · Contention           │
+│mutex                         │
+│Location: src/mutex.rs:1:1    │
+│Evidence: mutex evidence      │
+│                              │
+│Why it matters                │
+│  indented explanation that   │
+│wraps onto another line       │
+│                              │
+│Next step                     │
+│mutex instruction             │
+│                              │
+│                              │
+│                              │
+│                              │
+│                              │
+└──────────────────────────────┘

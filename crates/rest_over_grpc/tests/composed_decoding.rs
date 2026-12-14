@@ -229,7 +229,7 @@ fn encode_query_value(value: &str) -> String {
 // Fixed seeds, fixed case count and maximum input length; a failing seed and
 // iteration can be replayed by retaining just that loop iteration.
 const FUZZ_SEEDS: &[u64] = &[0x54f2_981a_3b6c_704d, 0xfedc_ba98_7654_3210, 0x1a2b_3c4d_5e6f_7081];
-const CASES_PER_SEED: usize = 64;
+const CASES_PER_SEED: usize = if cfg!(miri) { 4 } else { 64 };
 
 #[test]
 fn bounded_generated_cases_round_trip_flat_and_nested_overlays() {

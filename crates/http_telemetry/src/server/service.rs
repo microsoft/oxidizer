@@ -14,7 +14,7 @@ use observed::Event;
 
 use super::events::{ActiveRequests, RequestAbandoned, RequestComplete, RequestError};
 use super::layer::Server;
-use super::request::{RequestEnd, RouteValues, ServerRequest, UriAuthority};
+use super::request::{RequestEnd, ServerRequest, UriAuthority};
 use super::response_body::emit_when_body_ends;
 use crate::Telemetry;
 use crate::body_buffer::BodyBuffer;
@@ -25,7 +25,7 @@ use crate::shared::{OTHER, known_scheme};
 
 impl<T: RequestHandler> Telemetry<T> {
     /// The [`execute`](layered::Service::execute) of a server middleware.
-    pub(crate) fn execute_server(&self, server: &Server, mut input: HttpRequest) -> impl Future<Output = Result<HttpResponse>> + Send {
+    pub(crate) fn execute_server(&self, server: &Arc<Server>, mut input: HttpRequest) -> impl Future<Output = Result<HttpResponse>> + Send {
         if server.excluded_paths.contains(input.uri().path()) {
             return Either::Left(self.inner.execute(input));
         }
@@ -48,6 +48,7 @@ impl<T: RequestHandler> Telemetry<T> {
         let mut guard = TelemetryDropGuard::new(
             ServerRequest {
                 sink: self.sink.clone(),
+                server: Arc::clone(server),
                 method: input.method().clone(),
                 version: input.version(),
                 scheme,
@@ -55,13 +56,7 @@ impl<T: RequestHandler> Telemetry<T> {
                     Some(authority) => Some(UriAuthority::Uri(authority.clone(), default_port)),
                     None => input.headers().get(HOST).cloned().map(UriAuthority::Host),
                 },
-                route_values: server.route_fields.as_ref().and_then(|fields| {
-                    let path_and_query = input.uri().path_and_query()?.clone();
-                    Some(RouteValues {
-                        route_fields: Arc::clone(fields),
-                        path_and_query,
-                    })
-                }),
+                path_and_query: input.uri().path_and_query().cloned(),
                 headers: RequestAndResponseHeaders::new(
                     server.request_header_fields.as_ref(),
                     server.response_header_fields.as_ref(),

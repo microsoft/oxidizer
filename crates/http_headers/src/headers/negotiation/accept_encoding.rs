@@ -176,6 +176,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive 4-byte alphabet Cartesian sweep; native and cargo-careful runs retain it while realistic_lines_are_recognized exercises the accelerated recognizer under Miri"
+    )]
     fn recognized_short_lines_satisfy_the_member_grammar() {
         let recognized = assert_recognition_is_sound(&exhaustive(b"a*;,=qQ01. ", 4));
         assert!(

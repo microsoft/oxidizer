@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn publication_round_trips_partial_writes_and_removes_only_its_descriptor() {
         let (io, control) = MonitorIo::new_mocked();
-        control.set_max_chunk(3);
+        control.set_max_chunk(if cfg!(miri) { 32 } else { 3 });
         let (directory, descriptor) = descriptor(&io);
         let unrelated = directory.path().join("notes.txt");
         control.put_file(&unrelated, descriptor.owner.clone(), b"keep".to_vec());

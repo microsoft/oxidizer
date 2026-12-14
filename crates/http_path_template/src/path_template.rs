@@ -331,7 +331,7 @@ fn segment_count_hint(body: &str) -> usize {
 }
 
 #[test]
-fn gamma_round2_segment_count_hint_tracks_only_outer_slashes() {
+fn segment_count_hint_tracks_only_outer_slashes() {
     for (body, expected) in [
         ("", 1),
         ("a", 1),

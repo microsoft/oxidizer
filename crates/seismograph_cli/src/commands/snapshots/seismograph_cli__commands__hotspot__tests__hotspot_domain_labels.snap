@@ -1,0 +1,28 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: markdown(&detailed_report())
+---
+# Hotspot report
+
+Findings shown: 2 (high: 2, medium: 0).
+Additional findings hidden by the report limits: 2.
+
+> **Capture loss:** events lost
+
+## 1. Cache finding
+
+**High · Cache**
+
+- Tier: `` `edge` ``
+- Observed: observed
+- Why it matters: matters
+- Next step: act
+
+## 2. I/O finding
+
+**High · I/O**
+
+- Resource: `` `edge` ``
+- Observed: observed
+- Why it matters: matters
+- Next step: act

@@ -27,6 +27,31 @@ fn empty_observation_defaults_and_freshness_labels_preserve_unknown_state() {
 }
 
 #[test]
+fn observation_sources_have_display_labels() {
+    assert_eq!(
+        [
+            ObservationSource::Unobserved,
+            ObservationSource::Published,
+            ObservationSource::IdleInspection,
+            ObservationSource::Busy,
+            ObservationSource::Unavailable,
+        ]
+        .map(ObservationSource::label),
+        ["Unobserved", "Published", "Idle inspection", "Busy", "Unavailable"]
+    );
+    assert_eq!(
+        [
+            seismograph_rallocator::mimalloc::ObservationSource::Unobserved,
+            seismograph_rallocator::mimalloc::ObservationSource::Published,
+            seismograph_rallocator::mimalloc::ObservationSource::Busy,
+            seismograph_rallocator::mimalloc::ObservationSource::Unavailable,
+        ]
+        .map(seismograph_rallocator::mimalloc::ObservationSource::label),
+        ["Unobserved", "Published", "Busy", "Unavailable"]
+    );
+}
+
+#[test]
 fn inventory_validation_rejects_zero_ids_missing_observations_and_oversized_rows() {
     let mut snapshot = Snapshot {
         owner_count: 1,
@@ -193,7 +218,7 @@ fn fixture() -> Snapshot {
 }
 
 #[test]
-fn gamma_survivor_codec_rejects_invalid_borrowed_inventory_before_writing() {
+fn codec_rejects_invalid_borrowed_inventory_before_writing() {
     let snapshot = Snapshot {
         owner_count: 1,
         owners_complete: true,
@@ -207,7 +232,7 @@ fn gamma_survivor_codec_rejects_invalid_borrowed_inventory_before_writing() {
 }
 
 #[test]
-fn gamma_survivor_codec_display_propagates_formatter_failure() {
+fn codec_display_propagates_formatter_failure() {
     use std::fmt::Write as _;
     struct Reject;
     impl std::fmt::Write for Reject {
@@ -220,7 +245,7 @@ fn gamma_survivor_codec_display_propagates_formatter_failure() {
 }
 
 #[test]
-fn gamma_survivor_codec_overwrites_poison_and_preserves_borrowed_fields() {
+fn codec_overwrites_poison_and_preserves_borrowed_fields() {
     let snapshot = fixture();
     let length = encoded_len(&snapshot).unwrap();
     assert_eq!(length, 12122);
@@ -242,13 +267,21 @@ fn gamma_survivor_codec_overwrites_poison_and_preserves_borrowed_fields() {
         owners: vec![snapshot.owners[0]],
         ..snapshot
     });
-    for end in 0..single.len() {
-        assert_eq!(decode(&single[..end]).unwrap_err().kind(), ErrorKind::Truncated, "prefix {end}");
+    if !cfg!(miri) {
+        // Exhaustive byte-by-byte truncation runs natively and under cargo careful;
+        // `every_truncation_is_rejected` retains boundary coverage under Miri.
+        for end in 0..single.len() {
+            assert_eq!(decode(&single[..end]).unwrap_err().kind(), ErrorKind::Truncated, "prefix {end}");
+        }
     }
 }
 
 #[test]
-fn gamma_survivor_duplicate_validation_crosses_stack_chunk_boundary() {
+#[cfg_attr(
+    miri,
+    ignore = "1,025-owner chunk-boundary duplicate sweep; native and cargo careful cover stack chunking while duplicate_owners_and_inconsistent_inventory_are_rejected remains under Miri"
+)]
+fn duplicate_validation_crosses_stack_chunk_boundary() {
     let mut snapshot = Snapshot {
         owner_count: 1025,
         owners_complete: true,
@@ -272,7 +305,7 @@ fn gamma_survivor_duplicate_validation_crosses_stack_chunk_boundary() {
 }
 
 #[test]
-fn gamma_survivor_codec_errors_have_exact_context() {
+fn codec_errors_have_exact_context() {
     let good = bytes(&fixture());
     for (kind, message) in [
         (ErrorKind::InvalidMagic, "the magic bytes are invalid"),
@@ -302,7 +335,7 @@ fn gamma_survivor_codec_errors_have_exact_context() {
 }
 
 #[test]
-fn gamma_survivor_freshness_compares_zero_and_historical_sessions() {
+fn freshness_compares_zero_and_historical_sessions() {
     let mut snapshot = Snapshot {
         session_id: 0,
         round: 11,
@@ -439,6 +472,10 @@ fn borrowed_rows_validate_inventory_counts_and_exact_output_lengths() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "1,025-owner chunk-boundary round-trip; native and cargo careful cover stack chunking while duplicate_owners_and_inconsistent_inventory_are_rejected and borrowed_rows_override_metadata_vector_and_match_owned_encoding remain under Miri"
+)]
 fn borrowed_duplicate_detection_covers_chunk_boundaries() {
     let metadata = Snapshot {
         owner_count: 1025,
@@ -470,16 +507,22 @@ fn every_truncation_is_rejected() {
     let lengths = 0..bytes.len();
     #[cfg(miri)]
     let lengths = {
-        // Native tests exhaust every byte; Miri retains header and owner-boundary reads.
-        let mut lengths = (0..12).collect::<Vec<_>>();
-        for count in 0..=snapshot.owners.len() {
-            let boundary = encoded_len_with_owners(&snapshot, &snapshot.owners[..count]).unwrap();
-            lengths.extend(boundary - 8..boundary);
-            if count < snapshot.owners.len() {
-                lengths.extend(boundary..boundary + 19);
-            }
-        }
-        lengths.into_iter()
+        // Native tests exhaust every byte; Miri retains header and first/last owner-boundary reads.
+        let header_end = encoded_len_with_owners(&snapshot, &[]).unwrap();
+        let first_owner_end = encoded_len_with_owners(&snapshot, &snapshot.owners[..1]).unwrap();
+        let full_end = bytes.len();
+        [
+            0,
+            1,
+            11,
+            header_end - 1,
+            header_end,
+            header_end + 1,
+            first_owner_end - 1,
+            first_owner_end,
+            full_end - 1,
+        ]
+        .into_iter()
     };
     for length in lengths {
         assert!(decode(&bytes[..length]).is_err(), "prefix {length}");

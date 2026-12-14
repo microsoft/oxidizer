@@ -3,14 +3,12 @@
 
 #![cfg(test)]
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
+use arty::runtime::{Runtime, ThreadPool};
 
 pub(crate) fn runtime() -> Runtime {
     Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
         .on(TaskPanic::ignore())
         .build()
         .unwrap()

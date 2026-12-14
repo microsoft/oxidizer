@@ -59,7 +59,7 @@ impl DeserializeLexicon for LocalLexicon {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl DeserializeLexicon for crate::ThreadedLexicon {
     fn with_entry_capacity(entries: usize) -> Self {
         Self::with_capacity_for_size_hint(entries)
@@ -90,7 +90,7 @@ impl<'de> Deserialize<'de> for LocalLexicon {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 mod threaded {
     use core::marker::PhantomData;
 

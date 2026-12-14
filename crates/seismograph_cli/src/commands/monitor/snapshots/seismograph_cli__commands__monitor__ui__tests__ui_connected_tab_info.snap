@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: buffer_text(&terminal)
+---
+180x60
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Live Activity · events / second ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Waiting for the first one-second activity sample...                                                                                                                               │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Info ──────────────────────────────────────────────────────────────────────────────────┐┌ Thread activity · live ────────────────────────────────────────────────────────────────┐
+│Connection                                                                              ││Waiting for live recorder counters...                                                   │
+│Monitor version   : 98.76.54                                                            ││                                                                                        │
+│Server version    : unknown                                                             ││                                                                                        │
+│Name              : worker                                                              ││                                                                                        │
+│Instance          : west                                                                ││                                                                                        │
+│PID               : 42                                                                  ││                                                                                        │
+│OS owner          : 1001                                                                ││                                                                                        │
+│Endpoint          : /run/seismograph/1001/42-01010101010101010101010101010101.sock      ││                                                                                        │
+│Recording                                                                               ││                                                                                        │
+│Event buffer      : 65,536 events / thread                                              ││                                                                                        │
+│Allocations       : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
+│General events    : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
+│Arc dereferences  : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
+│Runtime tasks     : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
+│I/O               : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
+│Cache             : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
+│Memory / thread   : 19.00 MiB                                                           ││                                                                                        │
+│Captured statistics                                                                     ││                                                                                        │
+│Captured threads  : 2                                                                   ││                                                                                        │
+│Estimated memory  : 38.00 MiB                                                           ││                                                                                        │
+│Source accepted   : 10                                                                  ││                                                                                        │
+│Allocator retained: 4                                                                   ││                                                                                        │
+│Source overwritten: 1                                                                   ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘└ 0/0 threads ───────────────────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag borders to resize │ Esc disconnect │ q quit 12:34:56 (now)

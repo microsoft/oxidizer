@@ -240,11 +240,17 @@ fn chart_value(value: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn gamma_survivor_stale_thread_rows_keep_selection_and_hide_old_rates() {
-        use seismograph_protocol::message::ThreadRecorderStatistics;
+    use std::time::{Duration, Instant};
 
-        use super::super::super::live_activity::{Availability, LiveActivity, ThreadActivity};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use seismograph_protocol::message::{EventClassCounts, RecorderActivity, ThreadRecorderStatistics};
+
+    use super::super::super::test_ui::buffer_text;
+    use super::*;
+
+    #[test]
+    fn stale_thread_rows_keep_selection_and_hide_old_rates() {
         let mut live = LiveActivity::default();
         live.availability = Availability::Supported;
         live.stale = true;
@@ -261,82 +267,50 @@ mod tests {
                 history: [1, 2].into(),
             })
             .collect();
-        let mouse = super::MouseRows::default();
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 6)).unwrap();
+        let mouse = MouseRows::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
         terminal
             .draw(|frame| {
                 mouse.begin(frame.area());
-                super::draw_threads(frame, &mouse, frame.area(), &live, 1);
+                draw_threads(frame, &mouse, frame.area(), &live, 1);
             })
             .unwrap();
+        insta::assert_snapshot!("info_stale_threads", buffer_text(&terminal));
         let buffer = terminal.backend().buffer();
-        let output = buffer.content.iter().map(ratatui::buffer::Cell::symbol).collect::<String>();
-        assert!(output.contains("Thread activity · stale"));
-        assert!(output.contains("2/3 threads"));
-        assert!(output.contains("-/s"));
-        assert!(!output.contains("42/s"));
-        assert_eq!(buffer[(1, 2)].bg, ratatui::style::Color::DarkGray);
-        assert_ne!(buffer[(1, 1)].bg, ratatui::style::Color::DarkGray);
-        assert_ne!(buffer[(1, 3)].bg, ratatui::style::Color::DarkGray);
+        assert_eq!(buffer[(1, 2)].bg, Color::DarkGray);
+        assert_ne!(buffer[(1, 1)].bg, Color::DarkGray);
+        assert_ne!(buffer[(1, 3)].bg, Color::DarkGray);
         terminal
-            .draw(|frame| super::draw_activity(frame, frame.area(), &live, &VecDeque::default()))
+            .draw(|frame| draw_activity(frame, frame.area(), &live, &VecDeque::default()))
             .unwrap();
-        let output = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(output.contains("Event-class rates · stale"));
-        assert!(output.contains("Allocations -/s"));
+        insta::assert_snapshot!("info_stale_activity", buffer_text(&terminal));
     }
 
     #[test]
-    fn gamma_survivor_sparkline_scales_only_visible_history() {
-        use std::collections::VecDeque;
-
-        use ratatui::style::Color;
+    fn sparkline_scales_only_visible_history() {
         let history = VecDeque::from([1000, 2, 4, 8]);
-        let line = super::rate_sparkline(&history, 3);
+        let line = rate_sparkline(&history, 3);
         assert_eq!(line.to_string(), "▂▄█");
         assert!(line.spans.iter().all(|span| span.style.fg == Some(Color::Cyan)));
-        assert_eq!(super::rate_sparkline(&VecDeque::from([0, 0]), 2).to_string(), "__");
-        assert!(super::rate_sparkline(&history, 0).spans.is_empty());
+        assert_eq!(rate_sparkline(&VecDeque::from([0, 0]), 2).to_string(), "__");
+        assert!(rate_sparkline(&history, 0).spans.is_empty());
     }
 
     #[test]
-    fn gamma_survivor_activity_legend_wraps_and_reserves_exact_rows_at_the_boundary() {
+    fn activity_legend_wraps_and_reserves_exact_rows_at_the_boundary() {
         let mut live = LiveActivity::default();
         live.availability = Availability::Supported;
         let full = legend(&live, usize::MAX);
         let width = u16::try_from(full[0].spans[0].width() + full[0].spans[1].width() - 1).unwrap();
-        let expected = legend(&live, usize::from(width));
-        for height in [u16::try_from(expected.len()).unwrap() + 2, 12] {
+        let tight_height = u16::try_from(legend(&live, usize::from(width)).len()).unwrap() + 2;
+        for (name, height) in [("info_activity_legend_tight", tight_height), ("info_activity_legend_tall", 12)] {
             let mut terminal = Terminal::new(TestBackend::new(width + 2, height)).unwrap();
             terminal
                 .draw(|frame| draw_activity(frame, frame.area(), &live, &VecDeque::new()))
                 .unwrap();
-            let buffer = terminal.backend().buffer();
-            for (index, expected) in expected.iter().enumerate() {
-                let row = (1..=width)
-                    .map(|x| buffer[(x, u16::try_from(index).unwrap() + 1)].symbol())
-                    .collect::<String>();
-                assert_eq!(row.trim_end(), expected.to_string().trim_end());
-            }
-            if height == 12 {
-                assert_eq!(buffer[(1, u16::try_from(expected.len()).unwrap() + 1)].symbol(), "C");
-            }
+            insta::assert_snapshot!(name, buffer_text(&terminal));
         }
     }
-
-    use std::time::{Duration, Instant};
-
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-    use seismograph_protocol::message::{EventClassCounts, RecorderActivity, ThreadRecorderStatistics};
-
-    use super::*;
 
     fn live() -> LiveActivity {
         let mut live = LiveActivity::default();
@@ -390,18 +364,12 @@ mod tests {
                 draw_threads(frame, &mouse, frame.area(), &live, 19);
             })
             .unwrap();
-        let buffer = terminal.backend().buffer();
-        let text = buffer.content.iter().map(ratatui::buffer::Cell::symbol).collect::<String>();
-        assert!(text.contains("worker-20") && text.contains("64/64") && text.contains("100%") && text.contains("32/s"));
-        assert!(text.contains('█'));
-        assert_eq!(mouse.at(buffer.area, 2, 1), Some((ListTarget::InfoThreads, 10)));
-        assert_eq!(mouse.at(buffer.area, 2, 9), Some((ListTarget::InfoThreads, 18)));
-        assert_eq!(mouse.at(buffer.area, 2, 10), Some((ListTarget::InfoThreads, 19)));
-        assert_eq!(mouse.at(buffer.area, 2, 11), None);
-        let last_row = (0..80).map(|x| buffer[(x, 10)].symbol()).collect::<String>();
-        for part in ["worker-20", "64/64", "100%", "32/s", "█"] {
-            assert!(last_row.contains(part), "{last_row}");
-        }
+        insta::assert_snapshot!("info_threads_scrolled", buffer_text(&terminal));
+        let area = terminal.backend().buffer().area;
+        assert_eq!(mouse.at(area, 2, 1), Some((ListTarget::InfoThreads, 10)));
+        assert_eq!(mouse.at(area, 2, 9), Some((ListTarget::InfoThreads, 18)));
+        assert_eq!(mouse.at(area, 2, 10), Some((ListTarget::InfoThreads, 19)));
+        assert_eq!(mouse.at(area, 2, 11), None);
     }
 
     #[test]
@@ -474,14 +442,7 @@ mod tests {
         terminal
             .draw(|frame| draw_activity(frame, frame.area(), &baseline, &VecDeque::new()))
             .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("Collecting rate baseline"));
+        insta::assert_snapshot!("info_activity_baseline", buffer_text(&terminal));
 
         baseline.availability = Availability::Waiting;
         terminal
@@ -491,27 +452,13 @@ mod tests {
                 draw_threads(frame, &mouse, frame.area(), &baseline, 0);
             })
             .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("Waiting for live recorder counters"));
+        insta::assert_snapshot!("info_threads_waiting", buffer_text(&terminal));
 
         let mut released = live();
         released.threads[0].statistics.event_capacity = 0;
-        terminal
-            .draw(|frame| draw_thread(frame, frame.area(), &released.threads[0], false, false))
+        let mut row = Terminal::new(TestBackend::new(80, 1)).unwrap();
+        row.draw(|frame| draw_thread(frame, frame.area(), &released.threads[0], false, false))
             .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("ring released"));
+        insta::assert_snapshot!("info_thread_ring_released", buffer_text(&row));
     }
 }

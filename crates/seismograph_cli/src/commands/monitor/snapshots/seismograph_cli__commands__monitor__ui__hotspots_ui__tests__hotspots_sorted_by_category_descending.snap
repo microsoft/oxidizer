@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: output(&terminal)
+---
+80x6
+┌ Hotspots · 3 findings ───────────────────────────────────────────────────────┐
+│Severity  Category▼        Finding                      Location              │
+│Medium    Contention       contended                    src/contended.rs:1:1  │
+│High      Async runtime    async high                   src/async high.rs:1:1 │
+│Medium    Async runtime    async medium                 src/async medium.rs:1:│
+└ Retained evidence only; absence does not prove no issue. ────────────────────┘

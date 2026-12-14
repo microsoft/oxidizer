@@ -12,8 +12,13 @@ use crate::{BasePath, Origin, UriError};
 
 /// URI prefix consisting of a scheme, an authority, and an optional path prefix.
 ///
-/// `BaseUri` represents a target location to which paths can be appended. Query and
-/// fragment components are intentionally not part of a base URI.
+/// `BaseUri` represents a target location to which paths can be appended. Query,
+/// fragment, and userinfo (`@`) components are not part of a base URI.
+/// Constructors discard queries and fragments, and reject userinfo (`@`),
+/// invalid schemes, malformed hosts, and out-of-range ports through [`Origin`]
+/// ([RFC 3986, section 3.2.1](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.1),
+/// [RFC 6454, section 4](https://www.rfc-editor.org/rfc/rfc6454.html#section-4),
+/// and [RFC 9110, section 4.2.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4)).
 ///
 /// Use [`BaseUri`] when you need to:
 ///
@@ -179,13 +184,14 @@ impl BaseUri {
     /// Creates a [`BaseUri`] from a scheme, host, port, and path.
     ///
     /// This is a convenience constructor for the common case where the host and
-    /// port are available as separate values. The `path` must start and end with a
-    /// slash (`/`). For pre-typed components, prefer [`BaseUri::from_parts`].
+    /// port are available as separate values. The `host` must not be empty or
+    /// contain userinfo (`@`). The `path` must start and end with a slash (`/`).
+    /// For pre-typed components, prefer [`BaseUri::from_parts`].
     ///
     /// # Errors
     ///
-    /// Returns a [`UriError`] if the scheme conversion fails, the host is invalid,
-    /// or the path is not a valid [`BasePath`].
+    /// Returns a [`UriError`] if the scheme conversion fails, the host is invalid
+    /// or contains userinfo, or the path is not a valid [`BasePath`].
     ///
     /// # Examples
     ///
@@ -204,19 +210,22 @@ impl BaseUri {
     ) -> Result<Self, UriError> {
         let scheme = scheme.try_into().map_err(|e| UriError::from(e.into()))?;
         let authority: Authority = format!("{}:{}", host.as_ref(), port).parse()?;
+        let origin = Origin::try_from_parts(scheme, authority)?;
         let path = path.try_into().map_err(Into::into)?;
-        Ok(Self::from_parts(Origin::from_parts(scheme, authority), path))
+        Ok(Self::from_parts(origin, path))
     }
 
     /// Creates a [`BaseUri`] by parsing a static URI string.
     ///
-    /// The URI must contain both a scheme and an authority component. Any query
-    /// string or fragment is silently discarded; only the scheme, authority, and
-    /// path prefix are preserved.
+    /// The URI must contain both a scheme and a valid authority without
+    /// userinfo (`@`). Any query string or fragment is silently discarded. Only
+    /// the scheme, authority, and path prefix are preserved.
     ///
     /// # Panics
     ///
-    /// Panics if the string is not a valid URI with both a scheme and an authority.
+    /// Panics if the string is not a valid base URI, such as when the scheme or
+    /// authority is missing, the authority contains userinfo (`@`), or the port
+    /// is invalid.
     ///
     /// # Examples
     ///
@@ -288,12 +297,9 @@ impl BaseUri {
     /// # Examples
     ///
     /// ```
-    /// # use templated_uri::{BaseUri, Origin, Scheme, Authority};
+    /// # use templated_uri::{BaseUri, Origin};
     /// let base_uri = BaseUri::from_static("https://example.com:443");
-    /// let new_base_uri = base_uri.with_origin(Origin::from_parts(
-    ///     Scheme::HTTPS,
-    ///     Authority::from_static("new-example.com:8080"),
-    /// ));
+    /// let new_base_uri = base_uri.with_origin(Origin::from_static("https://new-example.com:8080"));
     /// assert_eq!(new_base_uri.to_string(), "https://new-example.com:8080/");
     /// ```
     #[must_use]
@@ -541,12 +547,15 @@ impl TryFrom<http::Uri> for BaseUri {
 
     /// Tries to convert a URI into a `BaseUri`.
     ///
-    /// Any query string or fragment in the URI is silently discarded - only the scheme,
-    /// authority and path are used.
+    /// Any query string or fragment in the URI is silently discarded. Only the
+    /// scheme, authority, and path are used.
     ///
     /// # Errors
     ///
-    /// Returns an error if the URI does not have both scheme and authority components.
+    /// Returns an error if the URI does not have both scheme and authority
+    /// components, if the scheme or authority is invalid for an [`Origin`]
+    /// (see [`Origin::try_from_parts`]), or if the path is not a valid
+    /// [`BasePath`].
     fn try_from(uri: http::Uri) -> Result<Self, Self::Error> {
         Self::try_from(&uri)
     }
@@ -557,12 +566,15 @@ impl TryFrom<&http::Uri> for BaseUri {
 
     /// Tries to convert a URI reference into a `BaseUri`.
     ///
-    /// Any query string or fragment in the URI is silently discarded - only the scheme,
-    /// authority and path are used.
+    /// Any query string or fragment in the URI is silently discarded. Only the
+    /// scheme, authority, and path are used.
     ///
     /// # Errors
     ///
-    /// Returns an error if the URI does not have both scheme and authority components.
+    /// Returns an error if the URI does not have both scheme and authority
+    /// components, if the scheme or authority is invalid for an [`Origin`]
+    /// (see [`Origin::try_from_parts`]), or if the path is not a valid
+    /// [`BasePath`].
     ///
     /// # Examples
     ///
@@ -578,6 +590,8 @@ impl TryFrom<&http::Uri> for BaseUri {
             return Err(UriError::invalid_uri("URI must have both scheme and authority components"));
         };
 
+        let origin = Origin::try_from_parts(scheme.clone(), authority.clone())?;
+
         // Use only the path component - query and fragment are not part of a base URI.
         // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "The sole non-wildcard arm handles root paths; absolute http::Uri normalizes an absent path to slash, whose BasePath conversion equals Default")]
         let path = match uri.path() {
@@ -585,7 +599,7 @@ impl TryFrom<&http::Uri> for BaseUri {
             p => BasePath::try_from(p)?,
         };
 
-        Ok(Self::from_parts(Origin::from_parts(scheme.clone(), authority.clone()), path))
+        Ok(Self::from_parts(origin, path))
     }
 }
 
@@ -619,8 +633,10 @@ impl FromStr for BaseUri {
     ///
     /// # Errors
     ///
-    /// Returns a [`UriError`] if the string is not a valid URI, or if it does not contain
-    /// both a scheme and an authority.
+    /// Returns a [`UriError`] if the string is not a valid URI, if it does not
+    /// contain both a scheme and an authority, if the scheme or authority is
+    /// invalid for an [`Origin`] (see [`Origin::try_from_parts`]), or if the
+    /// path is not a valid [`BasePath`].
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         http::Uri::from_str(s)?.try_into()
     }
@@ -682,14 +698,14 @@ impl RedactedDebug for BaseUri {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl serde::Serialize for BaseUri {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> serde::Deserialize<'de> for BaseUri {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
@@ -740,7 +756,7 @@ mod tests {
 
         #[test]
         fn valid_base_uri() {
-            let origin = Origin::from_parts(Scheme::HTTPS, Authority::from_static("example.com"));
+            let origin = Origin::try_from_parts(Scheme::HTTPS, Authority::from_static("example.com")).unwrap();
             let base_uri = BaseUri::from_parts(origin, BasePath::default());
             assert_eq!(base_uri.scheme(), &Scheme::HTTPS);
             assert_eq!(base_uri.authority().as_str(), "example.com");
@@ -748,7 +764,7 @@ mod tests {
 
         #[test]
         fn with_custom_port() {
-            let origin = Origin::from_parts(Scheme::HTTP, Authority::from_static("example.com:8080"));
+            let origin = Origin::try_from_parts(Scheme::HTTP, Authority::from_static("example.com:8080")).unwrap();
             let base_uri = BaseUri::from_parts(origin, BasePath::default());
             assert_eq!(base_uri.scheme(), &Scheme::HTTP);
             assert_eq!(base_uri.authority().as_str(), "example.com:8080");
@@ -756,7 +772,7 @@ mod tests {
 
         #[test]
         fn non_http_scheme_is_accepted() {
-            let origin = Origin::from_parts(Scheme::try_from("ftp").unwrap(), Authority::from_static("example.com:21"));
+            let origin = Origin::try_from_parts(Scheme::try_from("ftp").unwrap(), Authority::from_static("example.com:21")).unwrap();
             let base_uri = BaseUri::from_parts(origin, BasePath::default());
             assert_eq!(base_uri.scheme().as_str(), "ftp");
             assert_eq!(base_uri.port(), Some(21));
@@ -765,7 +781,7 @@ mod tests {
 
         #[test]
         fn with_path() {
-            let origin = Origin::from_parts(Scheme::HTTPS, Authority::from_static("example.com:443"));
+            let origin = Origin::try_from_parts(Scheme::HTTPS, Authority::from_static("example.com:443")).unwrap();
             let base_uri = BaseUri::from_parts(origin, BasePath::from_static("/example/"));
             assert_eq!(base_uri.scheme(), &Scheme::HTTPS);
             assert_eq!(base_uri.authority().as_str(), "example.com:443");
@@ -1173,7 +1189,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     mod serde_tests {
         use super::*;
 

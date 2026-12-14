@@ -74,7 +74,7 @@ fn frozen_arena_slice_serializes_to_array() {
     assert_eq!(serde_json::to_string(&values).unwrap(), "[1,2,3]");
 }
 
-mod from_coverage_extras_serde {
+mod string_serialization {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]

@@ -3,10 +3,9 @@
 
 use std::borrow::Cow;
 
+use observed::{Sink, Text};
 use thread_aware::{Thread, ThreadAware};
 use tick::Clock;
-
-use crate::TelemetryString;
 
 pub(crate) const DEFAULT_CONTEXT_NAME: &str = "default";
 
@@ -18,19 +17,17 @@ pub(crate) const DEFAULT_CONTEXT_NAME: &str = "default";
 #[non_exhaustive]
 pub struct ResilienceContext<In, Out> {
     clock: Clock,
-    name: TelemetryString,
-    #[cfg(any(feature = "metrics", test))]
-    meter: Option<opentelemetry::metrics::Meter>,
-    logs_enabled: bool,
+    name: Text,
+    sink: Sink,
     _in: std::marker::PhantomData<fn() -> In>,
     _out: std::marker::PhantomData<fn() -> Out>,
 }
 
 impl<In, Out> ThreadAware for ResilienceContext<In, Out> {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        // Only clock is thread-aware for now. At some point, we also want
-        // telemetry to be thread-aware too.
         self.clock.relocate(source, destination);
+        // #[gamma::skip(stmt.delete_call, reason = "Sink's only field has thread_aware(skip), so its derived relocation is a no-op.")]
+        self.sink.relocate(source, destination);
     }
 }
 
@@ -39,10 +36,8 @@ impl<In, Out> ResilienceContext<In, Out> {
     pub fn new(clock: impl AsRef<Clock>) -> Self {
         Self {
             clock: clock.as_ref().clone(),
-            name: Cow::Borrowed(DEFAULT_CONTEXT_NAME),
-            #[cfg(any(feature = "metrics", test))]
-            meter: None,
-            logs_enabled: false,
+            name: Text::from(DEFAULT_CONTEXT_NAME),
+            sink: Sink::noop(),
             _in: std::marker::PhantomData,
             _out: std::marker::PhantomData,
         }
@@ -67,39 +62,17 @@ impl<In, Out> ResilienceContext<In, Out> {
     /// Use `snake_case` for the name.
     #[must_use]
     pub fn name(mut self, name: impl Into<Cow<'static, str>>) -> Self {
-        self.name = name.into();
+        self.name = Text::from(name.into());
         self
     }
 
-    /// Enables metrics through the specified OpenTelemetry meter provider.
+    /// Sets the `observed` sink that receives the telemetry events of the middleware.
     #[must_use]
-    #[cfg(any(feature = "metrics", test))]
-    pub fn use_metrics(self, provider: &dyn opentelemetry::metrics::MeterProvider) -> Self {
-        Self {
-            meter: Some(crate::metrics::create_meter(provider)),
-            ..self
-        }
+    pub fn sink(mut self, sink: Sink) -> Self {
+        self.sink = sink;
+        self
     }
 
-    /// Enables structured logs for resilience events.
-    #[must_use]
-    #[cfg(any(feature = "logs", test))]
-    pub fn use_logs(self) -> Self {
-        Self {
-            logs_enabled: true,
-            ..self
-        }
-    }
-
-    #[cfg_attr(
-        not(any(feature = "metrics", feature = "logs", test)),
-        expect(
-            unused_variables,
-            clippy::unused_self,
-            clippy::needless_pass_by_value,
-            reason = "unused when logs nor metrics are used"
-        )
-    )]
     #[cfg(any(
         feature = "retry",
         feature = "breaker",
@@ -112,14 +85,9 @@ impl<In, Out> ResilienceContext<In, Out> {
     ))]
     pub(crate) fn create_telemetry(&self, strategy_name: Cow<'static, str>) -> crate::utils::TelemetryHelper {
         crate::utils::TelemetryHelper {
-            #[cfg(any(feature = "metrics", test))]
-            event_reporter: self.meter.as_ref().map(crate::metrics::create_resilience_event_counter),
-            #[cfg(any(feature = "metrics", feature = "logs", test))]
+            sink: self.sink.clone(),
             pipeline_name: self.name.clone(),
-            #[cfg(any(feature = "metrics", feature = "logs", test))]
-            strategy_name,
-            #[cfg(any(feature = "logs", test))]
-            logs_enabled: self.logs_enabled,
+            strategy_name: Text::from(strategy_name),
         }
     }
 }
@@ -129,11 +97,9 @@ impl<In, Out> Clone for ResilienceContext<In, Out> {
         Self {
             clock: self.clock.clone(),
             name: self.name.clone(),
-            #[cfg(any(feature = "metrics", test))]
-            meter: self.meter.clone(),
+            sink: self.sink.clone(),
             _in: std::marker::PhantomData,
             _out: std::marker::PhantomData,
-            logs_enabled: self.logs_enabled,
         }
     }
 }
@@ -158,7 +124,7 @@ mod tests {
         let clock = tick::Clock::new_frozen();
         let ctx = ResilienceContext::<(), ()>::new(clock);
         let telemetry = ctx.create_telemetry("test".into());
-        assert_eq!(telemetry.pipeline_name.as_ref(), DEFAULT_CONTEXT_NAME);
+        assert_eq!(telemetry.pipeline_name.as_str(), DEFAULT_CONTEXT_NAME);
         // Make sure that the clock is accessible. Relative timestamps do not need to be monotonic.
         let _ = ctx.get_clock().system_time();
     }
@@ -168,40 +134,7 @@ mod tests {
         let clock = tick::Clock::new_frozen();
         let ctx = ResilienceContext::<(), ()>::new(clock).name(String::from("custom_pipeline"));
         let telemetry = ctx.create_telemetry("test".into());
-        assert_eq!(telemetry.pipeline_name.as_ref(), "custom_pipeline");
-        assert!(matches!(telemetry.pipeline_name, Cow::Owned(_)));
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn test_create_event_reporter_with_multiple_clones_accumulates_events() {
-        let clock = tick::Clock::new_frozen();
-        let (provider, exporter) = test_meter_provider();
-
-        let ctx = ResilienceContext::<(), ()>::new(clock).use_metrics(&provider);
-        let telemetry1 = ctx.create_telemetry("test1".into());
-        let telemetry2 = ctx.create_telemetry("test2".into());
-        let c1 = telemetry1.event_reporter.unwrap();
-        let c2 = telemetry2.event_reporter.unwrap();
-        c1.add(1, &[]);
-        c2.add(2, &[]);
-
-        provider.force_flush().unwrap();
-        let metrics = exporter.get_finished_metrics().unwrap();
-        let dump = format!("{metrics:?}");
-        assert!(dump.contains("resilience.event"));
-        // Basic sanity that total of 3 was recorded somewhere in debug output.
-        assert!(dump.contains('3'));
-    }
-
-    fn test_meter_provider() -> (
-        opentelemetry_sdk::metrics::SdkMeterProvider,
-        opentelemetry_sdk::metrics::InMemoryMetricExporter,
-    ) {
-        let exporter = opentelemetry_sdk::metrics::InMemoryMetricExporter::default();
-        let provider = opentelemetry_sdk::metrics::SdkMeterProvider::builder()
-            .with_periodic_exporter(exporter.clone())
-            .build();
-        (provider, exporter)
+        assert_eq!(telemetry.pipeline_name.as_str(), "custom_pipeline");
+        assert!(matches!(telemetry.pipeline_name, Text::Shared(_)));
     }
 }

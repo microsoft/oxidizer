@@ -11,18 +11,16 @@ use layered::{Execute, Service, Stack};
 use seatbelt::hedging::Hedging;
 use seatbelt::{RecoveryInfo, ResilienceContext};
 use tick::Clock;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
+
+#[path = "support/print.rs"]
+mod print;
 
 static CALL_COUNT: AtomicU32 = AtomicU32::new(0);
 
 #[tokio::main]
 async fn main() {
-    // Send tracing logs to the console.
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).init();
-
     let clock = Clock::new_tokio();
-    let context = ResilienceContext::new(&clock).use_logs();
+    let context = ResilienceContext::new(&clock).sink(print::print_sink());
 
     let op_clock = clock.clone();
 

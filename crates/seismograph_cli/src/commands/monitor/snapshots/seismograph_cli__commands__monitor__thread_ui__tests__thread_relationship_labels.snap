@@ -1,0 +1,48 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/thread_ui.rs
+expression: "labels.join(\"\\n\")"
+---
+Allocation: Threads that resized or deallocated these allocations
+Reallocation: Threads observed on these allocation lifetimes
+Deallocation: Threads that created or resized these allocations
+ArcCreate: Threads (including self) observed on the same Arc objects
+ArcClone: Threads (including self) observed on the same Arc objects
+ArcDeref: Threads (including self) observed on the same Arc objects
+ArcDrop: Threads (including self) observed on the same Arc objects
+ArcRelocate: Threads (including self) observed on the same Arc objects
+MutexAccess: Threads (including self) observed on the same Mutex objects
+MutexContention: Threads (including self) observed on the same Mutex objects
+MutexRelease: Threads (including self) observed on the same Mutex objects
+RwLockReadAccess: Threads (including self) observed on the same RwLock objects
+RwLockReadContention: Threads (including self) observed on the same RwLock objects
+RwLockReadRelease: Threads (including self) observed on the same RwLock objects
+RwLockWriteAccess: Threads (including self) observed on the same RwLock objects
+RwLockWriteContention: Threads (including self) observed on the same RwLock objects
+RwLockWriteRelease: Threads (including self) observed on the same RwLock objects
+BarrierAccess: Threads (including self) observed on the same Barrier objects
+BarrierContention: Threads (including self) observed on the same Barrier objects
+BarrierRelease: Threads (including self) observed on the same Barrier objects
+CondvarAccess: Threads (including self) observed on the same Condvar objects
+CondvarContention: Threads (including self) observed on the same Condvar objects
+CondvarNotify: Threads (including self) observed on the same Condvar objects
+NotifyAccess: Threads (including self) observed on the same Notify objects
+NotifyContention: Threads (including self) observed on the same Notify objects
+NotifySignal: Threads (including self) observed on the same Notify objects
+SemaphoreAccess: Threads (including self) observed on the same Semaphore objects
+SemaphoreContention: Threads (including self) observed on the same Semaphore objects
+SemaphoreRelease: Threads (including self) observed on the same Semaphore objects
+WakerRegister: Threads (including self) observed on the same AtomicWaker objects
+WakerWake: Threads (including self) observed on the same AtomicWaker objects
+WakerTake: Threads (including self) observed on the same AtomicWaker objects
+OnceAccess: Threads (including self) observed on the same once-initialized objects
+OnceContention: Threads (including self) observed on the same once-initialized objects
+OnceInitialize: Threads (including self) observed on the same once-initialized objects
+ChannelSend: Threads (including self) observed on the same Channel objects
+ChannelSendContention: Threads (including self) observed on the same Channel objects
+ChannelReceive: Threads (including self) observed on the same Channel objects
+ChannelReceiveContention: Threads (including self) observed on the same Channel objects
+ChannelClose: Threads (including self) observed on the same Channel objects
+ChannelHighWatermark: Threads (including self) observed on the same Channel objects
+LockPoisoned: Threads (including self) observed on the same Mutex or RwLock objects
+LockPoisonObserved: Threads (including self) observed on the same Mutex or RwLock objects
+LockPoisonCleared: Threads (including self) observed on the same Mutex or RwLock objects

@@ -3,11 +3,12 @@
 
 //! Types and traits that constitute a Uri.
 
+use std::cell::Cell;
 use std::fmt;
-use std::fmt::{Debug, Formatter};
+use std::fmt::{Debug, Formatter, Write};
 use std::str::FromStr;
 
-use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, RedactedToString, Redactor, Sensitive};
+use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, Redactor, Sensitive};
 use http::uri::{Parts, PathAndQuery as HttpPathAndQuery};
 
 use crate::error::UriError;
@@ -15,9 +16,13 @@ use crate::{BasePath, BaseUri, Origin, PathAndQuery};
 
 /// Target URI for HTTP requests, with optional [`BaseUri`] and [`PathAndQuery`] components.
 ///
-/// A [`Uri`] can be constructed with or without a [`BaseUri`], and may wrap a
+/// A [`Uri`] can be constructed with or without a [`BaseUri`], and can wrap a
 /// templated path produced by a [`PathAndQueryTemplate`](crate::PathAndQueryTemplate) for dynamic
-/// URI generation.
+/// URI generation. When a [`Uri`] includes an authority, it must also include a
+/// valid scheme ([RFC 3986, section 3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3)
+/// and [RFC 9112, section 3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3)),
+/// and the authority must not contain userinfo (`@`) or an invalid port
+/// (see [`Origin::try_from_parts`]).
 ///
 /// ```
 /// use templated_uri::{BaseUri, PathAndQuery, Uri};
@@ -73,8 +78,10 @@ impl Uri {
     ///
     /// # Panics
     ///
-    /// Panics if the string is not a valid URI. Intended for use with string
-    /// literals known at compile time; use [`Uri::from_str`] for fallible parsing.
+    /// Panics if the string is not a valid URI, includes a scheme-less
+    /// authority, or has an invalid scheme or authority such as userinfo (`@`)
+    /// or an out-of-range port. Use this constructor with compile-time
+    /// constants. Use [`Uri::from_str`] for fallible parsing.
     ///
     /// ```
     /// use templated_uri::Uri;
@@ -212,34 +219,36 @@ impl Uri {
 }
 
 impl RedactedDisplay for Uri {
+    /// Writes the base URI without redaction. Then writes the path and the query, redacted according to their data
+    /// classes, without the slashes that the request drops when it joins them to the base path.
     fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter) -> fmt::Result {
-        if let Some(base_uri) = self.base_uri.as_ref() {
-            write!(f, "{base_uri}")?;
+        match (&self.base_uri, &self.path_and_query) {
+            (Some(base_uri), Some(path_and_query)) => {
+                RedactedDisplay::fmt(base_uri, redactor, f)?;
+                let in_leading_slashes = Cell::new(true);
+                let path_redactor = PathRedactor {
+                    redactor,
+                    in_leading_slashes: &in_leading_slashes,
+                };
+                let path_and_query = fmt::from_fn(|f| RedactedDisplay::fmt(path_and_query, &path_redactor, f));
+                write!(
+                    LeadingSlashTrimmer {
+                        formatter: f,
+                        in_leading_slashes: &in_leading_slashes,
+                    },
+                    "{path_and_query}"
+                )
+            }
+            (Some(base_uri), None) => RedactedDisplay::fmt(base_uri, redactor, f),
+            (None, Some(path_and_query)) => RedactedDisplay::fmt(path_and_query, redactor, f),
+            (None, None) => Ok(()),
         }
-
-        match self.path_and_query.as_ref().map(|p| p.to_redacted_string(redactor)) {
-            // If there is a base URI, trim the leading slash from the path and query to avoid double slashes.
-            Some(pq) if self.base_uri.is_some() => f.write_str(pq.trim_start_matches('/'))?,
-            Some(pq) => f.write_str(&pq)?,
-            None => {}
-        }
-        Ok(())
     }
 }
 
 impl RedactedDebug for Uri {
     fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter) -> fmt::Result {
-        if let Some(base_uri) = self.base_uri.as_ref() {
-            write!(f, "{base_uri}")?;
-        }
-
-        match self.path_and_query.as_ref().map(|p| p.to_redacted_string(redactor)) {
-            // If there is a base URI, trim the leading slash from the path and query to avoid double slashes.
-            Some(pq) if self.base_uri.is_some() => f.write_str(pq.trim_start_matches('/'))?,
-            Some(pq) => f.write_str(&pq)?,
-            None => {}
-        }
-        Ok(())
+        RedactedDisplay::fmt(self, redactor, f)
     }
 }
 
@@ -250,24 +259,33 @@ impl TryFrom<http::Uri> for Uri {
     ///
     /// # Errors
     ///
-    /// Currently infallible in practice, but returns [`UriError`] for forward-compatibility
-    /// if internal validation fails.
+    /// Returns a [`UriError`] if the URI includes an authority without a
+    /// scheme ([RFC 3986, section 3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3)
+    /// and [RFC 9112, section 3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3)),
+    /// or if the scheme or authority is not valid for an [`Origin`]
+    /// (see [`Origin::try_from_parts`]).
     fn try_from(uri: http::Uri) -> Result<Self, Self::Error> {
         let parts = uri.into_parts();
         let path_and_query = parts.path_and_query.map(PathAndQuery::from);
 
-        let (Some(authority), Some(scheme)) = (parts.authority, parts.scheme) else {
-            return Ok(Self {
+        match (parts.scheme, parts.authority) {
+            (Some(scheme), Some(authority)) => {
+                let origin = Origin::try_from_parts(scheme, authority)?;
+                let base_uri = BaseUri::from_parts(origin, BasePath::default());
+                Ok(Self {
+                    base_uri: Some(base_uri),
+                    path_and_query,
+                })
+            }
+            (None, None) => Ok(Self {
                 base_uri: None,
                 path_and_query,
-            });
-        };
-
-        let base_uri = BaseUri::from_parts(Origin::from_parts(scheme, authority), BasePath::default());
-        Ok(Self {
-            base_uri: Some(base_uri),
-            path_and_query,
-        })
+            }),
+            // RFC 3986, section 3 requires a scheme on every URI; RFC 9112,
+            // section 3.2.3 limits scheme-less authority-form targets to
+            // CONNECT requests, which `Uri` cannot represent.
+            _ => Err(UriError::invalid_uri("URI authority requires a scheme")),
+        }
     }
 }
 
@@ -288,7 +306,10 @@ impl FromStr for Uri {
     ///
     /// # Errors
     ///
-    /// Returns a [`UriError`] if the string is not a valid URI.
+    /// Returns a [`UriError`] if the string is not a valid URI, includes an
+    /// authority without a scheme, or has a scheme or authority that is invalid
+    /// for an [`Origin`] (such as userinfo `@` or an out-of-range port). See
+    /// [`Origin::try_from_parts`] for the full authority rules.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let uri: http::Uri = http::Uri::from_str(s)?;
         uri.try_into()
@@ -328,7 +349,7 @@ impl TryFrom<String> for Uri {
 /// privacy-classified type with no plain [`Display`](std::fmt::Display)/[`Serialize`](serde::Serialize),
 /// so values are read in but never serialized back out as plain text. Use the
 /// redaction APIs to render a [`Uri`].
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> serde::Deserialize<'de> for Uri {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
@@ -398,9 +419,51 @@ impl TryFrom<Uri> for HttpPathAndQuery {
     }
 }
 
+/// Writes text to a formatter without the slashes at the start of the path. The base path ends with a slash, so the
+/// request joins the path to it without these slashes.
+struct LeadingSlashTrimmer<'a, 'f> {
+    formatter: &'a mut Formatter<'f>,
+    in_leading_slashes: &'a Cell<bool>,
+}
+
+impl Write for LeadingSlashTrimmer<'_, '_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let s = if self.in_leading_slashes.get() {
+            s.trim_start_matches('/')
+        } else {
+            s
+        };
+        if !s.is_empty() {
+            self.in_leading_slashes.set(false);
+        }
+        self.formatter.write_str(s)
+    }
+}
+
+/// Redacts each value of the path and the query with `redactor`. Then sets `in_leading_slashes` to `false` if the value
+/// has a character other than a slash, because [`LeadingSlashTrimmer`] does not see a value that `redactor` erases.
+struct PathRedactor<'a> {
+    redactor: &'a dyn Redactor,
+    in_leading_slashes: &'a Cell<bool>,
+}
+
+impl Redactor for PathRedactor<'_> {
+    fn redacts(&self, data_class: &DataClass) -> bool {
+        self.redactor.redacts(data_class)
+    }
+
+    fn redact(&self, data_class: &DataClass, value: &str, output: &mut dyn Write) -> fmt::Result {
+        let result = self.redactor.redact(data_class, value, output);
+        if value.contains(|character| character != '/') {
+            self.in_leading_slashes.set(false);
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use data_privacy::RedactionEngine;
+    use data_privacy::{RedactedToString, RedactionEngine};
 
     use super::*;
 
@@ -727,9 +790,20 @@ mod tests {
 
         assert_eq!(redacted, "https://example.com/api/v1/");
     }
+
+    #[test]
+    fn try_from_http_uri_rejects_scheme_less_authority() {
+        use ohno::ErrorExt;
+
+        for input in ["example.com", "example.com:65536", "alice:secret@example.com"] {
+            let http_uri: http::Uri = input.parse().unwrap();
+            let err = Uri::try_from(http_uri).unwrap_err();
+            assert_eq!(err.message(), "URI authority requires a scheme", "unexpected error for {input}");
+        }
+    }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod serde_tests {
     use super::Uri;
 

@@ -223,7 +223,7 @@ impl<'a> Iterator for DelimitedItems<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_delimited_budget_error_terminates_without_a_second_item() {
+    fn delimited_budget_error_terminates_without_a_second_item() {
         let lines = crate::source::FieldLines::single(&crate::FieldName::Vary, b"a,b");
         let mut items = super::DelimitedItems::new(&lines, b',');
         items.item_count = super::MAX_CUSTOM_LIST_ITEMS;
@@ -272,7 +272,7 @@ mod tests {
         let borrowed: Vec<_> = bytes.into_iter().map(FieldValueRef::new).collect();
         assert_validated_iteration_matches_checked(&FieldLines::from_borrowed(&FieldName::Accept, &borrowed).unwrap());
 
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         {
             let mut map = http::HeaderMap::new();
             for line in bytes {
@@ -284,10 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "real custom-item limits are runtime stress covered natively and by cargo careful; compact quote and delimiter iteration remains interpreted"
-    )]
     fn validated_iteration_keeps_quote_errors_and_custom_item_limits() {
         let split_quotes = [
             FieldValueRef::new(b"alpha,\"unterminated"),
@@ -307,21 +303,23 @@ mod tests {
             ]
         );
 
-        for count in [MAX_CUSTOM_LIST_ITEMS - 1, MAX_CUSTOM_LIST_ITEMS, MAX_CUSTOM_LIST_ITEMS + 1] {
-            let bytes = iter::repeat_n("alpha", count).collect::<Vec<_>>().join(",");
-            let values = FieldLines::single(&FieldName::Accept, bytes.as_bytes());
-            assert_validated_iteration_matches_checked(&values);
-            let mut entries = values.validated_comma_items();
-            for _ in 0..count.min(MAX_CUSTOM_LIST_ITEMS) {
-                assert_eq!(entries.next(), Some(Ok(b"alpha".as_slice())));
+        if !cfg!(miri) {
+            for count in [MAX_CUSTOM_LIST_ITEMS - 1, MAX_CUSTOM_LIST_ITEMS, MAX_CUSTOM_LIST_ITEMS + 1] {
+                let bytes = iter::repeat_n("alpha", count).collect::<Vec<_>>().join(",");
+                let values = FieldLines::single(&FieldName::Accept, bytes.as_bytes());
+                assert_validated_iteration_matches_checked(&values);
+                let mut entries = values.validated_comma_items();
+                for _ in 0..count.min(MAX_CUSTOM_LIST_ITEMS) {
+                    assert_eq!(entries.next(), Some(Ok(b"alpha".as_slice())));
+                }
+                if count > MAX_CUSTOM_LIST_ITEMS {
+                    assert_eq!(
+                        entries.next(),
+                        Some(Err(DecodeError::new(&FieldName::Accept, DecodeErrorKind::SourceLimitExceeded)))
+                    );
+                }
+                assert_eq!(entries.next(), None);
             }
-            if count > MAX_CUSTOM_LIST_ITEMS {
-                assert_eq!(
-                    entries.next(),
-                    Some(Err(DecodeError::new(&FieldName::Accept, DecodeErrorKind::SourceLimitExceeded)))
-                );
-            }
-            assert_eq!(entries.next(), None);
         }
     }
 

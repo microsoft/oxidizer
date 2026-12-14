@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: "render_sized(&app, 80, 24)"
+---
+80x24
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  R│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Live Activity · events / second ─────────────────────────────────────────────┐
+│Waiting for the first one-second activity sample...                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Info ────────────────────────────────┐┌ Thread activity · live ──────────────┐
+│Connection                            ││Waiting for live recorder counters... │
+│Monitor version   : 98.76.54          ││                                      │
+│Server version    : unknown           ││                                      │
+│Name              : worker            ││                                      │
+│Instance          : west              ││                                      │
+│PID               : 42                ││                                      │
+│OS owner          : 1001              ││                                      │
+│Endpoint          : …010101010101.sock││                                      │
+│Recording                             ││                                      │
+└──────────────────────────────────────┘└ 0/0 threads ─────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [

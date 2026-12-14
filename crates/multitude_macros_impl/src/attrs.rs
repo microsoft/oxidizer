@@ -5,8 +5,8 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, LitStr, Path, WherePredicate};
 
 #[cfg(test)]
-#[path = "gamma_survivor_attrs.rs"]
-mod gamma_survivor_tests;
+#[path = "attribute_tests.rs"]
+mod attribute_tests;
 
 #[derive(Clone)]
 pub(crate) enum DefaultValue {

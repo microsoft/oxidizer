@@ -17,7 +17,7 @@ pub struct TaskBuilder<'a, F, I = ()> {
     future: F,
     #[debug(skip)]
     observer: I,
-    monitoring: Option<seismograph_runtime::asynchronous::QueuedTask>,
+    monitoring: Option<seismograph_runtime::asynchronous::Task>,
 }
 
 impl<'a, F> TaskBuilder<'a, F> {
@@ -48,10 +48,7 @@ impl<'a, F, I> TaskBuilder<'a, F, I> {
     }
 
     /// Attaches native Seismograph lifecycle state.
-    pub fn monitor(mut self, task: seismograph_runtime::asynchronous::QueuedTask) -> Self {
-        // The runtime integration owns executor identity, lifecycle token, and
-        // worker affinity. Keep this builder free of duplicate checks
-        // (seismograph_runtime crate docs).
+    pub fn monitor(mut self, task: seismograph_runtime::asynchronous::Task) -> Self {
         self.monitoring = Some(task);
         self
     }

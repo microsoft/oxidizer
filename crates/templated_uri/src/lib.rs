@@ -17,7 +17,8 @@
 //! The crate centers around several key abstractions:
 //!
 //! - [`Uri`] - Flexible URI type composed of an optional [`BaseUri`] and an optional path/query
-//! - [`BaseUri`] - Lightweight type representing scheme, authority, and optional base path ([`BasePath`])
+//! - [`BaseUri`] - Lightweight type representing an [`Origin`] and optional base path ([`BasePath`])
+//! - [`Origin`] - Validated scheme and authority (non-empty host, optional `u16` port, and no userinfo)
 //! - [`PathAndQueryTemplate`] - RFC 6570 Level 3 compliant URI templating
 //! - [`Escaped`] and [`EscapedString`] - Generic newtype wrapper proving a value is properly escaped for URI components
 //!   by not containing any reserved characters
@@ -175,6 +176,35 @@
 //! };
 //! assert_eq!(path.render(), "/items?query=rust");
 //! ```
+//!
+//! # Origin and Authority Validation
+//!
+//! [`Origin`], [`BaseUri`], and [`Uri`] do not support userinfo (`@`) in the
+//! authority, such as `https://user:password@example.com/`. Every constructor
+//! rejects userinfo with a [`UriError`] across all schemes and never echoes
+//! credentials in the error message. [`Origin`] and [`BaseUri`] render
+//! unredacted in logs and telemetry, and
+//! [RFC 6454, section 4](https://www.rfc-editor.org/rfc/rfc6454.html#section-4),
+//! [RFC 9110, section 4.2.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4),
+//! and [RFC 3986, section 3.2.1](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.1)
+//! exclude, forbid, or deprecate credentials in URIs.
+//!
+//! Authorities must contain a non-empty host without stray brackets or URI
+//! delimiters ([RFC 3986, sections 3.2 and 3.2.2](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2)
+//! and [RFC 9110, section 4.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.1)).
+//! Explicit ports must contain only ASCII digits in the `u16` range
+//! (`0..=65535`, [RFC 3986, section 3.2.3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.3)
+//! and [RFC 9293, section 3.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.1)).
+//! A trailing colon with an empty port, such as `https://example.com:`, is
+//! accepted and stripped
+//! ([RFC 3986, section 6.2.3](https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3)
+//! and [RFC 9110, section 4.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3)).
+//! Schemes must conform to
+//! [RFC 3986, section 3.1](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.1),
+//! and [`Uri`] rejects scheme-less authority-form targets such as
+//! `example.com:443`
+//! ([RFC 3986, section 3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3)
+//! and [RFC 9112, section 3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3)).
 //!
 //! # Integration with HTTP Ecosystem
 //!

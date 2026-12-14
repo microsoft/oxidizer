@@ -4,13 +4,13 @@
 use thread_aware::ThreadAware;
 
 use super::hook_fn::{ErasedHookFn, HookFn};
-use super::{Hook, TaskPanic, TaskSpawn, WorkerSpawn};
+use super::{Hook, TaskPanic, TaskSpawn, WorkerRun};
 
 #[derive(Clone, derive_more::Debug, ThreadAware)]
 pub(crate) enum HookRegistration {
     TaskSpawn(ErasedHookFn<TaskSpawn>),
     TaskPanic(ErasedHookFn<TaskPanic>),
-    WorkerSpawn(ErasedHookFn<WorkerSpawn>),
+    WorkerRun(ErasedHookFn<WorkerRun<'static>>),
 }
 
 pub(crate) trait RegisterHook<D>: Hook
@@ -22,7 +22,7 @@ where
 
 impl HookRegistration {
     pub(crate) const fn is_retained(&self) -> bool {
-        matches!(self, Self::TaskSpawn(_) | Self::WorkerSpawn(_))
+        matches!(self, Self::TaskSpawn(_) | Self::WorkerRun(_))
     }
 }
 
@@ -32,9 +32,9 @@ impl From<ErasedHookFn<TaskPanic>> for HookRegistration {
     }
 }
 
-impl From<ErasedHookFn<WorkerSpawn>> for HookRegistration {
-    fn from(hook: ErasedHookFn<WorkerSpawn>) -> Self {
-        Self::WorkerSpawn(hook)
+impl From<ErasedHookFn<WorkerRun<'static>>> for HookRegistration {
+    fn from(hook: ErasedHookFn<WorkerRun<'static>>) -> Self {
+        Self::WorkerRun(hook)
     }
 }
 
@@ -47,7 +47,7 @@ where
     }
 }
 
-impl<D> RegisterHook<D> for WorkerSpawn
+impl<D> RegisterHook<D> for WorkerRun<'static>
 where
     D: ThreadAware + Clone + 'static,
 {

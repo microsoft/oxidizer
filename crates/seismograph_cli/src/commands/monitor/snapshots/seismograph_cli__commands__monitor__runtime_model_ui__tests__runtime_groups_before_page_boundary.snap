@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+180x8
+┌ Async Task Types · #1 · 1-25 of 30 · 30 spawned ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location                                     Future B    Total     Live     Polls▼    Avg delay    Max delay     Avg poll     Max poll                                            │
+│src/task_121.rs:121:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_122.rs:122:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_123.rs:123:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_124.rs:124:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_125.rs:125:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

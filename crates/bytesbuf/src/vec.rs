@@ -210,7 +210,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_vector_block_count_is_exact_at_the_maximum_block_boundary() {
+    fn vector_block_count_is_exact_at_the_maximum_block_boundary() {
         let maximum = BlockSize::MAX as usize;
         assert_eq!(vector_block_count(0), 0);
         assert_eq!(vector_block_count(maximum - 1), 1);
@@ -231,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_vec_state_balances_every_clone() {
+    fn vec_state_balances_every_clone() {
         let state = NonNull::from(Box::leak(Box::new(VecBlock::new(vec![2, 3, 5]))));
         // SAFETY: The leaked Box was transferred into one dynamic owned reference.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);

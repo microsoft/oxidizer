@@ -69,7 +69,7 @@ impl<A: Allocator> LayoutPool<A> {
             mask: chunk_size - 1,
             max_chunks: Some(max_chunks),
             chunks_allocated: AtomicU32::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             bytes_allocated: AtomicUsize::new(0),
             chunk_layout,
             directory: UnsafeCell::new(Vec::new()),
@@ -176,7 +176,7 @@ impl<A: Allocator> LayoutPoolRef<A> {
     }
 
     /// Total bytes taken from the pool's allocator over its lifetime.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline]
     pub(crate) fn bytes_allocated(self) -> u64 {
         self.inner().bytes_allocated.load(Relaxed) as u64

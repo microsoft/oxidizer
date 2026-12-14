@@ -1,0 +1,10 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: buffer_text(&terminal)
+---
+80x5
+          ┌ Snapshot · 0.0s · F1 help ───────────────────────────────┐
+          │  |  Capture process snapshot                             │
+          │  ·  Decode telemetry                                     │
+          │  ·  Save snapshot file                                   │
+          └──────────────────────────────────────────────────────────┘

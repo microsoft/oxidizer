@@ -43,7 +43,7 @@ where
 
     fn build_tier(self, clock: Clock, telemetry: CacheTelemetry, fallback: bool) -> Self::TierOutput {
         let name = type_name::<CT>(self.name);
-        #[cfg(feature = "memory")]
+        #[cfg(any(test, feature = "memory"))]
         if let Some(hook) = &self.eviction_hook {
             hook.init(telemetry.clone(), name);
         }

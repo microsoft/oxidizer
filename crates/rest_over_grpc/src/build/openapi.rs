@@ -696,7 +696,7 @@ impl Schema {
 #[cfg(all(test, not(miri)))]
 mod tests {
     #[test]
-    fn gamma_nov6_status_reference_preserves_an_existing_schema() {
+    fn status_reference_preserves_an_existing_schema() {
         let mut builder = super::Builder::default();
         builder.schemas.insert(
             "google.rpc.Status".to_owned(),
@@ -724,7 +724,7 @@ mod tests {
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
-    fn gamma_nov4_message_and_enum_cache_hits_retain_the_exact_preexisting_schema() {
+    fn message_and_enum_cache_hits_retain_the_exact_preexisting_schema() {
         use prost_types::{DescriptorProto, EnumDescriptorProto, EnumValueDescriptorProto, FileDescriptorProto, FileDescriptorSet};
         let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
             file: vec![FileDescriptorProto {
@@ -771,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_body_field_exclusion_applies_only_at_the_request_root() {
+    fn body_field_exclusion_applies_only_at_the_request_root() {
         use prost_types::field_descriptor_proto::{Label, Type};
         use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
 
@@ -792,7 +792,7 @@ mod tests {
         };
         let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
             file: vec![FileDescriptorProto {
-                name: Some("round2_nested.proto".to_owned()),
+                name: Some("nested.proto".to_owned()),
                 message_type: vec![
                     DescriptorProto {
                         name: Some("Input".to_owned()),
@@ -830,12 +830,12 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_unresolved_parameter_paths_use_string_schema_without_panicking() {
+    fn unresolved_parameter_paths_use_string_schema_without_panicking() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
 
         let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
             file: vec![FileDescriptorProto {
-                name: Some("round2_empty.proto".to_owned()),
+                name: Some("empty.proto".to_owned()),
                 message_type: vec![DescriptorProto {
                     name: Some("Empty".to_owned()),
                     ..Default::default()

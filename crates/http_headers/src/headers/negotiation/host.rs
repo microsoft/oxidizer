@@ -977,7 +977,7 @@ fn component(bytes: &[u8], range: Range<usize>) -> Result<&str, DecodeError> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_international_authority_guard_and_port_syntax() {
+    fn international_authority_guard_and_port_syntax() {
         for bytes in [
             b"ascii.example".as_slice(),
             "user@é.example".as_bytes(),

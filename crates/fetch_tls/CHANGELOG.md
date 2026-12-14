@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.3] - 2026-12-09
+
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+
 ## [0.5.2] - 2026-11-24
 
 - Clarify TLS defaults, backend selection, and setup errors.

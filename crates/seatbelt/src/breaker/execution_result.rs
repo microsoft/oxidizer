@@ -16,7 +16,6 @@ pub(crate) enum ExecutionResult {
     Abandoned,
 }
 
-#[cfg(any(feature = "logs", feature = "metrics", test))]
 impl ExecutionResult {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -25,9 +24,7 @@ impl ExecutionResult {
             Self::Abandoned => "abandoned",
         }
     }
-}
 
-impl ExecutionResult {
     pub(crate) fn from_recovery(recovery: &RecoveryInfo) -> Self {
         match recovery.kind() {
             crate::RecoveryKind::Retry | crate::RecoveryKind::Unavailable => Self::Failure,

@@ -19,11 +19,11 @@ use crate::vec::{FromIteratorIn, Vec};
 use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod capacity_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_utf16_lower_bounds_and_utf8_reserve_exact_target() {
+    fn utf16_lower_bounds_and_utf8_reserve_exact_target() {
         let arena = Arena::new();
         let mut text = arena.alloc_utf16_string();
         text.extend(['a', 'b', 'c', 'd', 'e']);
@@ -1435,7 +1435,7 @@ impl<'a, A: Allocator + Clone> Extend<&'a str> for Utf16String<'_, A> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 impl<A: Allocator + Clone> serde::ser::Serialize for Utf16String<'_, A> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

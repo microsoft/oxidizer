@@ -45,7 +45,7 @@ name = "usage_with_mockall"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_survivor_services"
+name = "service_forwarding"
 required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints

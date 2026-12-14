@@ -512,48 +512,50 @@ fn absence_empty_lists_and_constructor_budgets_are_distinct() {
     assert_eq!(AcceptOwned::try_from(" , , ").unwrap().entries().count(), 0);
     assert_eq!(AcceptEncodingOwned::try_from(" , , ").unwrap().entries().count(), 0);
     assert_eq!(AcceptLanguageOwned::try_from(" , , ").unwrap().entries().count(), 0);
-    let entry = AcceptEncodingEntry::new(ContentCoding::parse("br").unwrap(), None).unwrap();
-    assert_eq!(
-        AcceptEncodingOwned::from_entries(iter::repeat_n(entry, 1_024))
-            .unwrap()
-            .entries()
-            .count(),
-        1_024
-    );
-    assert_eq!(
-        AcceptEncodingOwned::from_entries(iter::repeat_n(entry, 1_025)).unwrap_err().kind(),
-        DecodeErrorKind::SourceLimitExceeded
-    );
-    let maximum = "x".repeat(65_536);
-    let maximum_coding = ContentCoding::parse(&maximum).unwrap();
-    let maximum_entry = AcceptEncodingEntry::new(maximum_coding, None).unwrap();
-    assert_eq!(
-        AcceptEncodingOwned::from_entries([maximum_entry])
-            .unwrap()
-            .values()
-            .next()
-            .unwrap()
-            .as_bytes()
-            .len(),
-        65_536
-    );
-    assert_eq!(
-        AcceptEncodingEntry::new(maximum_coding, Some(QualityView::ONE)).unwrap_err().kind(),
-        DecodeErrorKind::SourceLimitExceeded
-    );
-    assert_eq!(
-        AcceptEncodingOwned::from_entries([maximum_entry, entry]).unwrap_err().kind(),
-        DecodeErrorKind::SourceLimitExceeded
-    );
-    assert!(
-        AcceptEntry::new(
-            MediaRange::new(NegotiationToken::new(&maximum).unwrap(), NegotiationToken::new("x").unwrap()).unwrap(),
-            &[],
-            None,
-            &[],
-        )
-        .is_err()
-    );
+    if !cfg!(miri) {
+        let entry = AcceptEncodingEntry::new(ContentCoding::parse("br").unwrap(), None).unwrap();
+        assert_eq!(
+            AcceptEncodingOwned::from_entries(iter::repeat_n(entry, 1_024))
+                .unwrap()
+                .entries()
+                .count(),
+            1_024
+        );
+        assert_eq!(
+            AcceptEncodingOwned::from_entries(iter::repeat_n(entry, 1_025)).unwrap_err().kind(),
+            DecodeErrorKind::SourceLimitExceeded
+        );
+        let maximum = "x".repeat(65_536);
+        let maximum_coding = ContentCoding::parse(&maximum).unwrap();
+        let maximum_entry = AcceptEncodingEntry::new(maximum_coding, None).unwrap();
+        assert_eq!(
+            AcceptEncodingOwned::from_entries([maximum_entry])
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .as_bytes()
+                .len(),
+            65_536
+        );
+        assert_eq!(
+            AcceptEncodingEntry::new(maximum_coding, Some(QualityView::ONE)).unwrap_err().kind(),
+            DecodeErrorKind::SourceLimitExceeded
+        );
+        assert_eq!(
+            AcceptEncodingOwned::from_entries([maximum_entry, entry]).unwrap_err().kind(),
+            DecodeErrorKind::SourceLimitExceeded
+        );
+        assert!(
+            AcceptEntry::new(
+                MediaRange::new(NegotiationToken::new(&maximum).unwrap(), NegotiationToken::new("x").unwrap()).unwrap(),
+                &[],
+                None,
+                &[],
+            )
+            .is_err()
+        );
+    }
 }
 
 fn rejects_in_all_positions<F: Field>(valid: &'static [u8], invalid: &'static [u8], kind: DecodeErrorKind) {
@@ -617,20 +619,22 @@ fn invalid_members_and_source_budgets_never_become_partial_typed_lists() {
     rejects_in_all_positions::<AcceptEncoding>(b"gzip", b"gzip;q=1;x=y", DecodeErrorKind::InvalidSyntax);
     rejects_in_all_positions::<AcceptLanguage>(b"en", b"en-*", DecodeErrorKind::InvalidToken);
     rejects_in_all_positions::<AcceptLanguage>(b"en", b"en;q=1.0001", DecodeErrorKind::InvalidSyntax);
-    let entries = iter::repeat_n("en", 1_024).collect::<Vec<_>>().join(",");
-    let source = Source::new(&FieldName::AcceptLanguage, [entries.as_bytes()]);
-    assert_eq!(AcceptLanguage::view(&source).unwrap().unwrap().entries().count(), 1_024);
-    let too_many = format!("{entries},en");
-    let source = Source::new(&FieldName::AcceptLanguage, [too_many.as_bytes()]);
-    assert!(AcceptLanguage::view(&source).is_err());
-    assert!(AcceptLanguage::owned(&source).is_err());
-    let too_large = vec![b'a'; 65_537];
-    let source = Source::new(&FieldName::AcceptEncoding, [too_large.as_slice()]);
-    assert!(AcceptEncoding::view(&source).is_err());
-    assert!(AcceptEncoding::owned(&source).is_err());
-    let source = Source::new(&FieldName::Accept, iter::repeat_n(b"*/*".as_slice(), 129));
-    assert!(Accept::view(&source).is_err());
-    assert!(Accept::owned(&source).is_err());
+    if !cfg!(miri) {
+        let entries = iter::repeat_n("en", 1_024).collect::<Vec<_>>().join(",");
+        let source = Source::new(&FieldName::AcceptLanguage, [entries.as_bytes()]);
+        assert_eq!(AcceptLanguage::view(&source).unwrap().unwrap().entries().count(), 1_024);
+        let too_many = format!("{entries},en");
+        let source = Source::new(&FieldName::AcceptLanguage, [too_many.as_bytes()]);
+        assert!(AcceptLanguage::view(&source).is_err());
+        assert!(AcceptLanguage::owned(&source).is_err());
+        let too_large = vec![b'a'; 65_537];
+        let source = Source::new(&FieldName::AcceptEncoding, [too_large.as_slice()]);
+        assert!(AcceptEncoding::view(&source).is_err());
+        assert!(AcceptEncoding::owned(&source).is_err());
+        let source = Source::new(&FieldName::Accept, iter::repeat_n(b"*/*".as_slice(), 129));
+        assert!(Accept::view(&source).is_err());
+        assert!(Accept::owned(&source).is_err());
+    }
 }
 
 #[test]

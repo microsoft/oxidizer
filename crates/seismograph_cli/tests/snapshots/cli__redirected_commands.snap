@@ -1,0 +1,26 @@
+---
+source: crates/seismograph_cli/tests/cli.rs
+expression: "transcripts.join(\"\\n\")"
+---
+$ seismograph monitor
+exit code: Some(2)
+stdout: ""
+stderr:
+seismograph: an interactive terminal is required
+
+$ seismograph view
+exit code: Some(2)
+stdout: ""
+stderr:
+error: the following required arguments were not provided:
+  <SNAPSHOT-FILE>
+
+Usage: seismograph view <SNAPSHOT-FILE>
+
+For more information, try '--help'.
+
+$ seismograph view <redirected terminal>
+exit code: Some(2)
+stdout: ""
+stderr:
+seismograph: an interactive terminal is required

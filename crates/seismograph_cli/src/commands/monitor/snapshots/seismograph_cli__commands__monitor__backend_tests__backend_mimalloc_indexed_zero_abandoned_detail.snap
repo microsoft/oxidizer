@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
+expression: "render(&app, 180, 60)"
+---
+180x60
+┌ backend-fixture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc state · b switches backend when both exist ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Mimalloc · session 7 · round 5 · capture 100 ns · publication enabled                                                                                                             │
+│Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated · active 8 · exited 2                                                                                               │
+│Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1                                                                                                                  │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation 10240 B (arenas + direct OS, metadata already included)                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc ────────────────────┐┌ Mimalloc global backend ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│› Global backend              ││Mimalloc · session 7 · round 5 · capture 100 ns · publication enabled                                                                             │
+│  Heap #11 · active · publishe││Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated · active 8 · exited 2                                                               │
+│  Heap #12 · active · UNOBSERV││Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1                                                                                  │
+│  Heap #13 · active · UNAVAILA││Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation 10240 B (arenas + direct OS, metadata already included)                      │
+│  Heap #14 · active · BUSY · u││Arena scan: 2 arenas · PARTIAL / bounded, truncated                                                                                               │
+│  Heap #15 · active · BUSY · o││OS reservation: 10240 B (arenas + direct OS, metadata already included)                                                                           │
+│  Heap #16 · exited · publishe││Arena reservation: 8192 B                                                                                                                         │
+│  Heap #17 · active · publishe││Arena bitmap commitment: 4096 B (includes tracked arena metadata)                                                                                 │
+│  Heap #18 · active · publishe││Arena metadata: 512 B (already included, do not add again)                                                                                        │
+│  Heap #19 · active · publishe││Arena free slices: 3                                                                                                                              │
+│  Heap #20 · exited · UNOBSERV││Pending purge slices: 2 (bits awaiting an attempt, not guaranteed purgeable)                                                                      │
+│                              ││Direct OS reservations: 1                                                                                                                         │
+│                              ││Direct OS reserved: 2048 B (includes metadata and padding)                                                                                        │
+│                              ││Direct OS data committed: 1024 B (excludes metadata commitment)                                                                                   │
+│                              ││Total OS commitment: UNKNOWN (direct OS metadata commitment is not recorded)                                                                      │
+│                              ││Resident / swapped memory: UNKNOWN. Bitmap commit is NOT physical residency.                                                                      │
+│                              ││Global scans read independent atomics. Values are not a simultaneous census.                                                                      │
+│                              ││INDEXED regular abandoned pages by class (bins 0..60, not live objects, excluded from owner queues):                                              │
+│                              ││  All INDEXED regular abandoned-page counts (bins 0..60) are zero in these independent observations.                                              │
+│                              ││Unindexed abandoned pages: UNKNOWN (huge/singleton pages and some OS-backed pages). Zeros do not prove their absence.                             │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+│                              ││                                                                                                                                                  │
+└──────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

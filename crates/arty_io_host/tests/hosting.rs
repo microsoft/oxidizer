@@ -457,7 +457,7 @@ fn test_runtime() -> IoRuntime {
 }
 
 #[test]
-fn gamma_survivor_secondary_cycle_failure_prevents_primary_but_allows_next_successful_cycle() {
+fn secondary_cycle_failure_prevents_primary_but_allows_next_successful_cycle() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let primary = Arc::new(State::default());
@@ -479,7 +479,7 @@ fn gamma_survivor_secondary_cycle_failure_prevents_primary_but_allows_next_succe
 }
 
 #[test]
-fn gamma_survivor_same_type_context_construction_reentry_returns_precise_error() {
+fn same_type_context_construction_reentry_returns_precise_error() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());

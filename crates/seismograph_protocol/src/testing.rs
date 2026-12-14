@@ -203,7 +203,7 @@ pub fn close_calls(connection: &Connection) -> usize {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod fixture_lifecycle_tests {
     use super::*;
 
     #[derive(Debug)]
@@ -225,7 +225,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn nov6_actual_fixture_orchestration_retains_the_bound_directory_until_listener_drop() {
+    fn actual_fixture_orchestration_retains_the_bound_directory_until_listener_drop() {
         let drops = std::rc::Rc::new(std::cell::Cell::new(0));
         let calls = std::cell::RefCell::new(Vec::new());
         let listener = listener_with(
@@ -262,7 +262,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn nov6_actual_fixture_orchestration_drops_the_directory_once_after_binding_failure() {
+    fn actual_fixture_orchestration_drops_the_directory_once_after_binding_failure() {
         let drops = std::rc::Rc::new(std::cell::Cell::new(0));
         let error = listener_with(
             || DirectoryProbe {
@@ -283,7 +283,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn november_native_fixture_policies_retain_the_directory_until_listener_drop_and_preserve_exact_namespace_and_timeout() {
+    fn native_fixture_policies_retain_the_directory_until_listener_drop_and_preserve_exact_namespace_and_timeout() {
         struct Owned(std::rc::Rc<std::cell::Cell<usize>>);
         impl Drop for Owned {
             fn drop(&mut self) {
@@ -315,7 +315,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_fixture_metadata_uses_exact_sequence_bytes_without_native_fixture_setup() {
+    fn fixture_metadata_uses_exact_sequence_bytes_without_native_fixture_setup() {
         let (io, _) = crate::io::MonitorIo::new_mocked();
         let owner = io.current_owner().unwrap();
         let path = Path::new("in-memory-registry");

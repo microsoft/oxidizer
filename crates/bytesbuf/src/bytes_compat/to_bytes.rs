@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use bytes::{Bytes, BytesMut};
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use nm::Event;
 
 use crate::BytesView;
@@ -54,13 +54,13 @@ impl BytesView {
     #[expect(clippy::missing_panics_doc, reason = "only unreachable panics")]
     pub fn to_bytes(&self) -> Bytes {
         if self.spans_reversed.is_empty() {
-            #[cfg(feature = "std")]
+            #[cfg(any(test, feature = "std"))]
             TO_BYTES_SHARED.with(|x| x.observe(0));
 
             Bytes::new()
         } else if self.spans_reversed.len() == 1 {
             // We are a single-span view, which can always be zero-copy represented.
-            #[cfg(feature = "std")]
+            #[cfg(any(test, feature = "std"))]
             TO_BYTES_SHARED.with(|x| x.observe(self.len()));
 
             // #[gamma::skip(iter.first_to_last, reason = "The enclosing branch requires exactly one span")]
@@ -75,7 +75,7 @@ impl BytesView {
 
             debug_assert_eq!(self.len(), bytes.len());
 
-            #[cfg(feature = "std")]
+            #[cfg(any(test, feature = "std"))]
             TO_BYTES_COPIED.with(|x| x.observe(self.len()));
 
             bytes.freeze()
@@ -89,7 +89,7 @@ impl From<BytesView> for Bytes {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 std::thread_local! {
     static TO_BYTES_SHARED: Event = Event::builder()
         .name("bytesbuf_view_to_bytes_shared")

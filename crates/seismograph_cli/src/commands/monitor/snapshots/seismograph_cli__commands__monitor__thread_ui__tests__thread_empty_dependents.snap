@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/thread_ui.rs
+expression: buffer_text(&terminal)
+---
+80x16
+
+
+
+
+
+
+
+
+┌ Objects ─────────────────────────────────────────────────────────────────────┐
+│No shared retained objects.                                                   │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace ─────────────────────────────────────────────────────────────────┐
+│Select retained activity to inspect its stack.                                │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

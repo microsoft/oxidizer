@@ -1,0 +1,6 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: buffer_text(&terminal)
+---
+1x1
+A

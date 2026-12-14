@@ -1,0 +1,27 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: output
+---
+# Hotspot report
+
+Findings shown: 2 (high: 2, medium: 0).
+
+> **Capture loss:** Lost \<events\>
+
+## 1. Slow \<task\> \# injected
+
+**High · Async runtime**
+
+- Task origin: ``C:\src\my_task.rs:42 [task] `generated` # next``
+- Observed: 3 polls \* 10 ms
+- Why it matters: Work delays \`other\` tasks.
+- Next step: Reduce the measured work.
+
+## 2. Second finding
+
+**High · Async runtime**
+
+- Task origin: ``C:\src\my_task.rs:42 [task] `generated` # next``
+- Observed: 3 polls \* 10 ms
+- Why it matters: Work delays \`other\` tasks.
+- Next step: Reduce the measured work.

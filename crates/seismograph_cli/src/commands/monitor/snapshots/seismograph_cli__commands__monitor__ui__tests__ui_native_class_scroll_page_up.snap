@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: "render_sized(&app, 80, 24)"
+---
+80x24
+┌ wrapped-native.seismograph · offline · read-only ────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  R│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Native allocator ────────────────────────────────────────────────────────────┐
+│OS reserved       16.01 GiB                                                   │
+│Allocator ranges  12.00 MiB    Page-map VA  16.00 GiB                         │
+│Owners 7 / 9 [Partial]   Active 6   Idle 1                                    │
+│Observed 2  Older 2  Unknown 1  Busy 2  Unavailable 0                         │
+│OS → Global backend → Owners                                                  │
+│       ↳ Slabs · Ranges · Caches ⇄ Returns                                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Allocator ─────────────────────┐┌ C [Complete] ──┐┌ C0 [Observed] ───────────┐
+│  Memory                        ││› C00 64.00 KiB ││Slab size          256.00 │
+│  Global backend                ││  C01 64.00 KiB ││KiB                       │
+│› Owner 1 Active [Observed]     ││  C02 64.00 KiB ││Slots / slab       4      │
+│  Owner 2 Active [Unknown]      ││  C03 64.00 KiB ││Slabs              2      │
+│  Owner 3 Active [Older]        ││  C04 64.00 KiB ││Available slabs    0      │
+│  Owner 4 Active [Older]        ││  C05 64.00 KiB ││Empty slabs        0      │
+│  Owner 5 Idle [Observed]       ││  C06 64.00 KiB ││Fast list          Empty  │
+└────────────────────────────────┘└────────────────┘└──────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to re

@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: rendered
+---
+120x20
+┌ Hotspots · 3 findings ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Severity▼ Category         Finding                      Location                                                      │
+│High      Allocation       allocation                   src/allocation.rs:1:1                                         │
+│Medium    Cache            cache                        src/cache.rs:1:1                                              │
+│Medium    Contention       contention                   src/contention.rs:1:1                                         │
+│                                                                                                                      │
+│                                                                                                                      │
+└ Retained evidence only; absence does not prove no issue. ────────────────────────────────────────────────────────────┘
+┌ Finding Details ─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Medium · Contention                                                                                                   │
+│contention                                                                                                            │
+│Location: src/contention.rs:1:1                                                                                       │
+│Evidence: contention evidence                                                                                         │
+│                                                                                                                      │
+│Why it matters                                                                                                        │
+│contention explanation                                                                                                │
+│                                                                                                                      │
+│Next step                                                                                                             │
+│contention instruction                                                                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

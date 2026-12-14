@@ -19,7 +19,10 @@ use crate::worker::{Changes, Work, Worker};
 use crate::{Attribute, Health, Report, Signal};
 
 // Bound a busy component's turn without rebuilding its snapshot after every slot.
+#[cfg(not(miri))]
 const MAX_BATCH: usize = 256;
+#[cfg(miri)]
+const MAX_BATCH: usize = 16;
 
 /// One logical application subsystem, aggregating the signals of its publishers.
 ///

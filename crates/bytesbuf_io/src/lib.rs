@@ -31,7 +31,7 @@
 mod error;
 mod read;
 mod read_ext;
-#[cfg(feature = "futures-stream")]
+#[cfg(any(test, feature = "futures-stream"))]
 mod read_futures;
 mod write;
 mod write_ext;
@@ -39,7 +39,7 @@ mod write_ext;
 pub use error::{Error, Result};
 pub use read::Read;
 pub use read_ext::{ReadExt, ReadInspectDecision};
-#[cfg(feature = "futures-stream")]
+#[cfg(any(test, feature = "futures-stream"))]
 pub use read_futures::ReadAsFuturesStream;
 pub use write::Write;
 pub use write_ext::WriteExt;

@@ -100,7 +100,7 @@ enum Repr {
     /// inside what the inline variant already needs, so the extra
     /// representation costs nothing in size. Sensitivity is stored separately
     /// to keep the accessors `const`.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     Http {
         value: http::HeaderValue,
         sensitive: bool,
@@ -129,7 +129,7 @@ impl Repr {
     }
 
     /// Stores an `http` value inline when short, and otherwise retains it.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[inline]
     fn from_http(value: &http::HeaderValue) -> Self {
         let bytes = value.as_bytes();
@@ -141,7 +141,7 @@ impl Repr {
     }
 
     /// Retains an `http` value, refcounting its buffer rather than copying it.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[cold]
     #[inline(never)]
     fn retain_http(value: http::HeaderValue, sensitive: bool) -> Self {
@@ -162,7 +162,7 @@ impl Repr {
     }
 
     /// Shares `owner`'s stable projection when the value is too long to inline.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     fn from_owner<T>(owner: T, sensitive: bool) -> Self
     where
         T: AsRef<[u8]> + Send + 'static,
@@ -175,7 +175,7 @@ impl Repr {
         match self {
             Self::Inline { len, buf, .. } => &buf[..*len as usize],
             Self::Shared { bytes, .. } => bytes,
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Self::Http { value, .. } => value.as_bytes(),
         }
     }
@@ -184,7 +184,7 @@ impl Repr {
     const fn sensitive(&self) -> bool {
         match self {
             Self::Inline { sensitive, .. } | Self::Shared { sensitive, .. } => *sensitive,
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Self::Http { sensitive, .. } => *sensitive,
         }
     }
@@ -193,7 +193,7 @@ impl Repr {
     const fn set_sensitive(&mut self, value: bool) {
         match self {
             Self::Inline { sensitive, .. } | Self::Shared { sensitive, .. } => *sensitive = value,
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Self::Http { sensitive, .. } => *sensitive = value,
         }
     }
@@ -204,7 +204,7 @@ impl Repr {
         match self {
             Self::Inline { len, buf, .. } => Bytes::copy_from_slice(&buf[..len as usize]),
             Self::Shared { bytes, .. } => bytes,
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Self::Http { value, .. } => Bytes::from_owner(value),
         }
     }
@@ -986,7 +986,7 @@ impl PartialEq<FieldValueRef<'_>> for &str {
     }
 }
 
-#[cfg(feature = "http")]
+#[cfg(any(test, feature = "http"))]
 mod http_conversions {
     use http::HeaderValue;
 
@@ -1241,7 +1241,7 @@ mod tests {
         assert_eq!(plain_hash.finish(), sensitive_hash.finish());
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[test]
     fn http_conversions_preserve_bytes_and_sensitivity() {
         let boundary = http::HeaderValue::from_bytes(&[b'a'; INLINE_CAPACITY]).unwrap();
@@ -1270,7 +1270,7 @@ mod tests {
         http::HeaderValue::try_from(FieldValueRef::new(b"\n")).expect_err("newline is invalid");
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[test]
     fn a_long_http_value_is_shared_rather_than_copied() {
         let long = "a".repeat(INLINE_CAPACITY + 1);
@@ -1349,7 +1349,7 @@ mod tests {
     }
 }
 
-#[cfg(feature = "http")]
+#[cfg(any(test, feature = "http"))]
 mod http_conversions_owned {
     use http::HeaderValue;
 

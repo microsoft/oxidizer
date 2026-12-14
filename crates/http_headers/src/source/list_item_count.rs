@@ -55,7 +55,7 @@ mod tests {
     use crate::{DecodeErrorKind, FieldName};
 
     #[test]
-    fn gamma_round2_list_budget_counts_escaped_quotes_and_empty_members_exactly() {
+    fn list_budget_counts_escaped_quotes_and_empty_members_exactly() {
         for (wire, escaped, skip_empty, expected) in [
             (b"\"a\\\",b\",c".as_slice(), true, true, 2),
             (b"\"a\\\",b\",c", false, true, 2),

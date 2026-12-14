@@ -167,7 +167,7 @@ fn wide_decimal_u64(bytes: &[u8]) -> Option<u64> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_decimal_colon_is_not_a_tenth_digit() {
+    fn decimal_colon_is_not_a_tenth_digit() {
         for bytes in [b":".as_slice(), b"1:", b"123456789012345678:", b"0000000000000000000:"] {
             assert_eq!(super::decimal_u64(bytes), None, "{bytes:?}");
             assert_eq!(super::wide_decimal_u64(bytes), None, "{bytes:?}");

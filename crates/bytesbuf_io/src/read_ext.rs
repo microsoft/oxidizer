@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#[cfg(feature = "futures-stream")]
+#[cfg(any(test, feature = "futures-stream"))]
 use std::pin::Pin;
 
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::Read;
-#[cfg(feature = "futures-stream")]
+#[cfg(any(test, feature = "futures-stream"))]
 use crate::ReadAsFuturesStream;
 
 /// Universal convenience methods built on top of [`Read`].
@@ -99,7 +99,7 @@ pub trait ReadExt: Read {
     /// Transforms the `Read` into a `futures::Stream`.
     ///
     /// Each item yielded by the stream corresponds to a sequence of one or more bytes read from this source.
-    #[cfg(feature = "futures-stream")]
+    #[cfg(any(test, feature = "futures-stream"))]
     fn into_futures_stream(self) -> Pin<Box<ReadAsFuturesStream<Self>>>
     where
         Self: Sized;
@@ -181,7 +181,7 @@ where
         Err(crate::Error::caused_by("byte budget exceeded while performing conditional read"))
     }
 
-    #[cfg(feature = "futures-stream")]
+    #[cfg(any(test, feature = "futures-stream"))]
     fn into_futures_stream(self) -> Pin<Box<ReadAsFuturesStream<Self>>>
     where
         Self: Sized,

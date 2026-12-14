@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_portable_guards_retain_and_explicitly_release_native_ownership() {
+    fn portable_guards_retain_and_explicitly_release_native_ownership() {
         let lock = RwLock::new();
         let mut reader = lock.try_read().unwrap();
         let mut second = lock.read();

@@ -8,13 +8,6 @@ mod workloads;
 rallocator::rallocator!();
 
 fn main() {
-    seismograph::recorder(seismograph::recorder::Configuration {
-        allocations: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)));
     workloads::run("tracking_all_callers");
 }

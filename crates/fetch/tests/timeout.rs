@@ -30,9 +30,12 @@ fn borrowed_fake_clock_tracks_manual_advances() {
 async fn response_timeout() {
     let handler = FakeHandler::never_completes();
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-    let client = HttpClient::builder_fake(handler, FakeDeps::with_clock(&clock, Sink::noop()))
-        .minimal_pipeline()
-        .build();
+    let client = HttpClient::builder_fake(
+        handler,
+        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+    )
+    .minimal_pipeline()
+    .build();
 
     let err = client
         .get("https://example.com")

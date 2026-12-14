@@ -323,9 +323,9 @@ fn read_available_windows_with(
 }
 
 #[cfg(test)]
-mod november_survivor_tests {
+mod storage_tests {
     #[test]
-    fn november6_log_storage_preserves_flush_errors_and_exact_seek_results() {
+    fn log_storage_preserves_flush_errors_and_exact_seek_results() {
         use std::io::{Seek as _, Write as _};
 
         struct Storage(io::Cursor<Vec<u8>>);
@@ -355,7 +355,7 @@ mod november_survivor_tests {
     }
 
     #[test]
-    fn november_pipe_preparation_preserves_each_native_error_and_releases_owned_ends_on_every_path_without_pipes() {
+    fn pipe_preparation_preserves_each_native_error_and_releases_owned_ends_on_every_path_without_pipes() {
         #[derive(Debug)]
         struct Owned(&'static str, std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
         impl Drop for Owned {
@@ -550,7 +550,7 @@ mod tests {
     use std::io::Write as _;
 
     #[test]
-    fn gamma_round2_eof_is_latched_and_idle_poll_reports_no_output() {
+    fn eof_is_latched_and_idle_poll_reports_no_output() {
         let mut tail = super::OutputTail::new();
         let mut calls = 0;
         assert_eq!(
@@ -573,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_diagnostic_excerpt_boundary() {
+    fn diagnostic_excerpt_boundary() {
         use super::OutputTail;
         for length in [0_usize, 1, 8_191, 8_192, 8_193, 16_384] {
             let bytes = (0..length).map(|index| u8::try_from(index % 251).unwrap()).collect::<Vec<_>>();

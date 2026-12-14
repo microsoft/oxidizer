@@ -8,20 +8,9 @@ use thread_aware::Thread;
 
 /// An owned iterator over a snapshot of a runtime's worker identities.
 ///
-/// Obtain a fresh snapshot from
-/// [`RuntimeControl::workers`](crate::runtime::RuntimeControl::workers).
-/// The snapshot records the worker identities at the time of that call.
-/// Later runtime changes do not update it. It does not track whether workers
-/// are still running.
-///
-/// Each item is an owned [`Thread`] value. Pass a reference to it to
-/// [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at).
-/// Neither the snapshot nor its items keep the runtime running or own
-/// operating-system resources.
-///
-/// [`len`](ExactSizeIterator::len) returns the number of remaining items.
-/// Before iteration starts, it returns the total worker count in the snapshot.
-/// Each yielded item reduces that count by one.
+/// Obtain one from [`RuntimeControl`](crate::runtime::RuntimeControl). The snapshot reflects the
+/// workers at the time of that call and does not keep the runtime alive. Pass an item by reference
+/// to [`Scheduler`](crate::task::Scheduler) via [`spawn_at`](crate::task::Scheduler::spawn_at).
 #[derive(Debug)]
 pub struct Workers {
     inner: Arc<[Thread]>,

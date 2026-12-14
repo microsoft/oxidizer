@@ -157,12 +157,13 @@ impl State {
                 match probes.record(result, now) {
                     ProbingResult::Success => {
                         let stats = stats.clone();
+                        let open_duration = stats.opened_duration(now);
 
                         *self = Self::Closed {
                             health: settings.health_metrics_builder.build(),
                         };
 
-                        ExitCircuitResult::Closed(stats)
+                        ExitCircuitResult::Closed { stats, open_duration }
                     }
                     ProbingResult::Failure => {
                         stats.re_opened = stats.re_opened.saturating_add(1);
@@ -237,7 +238,7 @@ mod tests {
     use crate::breaker::{AbandonedPolicy, HealthMetricsBuilder};
 
     #[test]
-    fn gamma_round2_open_to_half_open_retains_the_rejected_initial_probe_in_its_statistics() {
+    fn open_to_half_open_retains_the_rejected_initial_probe_in_its_statistics() {
         use crate::breaker::engine::probing::{HealthProbeOptions, ProbeOptions};
 
         let now = Clock::new_frozen().instant();
@@ -269,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_half_open_rejections_increment_private_statistics_for_every_denied_probe() {
+    fn half_open_rejections_increment_private_statistics_for_every_denied_probe() {
         let control = ClockControl::new();
         let engine = EngineCore::new(create_test_settings(), control.to_clock());
         open_engine(&engine);
@@ -513,7 +514,7 @@ mod tests {
 
         let result = engine.exit(ExecutionResult::Success, ExecutionMode::Probe);
 
-        assert!(matches!(result, ExitCircuitResult::Closed(stats) if stats.probes.succeeded == 1));
+        assert!(matches!(result, ExitCircuitResult::Closed { stats, .. } if stats.probes.succeeded == 1));
     }
 
     #[test]
@@ -609,7 +610,7 @@ mod tests {
         engine.enter();
         assert!(matches!(
             engine.exit(ExecutionResult::Success, ExecutionMode::Probe),
-            ExitCircuitResult::Closed(_)
+            ExitCircuitResult::Closed { .. }
         ));
 
         assert!(matches!(engine.state.lock().unwrap().deref(), State::Closed { .. }));
@@ -704,7 +705,7 @@ mod tests {
         // Successful probe closes the circuit
         let result = engine.exit(ExecutionResult::Success, ExecutionMode::Probe);
 
-        if let ExitCircuitResult::Closed(stats) = &result {
+        if let ExitCircuitResult::Closed { stats, .. } = &result {
             assert_eq!(stats.probes.succeeded, 1);
             assert_eq!(stats.rejected, 1);
             assert_eq!(stats.probes.failed, 0);
@@ -752,7 +753,7 @@ mod tests {
 
         let result = engine.exit(ExecutionResult::Success, ExecutionMode::Probe);
 
-        if let ExitCircuitResult::Closed(stats) = &result {
+        if let ExitCircuitResult::Closed { stats, .. } = &result {
             assert_eq!(stats.probes.succeeded, 1);
             assert_eq!(stats.rejected, 1);
             assert_eq!(stats.probes.failed, 1);
@@ -962,7 +963,7 @@ mod tests {
         // A subsequent legitimate probe success still closes the circuit and carries the lost
         // count through to the reported stats.
         let result = engine.exit(ExecutionResult::Success, ExecutionMode::Probe);
-        if let ExitCircuitResult::Closed(stats) = result {
+        if let ExitCircuitResult::Closed { stats, .. } = result {
             assert_eq!(stats.executions_lost, 1);
             assert_eq!(stats.probes_lost, 0);
             assert_eq!(stats.probes.succeeded, 1);

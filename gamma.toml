@@ -21,7 +21,6 @@ exclude-files = [
     "crates/seismograph_cli/src/commands/monitor/mimalloc_ui.rs",
     "crates/seismograph_cli/src/commands/monitor/mouse.rs",
     "crates/seismograph_cli/src/commands/monitor/native_ui.rs",
-    "crates/seismograph_cli/src/commands/monitor/native_ui/**",
     "crates/seismograph_cli/src/commands/monitor/panels.rs",
     "crates/seismograph_cli/src/commands/monitor/runtime_ui.rs",
     "crates/seismograph_cli/src/commands/monitor/task_events_ui.rs",

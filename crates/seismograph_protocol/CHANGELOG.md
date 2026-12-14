@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.1] - 2026-12-09
+
+- Declare required features on integration test targets, update Miri test bounds, and update inherited platform dependency requirements.
+
 ## [0.4.0] - 2026-11-24
 
 - Breaking: Use monitor protocol version 9 and reject other versions.

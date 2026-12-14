@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use layered::Service;
+use observed::emit;
 
+use super::telemetry::FallbackEvent;
 use crate::ResilienceContext;
 use crate::fallback::*;
 use crate::typestates::NotSet;
@@ -41,7 +43,6 @@ pub(crate) struct FallbackShared<In, Out> {
     pub(crate) enable_if: EnableIf<In>,
     pub(crate) should_fallback: ShouldFallback<Out>,
     pub(crate) fallback_action: FallbackAction<Out>,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
     pub(crate) telemetry: crate::utils::TelemetryHelper,
 }
 
@@ -183,26 +184,7 @@ impl<In, Out: Send + 'static> FallbackShared<In, Out> {
     async fn handle_fallback(&self, output: Out) -> Out {
         let new_output = self.fallback_action.call(output, FallbackActionArgs {}).await;
 
-        #[cfg(any(feature = "metrics", test))]
-        if self.telemetry.metrics_enabled() {
-            use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-            self.telemetry.report_metrics(&[
-                opentelemetry::KeyValue::new(PIPELINE_NAME, self.telemetry.pipeline_name.clone()),
-                opentelemetry::KeyValue::new(STRATEGY_NAME, self.telemetry.strategy_name.clone()),
-                opentelemetry::KeyValue::new(EVENT_NAME, super::telemetry::FALLBACK_EVENT_NAME),
-            ]);
-        }
-
-        #[cfg(any(feature = "logs", test))]
-        if self.telemetry.logs_enabled {
-            tracing::event!(
-                name: "seatbelt.fallback",
-                tracing::Level::WARN,
-                pipeline.name = %self.telemetry.pipeline_name,
-                strategy.name = %self.telemetry.strategy_name,
-            );
-        }
+        emit!(self.telemetry.sink, FallbackEvent::new(&self.telemetry));
 
         new_output
     }
@@ -215,23 +197,19 @@ mod tests {
     use std::future::poll_fn;
 
     use layered::{Execute, Layer, Stack};
+    use observed::Severity;
+    use observed_testing::{TEST_ID, test_emitter};
 
     use super::*;
-    use crate::testing::FailReadyService;
+    use crate::testing::{FailReadyService, expected_event};
 
     #[tokio::test]
-    async fn fallback_emits_log() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
-        let clock = tick::Clock::new_frozen();
-        let context = ResilienceContext::new(clock).use_logs().name("log_test_pipeline");
+    async fn fallback_emits_event() {
+        let (sink, processor) = test_emitter(TEST_ID);
+        let context = ResilienceContext::new(tick::Clock::new_frozen()).sink(sink).name("test_pipeline");
 
         let stack = (
-            Fallback::layer("log_test_fallback", &context)
+            Fallback::layer("test_fallback", &context)
                 .should_fallback(|output: &String| output == "bad")
                 .fallback(|_output: String, _args| "replaced".to_string()),
             Execute::new(|_input: String| async { "bad".to_string() }),
@@ -240,41 +218,16 @@ mod tests {
         let service = stack.into_service();
         let _ = service.execute("test".to_string()).await;
 
-        log_capture.assert_contains("seatbelt::fallback");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_fallback");
-    }
-
-    #[tokio::test]
-    async fn fallback_emits_metrics() {
-        use opentelemetry::KeyValue;
-
-        use crate::testing::MetricTester;
-        use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-        let metrics = MetricTester::new();
-        let clock = tick::Clock::new_frozen();
-        let context = ResilienceContext::new(clock)
-            .use_metrics(metrics.meter_provider())
-            .name("metrics_pipeline");
-
-        let stack = (
-            Fallback::layer("metrics_fallback", &context)
-                .should_fallback(|output: &String| output == "bad")
-                .fallback(|_output: String, _args| "replaced".to_string()),
-            Execute::new(|_input: String| async { "bad".to_string() }),
-        );
-
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
-
-        metrics.assert_attributes(
-            &[
-                KeyValue::new(PIPELINE_NAME, "metrics_pipeline"),
-                KeyValue::new(STRATEGY_NAME, "metrics_fallback"),
-                KeyValue::new(EVENT_NAME, "fallback"),
-            ],
-            Some(3),
+        assert_eq!(
+            processor.events(),
+            [expected_event(
+                "seatbelt.fallback",
+                Severity::Warn,
+                "invalid output, using fallback",
+                "test_pipeline",
+                "test_fallback",
+                "fallback"
+            )]
         );
     }
 

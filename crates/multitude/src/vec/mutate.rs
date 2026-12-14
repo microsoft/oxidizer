@@ -13,7 +13,7 @@ use crate::internal::arena_buf::ArenaBuf;
 
 #[cfg(test)]
 #[test]
-fn gamma_nov4_tail_reclaim_policy_never_dispatches_a_zst_and_preserves_failed_reservations() {
+fn tail_reclaim_policy_never_dispatches_a_zst_and_preserves_failed_reservations() {
     let arena = crate::Arena::new();
     let mut zst = arena.alloc_vec::<()>();
     let mut calls = 0;

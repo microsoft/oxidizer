@@ -59,9 +59,9 @@ pub(super) fn header_name_text(bytes: &[u8]) -> &str {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod gamma_round2_tests {
+mod known_token_tests {
     #[test]
-    fn gamma_round2_known_tokens_remain_recognized_before_text_fallback() {
+    fn known_tokens_remain_recognized_before_text_fallback() {
         for method in ["GET", "PUT", "HEAD", "POST", "PATCH", "TRACE", "DELETE", "CONNECT", "OPTIONS"] {
             assert_eq!(super::common_method(method.as_bytes()), Some(method));
         }

@@ -5,14 +5,10 @@ use crate::runtime::Workers;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook, registration};
 
-/// Requests runtime shutdown from any thread.
+/// Controls a running runtime: workers, hooks, and shutdown.
 ///
-/// Obtain runtime control through [`Context::control`](crate::task::Context::control).
-/// You can clone it and use it from any thread.
-/// It does not keep the runtime alive and is not tied to the task's worker.
-///
-/// [`workers`](Self::workers) lists the runtime's workers.
-/// [`shutdown`](Self::shutdown) starts shutdown without waiting.
+/// Obtain one from [`Context`](crate::task::Context) or [`Runtime`](crate::runtime::Runtime). It
+/// works from any thread and does not keep the runtime alive.
 #[derive(Debug, Clone)]
 pub struct RuntimeControl {
     dispatcher: DispatcherClient,
@@ -23,75 +19,36 @@ impl RuntimeControl {
         Self { dispatcher }
     }
 
-    /// Returns an owned iterator over a snapshot of this runtime's worker identities.
+    /// Returns a snapshot of this runtime's attached async workers.
     ///
-    /// Each call creates a fresh snapshot of the identities at that point.
-    /// Later runtime changes do not update it. The snapshot does not track
-    /// whether workers are still running or keep the runtime running.
-    ///
-    /// Use `control.workers().len()` to get the worker count at the time of the call.
-    /// A fresh snapshot contains at least one worker. Its
-    /// [`len`](ExactSizeIterator::len) decreases as you consume it.
-    /// Pass an item by reference to [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at)
-    /// to select a specific worker.
+    /// Pass an item to [`Scheduler`](crate::task::Scheduler) via
+    /// [`spawn_at`](crate::task::Scheduler::spawn_at) to target a specific worker.
     ///
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(all(feature = "macros", feature = "rt"))]
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// let worker_count = cx.control().workers().len();
-    /// let tasks: Vec<_> = cx
-    ///     .control()
-    ///     .workers()
-    ///     .map(|worker| {
-    ///         cx.scheduler()
-    ///             .spawn_at(&worker, (), |()| async { std::thread::current().id() })
-    ///     })
-    ///     .collect();
-    /// assert_eq!(tasks.len(), worker_count);
-    /// for task in tasks {
-    ///     let _worker_id = task.await?;
-    /// }
-    /// # Ok(())
-    /// # }
-    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
+    /// # let runtime = arty::runtime::Runtime::new()?;
+    /// let workers = runtime.control().workers();
+    /// assert_eq!(workers.len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
     pub fn workers(&self) -> Workers {
         self.dispatcher.workers()
     }
 
-    /// Registers a runtime hook on every live async worker.
+    /// Registers a runtime [hook](crate::runtime::hook) on live and future async workers.
     ///
-    /// Arty clones the hook data for each worker and relocates it before a
-    /// callback can run there. Task-spawn hooks also keep a worker-neutral instance.
-    /// On a runtime worker, Arty applies the hook before this method returns.
-    /// Arty sends registration to other workers through their normal command
-    /// queues. A worker applies the hook when it processes that command. If
-    /// runtime shutdown has started, Arty ignores the registration.
-    ///
-    /// [`WorkerSpawn`](crate::runtime::hook::WorkerSpawn) runs once on each live
-    /// worker. The runtime keeps that registration for workers that start
-    /// later and releases it during shutdown. Each worker discards its
-    /// callback after it runs.
-    ///
-    /// Arty does not catch a panic from the callback. You must make sure that
-    /// the callback completes without a panic.
+    /// Arty clones and relocates the hook data for each worker. On a calling worker of this
+    /// runtime, the hook applies before this method returns. Registrations after shutdown starts
+    /// are ignored.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    /// use arty::runtime::hook::TaskPanic;
-    ///
-    /// let runtime = Runtime::new()?;
-    /// let control = runtime
-    ///     .scheduler()
-    ///     .block_on(async |cx| cx.control().clone())?;
-    /// control.on(TaskPanic::ignore());
-    /// runtime.stop()?;
+    /// # use arty::runtime::hook::TaskPanic;
+    /// # let runtime = arty::runtime::Runtime::new()?;
+    /// runtime.control().on(TaskPanic::ignore());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[expect(
@@ -107,27 +64,22 @@ impl RuntimeControl {
         self.dispatcher.register_hook(hook);
     }
 
-    /// Requests shutdown without blocking the calling thread.
+    /// Requests [shutdown](crate::runtime#shutdown) without waiting.
     ///
-    /// You can call this method repeatedly from any thread.
-    /// Arty cancels pending async tasks and discards queued blocking functions.
-    /// New tasks receive [`JoinError`](crate::task::JoinError).
-    /// Blocking functions that already started can finish.
-    /// Call [`Runtime::stop`](crate::runtime::Runtime::stop) or drop the runtime
-    /// to wait for shutdown to finish.
+    /// Safe to call repeatedly from any thread. To wait for shutdown to finish, call
+    /// [`stop`](crate::runtime::Runtime::stop) on the [`Runtime`](crate::runtime::Runtime).
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
-    /// let control = runtime
-    ///     .scheduler()
-    ///     .block_on(async |cx| cx.control().clone())?;
-    /// control.shutdown();
-    /// runtime.stop()?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # #[cfg(all(feature = "macros", feature = "rt"))]
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) {
+    /// cx.control().shutdown();
+    /// let error = cx.scheduler().spawn(async |_| 42).await.unwrap_err();
+    /// assert!(error.is_shutdown());
+    /// # }
+    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
     /// ```
     pub fn shutdown(&self) {
         let cause = self.dispatcher.stop(arty_executor::ShutdownCause::default());

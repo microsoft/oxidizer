@@ -87,7 +87,7 @@ impl<'a> MethodView<'a> {
     /// # Errors
     ///
     /// Returns the external constructor's error if it rejects the token.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[inline]
     pub fn try_to_method(self) -> Result<http::Method, http::method::InvalidMethod> {
         http::Method::from_bytes(self.as_bytes())

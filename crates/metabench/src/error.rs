@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_error_messages_and_json_causes() {
+    fn error_messages_and_json_causes() {
         use std::error::Error as _;
         for (error, expected) in [
             (
@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_error_formatting_propagates_writer_failure() {
+    fn error_formatting_propagates_writer_failure() {
         struct FailsAfter(usize);
         impl std::fmt::Write for FailsAfter {
             fn write_str(&mut self, s: &str) -> std::fmt::Result {

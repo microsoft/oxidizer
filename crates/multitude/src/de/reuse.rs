@@ -8,7 +8,7 @@ use core::fmt;
 use allocator_api2::alloc::Allocator;
 use serde::de::{DeserializeSeed, Deserializer, Error as _, SeqAccess, Visitor};
 
-#[cfg(feature = "serde_json")]
+#[cfg(any(test, feature = "serde_json"))]
 use super::LimitExceeded;
 use super::{DeserializationLimits, DeserializeIn, DeserializeInSeed};
 use crate::strings::String;
@@ -121,7 +121,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
         super::limits::deserialize_seed_with_limits(deserializer, ReuseSeed { values: self }, limits)
     }
 
-    #[cfg(feature = "serde_json")]
+    #[cfg(any(test, feature = "serde_json"))]
     pub(super) fn deserialize_reusing_with_limits_detailed<'de, D>(
         &mut self,
         deserializer: D,

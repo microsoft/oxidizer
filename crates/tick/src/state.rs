@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_completed_ready_batches_defer_reentrant_registrations_to_the_next_turn() {
+    fn completed_ready_batches_defer_reentrant_registrations_to_the_next_turn() {
         use std::sync::{Arc, Weak};
         use std::task::Wake;
 
@@ -430,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ready_batches_wake_every_due_timer_once_and_return_next_deadline() {
+    fn ready_batches_wake_every_due_timer_once_and_return_next_deadline() {
         let now = crate::ClockControl::new().to_clock().instant();
         let next = now + std::time::Duration::from_nanos(1);
         let due_at = now - std::time::Duration::from_nanos(1);
@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_driver_ids_advance_once_and_unregister_releases_both_wakers() {
+    fn driver_ids_advance_once_and_unregister_releases_both_wakers() {
         let storage = SystemClockStorage::new_shared();
         let count = std::sync::Arc::new(CountingWake(AtomicUsize::new(0)));
         let first = storage.register_driver(Waker::from(std::sync::Arc::clone(&count)));
@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_isolated_clock_state_relocation_restores_original_driver_identity() {
+    fn isolated_clock_state_relocation_restores_original_driver_identity() {
         let (source, destination) = thread_aware::Relocator::between_threads().relocate(&mut ());
         let source = source.unwrap();
         for owns_clock in [false, true] {

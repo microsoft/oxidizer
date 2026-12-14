@@ -8,8 +8,9 @@ use super::event::Address;
 macro_rules! identifier {
     ($name:ident, $description:literal) => {
         #[doc = $description]
-        #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(transparent)]
+        #[non_exhaustive]
         pub struct $name(u64);
 
         impl $name {
@@ -46,6 +47,7 @@ pub enum HeapKind {
 
 /// Allocator-specific fields attached to an allocation or deallocation event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Allocation {
     /// Allocator-provided correlation key, which can be a reused address.
     pub allocation_id: AllocationId,
@@ -65,11 +67,60 @@ pub struct Allocation {
     pub alignment: u64,
 }
 
+impl Allocation {
+    /// Creates an allocation event for a heap kind and address.
+    #[inline]
+    #[must_use]
+    pub const fn new(
+        allocation_id: AllocationId,
+        event_thread_id: EventThreadId,
+        heap_id: HeapId,
+        heap_kind: HeapKind,
+        address: Address,
+    ) -> Self {
+        Self {
+            allocation_id,
+            event_thread_id,
+            heap_id,
+            heap_kind,
+            freed_after_heap_release: false,
+            address,
+            size: 0,
+            alignment: 0,
+        }
+    }
+
+    /// Sets whether a bump heap was released before deallocation.
+    #[inline]
+    #[must_use]
+    pub const fn freed_after_heap_release(mut self, freed: bool) -> Self {
+        self.freed_after_heap_release = freed;
+        self
+    }
+
+    /// Sets the requested size in bytes.
+    #[inline]
+    #[must_use]
+    pub const fn size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets the requested alignment in bytes.
+    #[inline]
+    #[must_use]
+    pub const fn alignment(mut self, alignment: u64) -> Self {
+        self.alignment = alignment;
+        self
+    }
+}
+
 /// One successful resize, recorded before the old block becomes reusable.
 ///
 /// The actor is the thread in the event envelope. Equal addresses describe an
 /// in-place resize. Failed requests do not create a successful resize event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Reallocation {
     /// Correlation key of the old allocation, not necessarily a lifetime identity.
     ///
@@ -89,4 +140,75 @@ pub struct Reallocation {
     pub new_size: u64,
     /// Requested alignment of both storage ranges, in bytes.
     pub alignment: u64,
+}
+
+impl Reallocation {
+    /// Creates a resize event with both storage addresses and a heap kind.
+    ///
+    /// Pass `old_address` first and `new_address` second. When you already have
+    /// the prior [`Allocation`], prefer [`Self::from_allocation`] so the two
+    /// addresses cannot be swapped.
+    #[inline]
+    #[must_use]
+    pub const fn new(
+        allocation_id: AllocationId,
+        heap_id: HeapId,
+        heap_kind: HeapKind,
+        old_address: Address,
+        new_address: Address,
+    ) -> Self {
+        Self {
+            allocation_id,
+            heap_id,
+            heap_kind,
+            old_address,
+            new_address,
+            old_size: 0,
+            new_size: 0,
+            alignment: 0,
+        }
+    }
+
+    /// Creates a resize from an existing allocation and a replacement address.
+    ///
+    /// The allocation identity, heap, kind, old address, old size, and
+    /// alignment are copied from `allocation`. The new size starts at zero.
+    #[inline]
+    #[must_use]
+    pub const fn from_allocation(allocation: Allocation, new_address: Address) -> Self {
+        Self {
+            allocation_id: allocation.allocation_id,
+            heap_id: allocation.heap_id,
+            heap_kind: allocation.heap_kind,
+            old_address: allocation.address,
+            new_address,
+            old_size: allocation.size,
+            new_size: 0,
+            alignment: allocation.alignment,
+        }
+    }
+
+    /// Sets the previous requested size in bytes.
+    #[inline]
+    #[must_use]
+    pub const fn old_size(mut self, old_size: u64) -> Self {
+        self.old_size = old_size;
+        self
+    }
+
+    /// Sets the new requested size in bytes.
+    #[inline]
+    #[must_use]
+    pub const fn new_size(mut self, new_size: u64) -> Self {
+        self.new_size = new_size;
+        self
+    }
+
+    /// Sets the requested alignment in bytes.
+    #[inline]
+    #[must_use]
+    pub const fn alignment(mut self, alignment: u64) -> Self {
+        self.alignment = alignment;
+        self
+    }
 }

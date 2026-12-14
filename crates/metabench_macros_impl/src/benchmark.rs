@@ -445,7 +445,7 @@ mod tests {
     use super::{BenchmarkArguments, adapter_signature, expand_benchmark, partition_attributes};
 
     #[test]
-    fn gamma_round2_item_parse_errors_follow_successful_dependency_resolution() {
+    fn item_parse_errors_follow_successful_dependency_resolution() {
         let mut resolved = false;
         let error = super::benchmark_with_resolver(
             quote!(IDENTITY, GROUP, "name"),
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_benchmark_argument_diagnostics() {
+    fn benchmark_argument_diagnostics() {
         for (input, expected) in [
             (
                 "identity = ID, group_name = \"g\", group_name = \"h\", benchmark_name = \"b\"",
@@ -533,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_benchmark_native_names_and_attributes() {
+    fn benchmark_native_names_and_attributes() {
         let output = expand(
             quote!(ID, "g", "b"),
             quote!(
@@ -597,7 +597,7 @@ mod tests {
         assert_same_syntax(&preserved.block, &input.block);
         let expected: ItemFn = syn::parse_quote! {
             /// Workload documentation.
-            #[cfg(feature = "enabled")]
+            #[cfg(any(test, feature = "enabled"))]
             #[cfg_attr(unix, cold, cfg_attr(feature = "nested", cfg(all())))]
             #[inline(never)]
             fn expected() {}
@@ -773,7 +773,7 @@ mod tests {
         for function in functions {
             let input: ItemFn = syn::parse2(quote! {
                 /// Workload documentation.
-                #[cfg(feature = "enabled")]
+                #[cfg(any(test, feature = "enabled"))]
                 #[cfg_attr(unix, cold, bench::one(1), inline(always), cfg_attr(feature = "nested", cfg(all()), benches::many(iter = 1..=2)))]
                 #[inline(always)]
                 #[bench::ordinary(1)]
@@ -806,7 +806,7 @@ mod tests {
             assert_eq!(ordinary_modules.len(), 1);
             let ordinary = ordinary_modules[0];
             let expected_conditions: ItemFn = syn::parse_quote! {
-                #[cfg(feature = "enabled")]
+                #[cfg(any(test, feature = "enabled"))]
                 #[cfg_attr(unix, cfg_attr(feature = "nested", cfg(all())))]
                 #[cfg(target_os = "linux")]
                 fn expected() {}

@@ -20,7 +20,7 @@ use futures::executor::block_on;
 use http::StatusCode;
 use layered::Stack;
 use observed::{Severity, Sink, SinkId};
-use observed_testing::{CapturedEvent, MockProcessor, test_emitter};
+use observed_testing::{CapturedEvent, MockProcessor};
 use tick::{Clock, ClockControl, SimpleClock};
 
 const URI: &str = "https://example.com/books";
@@ -99,9 +99,9 @@ fn hedge_loser_reports_abandoned_and_total_reports_once() {
     assert_eq!(
         events,
         [
-            (ATTEMPT_COMPLETE.to_owned(), Some(Severity::Debug), None),
+            (ATTEMPT_COMPLETE.to_owned(), Some(Severity::Info), None),
             (ATTEMPT_ABANDONED.to_owned(), Some(Severity::Warn), Some("abandoned".to_owned())),
-            (TOTAL_COMPLETE.to_owned(), Some(Severity::Debug), None),
+            (TOTAL_COMPLETE.to_owned(), Some(Severity::Info), None),
         ]
     );
 }
@@ -330,7 +330,12 @@ fn request_events_use_client_clock() {
 }
 
 fn capture() -> (Sink, MockProcessor) {
-    test_emitter(SinkId::new("request_telemetry"))
+    let processor = MockProcessor::with_filter(|description| description.name().starts_with("http.client.request"));
+    let sink = Sink::builder(SinkId::new("request_telemetry"))
+        .clock(SimpleClock::new_frozen())
+        .processors(vec![Arc::new(processor.clone())])
+        .build();
+    (sink, processor)
 }
 
 /// A clock that fires each timer at once, so retry delays and timeouts pass without a wait.

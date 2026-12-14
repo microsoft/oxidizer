@@ -1,0 +1,9 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/thread_ui.rs
+expression: output(&terminal)
+---
+80x4
+┌ Threads ─────────────────────────────────────────────────────────────────────┐
+│Capture a snapshot to inspect thread activity.                                │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

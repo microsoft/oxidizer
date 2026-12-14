@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0] - 2026-12-09
+
+- Breaking: Require `performables` `0.6` (with Seismograph `0.7` recorder compatibility when `performables/seismograph` instrumentation is enabled).
+- Update test coverage and inherited workspace dependency requirements.
+- Update the local requirement for `cachet_tier` from `^0.6.2` to `^0.6.3`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `thread_aware` from `^0.12.3` to `^0.12.4`.
+
 ## [0.10.0] - 2026-11-24
 
 - Breaking: Remove the forwarding `seismograph` feature. Enable instrumentation directly on Performables 0.5 and configure the matching Seismograph 0.6 recorder.

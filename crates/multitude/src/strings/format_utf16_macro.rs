@@ -24,7 +24,7 @@
 /// ```
 #[doc(hidden)]
 #[macro_export]
-#[cfg(feature = "utf16")]
+#[cfg(any(test, feature = "utf16"))]
 macro_rules! __multitude_format_utf16 {
     (in $arena:expr, $($arg:tt)*) => {{
         let mut __multitude_buf = $crate::Arena::alloc_utf16_string($arena);

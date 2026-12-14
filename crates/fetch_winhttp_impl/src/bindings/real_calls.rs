@@ -230,7 +230,6 @@ mod tests {
     use widestring::U16CString;
     use windows::Win32::Foundation::{ERROR_IO_PENDING, SetLastError, WIN32_ERROR};
     use windows::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE_NO_PROXY;
-    use windows::core::HRESULT;
 
     use super::*;
     use crate::bindings::real::RealBindings;
@@ -268,7 +267,7 @@ mod tests {
                     },
                     callback,
                     result: if fail {
-                        Err(windows::core::Error::from_hresult(HRESULT::from_win32(1234)))
+                        Err(windows::core::Error::from_hresult(WIN32_ERROR(1234).to_hresult()))
                     } else {
                         Ok(())
                     },

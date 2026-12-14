@@ -148,7 +148,7 @@ mod tests {
     use super::{MAX_FIELD_TOKENS, MAX_GROUP_DEPTH, native_ident, parse_ident_value, reject_if_too_complex, support_ident};
 
     #[test]
-    fn gamma_survivor_complexity_exact_depth_and_separator_budgets() {
+    fn complexity_exact_depth_and_separator_budgets() {
         let error =
             "macro arguments are too complex (nested too deeply, or a single field's value has too many tokens); simplify the invocation";
         let mut nested = quote!(x);
@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_identifier_errors_and_readable_cutoff() {
+    fn identifier_errors_and_readable_cutoff() {
         for input in [quote!(::ONE), quote!(module::ONE)] {
             let expression = syn::parse2(input).unwrap();
             assert_eq!(

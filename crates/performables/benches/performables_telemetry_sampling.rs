@@ -124,14 +124,14 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 }
 
 fn recording_configuration(sampling_one_in: usize, capture_backtraces: bool) -> Configuration {
-    Configuration {
-        arc_dereferences: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces,
-            event_sampling: EventSampling::one_in(sampling_one_in)
-                .expect("benchmark sampling denominators are within the supported nonzero range"),
-        },
-        ..Configuration::default()
+    {
+        Configuration::default().arc_dereferences(
+            seismograph::recorder::Policy::enabled()
+                .capture_backtraces(capture_backtraces)
+                .event_sampling(
+                    EventSampling::one_in(sampling_one_in).expect("benchmark sampling denominators are within the supported nonzero range"),
+                ),
+        )
     }
 }
 

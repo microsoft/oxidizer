@@ -138,7 +138,7 @@ where
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<K, V, H, R> SerializeIn<R> for std::collections::HashMap<K, V, H>
 where
     K: SerializeIn<R>,
@@ -157,7 +157,7 @@ where
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<T, H, R> SerializeIn<R> for std::collections::HashSet<T, H>
 where
     T: SerializeIn<R>,

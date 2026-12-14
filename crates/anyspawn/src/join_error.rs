@@ -51,7 +51,9 @@ impl JoinError {
 
     /// Returns `true` if the task was cancelled or rejected during shutdown.
     ///
-    /// Arty reports these cases as shutdown. Tokio reports them as cancellation.
+    /// Arty reports a rejection during shutdown as shutdown, and a task that ended
+    /// while the runtime kept running as cancellation. This method returns `true`
+    /// for both. Tokio reports both cases as cancellation.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled
@@ -61,7 +63,7 @@ impl JoinError {
     pub(crate) fn from_arty(error: arty::task::JoinError) -> Self {
         Self {
             panicked: error.is_panic(),
-            cancelled: error.is_shutdown(),
+            cancelled: error.is_shutdown() || error.is_cancelled(),
             ohno_core: OhnoCore::from(error),
         }
     }

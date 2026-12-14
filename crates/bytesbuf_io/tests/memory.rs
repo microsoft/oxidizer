@@ -4,14 +4,17 @@
 //! Public test builders accept a pool without an explicit adapter.
 
 #![cfg(feature = "test-util")]
+use std::sync::LazyLock;
 
 use bytesbuf::BytesView;
 use bytesbuf::mem::GlobalPool;
 use bytesbuf_io::testing::{FakeRead, FakeWrite, Null, Pending};
 
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+
 #[test]
 fn stream_builders_accept_global_pools() {
-    let pool = GlobalPool::new();
+    let pool = MEMORY.clone();
     let reader = FakeRead::builder().contents(BytesView::new()).memory(pool.clone()).build();
     let writer = FakeWrite::builder().memory(pool.clone()).build();
     let null = Null::builder().memory(pool.clone()).build();

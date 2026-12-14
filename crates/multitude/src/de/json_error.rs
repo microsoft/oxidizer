@@ -39,7 +39,7 @@ enum JsonErrorKind {
 pub struct JsonError {
     kind: JsonErrorKind,
     source: serde_json::Error,
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     backtrace: std::backtrace::Backtrace,
 }
 
@@ -49,7 +49,7 @@ impl JsonError {
         Self {
             kind: limit_exceeded.map_or(JsonErrorKind::Json, JsonErrorKind::LimitExceeded),
             source,
-            #[cfg(feature = "std")]
+            #[cfg(any(test, feature = "std"))]
             backtrace: std::backtrace::Backtrace::capture(),
         }
     }
@@ -80,7 +80,7 @@ impl JsonError {
     }
 
     /// Returns the backtrace captured when this error was constructed.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     pub const fn backtrace(&self) -> &std::backtrace::Backtrace {
         &self.backtrace
     }
@@ -109,7 +109,7 @@ impl fmt::Display for JsonError {
                 write!(f, " limit of {}", details.limit())?;
             }
         }
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         write!(f, "\n\nBacktrace:\n{}", self.backtrace)?;
         write!(f, "\n\nCaused by:\n{}", self.source)
     }
@@ -122,7 +122,7 @@ impl Error for JsonError {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod formatting_tests {
     use alloc::format;
     use alloc::string::String;
     use core::fmt::Write;
@@ -146,7 +146,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_json_error_exact_resource_labels_and_fmt_errors() {
+    fn json_error_exact_resource_labels_and_fmt_errors() {
         for (resource, label) in [
             (DeserializationResource::Depth, "nesting depth"),
             (DeserializationResource::SequenceLength, "sequence length"),

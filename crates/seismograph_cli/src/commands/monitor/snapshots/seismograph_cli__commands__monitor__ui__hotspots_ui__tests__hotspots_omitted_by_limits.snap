@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: rendered
+---
+80x16
+┌ Hotspots · 0 shown · 3 hidden by limits ─────────────────────────────────────┐
+│Severity▼ Category         Finding                      Location              │
+│Report li                                                                     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ Retained evidence only; absence does not prove no issue. ────────────────────┘
+┌ Finding Details ─────────────────────────────────────────────────────────────┐
+│Findings met the thresholds. Increase the report limits to show them.         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

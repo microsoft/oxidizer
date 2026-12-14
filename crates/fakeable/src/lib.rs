@@ -234,15 +234,17 @@ use proc_macro::TokenStream;
 /// in the wrapper's fake constructor; a public wrapper with a public fake constructor
 /// needs an accessible fake type.
 ///
+/// This example assumes that the consuming crate defines a `mockall` feature.
+///
 /// ```rust
 /// # #[cfg(feature = "mockall")]
 /// # mod example {
-/// #[fakeable::fakeable(fake_impl = fakes::MockReader, fakes_feature = false)]
+/// #[fakeable::fakeable(fake_impl = fakes::MockReader, fakes_feature = "mockall")]
 /// pub(crate) struct Reader;
 ///
 /// #[fakeable::fakeable(
 ///     generate_mockall_fake = true,
-///     fakes_feature = false,
+///     fakes_feature = "mockall",
 ///     mockall_fake_visibility = "pub(crate)"
 /// )]
 /// impl Reader {
@@ -251,8 +253,7 @@ use proc_macro::TokenStream;
 ///     }
 /// }
 ///
-/// # #[cfg(test)]
-/// # fn example() {
+/// # pub fn run() {
 /// let mut mock = fakes::MockReader::new();
 /// mock.expect_read()
 ///     .with(mockall::predicate::eq("answer"))
@@ -260,6 +261,10 @@ use proc_macro::TokenStream;
 ///     .return_const(7usize);
 /// assert_eq!(Reader::fake(mock).read("answer"), 7);
 /// # }
+/// # }
+/// # fn main() {
+/// # #[cfg(feature = "mockall")]
+/// # example::run();
 /// # }
 /// ```
 ///

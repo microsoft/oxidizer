@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
+expression: "render(areas, Some(&snapshot), None, view())"
+---
+80x20
+┌ Primitive Types · 1-1 of 1 · 1 retained primitive · 1 source accepted · 0 ove┐
+│Type▲                       Events        Objects    Contentions              │
+│Mutex                            1              1              1              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 1-1 of 1 ───────────────────────────────────────────────────────┐
+│Operation                       Events▲      Objects      Threads     Hotspots│
+│Contention                            1            1            1            1│
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 1-1 of 1 ─────────────────────────────────────────────────────────┐
+│     Events▲ Location                                                         │
+│           1 rallocator::internal (alloc.rs:9)                                │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace · application frames · rallocator::internal (alloc.rs:9) ────────┐
+│Location: not captured                                                        │
+│  0  rallocator::internal (alloc.rs:9)                                        │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

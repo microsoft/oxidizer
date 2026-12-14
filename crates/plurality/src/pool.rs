@@ -27,7 +27,7 @@ use crate::chunk::ChunkHeader;
 use crate::directory;
 use crate::error::AllocError;
 use crate::geometry::{self, RuntimeGeometry, SlotGeometry, TypedGeometry};
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 use crate::pool_stats::PoolStats;
 use crate::rc::Rc;
 use crate::slot::{FREE_END, MAX_POOL_SLOTS, SlotCell};
@@ -58,11 +58,11 @@ fn growth_chunk_cap(max_chunks: Option<u32>, chunk_size: u32) -> u64 {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod growth_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_unbounded_growth_uses_the_actual_chunk_size_at_the_slot_index_ceiling() {
+    fn unbounded_growth_uses_the_actual_chunk_size_at_the_slot_index_ceiling() {
         assert_eq!(growth_chunk_cap(None, 1), MAX_POOL_SLOTS);
         assert_eq!(growth_chunk_cap(None, 2), MAX_POOL_SLOTS / 2);
         assert_eq!(growth_chunk_cap(Some(17), 2), 17);
@@ -70,7 +70,7 @@ mod gamma_round2_tests {
 
     #[cfg(not(loom))]
     #[test]
-    fn nov4_real_growth_passes_the_actual_chunk_size_to_the_slot_ceiling_policy() {
+    fn real_growth_passes_the_actual_chunk_size_to_the_slot_ceiling_policy() {
         crate::test_hooks::with_slot_limit(12, || {
             let pool = Pool::<u32>::builder().chunk_size(4).build();
             let values: alloc::vec::Vec<_> = (0..12).map(|value| pool.try_alloc_box(value).unwrap()).collect();
@@ -116,7 +116,7 @@ pub(crate) struct PoolInner<A, G> {
     /// Total bytes allocated from the underlying allocator over the pool's
     /// lifetime. Present, and accounted, only under the `stats` feature so a
     /// pool built without it carries no tracking state or overhead.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) bytes_allocated: AtomicUsize,
     /// Memory layout of one chunk (fixed, since `chunk_size` is fixed).
     pub(crate) chunk_layout: Layout,
@@ -144,7 +144,7 @@ pub struct Pool<T, A: Allocator = Global> {
 
 #[cfg(test)]
 #[test]
-fn gamma_survivor_builder_stores_exact_two_slot_layout_and_accepts_slot_index_ceiling() {
+fn builder_stores_exact_two_slot_layout_and_accepts_slot_index_ceiling() {
     extern crate std;
 
     let pool = Pool::<u64>::builder().chunk_size(2).max_chunks(u32::MAX / 2).build();
@@ -258,7 +258,7 @@ impl<T, A: Allocator> Pool<T, A> {
     /// # }
     /// # }
     /// ```
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
     #[must_use]
     pub fn stats(&self) -> PoolStats {
@@ -1021,7 +1021,7 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
         self.chunks_allocated.store(chunks + 1, Release);
         // `Relaxed` suffices: the counter is only read via `stats()`, never to
         // establish a happens-before relationship.
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         self.bytes_allocated.fetch_add(self.chunk_layout.size(), Relaxed);
 
         // Splice the free slots (base_index+1 .. base_index+n-1) onto the head;

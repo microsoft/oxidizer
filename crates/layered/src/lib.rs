@@ -4,7 +4,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(all(feature = "intercept", feature = "tower-service", feature = "dynamic-service")),
+    not(any(test, all(feature = "intercept", feature = "tower-service", feature = "dynamic-service"))),
     expect(rustdoc::broken_intra_doc_links, reason = "optional items are absent without all features")
 )]
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/layered/logo.png")]

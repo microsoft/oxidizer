@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: output
+---
+80x12
+┌ Finding Details ─────────────────────────────────────────────────────────────┐
+│No actionable hotspot met the current evidence thresholds.                    │
+│                                                                              │
+│Evidence limit                                                                │
+│25.0% overwritten; counts are lower bounds                                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

@@ -8,9 +8,10 @@
 //!
 //! This module re-exports [`FakeHandler`] for canned responses.
 
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::mem::{MemoryShared, OpaqueMemory};
 #[doc(no_inline)]
 pub use http_extensions::FakeHandler;
+use http_extensions::HttpBodyBuilder;
 use observed::Sink;
 use thread_aware::ThreadAware;
 use tick::{Clock, ClockControl};
@@ -27,13 +28,15 @@ use crate::{HttpClient, HttpClientBuilder};
 pub struct FakeDeps {
     /// Clock for testing time-based operations.
     pub clock: Clock,
+    /// Memory provider for fake HTTP body allocations.
+    pub memory: OpaqueMemory,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
 }
 
 impl Default for FakeDeps {
     fn default() -> Self {
-        Self::new(Sink::noop())
+        Self::with_clock(&ClockControl::new().to_clock(), Sink::noop())
     }
 }
 
@@ -44,19 +47,20 @@ impl From<&Clock> for FakeDeps {
 }
 
 impl FakeDeps {
-    /// Creates `FakeDeps` with the clock of a new [`ClockControl`] and the given sink.
+    /// Creates fake-client dependencies with application-owned test resources.
     #[must_use]
-    pub fn new(sink: Sink) -> Self {
-        Self::with_clock(&ClockControl::new().to_clock(), sink)
-    }
-
-    /// Creates `FakeDeps` with the given clock and sink.
-    #[must_use]
-    pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
+    pub fn new(clock: &Clock, memory: impl MemoryShared, sink: Sink) -> Self {
         Self {
             clock: clock.clone(),
+            memory: OpaqueMemory::new(memory),
             sink,
         }
+    }
+
+    /// Creates demo fake-client dependencies with the shared test memory provider.
+    #[must_use]
+    pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
+        Self::new(clock, HttpBodyBuilder::new_fake(), sink)
     }
 }
 
@@ -97,7 +101,7 @@ impl HttpClient {
             Isolation::Shared,
             CustomDeps {
                 clock: deps.clock,
-                memory: OpaqueMemory::new(GlobalPool::new()),
+                memory: deps.memory,
                 sink: deps.sink,
                 extras: handler,
             },

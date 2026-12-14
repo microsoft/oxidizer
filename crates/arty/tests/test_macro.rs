@@ -160,12 +160,6 @@ async fn default_main_runtime_has_exactly_one_worker(cx: Context) {
     }
 }
 
-#[test(workers = 0)]
-#[should_panic(expected = "failed to create the runtime for the entry point")]
-async fn zero_workers_fail_during_construction() {
-    panic!("the test body must not run");
-}
-
 #[test(workers = 1)]
 async fn worker_configuration_keeps_owned_context(cx: Context) {
     assert_eq!(cx.scheduler().spawn(async |_| 42).await.unwrap(), 42);

@@ -53,7 +53,7 @@ macro_rules! impl_utf16_str_smart_ptr_extras {
             }
         }
 
-        #[cfg(feature = "serde")]
+        #[cfg(any(test, feature = "serde"))]
         #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
         impl<A: Allocator + Clone> serde::ser::Serialize for $Ty<Utf16Str, A> {
             fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

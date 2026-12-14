@@ -8,9 +8,10 @@ use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders};
 
 use super::app::{
-    AllocatorBackend, App, CacheFocus, HeapFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus,
-    RuntimeTaskRowSort, RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskEventsFocus, TaskPollSort, ThreadFocus,
+    AllocatorBackend, App, CacheFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeTaskRowSort,
+    RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskPollSort, ThreadFocus,
 };
+use super::data::CapturedSnapshot;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ListTarget {
@@ -49,9 +50,9 @@ pub(super) enum ListTarget {
     RuntimeTaskPolls(u64, u64),
     RuntimeTaskPollHeader(TaskPollSort),
     TaskOperations,
-    TaskOperationHeader(super::app::TaskEventOperationSort),
-    TaskOccurrences,
-    TaskOccurrenceHeader(super::app::TaskOccurrenceSort),
+    RuntimeWorkerBusyPeriods,
+    RuntimeWorkerBusyPeriodHeader(super::app::BusyPeriodSort),
+    RuntimeWorkerCycles,
     IoResources,
     IoResourceHeader(super::app::IoResourceSort),
     IoOperations,
@@ -97,9 +98,9 @@ impl ListTarget {
             Self::RuntimeTaskPolls(_, _)
             | Self::RuntimeTaskPollHeader(_)
             | Self::TaskOperations
-            | Self::TaskOperationHeader(_)
-            | Self::TaskOccurrences
-            | Self::TaskOccurrenceHeader(_) => Some(MonitorTab::RuntimeTask),
+            | Self::RuntimeWorkerBusyPeriods
+            | Self::RuntimeWorkerBusyPeriodHeader(_)
+            | Self::RuntimeWorkerCycles => Some(MonitorTab::RuntimeTask),
             Self::IoResources | Self::IoResourceHeader(_) | Self::IoOperations | Self::IoOperationHeader(_) => Some(MonitorTab::Io),
             Self::CacheTiers | Self::CacheTierHeader(_) | Self::CacheOperations | Self::CacheOperationHeader(_) => Some(MonitorTab::Cache),
             Self::HotspotFindings | Self::HotspotHeader(_) => Some(MonitorTab::Hotspots),
@@ -158,6 +159,52 @@ impl MouseRows {
             .iter()
             .find(|(area, ..)| area.contains((column, row).into()))
             .map(|(_, target, index)| (*target, *index))
+    }
+
+    fn has_runtime_focus(&self, focus: RuntimeWorkersFocus) -> bool {
+        self.rows
+            .borrow()
+            .iter()
+            .any(|(_, target, _)| matches!(*target, ListTarget::RuntimeWorkerHeader(target_focus, _) if target_focus == focus))
+    }
+
+    pub(super) fn runtime_worker_sorts(&self, focus: RuntimeWorkersFocus) -> Vec<super::app::RuntimeWorkerSort> {
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|(_, target, _)| match *target {
+                ListTarget::RuntimeWorkerHeader(target_focus, sort) if target_focus == focus => Some(sort),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn runtime_task_type_sorts(&self, focus: RuntimeWorkersFocus) -> Vec<RuntimeTaskTypeSort> {
+        if !self.has_runtime_focus(focus) {
+            return Vec::new();
+        }
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|(_, target, _)| match *target {
+                ListTarget::RuntimeTaskTypeHeader(sort) => Some(sort),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn runtime_task_sorts(&self, focus: RuntimeWorkersFocus) -> Vec<RuntimeTaskRowSort> {
+        if !self.has_runtime_focus(focus) {
+            return Vec::new();
+        }
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|(_, target, _)| match *target {
+                ListTarget::RuntimeTaskHeader(sort) => Some(sort),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -311,6 +358,18 @@ impl App {
             self.hotspot_view.selected = 0;
             return;
         }
+        if let ListTarget::RuntimeWorkerBusyPeriodHeader(sort) = target {
+            select_sort(
+                &mut self.runtime_view.busy_period_sort,
+                &mut self.runtime_view.busy_period_descending,
+                sort,
+                sort != super::app::BusyPeriodSort::Order,
+            );
+            self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+            self.runtime_view.busy_period_selected = 0;
+            self.runtime_view.cycle_selected = 0;
+            return;
+        }
         if let ListTarget::RuntimeWorkerHeader(focus, sort) = target {
             let (selected_sort, descending, selected) = match focus {
                 RuntimeWorkersFocus::Asynchronous => (
@@ -328,32 +387,13 @@ impl App {
                 selected_sort,
                 descending,
                 sort,
-                !matches!(sort, super::app::RuntimeWorkerSort::WorkerId | super::app::RuntimeWorkerSort::State),
+                !matches!(sort, super::app::RuntimeWorkerSort::ThreadId | super::app::RuntimeWorkerSort::State),
             );
             *selected = 0;
-            self.runtime_view.asynchronous_task_selected = 0;
-            self.runtime_view.blocking_task_selected = 0;
-            self.runtime_view.group_selected_explicitly = false;
-            return;
-        }
-        if let ListTarget::TaskOperationHeader(sort) = target {
-            let view = &mut self.runtime_view.events;
-            select_sort(
-                &mut view.operation_sort,
-                &mut view.operation_descending,
-                sort,
-                sort == super::app::TaskEventOperationSort::Events,
-            );
-            view.operation_selected = 0;
-            view.event_selected = 0;
-            view.stack_scroll = 0;
-            return;
-        }
-        if let ListTarget::TaskOccurrenceHeader(sort) = target {
-            let view = &mut self.runtime_view.events;
-            select_sort(&mut view.occurrence_sort, &mut view.occurrence_descending, sort, false);
-            view.event_selected = 0;
-            view.stack_scroll = 0;
+            self.runtime_view.activity_scroll = 0;
+            self.runtime_view.reset_runtime_group_selection();
+            self.last_runtime_worker_click = None;
+            self.last_runtime_task_click = None;
             return;
         }
         if matches!(
@@ -361,25 +401,29 @@ impl App {
             ListTarget::HeapBuckets | ListTarget::NativeSubsystems | ListTarget::NativeClasses | ListTarget::NativeMemory
         ) {
             if self.heap_view.backend(snapshot) == AllocatorBackend::Mimalloc
-                && let Some((_, state)) = snapshot
-                    .and_then(|capture| capture.mimalloc.as_deref())
-                    .and_then(crate::mimalloc_view::parts)
+                && let Some(state) = snapshot.and_then(CapturedSnapshot::mimalloc_heaps)
             {
                 self.heap_view.mimalloc.click(target, index, state);
             } else {
                 self.heap_view.native.click(target, index);
-                self.heap_view
-                    .native
-                    .reconcile(snapshot.and_then(|snapshot| snapshot.native.as_deref()));
+                self.heap_view.native.reconcile(snapshot.and_then(CapturedSnapshot::native_heaps));
             }
             return;
         }
         if target == ListTarget::AsynchronousWorkersTab {
             self.runtime_view.focus = RuntimeWorkersFocus::Asynchronous;
+            self.runtime_view.activity_scroll = 0;
+            self.runtime_view.reset_runtime_group_selection();
+            self.last_runtime_worker_click = None;
+            self.last_runtime_task_click = None;
             return;
         }
         if target == ListTarget::BlockingWorkersTab {
             self.runtime_view.focus = RuntimeWorkersFocus::Blocking;
+            self.runtime_view.activity_scroll = 0;
+            self.runtime_view.reset_runtime_group_selection();
+            self.last_runtime_worker_click = None;
+            self.last_runtime_task_click = None;
             return;
         }
         if let ListTarget::RuntimeTaskTypeHeader(sort) = target {
@@ -393,6 +437,11 @@ impl App {
             self.runtime_view.blocking_task_selected = 0;
             self.runtime_view.task_selected = 0;
             self.runtime_view.task_selected_explicitly = false;
+            self.runtime_view.selected_poll = None;
+            self.runtime_view.activity_scroll = 0;
+            self.runtime_view.events.reset();
+            self.last_runtime_worker_click = None;
+            self.last_runtime_task_click = None;
             return;
         }
         if let ListTarget::RuntimeTaskHeader(sort) = target {
@@ -404,6 +453,11 @@ impl App {
             );
             self.runtime_view.task_selected = 0;
             self.runtime_view.task_selected_explicitly = false;
+            self.runtime_view.selected_poll = None;
+            self.runtime_view.activity_scroll = 0;
+            self.runtime_view.events.reset();
+            self.last_runtime_worker_click = None;
+            self.last_runtime_task_click = None;
             return;
         }
         if let ListTarget::RuntimeTaskPollHeader(sort) = target {
@@ -431,12 +485,35 @@ impl App {
                 self.runtime_view.focus = RuntimeWorkersFocus::Asynchronous;
                 self.runtime_view.section = RuntimeSectionFocus::Workers;
                 self.runtime_view.asynchronous_selected = index;
+                self.runtime_view.activity_scroll = 0;
+                self.runtime_view.reset_runtime_group_selection();
+                self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                self.last_runtime_task_click = None;
+                let now = self.io.instant();
+                let double_click = self.last_runtime_worker_click.is_some_and(|(previous, at)| {
+                    previous == index && now.saturating_duration_since(at) <= std::time::Duration::from_millis(500)
+                });
+                if double_click {
+                    self.last_runtime_worker_click = None;
+                    match &mut self.screen {
+                        Screen::Connected { tab, .. } | Screen::Offline { tab, .. } => {
+                            *tab = MonitorTab::RuntimeTask;
+                        }
+                        Screen::Browse => {}
+                    }
+                } else {
+                    self.last_runtime_worker_click = Some((index, now));
+                }
                 return;
             }
             ListTarget::BlockingWorkers => {
                 self.runtime_view.focus = RuntimeWorkersFocus::Blocking;
                 self.runtime_view.section = RuntimeSectionFocus::Workers;
                 self.runtime_view.blocking_selected = index;
+                self.runtime_view.activity_scroll = 0;
+                self.runtime_view.reset_runtime_group_selection();
+                self.last_runtime_worker_click = None;
+                self.last_runtime_task_click = None;
                 return;
             }
             ListTarget::AsynchronousTaskGroups => {
@@ -447,6 +524,7 @@ impl App {
                 self.runtime_view.asynchronous_task_selected = index;
                 self.runtime_view.group_selected_explicitly = true;
                 self.runtime_view.task_selected = 0;
+                self.last_runtime_worker_click = None;
                 self.last_runtime_task_click = None;
                 return;
             }
@@ -458,16 +536,16 @@ impl App {
                 self.runtime_view.blocking_task_selected = index;
                 self.runtime_view.group_selected_explicitly = true;
                 self.runtime_view.task_selected = 0;
+                self.last_runtime_worker_click = None;
                 self.last_runtime_task_click = None;
                 return;
             }
             ListTarget::RuntimeGroupTasks => {
                 self.runtime_view.activity_scroll = 0;
                 self.runtime_view.section = RuntimeSectionFocus::GroupTasks;
-                self.runtime_view.detail_mode = RuntimeDetailMode::Task;
                 self.runtime_view.task_selected = index;
-                self.runtime_view.task_selected_explicitly = true;
-                self.runtime_view.selected_poll = None;
+                self.runtime_view.select_runtime_task();
+                self.last_runtime_worker_click = None;
                 let now = self.io.instant();
                 let double_click = self.last_runtime_task_click.is_some_and(|(previous, at)| {
                     previous == index && now.saturating_duration_since(at) <= std::time::Duration::from_millis(500)
@@ -485,19 +563,34 @@ impl App {
                 }
                 return;
             }
+            ListTarget::RuntimeWorkerBusyPeriods => {
+                self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                self.runtime_view.busy_period_selected = index;
+                self.runtime_view.cycle_selected = 0;
+                return;
+            }
+            ListTarget::RuntimeWorkerCycles => {
+                self.runtime_view.detail_mode = RuntimeDetailMode::WorkerCycles;
+                self.runtime_view.cycle_selected = index;
+                return;
+            }
             ListTarget::RuntimeTaskPolls(runtime_id, task_id) => {
                 self.runtime_view.detail_mode = RuntimeDetailMode::Polls;
                 self.runtime_view.selected_poll = Some((runtime_id, task_id, index));
                 self.runtime_view.events.reset();
                 return;
             }
+            ListTarget::TaskOperations => {
+                if self.runtime_view.selected_poll.is_some() {
+                    self.runtime_view.detail_mode = RuntimeDetailMode::Events;
+                    self.runtime_view.events.reset();
+                    self.runtime_view.events.event_selected = index;
+                }
+                return;
+            }
             _ => {}
         }
         let selected = match target {
-            ListTarget::HeapBuckets => {
-                self.heap_view.focus = HeapFocus::Buckets;
-                &mut self.heap_view.bucket_selected
-            }
             ListTarget::Allocations => &mut self.allocation_view.selected,
             ListTarget::PrimitiveTypes => {
                 self.primitive_view.focus = PrimitiveFocus::Types;
@@ -545,6 +638,7 @@ impl App {
             }
             ListTarget::HotspotFindings => &mut self.hotspot_view.selected,
             ListTarget::Applications
+            | ListTarget::HeapBuckets
             | ListTarget::NativeSubsystems
             | ListTarget::NativeClasses
             | ListTarget::NativeMemory
@@ -574,19 +668,10 @@ impl App {
             | ListTarget::RuntimeTaskHeader(_)
             | ListTarget::RuntimeTaskPolls(_, _)
             | ListTarget::RuntimeTaskPollHeader(_)
-            | ListTarget::TaskOperationHeader(_)
-            | ListTarget::TaskOccurrenceHeader(_) => return,
-            ListTarget::TaskOperations | ListTarget::TaskOccurrences => {
-                self.runtime_view.detail_mode = RuntimeDetailMode::Events;
-                let view = &mut self.runtime_view.events;
-                if target == ListTarget::TaskOperations {
-                    view.focus = TaskEventsFocus::Operations;
-                    &mut view.operation_selected
-                } else {
-                    view.focus = TaskEventsFocus::Occurrences;
-                    &mut view.event_selected
-                }
-            }
+            | ListTarget::TaskOperations
+            | ListTarget::RuntimeWorkerBusyPeriods
+            | ListTarget::RuntimeWorkerBusyPeriodHeader(_)
+            | ListTarget::RuntimeWorkerCycles => return,
         };
         // Reuse keyboard selection (including dependent selections and scroll resets),
         // then the exact same Enter action as keyboard navigation.
@@ -678,14 +763,10 @@ mod tests {
             ),
             (RuntimeWorkersFocus::Asynchronous, 2, true)
         );
-        app.runtime_view.events.operation_selected = 3;
         app.runtime_view.events.event_selected = 4;
         app.activate_selectable_mouse_row(ListTarget::RuntimeTaskPolls(7, 11), 2);
         assert_eq!(app.runtime_view.selected_poll, Some((7, 11, 2)));
-        assert_eq!(
-            (app.runtime_view.events.operation_selected, app.runtime_view.events.event_selected),
-            (0, 0)
-        );
+        assert_eq!(app.runtime_view.events.event_selected, 0);
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::RuntimeTask;
         }
@@ -695,10 +776,9 @@ mod tests {
                 app.runtime_view.poll_sort,
                 app.runtime_view.poll_descending,
                 app.runtime_view.selected_poll,
-                app.runtime_view.events.operation_selected,
                 app.runtime_view.events.event_selected,
             ),
-            (TaskPollSort::Duration, false, None, 0, 0)
+            (TaskPollSort::Duration, false, None, 0)
         );
         app.activate_mouse_row(ListTarget::RuntimeTaskPollHeader(TaskPollSort::Duration), 0);
         assert!(app.runtime_view.poll_descending);
@@ -708,7 +788,7 @@ mod tests {
         app.activate_mouse_row(ListTarget::InfoThreads, usize::MAX);
         assert_eq!(app.info_thread_selected, 0);
         app.activate_selectable_mouse_row(ListTarget::HeapBuckets, 0);
-        assert_eq!(app.heap_view.focus, HeapFocus::Buckets);
+        assert_eq!(app.heap_view.native.depth, super::super::native_ui::Depth::Root);
     }
 
     #[test]
@@ -770,10 +850,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one regression verifies consistent click sorting across every diagnostic table"
-    )]
     fn metric_header_clicks_select_and_reverse_sorting() {
         let mut app = App::offline("capture.seismograph".into());
         if let Screen::Offline { tab, .. } = &mut app.screen {
@@ -847,21 +923,10 @@ mod tests {
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::RuntimeTask;
         }
-        app.activate_mouse_row(
-            ListTarget::TaskOperationHeader(super::super::app::TaskEventOperationSort::Events),
-            0,
-        );
-        assert_eq!(
-            app.runtime_view.events.operation_sort,
-            super::super::app::TaskEventOperationSort::Events
-        );
-        assert!(app.runtime_view.events.operation_descending);
-        app.activate_mouse_row(ListTarget::TaskOccurrenceHeader(super::super::app::TaskOccurrenceSort::Thread), 0);
-        assert_eq!(
-            app.runtime_view.events.occurrence_sort,
-            super::super::app::TaskOccurrenceSort::Thread
-        );
-        assert!(!app.runtime_view.events.occurrence_descending);
+        app.activate_mouse_row(ListTarget::RuntimeTaskPolls(7, 11), 0);
+        app.activate_mouse_row(ListTarget::TaskOperations, 3);
+        assert_eq!(app.runtime_view.events.event_selected, 3);
+        assert_eq!(app.runtime_view.detail_mode, RuntimeDetailMode::Events);
 
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::Io;

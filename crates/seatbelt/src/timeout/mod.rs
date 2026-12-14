@@ -81,6 +81,15 @@
 //!   - `resilience.strategy.name`: Timeout identifier from [`Timeout::layer`]
 //!   - `resilience.event.name`: `timeout`
 //!
+//! ## Logs
+//!
+//! - Log: `seatbelt.timeout` (warning)
+//! - Emission: When the inner service does not finish before the timeout
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Timeout identifier from [`Timeout::layer`]
+//!   - `resilience.timeout.ms`: The timeout, in milliseconds
+//!
 //! # Examples
 //!
 //! ## Basic use
@@ -172,7 +181,6 @@ mod config;
 mod layer;
 mod service;
 
-#[cfg(any(feature = "metrics", test))]
 mod telemetry;
 
 pub use args::{OnTimeoutArgs, TimeoutOutputArgs, TimeoutOverrideArgs};
@@ -180,6 +188,6 @@ pub(crate) use callbacks::{OnTimeout, TimeoutOutput, TimeoutOverride};
 pub use config::TimeoutConfig;
 pub use layer::TimeoutLayer;
 pub use service::Timeout;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::TimeoutFuture;
 pub(crate) use service::TimeoutShared;

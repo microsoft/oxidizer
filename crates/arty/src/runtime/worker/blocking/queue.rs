@@ -4,19 +4,22 @@
 //! Native storage for queued blocking functions and active worker slots.
 
 use std::collections::VecDeque;
-#[cfg(not(all(test, feature = "test-util")))]
+#[cfg(not(test))]
 use std::sync::Condvar;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(all(test, feature = "test-util"))]
+#[cfg(test)]
 use tests::ScriptedCondvar as Condvar;
 
-use crate::runtime::monitoring::BlockingJob;
+use crate::runtime::thread::PoolContext;
 use crate::runtime::worker::blocking::LocalWorker;
+use crate::task::preparation::BlockingJob;
 
 pub(super) struct QueuedJob {
     pub(super) body: BlockingJob,
     pub(super) shutdown: Option<crate::runtime::shutdown::Shutdown>,
+    /// The application pool that forwarded the task. Its monitoring applies while the task runs.
+    pub(super) forwarded: Option<Arc<PoolContext>>,
 }
 
 #[derive(Default)]
@@ -38,7 +41,8 @@ impl Queue {
         }
     }
 
-    pub(super) fn push(&self, mut job: QueuedJob) -> bool {
+    #[inline]
+    pub(super) fn push(&self, job: QueuedJob) -> bool {
         let mut state = self
             .state
             .lock()
@@ -48,21 +52,20 @@ impl Queue {
             drop(job);
             return false;
         }
-        job.body
-            .enqueue(u64::try_from(state.jobs.len()).expect("blocking queue length fits u64"));
         state.jobs.push_back(job);
         drop(state);
         self.ready.notify_one();
         true
     }
 
+    #[inline]
     pub(super) fn pop(&self) -> Option<QueuedJob> {
         let mut state = self
             .state
             .lock()
             .expect("a blocking queue operation must not panic while holding its lock");
         loop {
-            #[cfg(all(test, feature = "test-util"))]
+            #[cfg(test)]
             self.ready.check_progress();
             if let Some(job) = state.jobs.pop_front() {
                 return Some(job);
@@ -77,12 +80,12 @@ impl Queue {
 
     // #[gamma::skip(stmt.delete_call, tag = "timing", reason = "Deterministic parked and unparked assertions require an intrusive worker-start hook; cross-thread snapshot timing is not a stable test oracle.")]
     fn wait<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::blocking::Worker::parked));
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
         let state = self
             .ready
             .wait(state)
             .expect("a blocking queue operation must not panic while holding its lock");
-        LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::blocking::Worker::unparked));
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
         state
     }
 
@@ -102,11 +105,11 @@ impl Default for Queue {
 }
 
 #[cfg(test)]
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::LockResult;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, LockResult};
 
     use super::*;
 
@@ -167,8 +170,9 @@ mod tests {
         queue.stop();
 
         assert!(!queue.push(QueuedJob {
-            body: BlockingJob::Plain(Box::new(move || drop(capture))),
+            body: Box::new(move || drop(capture)),
             shutdown: None,
+            forwarded: None,
         }));
 
         assert!(lifetime.upgrade().is_none());

@@ -1039,7 +1039,7 @@ fn in_range(value: __m128i, start: u8, end: u8) -> __m128i {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_nov6_sse2_short_token68_tail_stays_inside_its_slice() {
+    fn sse2_short_token68_tail_stays_inside_its_slice() {
         #[cfg(target_arch = "x86")]
         if !std::arch::is_x86_feature_detected!("sse2") {
             return;
@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_token68_rejects_entire_invalid_vectors() {
+    fn token68_rejects_entire_invalid_vectors() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1078,7 +1078,11 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_token68_padding_and_second_vectors() {
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive O(n^2) token68 padding sweep; x86 unit differential tests cover SSE2/SSE4.2 token68 lanes under Miri"
+    )]
+    fn token68_padding_and_second_vectors() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1110,7 +1114,11 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_uri_fragment_overlap_and_exact_vectors() {
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive O(n^2) URI fragment-pair sweep; x86 unit differential tests cover SSE2/SSSE3/SSE4.2 URI kernels under Miri"
+    )]
+    fn uri_fragment_overlap_and_exact_vectors() {
         let mut scanners: Vec<unsafe fn(&[u8]) -> bool> = Vec::new();
         if std::is_x86_feature_detected!("sse2") {
             scanners.push(super::is_simple_uri_tail_sse2);
@@ -1144,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_search_first_match_after_multiple_vectors() {
+    fn search_first_match_after_multiple_vectors() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1166,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_token68_masks_are_exact_classifications() {
+    fn token68_masks_are_exact_classifications() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1196,7 +1204,11 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_lower_tiers_classify_every_tail_lane() {
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive lane-by-byte lower-tier sweep; x86 unit differential tests cover every SSE2/SSE4.2 kernel under Miri"
+    )]
+    fn lower_tiers_classify_every_tail_lane() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1424,6 +1436,10 @@ mod tests {
     /// misplaced range or compare shows up as one byte in one lane disagreeing
     /// with the scalar state machine, which no random search reliably finds.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while long_sse2_scanners_cover_full_blocks_and_overlapping_tails and short_sse2_list_folds_and_lane_fallbacks_are_explicit exercise the unsafe SSE2/SSE4.2 kernels under Miri"
+    )]
     fn token_list_lanes_match_scalar_for_every_byte() {
         #[cfg(target_arch = "x86")]
         if !arch::is_x86_feature_detected!("sse2") {
@@ -1454,6 +1470,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while range_scan_matches_scalar_for_every_short_payload exercises range_masks under Miri"
+    )]
     fn range_lanes_match_scalar_for_every_byte() {
         #[cfg(target_arch = "x86")]
         if !arch::is_x86_feature_detected!("sse2") {
@@ -1472,6 +1492,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while long_sse2_scanners_cover_full_blocks_and_overlapping_tails and long_uri_paths_cover_every_available_x86_backend exercise base64 and URI kernels under Miri"
+    )]
     fn base64_and_uri_lanes_match_every_x86_backend() {
         #[cfg(target_arch = "x86")]
         if !arch::is_x86_feature_detected!("sse2") {

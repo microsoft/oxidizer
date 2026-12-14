@@ -8,23 +8,23 @@ use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, Even
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 
 fn event(kind: EventKind, id: u64, thread: u64, actor: u64) -> Event {
-    Event {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(1),
-        timestamp: EventTimestamp::from_ticks(1),
+    let allocation = Allocation::new(
+        AllocationId::new(id),
+        EventThreadId::new(actor),
+        HeapId::new(19),
+        HeapKind::General,
+        Address::new(0x1234),
+    )
+    .size(17)
+    .alignment(8);
+    Event::new(
+        ThreadId::new(thread),
+        EventSequence::new(1),
         kind,
-        payload: EventPayload::Allocation(Allocation {
-            allocation_id: AllocationId::new(id),
-            event_thread_id: EventThreadId::new(actor),
-            heap_id: HeapId::new(19),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: false,
-            address: Address::new(0x1234),
-            size: 17,
-            alignment: 8,
-        }),
-        call_stack: vec![Address::new(0x5678)],
-    }
+        EventPayload::Allocation(allocation),
+    )
+    .timestamp(EventTimestamp::from_ticks(1))
+    .call_stack(vec![Address::new(0x5678)])
 }
 
 fn ordered(mut events: Vec<Event>) -> Vec<Event> {
@@ -36,19 +36,22 @@ fn ordered(mut events: Vec<Event>) -> Vec<Event> {
 }
 
 fn resize(old: u64, new: u64, old_size: u64, new_size: u64, thread: u64) -> Event {
-    Event {
-        kind: EventKind::Reallocation,
-        payload: EventPayload::Reallocation(Reallocation {
-            allocation_id: AllocationId::new(old),
-            heap_id: HeapId::new(19),
-            heap_kind: HeapKind::General,
-            old_address: Address::new(old),
-            new_address: Address::new(new),
-            old_size,
-            new_size,
-            alignment: 8,
-        }),
-        ..event(EventKind::Allocation, old, thread, 0)
+    {
+        let mut updated = event(EventKind::Allocation, old, thread, 0);
+        updated.kind = EventKind::Reallocation;
+        updated.payload = EventPayload::Reallocation(
+            Reallocation::new(
+                AllocationId::new(old),
+                HeapId::new(19),
+                HeapKind::General,
+                Address::new(old),
+                Address::new(new),
+            )
+            .old_size(old_size)
+            .new_size(new_size)
+            .alignment(8),
+        );
+        updated
     }
 }
 
@@ -61,15 +64,16 @@ fn moving_resize_preserves_its_origin_without_consuming_a_reused_old_address() {
         allocation.address = Address::new(new);
         allocation.size = 4096;
     }
-    let input = Events {
-        events: ordered(vec![
+    let input = {
+        let mut updated = Events::default();
+        updated.events = ordered(vec![
             event(EventKind::Allocation, old, 7, 0),
             resize(old, new, 17, 4096, 9),
             event(EventKind::Allocation, old, 7, 0),
             moved_free,
             event(EventKind::Deallocation, old, 7, 0),
-        ]),
-        ..Events::default()
+        ]);
+        updated
     };
 
     let projected = seismograph_rallocator::events::callers(&input);
@@ -107,19 +111,15 @@ fn moving_resize_preserves_its_origin_without_consuming_a_reused_old_address() {
 
 #[test]
 fn in_place_resizes_update_retained_size_without_inventing_allocation_counts() {
-    let input = Events {
-        events: ordered(vec![
+    let input = {
+        let mut updated = Events::default();
+        updated.events = ordered(vec![
             event(EventKind::Allocation, 0x1234, 7, 0),
             resize(0x1234, 0x1234, 17, 128, 9),
             resize(0x1234, 0x1234, 128, 64, 9),
-        ]),
-        threads: vec![ThreadLog {
-            thread_id: ThreadId::new(7),
-            name: "origin".into(),
-            total_events: 1,
-            lost_events: 0,
-        }],
-        ..Events::default()
+        ]);
+        updated.threads = vec![{ ThreadLog::new(ThreadId::new(7)).name("origin").total_events(1) }];
+        updated
     };
 
     let projected = seismograph_rallocator::events::callers(&input);
@@ -147,9 +147,10 @@ fn orphan_resize_keeps_an_unknown_origin_when_its_new_storage_is_freed() {
         allocation.address = Address::new(0x2000);
         allocation.size = 4096;
     }
-    let input = Events {
-        events: ordered(vec![resize(0x1234, 0x2000, 17, 4096, 7), free]),
-        ..Events::default()
+    let input = {
+        let mut updated = Events::default();
+        updated.events = ordered(vec![resize(0x1234, 0x2000, 17, 4096, 7), free]);
+        updated
     };
 
     let projected = seismograph_rallocator::events::callers(&input);
@@ -184,9 +185,10 @@ fn stable_ids_follow_chronological_moves_while_preserving_input_and_recorder_ide
         free,
         stale_free,
     ]);
-    let input = Events {
-        events: [3, 2, 0, 1, 4].map(|index| chronological[index].clone()).into(),
-        ..Events::default()
+    let input = {
+        let mut updated = Events::default();
+        updated.events = [3, 2, 0, 1, 4].map(|index| chronological[index].clone()).into();
+        updated
     };
 
     let projected = seismograph_rallocator::events::callers(&input);
@@ -214,35 +216,25 @@ fn stable_ids_follow_chronological_moves_while_preserving_input_and_recorder_ide
 }
 
 #[test]
-fn gamma_survivor_projection_distinguishes_orphans_pairing_and_input_identity() {
+fn projection_distinguishes_orphans_pairing_and_input_identity() {
     let mut ignored = event(EventKind::TaskSpawned, 1, 7, 0);
     ignored.payload = EventPayload::Object(seismograph::recorder::event::ObjectId::new(1));
-    let runtime = Events {
-        total_events: 11,
-        lost_events: 3,
-        events: ordered(vec![
+    let runtime = {
+        let mut updated = Events::default();
+        updated.total_events = 11;
+        updated.lost_events = 3;
+        updated.events = ordered(vec![
             ignored,
             event(EventKind::TaskSpawned, 1, 7, 0),
             event(EventKind::Deallocation, 1, 9, 90),
             event(EventKind::Allocation, 1, 7, 70),
             event(EventKind::Deallocation, 1, 9, 90),
             event(EventKind::Allocation, 2, 7, 70),
-        ]),
-        threads: vec![
-            ThreadLog {
-                thread_id: ThreadId::new(7),
-                name: "owner".into(),
-                total_events: 2,
-                lost_events: 1,
-            },
-            ThreadLog {
-                thread_id: ThreadId::new(9),
-                name: "remote".into(),
-                total_events: 2,
-                lost_events: 0,
-            },
-        ],
-        ..Default::default()
+        ]);
+        updated.threads = vec![{ ThreadLog::new(ThreadId::new(7)).name("owner").total_events(2).lost_events(1) }, {
+            ThreadLog::new(ThreadId::new(9)).name("remote").total_events(2)
+        }];
+        updated
     };
     let projected = seismograph_rallocator::events::callers(&runtime);
     assert_eq!((projected.total_events, projected.lost_events, projected.events.len()), (11, 3, 4));
@@ -262,7 +254,7 @@ fn gamma_survivor_projection_distinguishes_orphans_pairing_and_input_identity() 
 }
 
 #[test]
-fn gamma_survivor_field_adapters_preserve_nondefault_values() {
+fn field_adapters_preserve_nondefault_values() {
     use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields, Callers, CallersFields, ThreadName, ThreadNameFields};
     let callers = Callers::from_fields(CallersFields {
         session_id: 13,
@@ -307,9 +299,10 @@ fn caller_projection_preserves_all_known_heap_kinds_and_ignores_nonallocation_ki
     let mut nonallocation = events[0].clone();
     nonallocation.kind = EventKind::TaskSpawned;
     events.push(nonallocation);
-    let projected = seismograph_rallocator::events::callers(&Events {
-        events,
-        ..Default::default()
+    let projected = seismograph_rallocator::events::callers(&{
+        let mut updated = Events::default();
+        updated.events = events;
+        updated
     });
     assert_eq!(projected.events.len(), 3);
     assert_eq!(projected.events[0].heap_kind, seismograph_rallocator::callers::HeapKind::General);
@@ -340,29 +333,19 @@ fn caller_field_constructors_preserve_log_and_actor_metadata() {
 
 #[test]
 fn caller_projection_matches_remote_frees_and_maps_allocator_actor_names() {
-    let runtime = Events {
-        total_events: 3,
-        lost_events: 2,
-        events: ordered(vec![
+    let runtime = {
+        let mut updated = Events::default();
+        updated.total_events = 3;
+        updated.lost_events = 2;
+        updated.events = ordered(vec![
             event(EventKind::Allocation, 1, 7, 70),
             event(EventKind::Deallocation, 1, 9, 90),
             event(EventKind::Deallocation, 2, 9, 90),
-        ]),
-        threads: vec![
-            ThreadLog {
-                thread_id: ThreadId::new(7),
-                name: "owner".into(),
-                total_events: 1,
-                lost_events: 0,
-            },
-            ThreadLog {
-                thread_id: ThreadId::new(9),
-                name: "remote".into(),
-                total_events: 2,
-                lost_events: 2,
-            },
-        ],
-        ..Default::default()
+        ]);
+        updated.threads = vec![{ ThreadLog::new(ThreadId::new(7)).name("owner").total_events(1) }, {
+            ThreadLog::new(ThreadId::new(9)).name("remote").total_events(2).lost_events(2)
+        }];
+        updated
     };
     let projected = seismograph_rallocator::events::callers(&runtime);
     assert_eq!((projected.total_events, projected.lost_events, projected.events.len()), (3, 2, 3));
@@ -385,29 +368,19 @@ fn caller_projection_matches_remote_frees_and_maps_allocator_actor_names() {
 
 #[test]
 fn repeated_address_keys_pair_each_lifetime_with_its_own_owner() {
-    let runtime = Events {
-        events: ordered(vec![
+    let runtime = {
+        let mut updated = Events::default();
+        updated.events = ordered(vec![
             event(EventKind::Allocation, 0x1234, 7, 0),
             event(EventKind::Deallocation, 0x1234, 9, 0),
             event(EventKind::Allocation, 0x1234, 9, 0),
             event(EventKind::Deallocation, 0x1234, 7, 0),
             event(EventKind::Allocation, 0x1234, 7, 0),
-        ]),
-        threads: vec![
-            ThreadLog {
-                thread_id: ThreadId::new(7),
-                name: "first".into(),
-                total_events: 3,
-                lost_events: 0,
-            },
-            ThreadLog {
-                thread_id: ThreadId::new(9),
-                name: "second".into(),
-                total_events: 2,
-                lost_events: 0,
-            },
-        ],
-        ..Default::default()
+        ]);
+        updated.threads = vec![{ ThreadLog::new(ThreadId::new(7)).name("first").total_events(3) }, {
+            ThreadLog::new(ThreadId::new(9)).name("second").total_events(2)
+        }];
+        updated
     };
     let projected = seismograph_rallocator::events::callers(&runtime);
     assert_eq!(projected.events[0].allocation_id, projected.events[1].allocation_id);
@@ -436,15 +409,16 @@ fn orphan_frees_do_not_match_later_allocations_or_other_addresses() {
     if let EventPayload::Allocation(allocation) = &mut other_address.payload {
         allocation.address = Address::new(0x9999);
     }
-    let runtime = Events {
-        events: ordered(vec![
+    let runtime = {
+        let mut updated = Events::default();
+        updated.events = ordered(vec![
             event(EventKind::Deallocation, 0x1234, 9, 0),
             event(EventKind::Allocation, 0x1234, 7, 0),
             other_address,
             event(EventKind::Deallocation, 0x1234, 9, 0),
             event(EventKind::Deallocation, 0x1234, 9, 0),
-        ]),
-        ..Default::default()
+        ]);
+        updated
     };
     let projected = seismograph_rallocator::events::callers(&runtime);
     assert_ne!(projected.events[0].allocation_id, projected.events[1].allocation_id);
@@ -457,13 +431,14 @@ fn orphan_frees_do_not_match_later_allocations_or_other_addresses() {
 
 #[test]
 fn missing_free_before_reuse_does_not_merge_retained_allocation_records() {
-    let runtime = Events {
-        events: ordered(vec![
+    let runtime = {
+        let mut updated = Events::default();
+        updated.events = ordered(vec![
             event(EventKind::Allocation, 0x1234, 7, 0),
             event(EventKind::Allocation, 0x1234, 9, 0),
             event(EventKind::Deallocation, 0x1234, 7, 0),
-        ]),
-        ..Default::default()
+        ]);
+        updated
     };
     let projected = seismograph_rallocator::events::callers(&runtime);
     assert_ne!(projected.events[0].allocation_id, projected.events[1].allocation_id);
@@ -480,9 +455,10 @@ fn chronological_pairing_preserves_recorder_order_and_breaks_timestamp_ties() {
     let mut reused = event(EventKind::Allocation, 0x1234, 9, 0);
     reused.timestamp = EventTimestamp::from_ticks(3);
     reused.sequence = EventSequence::new(2);
-    let runtime = Events {
-        events: vec![free, reused, allocation],
-        ..Default::default()
+    let runtime = {
+        let mut updated = Events::default();
+        updated.events = vec![free, reused, allocation];
+        updated
     };
     let projected = seismograph_rallocator::events::callers(&runtime);
     assert_eq!(projected.events[0].kind, seismograph_rallocator::callers::EventKind::Deallocated);

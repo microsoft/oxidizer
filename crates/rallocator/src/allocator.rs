@@ -92,6 +92,8 @@ impl<B: Backend> Rallocator<B> {
 
 // SAFETY: The sealed backend implementations return disjoint, aligned blocks
 // and preserve GlobalAlloc's failure, resizing, and cross-thread free contracts.
+// The synchronous allocation recording helpers in crate::recording must not
+// unwind across GlobalAlloc.
 unsafe impl<B: Backend> GlobalAlloc for Rallocator<B> {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

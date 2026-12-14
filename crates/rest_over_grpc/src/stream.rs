@@ -232,7 +232,7 @@ fn parse_quality(value: &str) -> Option<u16> {
 }
 
 #[test]
-fn gamma_round2_quality_parser_rejects_malformed_before_negotiation() {
+fn quality_parser_rejects_malformed_before_negotiation() {
     for value in ["2", "0.x", "0.+5", "0.0001", "1.001", "-1"] {
         assert_eq!(parse_quality(value), None, "{value}");
     }

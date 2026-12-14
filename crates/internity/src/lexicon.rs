@@ -111,7 +111,7 @@ impl<S: BuildHasher> Lexicon for LocalLexicon<S> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<S: BuildHasher> Lexicon for crate::ThreadedLexicon<S> {
     fn intern(&mut self, value: &str) -> Sym {
         Self::intern(self, value)

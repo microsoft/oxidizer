@@ -126,11 +126,11 @@ fn placeholder(contents: &str) -> Placeholder<'_> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod segment_tests {
     use super::{Placeholder, Segment, split};
 
     #[test]
-    fn gamma_survivor_segments_have_no_empty_literals_or_skipped_text() {
+    fn segments_have_no_empty_literals_or_skipped_text() {
         assert_eq!(
             split("{a}{b}x").unwrap(),
             [

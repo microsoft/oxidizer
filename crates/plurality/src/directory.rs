@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_room_requires_strictly_unused_capacity() {
+    fn room_requires_strictly_unused_capacity() {
         let empty = UnsafeCell::new(Vec::<u32>::new());
         let partial = UnsafeCell::new(Vec::<u32>::with_capacity(2));
         let full = UnsafeCell::new(vec![1_u32, 2]);

@@ -82,7 +82,7 @@ impl FromStr for Mode {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn november_default_engines_keep_exact_platform_membership_and_order() {
+    fn default_engines_keep_exact_platform_membership_and_order() {
         use super::Mode;
 
         assert_eq!(Mode::default_set_for(true), [Mode::Criterion, Mode::Gungraun, Mode::Allocations]);
@@ -91,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_default_engine_order_tracks_platform_support() {
+    fn default_engine_order_tracks_platform_support() {
         #[cfg(target_os = "linux")]
         assert_eq!(
             super::Mode::default_set(),

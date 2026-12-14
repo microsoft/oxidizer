@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_foreign_owner_cannot_remove_a_matching_live_pointer_from_the_registered_owner_queue() {
+    fn foreign_owner_cannot_remove_a_matching_live_pointer_from_the_registered_owner_queue() {
         let owner = std::thread::current().id();
         let foreign = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
         let pool = MultiPool::new();
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_registration_preallocates_the_owner_wake_queue() {
+    fn registration_preallocates_the_owner_wake_queue() {
         let owner = std::thread::current().id();
         register(owner);
         CURRENT.with_borrow(|current| {
@@ -153,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_foreign_owner_cannot_read_drain_or_clear_an_active_owner_queue() {
+    fn foreign_owner_cannot_read_drain_or_clear_an_active_owner_queue() {
         let owner = std::thread::current().id();
         let foreign = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
         let pool = MultiPool::new();

@@ -109,6 +109,19 @@ pub enum ObservationSource {
     Unavailable,
 }
 
+impl ObservationSource {
+    /// Short display label for the observation source.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unobserved => "Unobserved",
+            Self::Published => "Published",
+            Self::Busy => "Busy",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
 /// One heap lifetime. Heap identifiers are never reused.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Owner {

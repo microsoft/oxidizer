@@ -1,0 +1,28 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
+expression: rendered
+---
+80x23
+┌ Primitive Types · 1-1 of 1 · 4 retained primitive · 4 source accepted · 0 ove┐
+│Type▲                       Events        Objects    Contentions              │
+│Mutex                            4              3              4              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 1-1 of 1 ───────────────────────────────────────────────────────┐
+│Operation                       Events▲      Objects      Threads     Hotspots│
+│Contention                            4            3            3            3│
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 1-3 of 3 ──────────────────────┐
+│     Events▼ Location                      │
+│           2 …dlers/orders/checkout.rs:42:9│
+│           1 …ers/orders/checkout.rs:108:15│
+│           1 very_long_crate::deeply::neste│
+│                                           │
+└───────────────────────────────────────────┘
+┌ Stack Trace · application frames · crates/my_service/src/handlers/orders/chec┐
+│Location: crates/my_service/src/handlers/orders/checkout.rs:42:9              │
+│Backtraces were not captured for this hotspot.                                │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

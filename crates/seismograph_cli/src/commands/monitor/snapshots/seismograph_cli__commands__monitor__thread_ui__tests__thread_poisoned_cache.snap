@@ -1,0 +1,33 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/thread_ui.rs
+expression: "render(areas(80), Some(&snapshot), None, view())"
+---
+80x28
+┌ Threads ─────────────────────────────────────────────────────────────────────┐
+│The thread cache is unavailable after a panic: poisoned lock: another task    │
+│failed inside                                                                 │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Operations ──────────────────────────────────────────────────────────────────┐
+│The thread cache is unavailable after a panic: poisoned lock: another task    │
+│failed inside                                                                 │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Related Threads ─────────────────────────────────────────────────────────────┐
+│The thread cache is unavailable after a panic: poisoned lock: another task    │
+│failed inside                                                                 │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Objects ─────────────────────────────────────────────────────────────────────┐
+│The thread cache is unavailable after a panic: poisoned lock: another task    │
+│failed inside                                                                 │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace ─────────────────────────────────────────────────────────────────┐
+│The thread cache is unavailable after a panic: poisoned lock: another task    │
+│failed inside                                                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

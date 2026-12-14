@@ -8,8 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use events_once::{BoxedReceiver, Event};
 use testing_aids::{TEST_TIMEOUT, execute_or_abandon, is_mutation_testing};
 use thread_aware::Unaware;
@@ -30,7 +29,7 @@ fn canary() -> (impl Future<Output = ()>, BoxedReceiver<()>, std::sync::Weak<()>
 fn stop_via_runtime() {
     let (done, completion) = mpsc::channel();
     let owner = std::thread::spawn(move || {
-        let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+        let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
         let (canary, started, observer) = canary();
         runtime.scheduler().spawn_anywhere(Unaware(canary), |_, Unaware(canary)| canary);
         futures::executor::block_on(started).unwrap();

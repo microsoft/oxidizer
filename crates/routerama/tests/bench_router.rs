@@ -52,6 +52,7 @@ fn static_resolver_resolves_every_route() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "benchmark router drift guard; redundant with static resolver check under Miri")]
 fn dynamic_resolver_registers_and_resolves_every_route() {
     let resolver = build_bench_dyn();
     for (name, template, _tys) in ROUTES {
@@ -64,6 +65,7 @@ fn dynamic_resolver_registers_and_resolves_every_route() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "benchmark router drift guard; redundant with static resolver check under Miri")]
 fn every_benchmark_lookup_hits_both_resolvers() {
     let static_resolver = BenchRoute::resolver();
     let dynamic_resolver = build_bench_dyn();

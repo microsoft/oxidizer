@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: "render_sized(&app, width, height)"
+---
+80x24
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  R│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Live event-class rates · events/s ───────────────────────────────────────────┐
+│Allocations 5/s  General 0/s  Arc deref 0/s  Runtime 9/s  I/O 0/s  Cache 0/s  │
+│9   │                                                                        ⠈│
+│    │                                                                        ⢀│
+│    │                                                                         │
+│0   │                                                                        ⢀│
+│    └─────────────────────────────────────────────────────────────────────────│
+│-1.0s                                                                      now│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Info ────────────────────────────────┐┌ Thread activity · live ──────────────┐
+│Connection                            ││#1 live-wor ██32/64 50%   16/s    █   │
+│Monitor version   : 98.76.54          ││#2 live-wor ██32/64 50%   16/s    █   │
+│Server version    : unknown           ││#3 live-wor ██32/64 50%   16/s    █   │
+│Name              : worker            ││                                      │
+│Instance          : west              ││                                      │
+│PID               : 42                ││                                      │
+│OS owner          : 1001              ││                                      │
+│Endpoint          : …010101010101.sock││                                      │
+│Recording                             ││                                      │
+└──────────────────────────────────────┘└ 1/3 threads ─────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [

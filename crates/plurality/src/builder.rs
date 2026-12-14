@@ -130,7 +130,7 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
             mask: chunk_size - 1,
             max_chunks: self.max_chunks,
             chunks_allocated: AtomicU32::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             bytes_allocated: AtomicUsize::new(0),
             chunk_layout: layout,
             directory: UnsafeCell::new(Vec::new()),

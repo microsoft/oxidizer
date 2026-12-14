@@ -191,11 +191,11 @@ impl From<crate::ClockControl> for InactiveClock<Isolated> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod relocation_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_inactive_clock_relocation_preserves_original_isolated_registration() {
+    fn inactive_clock_relocation_preserves_original_isolated_registration() {
         let builder = thread_aware::ThreadBuilder::default();
         let source = builder.build(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
         let destination = builder.build(std::thread::current().id());

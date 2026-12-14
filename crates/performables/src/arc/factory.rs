@@ -1,13 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use thread_aware_core::{Thread, ThreadAware};
 
+#[derive(derive_more::Debug)]
 pub(super) struct Factory<T: ?Sized> {
+    #[debug(skip)]
     materializer: Arc<dyn Materializer<T>>,
     source: Option<Thread>,
 }
@@ -109,18 +110,12 @@ impl<T: ?Sized> Factory<T> {
     }
 }
 
-impl<T: ?Sized> fmt::Debug for Factory<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Factory").field("source", &self.source).finish_non_exhaustive()
-    }
-}
-
 trait Materializer<T: ?Sized>: Send + Sync {
     fn materialize(&self, current: &T, source: Option<&Thread>, destination: &Thread) -> Box<T>;
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod relocation_tests {
     use super::*;
 
     #[derive(Clone, Default)]
@@ -137,7 +132,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_unrecorded_factory_forwards_the_supplied_source() {
+    fn unrecorded_factory_forwards_the_supplied_source() {
         let (source, destination) = thread_aware::Relocator::between_threads().relocate(&mut ());
         let (current, factory) = Factory::from_data(Probe::default(), std::convert::identity);
         assert!(factory.source.is_none());

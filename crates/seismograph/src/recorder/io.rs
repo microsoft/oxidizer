@@ -11,6 +11,7 @@ macro_rules! identifier {
         #[doc = $description]
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(transparent)]
+        #[non_exhaustive]
         pub struct $name(NonZeroU64);
 
         impl $name {
@@ -155,6 +156,7 @@ impl IoOutcome {
 
 /// Fixed numeric context carried by an I/O event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct IoEvent {
     /// Identity shared by the start and finish events of one operation.
     pub operation_id: IoOperationId,
@@ -174,6 +176,67 @@ pub struct IoEvent {
     pub resource_kind: IoResourceKind,
     /// Current operation outcome.
     pub outcome: IoOutcome,
+}
+
+impl IoEvent {
+    /// Creates I/O context for an operation, resource, kind, and outcome.
+    ///
+    /// Buffer identity is absent, and all byte and span counts are zero.
+    #[inline]
+    #[must_use]
+    pub const fn new(operation_id: IoOperationId, resource_id: IoResourceId, resource_kind: IoResourceKind, outcome: IoOutcome) -> Self {
+        Self {
+            operation_id,
+            resource_id,
+            buffer_id: None,
+            requested_bytes: 0,
+            completed_bytes: 0,
+            buffer_len: 0,
+            buffer_span_count: 0,
+            resource_kind,
+            outcome,
+        }
+    }
+
+    /// Sets the logical byte buffer or view identity.
+    #[inline]
+    #[must_use]
+    pub const fn buffer_id(mut self, buffer_id: BufferId) -> Self {
+        self.buffer_id = Some(buffer_id);
+        self
+    }
+
+    /// Sets the requested byte count.
+    #[inline]
+    #[must_use]
+    pub const fn requested_bytes(mut self, requested_bytes: u64) -> Self {
+        self.requested_bytes = requested_bytes;
+        self
+    }
+
+    /// Sets the completed byte count.
+    #[inline]
+    #[must_use]
+    pub const fn completed_bytes(mut self, completed_bytes: u64) -> Self {
+        self.completed_bytes = completed_bytes;
+        self
+    }
+
+    /// Sets the logical buffer length.
+    #[inline]
+    #[must_use]
+    pub const fn buffer_len(mut self, buffer_len: u64) -> Self {
+        self.buffer_len = buffer_len;
+        self
+    }
+
+    /// Sets the logical buffer span count.
+    #[inline]
+    #[must_use]
+    pub const fn buffer_span_count(mut self, buffer_span_count: u32) -> Self {
+        self.buffer_span_count = buffer_span_count;
+        self
+    }
 }
 
 #[cfg(test)]

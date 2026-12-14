@@ -282,7 +282,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november6_allocation_native_write_forwards_nonempty_bytes_and_returns_errors() {
+    fn allocation_native_write_forwards_nonempty_bytes_and_returns_errors() {
         struct Restore(Option<TestAllocationSources>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -310,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_allocation_entrypoints_preserve_initialization_order_identity_and_native_write_errors_without_io() {
+    fn actual_allocation_entrypoints_preserve_initialization_order_identity_and_native_write_errors_without_io() {
         thread_local! {
             static EVENTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -363,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_allocation_json_preserves_bytes_and_directory_and_serialization_errors() {
+    fn allocation_json_preserves_bytes_and_directory_and_serialization_errors() {
         struct Invalid;
         impl Serialize for Invalid {
             fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
@@ -404,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_allocation_artifact_reader_preserves_counts_labels_and_identity() {
+    fn allocation_artifact_reader_preserves_counts_labels_and_identity() {
         let result = read_artifact_with(
             Path::new("allocation.json"),
             "native::case".into(),
@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_allocation_worker_payload_validates_probe_and_iteration_count() {
+    fn allocation_worker_payload_validates_probe_and_iteration_count() {
         let report = workload_report(Some(1));
         let operation = report.operations().find(|(name, _)| *name == "workload").unwrap().1;
         let expected = (operation.total_bytes_allocated(), operation.total_allocations_count());
@@ -492,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_allocation_prime_enables_only_authorized_worker_state() {
+    fn allocation_prime_enables_only_authorized_worker_state() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetAllocationState;
         for present in [false, true] {
@@ -525,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_single_allocation_boundary() {
+    fn single_allocation_boundary() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetAllocationState;
         MEASURED.store(false, Ordering::Relaxed);

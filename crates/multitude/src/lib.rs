@@ -491,15 +491,15 @@ mod allocator_impl;
 mod arc;
 mod arena;
 mod arena_builder;
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 mod arena_stats;
 mod r#box;
 mod coerce;
 mod cow;
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 pub mod de;
-#[cfg(feature = "dst")]
+#[cfg(any(test, feature = "dst"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "dst")))]
 pub mod dst;
 mod error;
@@ -516,16 +516,16 @@ mod tests_support;
 
 // Integrations that expose named types are public; integrations that only
 // add impls and inherent methods remain private.
-#[cfg(feature = "bytemuck")]
+#[cfg(any(test, feature = "bytemuck"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytemuck")))]
 pub mod bytemuck;
-#[cfg(feature = "bytes")]
+#[cfg(any(test, feature = "bytes"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytes")))]
 mod bytes;
-#[cfg(feature = "bytesbuf")]
+#[cfg(any(test, feature = "bytesbuf"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytesbuf")))]
 mod bytesbuf;
-#[cfg(feature = "zerocopy")]
+#[cfg(any(test, feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "zerocopy")))]
 pub mod zerocopy;
 
@@ -533,7 +533,7 @@ pub use self::alloc_handle::Alloc;
 pub use self::arc::Arc;
 pub use self::arena::Arena;
 pub use self::arena_builder::ArenaBuilder;
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
 pub use self::arena_stats::ArenaStats;
 pub use self::r#box::Box;

@@ -372,7 +372,7 @@ fn trim_ows(bytes: &[u8]) -> &[u8] {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_afternoon_failed_vector_folds_retain_an_absorbing_rejected_state() {
+    fn failed_vector_folds_retain_an_absorbing_rejected_state() {
         let mut state = super::ListScan::new();
         assert!(!state.push_line(0, 0, 0, 16));
         assert_eq!(state.finish(&[], super::EmptyMembers::Skip), super::TokenListScan::Rejected);
@@ -421,7 +421,8 @@ mod tests {
     fn scan_matches_the_oracle_for_every_short_alphabet_string() {
         let alphabet = b"a,\t %\0";
         let mut buffer = Vec::new();
-        for length in 0..=4 {
+        let max_len = if cfg!(miri) { 3 } else { 4 };
+        for length in 0..=max_len {
             walk(alphabet, length, &mut buffer);
         }
     }

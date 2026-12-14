@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `bytesbuf`, `seismograph`, and `seismograph_io`, which release incompatible versions.
+- Declare required features on integration test targets and update inherited workspace dependency requirements.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `multitude_macros` from `=0.15.0` to `=0.16.0`.
+
 ## [0.15.0] - 2026-11-24
 
 - Breaking: Update BytesBuf integration to its new defining contracts.

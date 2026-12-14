@@ -4,7 +4,7 @@
 [package]
 name = "fetch_hyper"
 description = "Hyper-based HTTP transport utilities for fetch."
-version = "0.13.0"
+version = "0.14.0"
 readme = "README.md"
 keywords = ["oxidizer", "hyper", "fetch", "http", "tls"]
 categories = ["network-programming"]
@@ -97,6 +97,10 @@ wiremock = { workspace = true }
 
 [[test]]
 name = "smoke"
+required-features = ["native-tls"]
+
+[[test]]
+name = "native_tls_identity"
 required-features = ["native-tls"]
 
 [[test]]

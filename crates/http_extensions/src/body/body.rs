@@ -748,7 +748,6 @@ mod tests {
     use std::task::Waker;
 
     use bytes::Bytes;
-    use bytesbuf::mem::GlobalPool;
     use futures::executor::block_on;
     use http_body_util::StreamBody;
     use ohno::{ErrorExt, Labeled};
@@ -888,7 +887,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_success() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
         let data = BytesView::copied_from_slice(b"test data", &memory);
         let stream = futures::stream::iter(vec![Ok(data)]);
 
@@ -898,7 +897,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_exceeds() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
         let data1 = BytesView::copied_from_slice(b"test data 1", &memory);
         let data2 = BytesView::copied_from_slice(b"test data 2", &memory);
         let stream = futures::stream::iter(vec![Ok(data1), Ok(data2)]);
@@ -913,7 +912,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_stream_error() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
 
         let error_stream = futures::stream::iter(vec![
             Ok(BytesView::copied_from_slice(b"valid data", &memory)),
@@ -929,7 +928,7 @@ mod tests {
 
     #[test]
     fn collect_with_custom_limit() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
         let data = BytesView::copied_from_slice(&[0u8; 1000], &memory);
         let stream = futures::stream::iter(vec![Ok(data)]);
 
@@ -950,7 +949,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_default() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
         let data = BytesView::copied_from_slice(b"test", &memory);
         let stream = futures::stream::iter(vec![Ok(data)]);
 
@@ -1024,7 +1023,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_at_boundary() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
         let data = BytesView::copied_from_slice(&[0u8; 100], &memory);
         let stream = futures::stream::iter(vec![Ok(data)]);
 
@@ -1034,7 +1033,7 @@ mod tests {
 
     #[test]
     fn collect_with_limit_exceeds_boundary() {
-        let memory = GlobalPool::new();
+        let memory = crate::testing::MEMORY.clone();
         let data = BytesView::copied_from_slice(&[0u8; 101], &memory);
         let stream = futures::stream::iter(vec![Ok(data)]);
 

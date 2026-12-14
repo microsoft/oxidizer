@@ -306,9 +306,9 @@ where
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod gamma_round2_tests {
+mod harness_tests {
     #[test]
-    fn nov4_public_mode_query_and_abandon_routing_use_the_injected_environment() {
+    fn public_mode_query_and_abandon_routing_use_the_injected_environment() {
         for mode in [false, true] {
             let count = crate::test_hooks::with_background(|| {
                 crate::test_hooks::with_mode(mode, || {
@@ -321,7 +321,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn nov4_public_watchdog_wrapper_signals_and_joins_the_injected_watchdog() {
+    fn public_watchdog_wrapper_signals_and_joins_the_injected_watchdog() {
         let joined = crate::test_hooks::with_watchdog(|| {
             crate::test_hooks::with_mode(false, || {
                 assert_eq!(super::execute_or_terminate_process(|| 83), 83);
@@ -331,7 +331,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn nov4_watchdog_completion_selects_native_termination_only_for_failure_with_code_112() {
+    fn watchdog_completion_selects_native_termination_only_for_failure_with_code_112() {
         super::complete_watchdog(Ok(()));
         for completion in [
             Err(super::mpsc::RecvTimeoutError::Timeout),
@@ -342,7 +342,7 @@ mod gamma_round2_tests {
     }
     #[test]
     #[serial_test::serial]
-    fn nov4_mutation_mode_runs_the_callback_on_the_calling_thread_without_a_watchdog() {
+    fn mutation_mode_runs_the_callback_on_the_calling_thread_without_a_watchdog() {
         let owner = std::thread::current().id();
         let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = std::sync::Arc::clone(&runs);
@@ -362,7 +362,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_native_watchdog_join_observes_an_actual_thread_failure_instead_of_detaching_it() {
+    fn native_watchdog_join_observes_an_actual_thread_failure_instead_of_detaching_it() {
         let watchdog = std::thread::spawn(|| panic!("round2 controlled watchdog failure"));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::Watchdog::Native(watchdog).join()));
         _ = result.unwrap_err();
@@ -370,7 +370,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_native_abandon_wrapper_spawns_and_delivers_the_actual_thread_result() {
+    fn native_abandon_wrapper_spawns_and_delivers_the_actual_thread_result() {
         let owner = std::thread::current().id();
         let (sent, received) = std::sync::mpsc::channel();
         let result = super::execute_or_abandon_mode(
@@ -393,7 +393,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_abandon_decision_runs_exactly_one_foreground_or_background_path() {
+    fn abandon_decision_runs_exactly_one_foreground_or_background_path() {
         for mutation_mode in [false, true] {
             let runs = Cell::new(0);
             let background = Cell::new(0);
@@ -416,7 +416,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_watchdog_orchestration_signals_then_joins_after_success_or_panic() {
+    fn watchdog_orchestration_signals_then_joins_after_success_or_panic() {
         assert!(format!("{:?}", watchdog_builder()).contains("test watchdog"));
         for mutation_mode in [false, true] {
             for panics in [false, true] {
@@ -462,7 +462,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_mutation_mode_parses_only_one_from_the_exact_named_variable() {
+    fn mutation_mode_parses_only_one_from_the_exact_named_variable() {
         for value in [None, Some(""), Some("0"), Some("1"), Some("xyzzy"), Some(" 1"), Some("1 ")] {
             assert_eq!(
                 mutation_testing_from(|name| {
@@ -476,7 +476,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_watchdog_terminates_only_unsuccessful_completion_with_the_exact_code() {
+    fn watchdog_terminates_only_unsuccessful_completion_with_the_exact_code() {
         for completion in [
             Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout),
@@ -492,7 +492,7 @@ mod gamma_round2_tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_async_execution_constructs_and_polls_through_pending_to_completion() {
+    fn async_execution_constructs_and_polls_through_pending_to_completion() {
         let constructed = Cell::new(false);
         let polls = Cell::new(0);
         let result = Cell::new(0);

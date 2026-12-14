@@ -99,7 +99,7 @@
 //! * The **`std` Cargo feature** *(enabled by default)* enables the `ThreadBuilder` runtime
 //!   integration API. Disable it for `#![no_std]` environments; the crate then requires `alloc`
 //!   and pointer-width atomics.
-#![cfg_attr(feature = "std", doc = "  See [`ThreadBuilder`] for coordinate construction.")]
+#![cfg_attr(any(test, feature = "std"), doc = "  See [`ThreadBuilder`] for coordinate construction.")]
 //! * **`derive`** *(default)*: Re-exports the `#[derive(ThreadAware)]` macro from the companion
 //!   `thread_aware_macros` crate. Disable to avoid pulling in proc-macro code in minimal
 //!   environments. For derive support without `std`, use
@@ -144,13 +144,13 @@ mod wrappers;
 /// Gated on `derive` because every example is built around `#[derive(ThreadAware)]`, which is only
 /// available with that feature; this keeps the guide's examples valid in a build without it (they
 /// are simply absent) per `docs/feature-gated-doctests.md`.
-#[cfg(all(any(doc, test), feature = "derive"))]
+#[cfg(all(any(doc, test), any(test, feature = "derive")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "derive")))]
 pub mod documentation;
 
 pub mod closure;
 
-#[cfg(feature = "test-utils")]
+#[cfg(any(test, feature = "test-utils"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-utils")))]
 mod relocate;
 #[cfg(any(test, feature = "std"))]
@@ -227,7 +227,7 @@ mod thread;
 /// ```
 #[cfg(any(test, feature = "derive"))]
 pub use ::thread_aware_macros::ThreadAware;
-#[cfg(feature = "test-utils")]
+#[cfg(any(test, feature = "test-utils"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-utils")))]
 pub use relocate::Relocator;
 #[cfg(any(test, feature = "std"))]

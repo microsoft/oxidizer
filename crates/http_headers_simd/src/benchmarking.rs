@@ -282,7 +282,7 @@ mod tests {
 
     #[cfg(feature = "std")]
     #[test]
-    fn gamma_nov6_neon_wrapper_forwards_the_exact_eligible_scanner_answer() {
+    fn neon_wrapper_forwards_the_exact_eligible_scanner_answer() {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -320,7 +320,7 @@ mod tests {
 
     #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     #[test]
-    fn gamma_afternoon_uri_backend_policy_requires_an_available_isa_and_preserves_lazy_detection() {
+    fn uri_backend_policy_requires_an_available_isa_and_preserves_lazy_detection() {
         for bytes in [
             b"/short".as_slice(),
             b"relative/long/path",
@@ -342,14 +342,12 @@ mod tests {
         }
     }
 
-    #[cfg(all(not(feature = "std"), any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
-    use std::arch;
     #[cfg(not(feature = "std"))]
     use std::vec;
 
     use super::*;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
     fn assert_direct_uri_backends(path: &[u8], expected: bool) {
         assert_eq!(is_simple_uri_path_sse2(path), Some(expected));
         assert_eq!(
@@ -363,7 +361,7 @@ mod tests {
         assert_eq!(is_simple_uri_path_neon(path), None);
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(feature = "std", target_arch = "aarch64"))]
     fn assert_direct_uri_backends(path: &[u8], expected: bool) {
         assert_eq!(is_simple_uri_path_sse2(path), None);
         assert_eq!(is_simple_uri_path_ssse3(path), None);
@@ -372,6 +370,14 @@ mod tests {
             is_simple_uri_path_neon(path),
             arch::is_aarch64_feature_detected!("neon").then_some(expected)
         );
+    }
+
+    #[cfg(all(not(feature = "std"), any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    fn assert_direct_uri_backends(path: &[u8], _expected: bool) {
+        assert_eq!(is_simple_uri_path_sse2(path), None);
+        assert_eq!(is_simple_uri_path_ssse3(path), None);
+        assert_eq!(is_simple_uri_path_sse42(path), None);
+        assert_eq!(is_simple_uri_path_neon(path), None);
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]

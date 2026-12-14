@@ -118,7 +118,7 @@ fn reservation_block_size(bytes_remaining: usize) -> NonZero<BlockSize> {
 }
 
 #[test]
-fn gamma_round2_transparent_reservation_plans_keep_exact_block_counts_and_lengths() {
+fn transparent_reservation_plans_keep_exact_block_counts_and_lengths() {
     let maximum = BlockSize::MAX as usize;
     let cases = [
         Some((1, 1)),

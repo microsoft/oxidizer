@@ -98,9 +98,9 @@ fn main() {
         Telemetry::client(sink.clone())
             .request_header_data_classes([(REQUEST_ID, PUBLIC)])
             .response_header_data_classes([(ETAG, PUBLIC)])
-            .request_body_media_types(["application/json"])
+            .log_request_bodies(["application/json"], PUBLIC)
             .expect("the media type is valid")
-            .response_body_media_types(["application/json"])
+            .log_response_bodies(["application/json"], PUBLIC)
             .expect("the media type is valid"),
         Telemetry::server(sink),
         handler,

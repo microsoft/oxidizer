@@ -307,7 +307,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use bytesbuf::mem::{GlobalPool, OpaqueMemory};
     use http::StatusCode;
     use http_extensions::FakeHandler;
     use observed::Sink;
@@ -321,7 +320,7 @@ mod tests {
     fn custom_deps() -> CustomDeps {
         CustomDeps {
             clock: ClockControl::new().to_clock(),
-            memory: OpaqueMemory::new(GlobalPool::new()),
+            memory: crate::testing::MEMORY.clone().into(),
             sink: Sink::noop(),
             extras: (),
         }
@@ -365,7 +364,7 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let deps = CustomDeps {
             clock: ClockControl::new().to_clock(),
-            memory: OpaqueMemory::new(GlobalPool::new()),
+            memory: crate::testing::MEMORY.clone().into(),
             sink: Sink::noop(),
             extras: unaware(Arc::clone(&counter)),
         };

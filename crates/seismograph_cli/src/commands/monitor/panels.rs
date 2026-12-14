@@ -16,7 +16,7 @@ pub(super) const TABS: [(MonitorTab, &str); 10] = [
     (MonitorTab::Primitives, "  Primitives  "),
     (MonitorTab::Threads, "  Threads  "),
     (MonitorTab::Runtime, "  Runtime  "),
-    (MonitorTab::RuntimeTask, " Runtime Task "),
+    (MonitorTab::RuntimeTask, "  Detail  "),
     (MonitorTab::Io, "  I/O  "),
     (MonitorTab::Cache, "  Cache  "),
 ];
@@ -60,8 +60,9 @@ enum Split {
     RuntimeTaskSummaryRows,
     RuntimeTaskPollColumns,
     RuntimeTaskDurationColumns,
-    RuntimeTaskEventColumns,
     RuntimeTaskStackColumns,
+    RuntimeWorkerDetailRows,
+    RuntimeWorkerDetailColumns,
     Io,
     Cache,
     Hotspots,
@@ -70,12 +71,12 @@ enum Split {
 #[derive(Default)]
 pub(super) struct Panels {
     pub(super) rows: super::mouse::MouseRows,
-    sizes: [Option<Constraint>; 26],
+    sizes: [Option<Constraint>; 27],
     dragging: Option<(MonitorTab, Split)>,
 }
 
 pub(super) struct Arrangement {
-    pub(super) areas: [Rect; 8],
+    pub(super) areas: [Rect; 7],
     dividers: Vec<Divider>,
 }
 
@@ -92,34 +93,54 @@ impl Panels {
         self.arrange(MonitorTab::Runtime, area)
     }
 
+    /// Places the async worker summary above Busy Periods and Executor Cycles panes.
+    pub(super) fn arrange_runtime_worker_detail(&self, area: Rect) -> Arrangement {
+        let mut dividers = Vec::new();
+        let mut areas = [Rect::default(); 7];
+        let [summary, body] = self.split_pane(
+            &mut dividers,
+            Split::RuntimeWorkerDetailRows,
+            Direction::Vertical,
+            area,
+            Constraint::Length(8),
+        );
+        let [periods, cycles] = self.split_pane(
+            &mut dividers,
+            Split::RuntimeWorkerDetailColumns,
+            Direction::Horizontal,
+            body,
+            Constraint::Percentage(55),
+        );
+        areas[..3].copy_from_slice(&[summary, periods, cycles]);
+        Arrangement { areas, dividers }
+    }
+
     pub(super) fn cancel_drag(&mut self) {
         self.dragging = None;
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one layout dispatcher keeps every tab's draggable split hierarchy together"
-    )]
+    fn split_pane(&self, dividers: &mut Vec<Divider>, id: Split, direction: Direction, parent: Rect, default: Constraint) -> [Rect; 2] {
+        let constraint = self.sizes[id as usize].unwrap_or(default);
+        let [first, second] = Layout::new(direction, [constraint, Constraint::Min(3)]).areas(parent);
+        let hit = match direction {
+            Direction::Horizontal => Rect::new(second.x.saturating_sub(1), parent.y, 2, parent.height),
+            Direction::Vertical => Rect::new(parent.x, second.y.saturating_sub(1), parent.width, 2),
+        };
+        if first.width > 0 && first.height > 0 && second.width > 0 && second.height > 0 {
+            dividers.push(Divider {
+                split: id,
+                direction,
+                parent,
+                hit,
+            });
+        }
+        [first, second]
+    }
+
     pub(super) fn arrange(&self, tab: MonitorTab, area: Rect) -> Arrangement {
         let mut dividers = Vec::new();
-        let mut split = |id, direction, parent, default| {
-            let constraint = self.sizes[id as usize].unwrap_or(default);
-            let [first, second] = Layout::new(direction, [constraint, Constraint::Min(3)]).areas(parent);
-            let hit = match direction {
-                Direction::Horizontal => Rect::new(second.x.saturating_sub(1), parent.y, 2, parent.height),
-                Direction::Vertical => Rect::new(parent.x, second.y.saturating_sub(1), parent.width, 2),
-            };
-            if first.width > 0 && first.height > 0 && second.width > 0 && second.height > 0 {
-                dividers.push(Divider {
-                    split: id,
-                    direction,
-                    parent,
-                    hit,
-                });
-            }
-            [first, second]
-        };
-        let mut areas = [Rect::default(); 8];
+        let mut split = |id, direction, parent, default| self.split_pane(&mut dividers, id, direction, parent, default);
+        let mut areas = [Rect::default(); 7];
         match tab {
             MonitorTab::Info => {
                 let [activity, bottom] = split(Split::Info, Direction::Vertical, area, Constraint::Percentage(45));
@@ -172,28 +193,13 @@ impl Panels {
                     Constraint::Percentage(50),
                 );
                 let [notice, events] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bottom);
-                let [operations, event_details] = split(
-                    Split::RuntimeTaskEventColumns,
-                    Direction::Horizontal,
-                    events,
-                    Constraint::Length(32),
-                );
-                let [occurrences, stack] = split(
+                let [operations, stack] = split(
                     Split::RuntimeTaskStackColumns,
                     Direction::Horizontal,
-                    event_details,
-                    Constraint::Percentage(55),
+                    events,
+                    Constraint::Percentage(50),
                 );
-                areas = [
-                    summary,
-                    polls,
-                    poll_duration,
-                    scheduling_delay,
-                    notice,
-                    operations,
-                    occurrences,
-                    stack,
-                ];
+                areas = [summary, polls, poll_duration, scheduling_delay, notice, operations, stack];
             }
             MonitorTab::Io => {
                 [areas[0], areas[1]] = split(Split::Io, Direction::Vertical, area, Constraint::Percentage(35));
@@ -215,6 +221,15 @@ impl Panels {
 
     fn handle_mouse(&mut self, event: MouseEvent, tab: MonitorTab, area: Rect) {
         let arrangement = self.arrange(tab, area);
+        self.handle_mouse_arrangement(event, tab, &arrangement);
+    }
+
+    fn handle_mouse_worker_detail(&mut self, event: MouseEvent, area: Rect) {
+        let arrangement = self.arrange_runtime_worker_detail(area);
+        self.handle_mouse_arrangement(event, MonitorTab::RuntimeTask, &arrangement);
+    }
+
+    fn handle_mouse_arrangement(&mut self, event: MouseEvent, tab: MonitorTab, arrangement: &Arrangement) {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.dragging = arrangement
@@ -312,6 +327,18 @@ impl App {
             }
             return;
         }
+        if tab == MonitorTab::RuntimeTask
+            && matches!(
+                self.runtime_view.detail_mode,
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles
+            )
+        {
+            self.panels.handle_mouse_worker_detail(event, content);
+            if self.panels.dragging.is_none() {
+                self.handle_row_click(event, area);
+            }
+            return;
+        }
         self.panels.handle_mouse(event, tab, content);
         if self.panels.dragging.is_none() {
             self.handle_row_click(event, area);
@@ -348,7 +375,7 @@ const fn info_scroll_key(kind: MouseEventKind) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_minimum_panel_geometry_and_popup_cancel_drag() {
+    fn minimum_panel_geometry_and_popup_cancel_drag() {
         use super::*;
         let mut panels = Panels::default();
         panels.sizes[Split::Io as usize] = Some(Constraint::Length(99));
@@ -378,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_tab_mouse_rows_match_tiny_connected_layout() {
+    fn tab_mouse_rows_match_tiny_connected_layout() {
         for (height, expected) in [(3, MonitorTab::Info), (4, MonitorTab::Hotspots)] {
             let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
             let mut app = App::with_io(io);
@@ -444,7 +471,6 @@ mod tests {
             Split::RuntimeTaskSummaryRows,
             Split::RuntimeTaskPollColumns,
             Split::RuntimeTaskDurationColumns,
-            Split::RuntimeTaskEventColumns,
             Split::RuntimeTaskStackColumns,
         ];
         let arrangement = Panels::default().arrange(MonitorTab::RuntimeTask, area);

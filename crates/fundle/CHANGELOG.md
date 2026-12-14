@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.3] - 2026-12-09
+
+- Replace `trybuild` tests with direct contract checks and align with the `fundle` version group at `0.4.3`.
+- Update the local requirement for `fundle_macros` from `=0.4.2` to `=0.4.3`.
+
 ## [0.4.2] - 2026-11-24
 
 - Update the fundle_macros requirement to the resolved group release.

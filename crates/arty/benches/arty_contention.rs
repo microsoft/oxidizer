@@ -36,8 +36,7 @@ use std::pin::Pin;
 use std::task::{Context as PollContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
 use criterion::{BenchmarkId, Criterion, Throughput};
 #[cfg(target_os = "linux")]
@@ -101,7 +100,7 @@ impl ArtyCase {
     fn new(workers: usize) -> Self {
         let case = Self {
             runtime: Runtime::builder()
-                .workers(WorkersPolicy::exactly(workers))
+                .thread_pool(ThreadPool::new().async_workers(workers))
                 .build()
                 .expect("benchmark runtime construction must succeed"),
             cache: Cache::new(),
@@ -141,7 +140,7 @@ impl ArtyNestedRetainedWakerCase {
     fn new(workers: usize) -> Self {
         let case = Self {
             runtime: Runtime::builder()
-                .workers(WorkersPolicy::exactly(workers))
+                .thread_pool(ThreadPool::new().async_workers(workers))
                 .build()
                 .expect("benchmark runtime construction must succeed"),
         };

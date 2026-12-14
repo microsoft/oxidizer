@@ -69,7 +69,7 @@ mod events {
     }
 
     #[test]
-    fn gamma_round2_nested_fallback_builders_preserve_the_inherited_primary_role() {
+    fn nested_fallback_builders_preserve_the_inherited_primary_role() {
         futures::executor::block_on(async {
             for fallback in [false, true] {
                 let clock = Clock::new_frozen();
@@ -96,7 +96,7 @@ mod events {
     }
 
     #[tokio::test]
-    async fn gamma_round2_transform_building_preserves_telemetry_and_each_tiers_role() {
+    async fn transform_building_preserves_telemetry_and_each_tiers_role() {
         for root in [false, true] {
             let clock = Clock::new_frozen();
             let roles = Roles::default();

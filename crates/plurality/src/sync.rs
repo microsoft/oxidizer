@@ -215,7 +215,7 @@ impl_handle_common_unsized!(Arc);
 
 #[cfg(all(test, not(loom)))]
 #[test]
-fn nov4_arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
+fn arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
     let pool = crate::Pool::<u32>::new();
     let value = pool.alloc_arc(19);
     // SAFETY: this test is the sole owner and restores the artificial count

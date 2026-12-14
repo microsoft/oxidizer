@@ -10,8 +10,7 @@ mod support;
 use std::future::pending;
 use std::sync::{Arc, mpsc};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use arty_tokio::TokioCompatExt as _;
 use support::{TEST_TIMEOUT, stop_bounded};
 use tokio::runtime::{Builder, Handle};
@@ -21,7 +20,7 @@ fn owned_runtime_stays_alive_until_blocking_shutdown_completes() {
     let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let handle = tokio.handle().clone();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .tokio_compat_with(tokio)
         .build()
         .unwrap();
@@ -43,7 +42,7 @@ fn worker_shutdown_cancels_arty_task_awaited_by_tokio_blocking_task() {
     let shutdown = std::thread::spawn(move || {
         let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
         let runtime = Runtime::builder()
-            .workers(WorkersPolicy::exactly(1))
+            .thread_pool(ThreadPool::new().async_workers(1))
             .tokio_compat_with(tokio)
             .build()
             .unwrap();
@@ -78,7 +77,7 @@ fn worker_shutdown_cancels_arty_task_awaited_by_tokio_blocking_task() {
 fn spawning_fails_after_external_tokio_runtime_is_dropped() {
     let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .tokio_compat_with(tokio.handle())
         .build()
         .unwrap();
@@ -105,7 +104,7 @@ fn external_runtime_is_not_retained_when_it_shuts_down_first() {
     let tokio = Arc::new(Builder::new_multi_thread().enable_all().build().unwrap());
     let weak = Arc::downgrade(&tokio);
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .tokio_compat_with(tokio.handle())
         .build()
         .unwrap();
@@ -129,7 +128,7 @@ fn cross_runtime_ownership_cycle_is_broken_during_shutdown() {
     let tokio = Arc::new(Builder::new_multi_thread().enable_all().build().unwrap());
     let weak = Arc::downgrade(&tokio);
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .tokio_compat_with(tokio.handle())
         .build()
         .unwrap();

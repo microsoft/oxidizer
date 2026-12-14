@@ -73,7 +73,7 @@ macro_rules! define_compressor_build {
         #[doc = concat!("Compresses a complete byte sequence into ", $name, ".")]
         ///
         /// Uses [`Level::DEFAULT`][crate::Level::DEFAULT], and recycles engine state through
-        /// `resources`. Pass [`Resources::with_pool_capacity(0)`][crate::Resources::with_pool_capacity] to
+        /// `resources`. Use [`Resources::with_pool_capacity(0)`][crate::Resources::with_pool_capacity] to
         /// disable recycling. Use [`Compressor`] for data that arrives incrementally. This
         /// convenience buffers the entire result before returning.
         ///
@@ -136,7 +136,7 @@ macro_rules! define_compressor_build {
         #[doc = concat!("Compresses a complete byte sequence into ", $name, ".")]
         ///
         /// Uses [`Level::DEFAULT`][crate::Level::DEFAULT], and recycles engine state through
-        /// `resources`. Pass [`Resources::with_pool_capacity(0)`][crate::Resources::with_pool_capacity] to
+        /// `resources`. Use [`Resources::with_pool_capacity(0)`][crate::Resources::with_pool_capacity] to
         /// disable recycling. Use [`Compressor`] for data that arrives incrementally. This
         /// convenience buffers the entire result before returning.
         ///

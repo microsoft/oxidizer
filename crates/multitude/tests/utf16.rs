@@ -1197,7 +1197,7 @@ mod utf16_coverage {
     }
 }
 
-mod mutants_for_utf16_strings {
+mod string_storage {
     #![allow(clippy::std_instead_of_core, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]
@@ -1464,7 +1464,7 @@ mod mutants_for_utf16_strings {
     }
 }
 
-mod mutation_coverage {
+mod collection_contracts {
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::large_stack_arrays, reason = "boundary-focused tests use large values")]
@@ -2506,7 +2506,7 @@ mod utf16_tests {
     use multitude::Arena;
 
     #[test]
-    fn utf16_191_truncate_to_zero() {
+    fn utf16_truncate_to_zero_clears_length() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(10);
         s.push('A');
@@ -2517,7 +2517,7 @@ mod utf16_tests {
 
     /// Truncation to a smaller valid code-unit boundary preserves the prefix.
     #[test]
-    fn utf16_191_truncate_boundary() {
+    fn utf16_truncate_keeps_requested_prefix() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(10);
         s.push('A'); // 1 u16
@@ -2529,7 +2529,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_203_shrink_to_fit_or_to_and() {
+    fn utf16_shrink_preserves_full_length() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(5);
         s.push('A');
@@ -2546,7 +2546,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_206_shrink_reclaim_units() {
+    fn utf16_shrink_with_unused_capacity_completes() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2558,7 +2558,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_207_shrink_reclaim_bytes() {
+    fn utf16_shrink_preserves_length() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(50);
         for _ in 0..5 {
@@ -2573,7 +2573,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_260_push_from_str_boundary() {
+    fn utf16_push_from_str_grows_past_capacity() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(5);
         // Fill the allocation with single-unit characters.
@@ -2588,7 +2588,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_277_push_slice_boundary() {
+    fn utf16_push_grows_past_capacity() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(3);
         s.push('A');
@@ -2600,7 +2600,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_298_try_reserve_boundary() {
+    fn utf16_reserve_at_exact_capacity_does_not_grow() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(10);
         s.push('A'); // len=1
@@ -2611,7 +2611,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_318_330_insert_slice() {
+    fn utf16_insert_at_end_start_and_middle() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(5);
         s.push('A');
@@ -2626,7 +2626,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_337_insert_copy_length() {
+    fn utf16_insert_shifts_every_trailing_unit() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2646,7 +2646,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_356_remove_shift() {
+    fn utf16_remove_shifts_remaining_units() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2666,7 +2666,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_396_replace_range_start_boundary() {
+    fn utf16_replace_range_accepts_start_and_end_positions() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2684,7 +2684,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_403_replace_range_end_boundary() {
+    fn utf16_replace_range_accepts_empty_prefix_and_final_unit() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2701,7 +2701,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_418_replace_range_grow_boundary() {
+    fn utf16_replace_range_at_capacity_preserves_length() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(5);
         s.push('A');
@@ -2717,7 +2717,7 @@ mod utf16_tests {
     }
 
     #[test]
-    fn utf16_424_replace_range_copy() {
+    fn utf16_replace_range_grows_and_preserves_surrounding_units() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2739,11 +2739,11 @@ mod utf16_tests {
     }
 }
 
-mod utf16_round2 {
+mod utf16_boundaries {
     use multitude::Arena;
 
     #[test]
-    fn utf16_337_insert_copy_oob() {
+    fn utf16_insert_preserves_long_tail() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         for ch in "ABCDEFGHIJ".chars() {
@@ -2768,7 +2768,7 @@ mod utf16_round2 {
     }
 
     #[test]
-    fn utf16_356_remove_long_string() {
+    fn utf16_remove_preserves_long_tail() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         for ch in "ABCDEFGHIJ".chars() {
@@ -2787,7 +2787,7 @@ mod utf16_round2 {
     }
 
     #[test]
-    fn utf16_403_end_boundary_mid_string() {
+    fn utf16_replace_range_accepts_position_after_surrogate_pair() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         // Push "A😀B" — 'A' (1 u16), '😀' (2 u16s: D83D DE00), 'B' (1 u16)
@@ -2805,7 +2805,7 @@ mod utf16_round2 {
     }
 
     #[test]
-    fn utf16_403_end_zero() {
+    fn utf16_replace_empty_prefix_preserves_length() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(10);
         s.push('A');
@@ -2817,7 +2817,7 @@ mod utf16_round2 {
     }
 
     #[test]
-    fn utf16_403_27_end_surrogate_check() {
+    fn utf16_replace_range_rejects_split_surrogate_pair() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         // "A😀B" = A [D83D DE00] B
@@ -2834,7 +2834,7 @@ mod utf16_round2 {
 
     // ---
     #[test]
-    fn utf16_424_replace_range_tail_copy() {
+    fn utf16_replace_range_shortens_and_preserves_tail() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         for ch in "ABCDEFGHIJ".chars() {
@@ -2851,7 +2851,7 @@ mod utf16_round2 {
     }
 
     #[test]
-    fn utf16_206_shrink_reclaim_v2() {
+    fn utf16_shrink_preserves_prefix() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(20);
         s.push('A');
@@ -2865,7 +2865,7 @@ mod utf16_round2 {
     }
 
     #[test]
-    fn utf16_207_shrink_bytes_v2() {
+    fn utf16_shrink_preserves_repeated_units() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string_with_capacity(100);
         for _ in 0..10 {
@@ -2884,7 +2884,7 @@ mod utf16_round2 {
     // reclaim_bytes = 0, try_shrink_at_cursor(end, 0) is a no-op. EQUIVALENT.
 }
 
-mod from_coverage_extras_utf16 {
+mod allocation_and_conversion {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]
@@ -3022,7 +3022,7 @@ mod from_coverage_extras_utf16 {
     }
 }
 
-mod from_mutants_extras_utf16_scattered {
+mod allocation_and_editing {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]
@@ -3041,7 +3041,7 @@ mod from_mutants_extras_utf16_scattered {
     use crate::common::{self, FailingAllocator, SendFailingAllocator};
 
     #[test]
-    fn vec_362_shrink_to_fit_boundary() {
+    fn vec_shrink_reclaims_spare_capacity_and_handles_exact_fit() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(10);
         v.push(1);
@@ -3059,7 +3059,7 @@ mod from_mutants_extras_utf16_scattered {
     }
 
     #[test]
-    fn vec_451_resize_tight_budget() {
+    fn vec_resize_preserves_values_with_tight_budget() {
         let arena = Arena::builder().byte_budget(128 * 1024).build();
         let mut v = arena.alloc_vec_with_capacity::<u64>(5);
         v.push(1);
@@ -3074,7 +3074,7 @@ mod from_mutants_extras_utf16_scattered {
     }
 
     #[test]
-    fn utf16_shrink_to_fit_uses_multiplication() {
+    fn utf16_shrink_reclaims_unused_bytes() {
         use multitude::strings::Utf16String;
         let arena = Arena::new();
         let mut s: Utf16String<'_> = arena.alloc_utf16_string();
@@ -3096,7 +3096,7 @@ mod from_mutants_extras_utf16_scattered {
     }
 
     #[test]
-    fn utf16_exact_fit_push_is_observably_identical() {
+    fn utf16_push_fills_exact_capacity() {
         use multitude::strings::Utf16String;
         let arena = Arena::new();
         let mut s: Utf16String<'_> = arena.alloc_utf16_string();

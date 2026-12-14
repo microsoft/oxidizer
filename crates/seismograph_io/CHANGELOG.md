@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0] - 2026-12-09
+
+- Breaking: Public APIs expose types from `seismograph`, which moves to `0.7.0`.
+- Update internal I/O event recording for Seismograph `0.7` builder APIs.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Update I/O recording to the new Seismograph contracts.

@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: render(&app)
+---
+180x60
+┌ large-inventory.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Native allocator ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│OS reserved       16.01 GiB                                                                                                                                                       │
+│Allocator ranges  12.00 MiB    Page-map VA  16.00 GiB                                                                                                                             │
+│Owners 1024 / 1024 [Partial]   Active 1024   Idle 0                                                                                                                               │
+│Observed 1024  Older 0  Unknown 0  Busy 0  Unavailable 0                                                                                                                          │
+│┌───────────┐       ┌────────────────┐       ┌─────────────────┐                                                                                                                  │
+││    OS     │ ────› │ Global backend │ ────› │ Owner frontends │                                                                                                                  │
+│└───────────┘       └────────────────┘       └────────┬────────┘                                                                                                                  │
+│     ‹── Cached ranges              Small slabs · Large ranges · Local caches ⇄ Returns                                                                                           │
+│                                                                                                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Allocator ─────────────────────┐┌ Memory ───────┐┌ Reserved · F1 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│› Memory                        ││› Reserved     ││OS reserved        16.01 GiB                                                                                                   │
+│  Global backend                ││  Committed    ││Allocator ranges   12.00 MiB                                                                                                   │
+│  Owner 1 Active [Observed]     ││  Resident     ││Page-map VA        16.00 GiB                                                                                                   │
+│  Owner 2 Active [Observed]     ││  Swapped      ││                                                                                                                               │
+│  Owner 3 Active [Observed]     ││               ││░░░░░░░░░░░░░░░░░░░░░░░░                                                                                                       │
+│  Owner 4 Active [Observed]     ││               ││▓ Allocator ranges   ░ Page-map VA                                                                                             │
+│  Owner 5 Active [Observed]     ││               ││                                                                                                                               │
+│  Owner 6 Active [Observed]     ││               ││Global cached      96.00 MiB [Partial]                                                                                         │
+│  Owner 7 Active [Observed]     ││               ││                                                                                                                               │
+│  Owner 8 Active [Observed]     ││               ││                                                                                                                               │
+│  Owner 9 Active [Observed]     ││               ││                                                                                                                               │
+│  Owner 10 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 11 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 12 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 13 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 14 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 15 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 16 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 17 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 18 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 19 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 20 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 21 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 22 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 23 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 24 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 25 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 26 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 27 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 28 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 29 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 30 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 31 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 32 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 33 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 34 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 35 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 36 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 37 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 38 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 39 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 40 Active [Observed]    ││               ││                                                                                                                               │
+│  Owner 41 Active [Observed]    ││               ││                                                                                                                               │
+└────────────────────────────────┘└───────────────┘└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Loading snapshot…

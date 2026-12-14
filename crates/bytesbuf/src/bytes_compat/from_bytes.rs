@@ -204,7 +204,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_bytes_block_count_is_exact_at_the_maximum_block_boundary() {
+    fn bytes_block_count_is_exact_at_the_maximum_block_boundary() {
         let maximum = BlockSize::MAX as usize;
         assert_eq!(bytes_block_count(0), 0);
         assert_eq!(bytes_block_count(maximum - 1), 1);
@@ -225,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_bytes_state_clone_counts_and_iterator_exhaustion() {
+    fn bytes_state_clone_counts_and_iterator_exhaustion() {
         let state = NonNull::from(Box::leak(Box::new(BytesBlock::new(Bytes::from_static(b"prime")))));
         // SAFETY: This initialized Box was transferred into one dynamic owned reference.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);

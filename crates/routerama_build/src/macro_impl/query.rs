@@ -81,7 +81,7 @@ fn words(name: &str) -> Vec<String> {
 }
 
 #[test]
-fn gamma_round2_query_words_split_hyphens_underscores_and_case_boundaries() {
+fn query_words_split_hyphens_underscores_and_case_boundaries() {
     assert_eq!(words("alpha-beta_gammaDelta"), ["alpha", "beta", "gamma", "delta"]);
     assert_eq!(words("--alpha__beta--"), ["alpha", "beta"]);
 }
@@ -987,7 +987,7 @@ fn has_unconditional_default(ty: &Type, generic_types: &HashSet<String>) -> bool
 }
 
 #[test]
-fn gamma_round2_default_analysis_rejects_other_marker_types_and_finds_associated_types() {
+fn default_analysis_rejects_other_marker_types_and_finds_associated_types() {
     let parameters = HashSet::from(["T".to_owned()]);
     assert!(has_unconditional_default(
         &syn::parse_quote!(core::marker::PhantomData<T>),
@@ -1140,7 +1140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_query_type_classifier_checks_all_cow_arguments_and_serde_namespace() {
+    fn query_type_classifier_checks_all_cow_arguments_and_serde_namespace() {
         let generics = HashSet::new();
         assert!(is_cow_str(&parse_quote!(Cow<'q, str>), &generics));
         assert!(!is_cow_str(&parse_quote!(Cow<'q, str, u8>), &generics));

@@ -589,14 +589,16 @@ fn field_value_deserialization_covers_sequence_metadata_and_diagnostics() {
     let absent = serde_json::from_str::<AcceptOwned>("[]").unwrap_err();
     assert_eq!(absent.to_string(), "an owned header must contain at least one field value");
 
-    for byte_count in [65_536, MAX_CUSTOM_FIELD_BYTES] {
-        let boundary = UserAgentOwned::deserialize(HostileValuesDeserializer {
-            remaining: 1,
-            reported: usize::MAX,
-            byte_count,
-            byte_hint: usize::MAX,
-        })
-        .unwrap();
-        assert_eq!(boundary.as_bytes().len(), byte_count);
+    if !cfg!(miri) {
+        for byte_count in [65_536, MAX_CUSTOM_FIELD_BYTES] {
+            let boundary = UserAgentOwned::deserialize(HostileValuesDeserializer {
+                remaining: 1,
+                reported: usize::MAX,
+                byte_count,
+                byte_hint: usize::MAX,
+            })
+            .unwrap();
+            assert_eq!(boundary.as_bytes().len(), byte_count);
+        }
     }
 }

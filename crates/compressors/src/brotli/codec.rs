@@ -279,7 +279,7 @@ unsafe impl Codec for BrotliDecompress {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_afternoon_flush_completion_requires_the_flush_operation_consumed_input_and_no_pending_output() {
+    fn flush_completion_requires_the_flush_operation_consumed_input_and_no_pending_output() {
         use crate::engine::Operation;
 
         for (operation, available_in, pending, expected) in [
@@ -295,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_strict_decoder_workspaces_are_zero_initialized() {
+    fn strict_decoder_workspaces_are_zero_initialized() {
         use brotli::{Allocator as _, SliceWrapper as _};
 
         let mut state = super::BrotliDecompress::state();
@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_finished_encoder_rejects_new_input_without_panicking() {
+    fn finished_encoder_rejects_new_input_without_panicking() {
         use super::*;
 
         let mut codec = BrotliCompress::new(Level::DEFAULT, &Brotli::new());
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_flush_waits_until_pending_output_is_drained() {
+    fn flush_waits_until_pending_output_is_drained() {
         use super::*;
 
         let mut codec = BrotliCompress::new(Level::DEFAULT, &Brotli::new());
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_brotli_reset_and_limit_forwarding() {
+    fn brotli_reset_and_limit_forwarding() {
         use crate::engine::Codec as _;
         let limits = crate::limits::FormatLimits::new(Some(1), None, Some(2));
         let mut decoder = super::BrotliDecompress::new(limits, true, crate::TrailingData::Reject);
@@ -353,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_brotli_encoder_parameters_and_decoder_initial_state() {
+    fn brotli_encoder_parameters_and_decoder_initial_state() {
         use crate::brotli::{Brotli, Mode, WindowSize};
         for (mode, expected_mode) in [(Mode::Generic, 0), (Mode::Text, 1), (Mode::Font, 2)] {
             let options = Brotli {
@@ -380,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_portable_quality_rounding_and_output_initialization() {
+    fn portable_quality_rounding_and_output_initialization() {
         for (level, expected) in [0, 1, 2, 4, 5, 6, 7, 9, 10, 11].into_iter().enumerate() {
             assert_eq!(
                 super::portable_quality(crate::Level::new(u8::try_from(level).unwrap()).unwrap()),

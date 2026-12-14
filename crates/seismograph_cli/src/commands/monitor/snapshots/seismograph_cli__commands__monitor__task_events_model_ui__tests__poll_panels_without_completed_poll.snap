@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/task_events_model_ui.rs
+expression: buffer_text(&terminal)
+---
+100x12
+
+┌ Poll operations ─────────────────────────────────────────────────────────────────────────────────┐
+│No completed poll to inspect.                                                                     │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

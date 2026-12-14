@@ -1,0 +1,15 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/thread_ui.rs
+expression: buffer_text(&terminal)
+---
+60x10
+┌ Selected thread · 3 event(s) · 0x7 ──────────────────────┐
+│Location: src/shared.rs:14:5                              │
+│Backtraces were not captured.                             │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+┌ Related thread · 0 event(s) · 0x7 ───────────────────────┐
+│Location: not captured                                    │
+│Backtraces were not captured.                             │
+│                                                          │
+└──────────────────────────────────────────────────────────┘

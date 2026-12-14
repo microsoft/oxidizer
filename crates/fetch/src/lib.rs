@@ -14,7 +14,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(feature = "json"),
+    not(any(test, feature = "json")),
     allow(
         rustdoc::broken_intra_doc_links,
         reason = "JSON links are unavailable when the json feature is disabled"
@@ -611,8 +611,8 @@
 //!
 //! [`BytesView`]: bytesbuf::BytesView
 //! [`BytesBuf`]: bytesbuf::BytesBuf
-//! [`Buf`]: bytes::Buf
-//! [`BufMut`]: bytes::BufMut
+//! [`Buf`]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
+//! [`BufMut`]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
 //! [`bytes`]: https://docs.rs/bytes
 //!
 //! # Performance
@@ -871,6 +871,9 @@ pub mod resilience;
 
 /// Standard, custom, and minimal request pipeline configuration.
 pub mod pipeline;
+
+#[cfg(test)]
+pub(crate) mod testing;
 
 /// Longer-form documentation for [`fetch`](crate).
 #[cfg(any(doc, test))]

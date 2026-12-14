@@ -98,9 +98,20 @@ fn assert_content_range_decoding(wire: &str, mode: DecodeMode, expected: ByteCon
 
 #[test]
 fn control_bytes_at_every_content_range_position_are_rejected_by_all_entry_points() {
+    let miri_bytes: &[u8] = &[0x00, 0x0a, 0x0d, 0x1f, 0x7f];
     for base in [b"bytes 0-1/2".as_slice(), b"bytes 0-1/*", b"bytes */2", b"items opaque"] {
-        for byte in (0_u8..=0x1f).filter(|byte| *byte != b'\t').chain([0x7f]) {
-            for position in 0..=base.len() {
+        let bytes: Vec<u8> = if cfg!(miri) {
+            miri_bytes.to_vec()
+        } else {
+            (0_u8..=0x1f).filter(|byte| *byte != b'\t').chain([0x7f]).collect()
+        };
+        let positions: Vec<usize> = if cfg!(miri) {
+            vec![0, base.len() / 2, base.len()]
+        } else {
+            (0..=base.len()).collect()
+        };
+        for byte in bytes {
+            for &position in &positions {
                 let mut wire = base.to_vec();
                 wire.insert(position, byte);
                 assert_forbidden_field_bytes_are_rejected(&wire);

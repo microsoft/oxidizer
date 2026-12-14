@@ -3,8 +3,11 @@
 
 //! Driver cycles, ordering, wake-up, and shutdown behavior.
 
+use std::cell::Cell;
 use std::future::Future as _;
 use std::task::Poll;
+
+use arty::runtime::hook::{HookFn, WorkerRun};
 
 use crate::*;
 
@@ -45,6 +48,71 @@ where
 #[test]
 fn primary_cycle_failure_stops_runtime() {
     cycle_failure::<PrimaryCycleFailure>(RolePlan::PreferPrimary);
+}
+
+#[test]
+fn a_cycle_failure_on_an_attached_thread_finishes_its_tasks_before_run_returns() {
+    let _serial = serialize_invariant_test();
+    let (runtime, registry) = crate::support::build_attachable(Runtime::builder(), ThreadPool::new().async_workers(1));
+    let worker = registry.attach_worker().unwrap();
+    let scenario = Scenario::options(RolePlan::PreferPrimary);
+    let install = worker.context().scheduler().spawn(async move |cx| {
+        let _ = cx.io().context::<TestContext<PrimaryCycleFailure>>(&scenario);
+        // The next normal cycle of the driver that this task installed fails.
+        scenario.fail_normal_cycle.store(true, Ordering::SeqCst);
+    });
+    let cancelled = worker.context().scheduler().spawn(async |_| std::future::pending::<()>().await);
+
+    worker.run();
+
+    futures::FutureExt::now_or_never(install).unwrap().unwrap();
+    // The worker finished its task before `run` returned.
+    let cancellation = futures::FutureExt::now_or_never(cancelled).unwrap().unwrap_err();
+    assert_eq!(cancellation.source().unwrap().to_string(), "normal driver cycle failed");
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
+}
+
+thread_local! {
+    /// Whether the `WorkerRun` callback of a test hook runs on this thread.
+    static IN_WORKER_RUN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sends whether it drops inside the `WorkerRun` callback of the test hook.
+struct SendsHookStateOnDrop(mpsc::Sender<bool>);
+
+impl Drop for SendsHookStateOnDrop {
+    fn drop(&mut self) {
+        _ = self.0.send(IN_WORKER_RUN.get());
+    }
+}
+
+#[test]
+fn a_cycle_failure_drops_the_tasks_of_its_worker_inside_the_worker_run_hooks() {
+    let _serial = serialize_invariant_test();
+    let hook = HookFn::<WorkerRun, _>::new((), |event, ()| {
+        IN_WORKER_RUN.set(true);
+        event.run();
+        IN_WORKER_RUN.set(false);
+        Ok(())
+    });
+    let (runtime, registry) = crate::support::build_attachable(Runtime::builder().on(hook), ThreadPool::new().async_workers(1));
+    let worker = registry.attach_worker().unwrap();
+    let scenario = Scenario::options(RolePlan::PreferPrimary);
+    let (dropped, dropped_inside_hook) = mpsc::channel();
+    let probe = SendsHookStateOnDrop(dropped);
+    let _install = worker.context().scheduler().spawn(async move |cx| {
+        let _ = cx.io().context::<TestContext<PrimaryCycleFailure>>(&scenario);
+        scenario.fail_normal_cycle.store(true, Ordering::SeqCst);
+    });
+    let _pending = worker.context().scheduler().spawn(async move |_| {
+        let _probe = probe;
+        std::future::pending::<()>().await;
+    });
+
+    worker.run();
+
+    assert!(dropped_inside_hook.try_recv().unwrap());
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "normal driver cycle failed");
 }
 
 #[test]
@@ -214,7 +282,7 @@ fn notification_during_first_driver_construction_prevents_primary_wait() {
 fn controlled_timer_fires_while_a_primary_driver_is_initialized() {
     let control = tick::ClockControl::new();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .clock(control.clone())
         .build()
         .unwrap();

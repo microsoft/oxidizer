@@ -18,7 +18,7 @@ use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
 
 #[test]
-fn gamma_survivor_startup_propagates_mock_directory_failure_before_spawning() {
+fn startup_propagates_mock_directory_failure_before_spawning() {
     let (io, control) = MonitorIo::new_mocked();
     control.fail_next(
         IoOperation::CreateDirectory,
@@ -68,7 +68,7 @@ fn startup_failures_are_injectable_without_host_registry_setup() {
 #[test]
 fn injected_monitor_publishes_captures_and_removes_its_own_descriptor() {
     let (io, control) = MonitorIo::new_mocked();
-    control.set_max_chunk(2);
+    control.set_max_chunk(if cfg!(miri) { 64 } else { 2 });
     let monitor = Monitor::builder().io(io.clone()).name("worker").instance("one").start().unwrap();
     let descriptor = monitor.descriptor().clone();
     assert_eq!(descriptor.owner, io.current_owner().unwrap());

@@ -110,23 +110,23 @@ async fn run(listener: StdTcpListener, mut shutdown: oneshot::Receiver<()>) {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod lifecycle_tests {
     use std::cell::{Cell, RefCell};
     use std::thread;
 
-    use super::super::startup::gamma_round2::{GammaListener, GammaRuntime};
     use super::super::startup::run_worker;
+    use super::super::startup::startup_test_util::{ScriptedListener, ScriptedRuntime};
     use super::*;
 
     #[test]
-    fn gamma_round2_reset_startup_retains_named_worker_and_shutdown() {
+    fn reset_startup_retains_named_worker_and_shutdown() {
         let address: SocketAddr = "127.0.0.1:4123".parse().unwrap();
         let shutdown_receiver = RefCell::new(None);
         let served = Cell::new(0);
         let mut startup = ResetServer::start_with(
             |bind| {
                 assert_eq!(bind, "127.0.0.1:0".parse().unwrap());
-                GammaListener {
+                ScriptedListener {
                     address,
                     nonblocking: Cell::new(None),
                 }
@@ -141,7 +141,7 @@ mod gamma_survivor_tests {
             },
             |name, work| {
                 assert_eq!(name, "fetch-winhttp-reset-server");
-                run_worker(&GammaRuntime, work);
+                run_worker(&ScriptedRuntime, work);
                 61
             },
         );
@@ -153,18 +153,18 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_reset_stop_propagates_a_worker_panic() {
+    fn reset_stop_propagates_a_worker_panic() {
         let mut server = ResetServer {
             address: SocketAddr::from(([127, 0, 0, 1], 8123)),
             shutdown: None,
-            thread: Some(thread::spawn(|| panic!("gamma_round2_worker"))),
+            thread: Some(thread::spawn(|| panic!("worker"))),
         };
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.stop())).is_err());
         assert!(server.thread.is_none());
     }
 
     #[test]
-    fn gamma_survivor_stopped_reset_url_and_shutdown_sender_are_exact() {
+    fn stopped_reset_url_and_shutdown_sender_are_exact() {
         let (sender, mut receiver) = oneshot::channel();
         let mut server = ResetServer {
             address: SocketAddr::from(([127, 0, 0, 1], 8123)),

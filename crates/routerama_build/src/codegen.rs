@@ -725,7 +725,7 @@ mod tests {
     use super::*;
     use crate::generator::Generator;
 
-    fn leaf_for_round2(name: &str, verb: Option<&str>) -> Leaf {
+    fn test_leaf(name: &str, verb: Option<&str>) -> Leaf {
         Leaf {
             method: "GET".to_owned(),
             verb: verb.map(str::to_owned),
@@ -736,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_variant_placeholders_preserve_reserved_names_and_punctuation() {
+    fn variant_placeholders_preserve_reserved_names_and_punctuation() {
         for (name, expected) in [
             ("resolve", "_R_resolve"),
             ("xyzzy", "xyzzy"),
@@ -750,12 +750,12 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_emit_empty_and_single_nodes_have_no_unused_dispatch() {
+    fn emit_empty_and_single_nodes_have_no_unused_dispatch() {
         let route_enum = Ident::new("Routes", Span::call_site());
         assert!(emit_node(&Node::default(), 2, false, &|leaf: &Leaf| emit_return(leaf, &route_enum)).is_empty());
         assert!(emit_leaves(&[], false, &|leaf: &Leaf| emit_return(leaf, &route_enum)).is_empty());
         let mut child = Node::default();
-        child.exact.push(leaf_for_round2("Single", None));
+        child.exact.push(test_leaf("Single", None));
         let root = Node {
             single: Some(Box::new(child)),
             ..Node::default()
@@ -770,17 +770,17 @@ mod tests {
             assert!(!output.contains(absent), "{absent}: {output}");
         }
         assert_eq!(
-            emit_return(&leaf_for_round2("Unit", None), &route_enum).to_string(),
+            emit_return(&test_leaf("Unit", None), &route_enum).to_string(),
             quote! { return ::core::option::Option::Some(Routes::Unit); }.to_string()
         );
     }
 
     #[test]
-    fn gamma_round2_emit_each_edge_preserves_verb_dispatch_and_affix_segment_binding() {
+    fn emit_each_edge_preserves_verb_dispatch_and_affix_segment_binding() {
         let route_enum = Ident::new("Routes", Span::call_site());
         for kind in ["literal", "affix", "single"] {
             let mut child = Node::default();
-            child.exact.push(leaf_for_round2("Selected", Some("inspect")));
+            child.exact.push(test_leaf("Selected", Some("inspect")));
             let mut root = Node::default();
             match kind {
                 "literal" => {
@@ -806,9 +806,9 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_emit_leaves_deduplicates_before_method_and_optional_verb_dispatch() {
+    fn emit_leaves_deduplicates_before_method_and_optional_verb_dispatch() {
         let route_enum = Ident::new("Routes", Span::call_site());
-        let leaves = [leaf_for_round2("First", None), leaf_for_round2("Duplicate", None)];
+        let leaves = [test_leaf("First", None), test_leaf("Duplicate", None)];
         for verbs in [false, true] {
             let output = emit_leaves(&leaves, verbs, &|leaf: &Leaf| emit_return(leaf, &route_enum)).to_string();
             assert_eq!(output.matches("Routes :: First").count(), 1);

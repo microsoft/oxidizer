@@ -460,7 +460,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use bytesbuf::BytesView;
-    use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
+    use bytesbuf::mem::{CallbackMemory, HasMemory as _, Memory as _, OpaqueMemory};
     use http::HeaderValue;
     use ohno::Labeled as _;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -475,7 +475,7 @@ mod tests {
     use crate::mocks::{finish, installed};
 
     #[test]
-    fn november6_final_chunk_rejects_a_one_byte_callback_as_invalid_status_information() {
+    fn final_chunk_rejects_a_one_byte_callback_as_invalid_status_information() {
         let (mut guard, context, contexts, session, closes) = installed();
         let address = context.addr();
         let mut bindings = MockBindings::new();
@@ -496,7 +496,7 @@ mod tests {
             }
             Ok(())
         });
-        let memory = OpaqueMemory::new(GlobalPool::new());
+        let memory = crate::testing::MEMORY.clone().into();
         let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
         let error = crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err();
         assert!(error.to_string().contains("invalid status information"), "{error}");
@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn november4_final_chunk_write_omits_buffer_and_submits_exactly_zero_bytes() {
+    fn final_chunk_write_omits_buffer_and_submits_exactly_zero_bytes() {
         let (mut guard, context, contexts, session, closes) = installed();
         let address = context.addr();
         let mut bindings = MockBindings::new();
@@ -528,7 +528,7 @@ mod tests {
             }
             Ok(())
         });
-        let memory = OpaqueMemory::new(GlobalPool::new());
+        let memory = crate::testing::MEMORY.clone().into();
         let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
         for _ in 0..2 {
             crate::mocks::drive(writer.end_automatic_chunking()).unwrap();
@@ -539,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_disconnected_writes_return_specific_protocol_diagnostics() {
+    fn disconnected_writes_return_specific_protocol_diagnostics() {
         for final_write in [false, true] {
             let (mut guard, context, contexts, session, closes) = installed();
             let address = context.addr();
@@ -559,12 +559,12 @@ mod tests {
                 drop(active);
                 Ok(())
             });
-            let memory = OpaqueMemory::new(GlobalPool::new());
+            let memory = crate::testing::MEMORY.clone().into();
             let mut writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(bindings)), &memory);
             let error = if final_write {
                 crate::mocks::drive(writer.end_automatic_chunking()).unwrap_err()
             } else {
-                crate::mocks::drive(writer.write_view(BytesView::copied_from_slice(b"data", &GlobalPool::new()))).unwrap_err()
+                crate::mocks::drive(writer.write_view(BytesView::copied_from_slice(b"data", &crate::testing::MEMORY.clone()))).unwrap_err()
             };
             let expected = if final_write {
                 "the final request write completion channel disconnected"
@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_duplicate_declared_lengths_are_normalized_and_conflicts_rejected() {
+    fn duplicate_declared_lengths_are_normalized_and_conflicts_rejected() {
         let mut headers = http::HeaderMap::new();
         headers.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("0007"));
         headers.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("7"));
@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn a_successful_write_completion_advances_the_view_past_the_written_bytes() {
-        let buffer = BytesView::copied_from_slice(b"abcdef", &GlobalPool::new());
+        let buffer = BytesView::copied_from_slice(b"abcdef", &crate::testing::MEMORY.clone());
 
         let remaining = write_completion(CompletionResult::WriteComplete {
             buffer: buffer.clone(),
@@ -822,7 +822,7 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
             requests.lock().unwrap().push(min_bytes);
-            GlobalPool::new().reserve(min_bytes)
+            crate::testing::MEMORY.clone().reserve(min_bytes)
         }));
         let writer = WinHttpBodyWriter::new(&mut guard, BindingsFacade::mock(Arc::new(MockBindings::new())), &memory);
 
@@ -846,7 +846,7 @@ mod tests {
         assert!(error.to_string().contains("unexpected completion for Write"));
 
         let error = write_completion(CompletionResult::WriteComplete {
-            buffer: BytesView::copied_from_slice(b"x", &GlobalPool::new()),
+            buffer: BytesView::copied_from_slice(b"x", &crate::testing::MEMORY.clone()),
             len: 0,
         })
         .unwrap_err();

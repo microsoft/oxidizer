@@ -183,7 +183,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november6_native_identity_serializes_each_certificate_and_key_with_exact_labels() {
+    fn native_identity_serializes_each_certificate_and_key_with_exact_labels() {
         let identity = ClientIdentity::from_der([[1, 2, 3], [4, 5, 6]], [7, 8, 9]);
         let result = identity
             .build_native_identity_with(|certificates, key| {
@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_pem_lines_are_exactly_sixty_four_columns() {
+    fn pem_lines_are_exactly_sixty_four_columns() {
         let mut out = Vec::new();
         write_pem_block(&mut out, "CERTIFICATE", &[0; 49]);
         assert_eq!(

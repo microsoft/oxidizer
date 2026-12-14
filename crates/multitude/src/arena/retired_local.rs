@@ -105,6 +105,7 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
                     let next = Chunk::next(chunk);
                     Chunk::set_next(chunk, ptr::null_mut());
                     Self::release_retired_chunk(chunk);
+                    // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "The campaign timed out. Without this assignment the loop revisits the released chunk, which may already be freed.")]
                     cur = next;
                 }
             }
@@ -143,7 +144,7 @@ mod tests {
     use crate::internal::chunk_provider::{ChunkProvider, ChunkProviderConfig};
 
     #[test]
-    fn gamma_nov4_clearing_retired_chunks_unlinks_nodes_still_owned_by_escaped_handles() {
+    fn clearing_retired_chunks_unlinks_nodes_still_owned_by_escaped_handles() {
         let provider = ChunkProvider::new(Global, ChunkProviderConfig::default());
         let first = provider.acquire_oversized(64).unwrap();
         let second = provider.acquire_oversized(64).unwrap();

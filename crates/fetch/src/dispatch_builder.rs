@@ -65,9 +65,7 @@ mod decompression {
         }
 
         let formats = options.formats.iter().map(|format| format.format()).collect::<Vec<_>>();
-        let layer = Compression::client()
-            .resources(Resources::new(body_builder.memory()))
-            .decompress_responses(&formats);
+        let layer = Compression::client(Resources::new(body_builder.memory())).decompress_responses(&formats);
         let layer = layer.limits(options.limits());
         Some(layer)
     }
@@ -80,9 +78,9 @@ mod decompression {
     }
 
     #[cfg(test)]
-    mod gamma_round2 {
+    mod configuration_tests {
         #[test]
-        fn gamma_round2_no_formats_means_no_decompression_layer() {
+        fn no_formats_means_no_decompression_layer() {
             let mut options = super::ClientOptions::default();
             options.decompression.formats.clear();
             assert!(super::layer(&options, &super::HttpBodyBuilder::new_fake()).is_none());

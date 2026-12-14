@@ -90,8 +90,8 @@ impl Args {
         if self.workers.is_none() && clock.is_none() && monitor.is_none() && self.panic.is_none() {
             return Ok(quote!(#runtime_path::runtime::Runtime::new()));
         }
-        let workers = self.workers.as_ref().map(|value| worker_policy(value, runtime_path)).transpose()?;
-        let workers = workers.map(|policy| quote!(.workers(#policy)));
+        let workers = self.workers.as_ref().map(|value| worker_pool(value, runtime_path)).transpose()?;
+        let workers = workers.map(|policy| quote!(.thread_pool(#policy)));
         let monitor = monitor.map(|monitor| match monitor {
             MonitorSetting::Enabled => quote!(.monitor(#runtime_path::runtime::policy::MonitorPolicy::enabled())),
             MonitorSetting::Disabled => quote!(.monitor(#runtime_path::runtime::policy::MonitorPolicy::disabled())),
@@ -114,11 +114,11 @@ fn arty_path_with(resolve: impl FnOnce(&str) -> Option<FoundCrate>) -> TokenStre
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod entrypoint_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_runtime_lookup_uses_the_package_name_before_resolving_an_alias() {
+    fn runtime_lookup_uses_the_package_name_before_resolving_an_alias() {
         let tokens = arty_path_with(|name| {
             assert_eq!(name, "arty");
             Some(FoundCrate::Name("renamed_runtime".to_owned()))
@@ -127,7 +127,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_clock_alone_requires_runtime_builder() {
+    fn clock_alone_requires_runtime_builder() {
         let args = Args {
             monitor: None,
             panic: None,
@@ -160,25 +160,26 @@ fn arty_path_for(found: Option<FoundCrate>) -> TokenStream {
     }
 }
 
-fn worker_policy(mut value: &Expr, runtime_path: &TokenStream) -> syn::Result<TokenStream> {
+fn worker_pool(mut value: &Expr, runtime_path: &TokenStream) -> syn::Result<TokenStream> {
     while let Expr::Group(group) = value {
         // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         value = &group.expr;
     }
     if let Expr::Lit(syn::ExprLit { lit: Lit::Int(count), .. }) = value
         && !count.base10_digits().starts_with('-')
+        && count.base10_digits().bytes().any(|digit| digit != b'0')
         && matches!(count.suffix(), "" | "usize")
     {
-        return Ok(quote!(#runtime_path::runtime::policy::WorkersPolicy::exactly(#count)));
+        return Ok(quote!(#runtime_path::runtime::ThreadPool::new().async_workers(#count)));
     }
     if let Expr::Path(syn::ExprPath { qself: None, path, .. }) = value
         && path.is_ident("all")
     {
-        return Ok(quote!(#runtime_path::runtime::policy::WorkersPolicy::all()));
+        return Ok(quote!(#runtime_path::runtime::ThreadPool::per_processor()));
     }
     Err(syn::Error::new_spanned(
         value,
-        "`workers` must be a nonnegative integer literal, optionally suffixed with `usize`, or `all`; use explicit runtime construction for expressions or other processor policies",
+        "`workers` must be a positive integer literal, optionally suffixed with `usize`, or `all`; use explicit runtime construction for expressions or other worker pools",
     ))
 }
 
@@ -353,7 +354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_worker_policy_unwraps_nested_invisible_groups() {
+    fn worker_pool_unwraps_nested_invisible_groups() {
         let literal: Expr = parse_quote!(3usize);
         let grouped = Expr::Group(syn::ExprGroup {
             attrs: Vec::new(),
@@ -365,8 +366,8 @@ mod tests {
             })),
         });
         assert_eq!(
-            worker_policy(&grouped, &quote!(::arty)).unwrap().to_string(),
-            quote!(::arty::runtime::policy::WorkersPolicy::exactly(3usize)).to_string()
+            worker_pool(&grouped, &quote!(::arty)).unwrap().to_string(),
+            quote!(::arty::runtime::ThreadPool::new().async_workers(3usize)).to_string()
         );
     }
 

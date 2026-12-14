@@ -1,0 +1,19 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/task_events_model_ui.rs
+expression: text
+---
+100x14
+Task #1 | poll 3 | capture: 0 unassigned, 0 ambiguous | Shift+Up/Down: scroll stack | F1: details
+┌ Poll operations · 0 of 0 ────────────────────────────────────────────────────────────────────────┐
+│No retained operations attributed to this poll.                                                   │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Event stack ─────────────────────────────────────────────────────────────────────────────────────┐
+│Select a poll operation.                                                                          │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

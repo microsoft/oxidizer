@@ -1,0 +1,10 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/grid.rs
+expression: buffer_text(&terminal)
+---
+24x5
+┌ Message ─────────────┐
+│  one two three four  │
+│five                  │
+│                      │
+└──────────────────────┘

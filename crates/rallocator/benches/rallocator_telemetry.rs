@@ -33,12 +33,12 @@ fn allocation_pair(allocator: &impl GlobalAlloc) {
 fn benchmark(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("rallocator_telemetry/allocation_pair_64");
     for (name, enabled) in [("events_off", false), ("events_on", true)] {
-        seismograph::recorder(Configuration {
-            allocations: if enabled { Policy::all(false) } else { Policy::default() },
-            // The minimum ring reaches steady-state overwrites during warmup.
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Default::default()
-        });
+        // The minimum ring reaches steady-state overwrites during warmup.
+        seismograph::recorder(
+            Configuration::default()
+                .allocations(if enabled { Policy::enabled() } else { Policy::default() })
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         group.bench_function(name, |bencher| bencher.iter(|| allocation_pair(&ALLOCATOR)));
     }
     group.finish();

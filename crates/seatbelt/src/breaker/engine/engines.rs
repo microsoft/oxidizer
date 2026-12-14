@@ -1,9 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use observed::Text;
 use tick::Clock;
 
 use crate::breaker::constants::ERR_POISONED_LOCK;
@@ -68,8 +70,7 @@ fn create_engine(engine_options: &EngineOptions, clock: &Clock, telemetry: &Tele
     EngineTelemetry::new(
         EngineCore::new(engine_options.clone(), clock.clone()),
         telemetry.clone(),
-        key.clone().into(),
-        clock.clone(),
+        Text::from(Cow::from(key.clone())),
     )
 }
 
@@ -81,10 +82,10 @@ mod tests {
     use super::*;
     use crate::breaker::engine::probing::ProbesOptions;
     use crate::breaker::{AbandonedPolicy, HealthMetricsBuilder};
-    use crate::metrics::create_resilience_event_counter;
+    use crate::testing::telemetry;
 
     #[test]
-    fn gamma_survivor_default_engine_reuses_precreated_identity_without_entering_named_map() {
+    fn default_engine_reuses_precreated_identity_without_entering_named_map() {
         let policy = AbandonedPolicy::default();
         let engines = Engines::new(
             EngineOptions {
@@ -93,12 +94,7 @@ mod tests {
                 probes: ProbesOptions::quick(Duration::from_secs(1), &policy),
             },
             tick::ClockControl::new().to_clock(),
-            TelemetryHelper {
-                pipeline_name: "gamma".into(),
-                strategy_name: "default".into(),
-                event_reporter: None,
-                logs_enabled: false,
-            },
+            telemetry(),
         );
         assert!(Arc::ptr_eq(&engines.get_engine(&BreakerId::default()), &engines.default_engine));
         assert_eq!(engines.len(), 0);
@@ -111,12 +107,6 @@ mod tests {
 
     #[test]
     fn get_engine_ok() {
-        let telemetry = TelemetryHelper {
-            pipeline_name: "pipeline".into(),
-            strategy_name: "strategy".into(),
-            event_reporter: Some(create_resilience_event_counter(&opentelemetry::global::meter("test"))),
-            logs_enabled: false,
-        };
         let engines = Engines::new(
             EngineOptions {
                 break_duration: Duration::from_mins(1),
@@ -124,7 +114,7 @@ mod tests {
                 probes: ProbesOptions::quick(Duration::from_secs(1), &AbandonedPolicy::default()),
             },
             Clock::new_frozen(),
-            telemetry,
+            telemetry(),
         );
 
         assert!(Arc::ptr_eq(

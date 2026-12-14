@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: "render_sized(&app, 80, 16)"
+---
+80x16
+┌ Seismograph applications ────────────────────────────────────────────────────┐
+│> worker (west)  owner=1001  pid=42  off                                      │
+│                                                                              │
+│   ┌ Recording configuration ─────────────────────────────────────────────┐   │
+│   │> Allocations                                                   off   │   │
+│   │  Events                                                        off   │   │
+│   │  Arc                                                           off   │   │
+│   │  Runtime tasks                                                 off   │   │
+│   │  I/O                                                           off   │   │
+│   │  Cache                                                         off   │   │
+│   │  Event buffer capacity                       65536 events / thread   │   │
+│   └ F1 help · ↑/↓ field · ←/→ change · Enter apply · Esc cancel ─────────┘   │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ F1 help  ready  ↑/↓ select  Enter connect  r refresh  q quit

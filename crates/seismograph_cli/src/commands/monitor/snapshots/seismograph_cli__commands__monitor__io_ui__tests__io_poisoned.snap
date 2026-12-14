@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/io_ui.rs
+expression: output(&terminal)
+---
+120x12
+┌ I/O Resources ───────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│The I/O cache is unavailable after a panic: poisoned lock: another task failed inside                                 │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations ──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│The I/O cache is unavailable after a panic: poisoned lock: another task failed inside                                 │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -8,8 +8,6 @@
 use std::mem::MaybeUninit;
 use std::pin::pin;
 
-#[cfg(feature = "std")]
-use bytesbuf::mem::GlobalPool;
 use bytesbuf::mem::{BlockMeta, Memory};
 use bytesbuf::{BytesBuf, BytesView};
 use new_zealand::nz;
@@ -45,7 +43,7 @@ fn _can_use_in_dyn_traits(mem: &dyn Memory) {
 fn seismograph_identity_follows_consumed_data() {
     use seismograph_io::Buffer;
 
-    let memory = GlobalPool::new();
+    let memory = &*crate::MEMORY;
     let mut buffer = memory.reserve(16);
     buffer.put_slice(*b"abcd");
     let original_id = buffer.recording_state().id();
@@ -84,9 +82,7 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
     use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
     use seismograph_io::{Buffer, IoOutcome, IoResourceKind, Operation, Resource};
 
-    let release = SnapshotOptions {
-        event_buffers: EventBufferDisposition::Release,
-    };
+    let release = SnapshotOptions::default().event_buffers(EventBufferDisposition::Release);
     let memory = TestMemory::with_block_size(nz!(4));
     let mut buffer = memory.reserve(8);
     buffer.put_slice(*b"abcdef");
@@ -109,11 +105,11 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
         (0, 0, 0, 0)
     );
 
-    seismograph::recorder(Configuration {
-        io: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Configuration::default()
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .io(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     let initial_state = buffer.recording_state();
     let operation = Operation::write_started(&resource, 2, || buffer.recording_state());
     buffer.put_slice(*b"gh");
@@ -815,9 +811,9 @@ fn vectored_write_abort() {
 #[test]
 #[cfg(feature = "std")]
 fn from_view() {
-    let memory = GlobalPool::new();
+    let memory = &*crate::MEMORY;
 
-    let view1 = BytesView::copied_from_slice(b"bla bla bla", &memory);
+    let view1 = BytesView::copied_from_slice(b"bla bla bla", memory);
 
     let mut buf: BytesBuf = view1.clone().into();
 

@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_context_returns_borrow_conflict_without_poisoning_runtime() {
+    fn context_returns_borrow_conflict_without_poisoning_runtime() {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let runtime = IoRuntime::new(Sink::noop());
         let host = runtime.driver_host(thread, Waker::noop().clone()).unwrap();
@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_initialization_returns_mutable_borrow_conflict_and_restores_initializing_flag() {
+    fn initialization_returns_mutable_borrow_conflict_and_restores_initializing_flag() {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let runtime = IoRuntime::new(Sink::noop());
         let host = runtime.driver_host(thread, Waker::noop().clone()).unwrap();
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_cached_context_rechecks_failure_created_by_its_clone() {
+    fn cached_context_rechecks_failure_created_by_its_clone() {
         use std::sync::Weak;
 
         struct FailingClone {

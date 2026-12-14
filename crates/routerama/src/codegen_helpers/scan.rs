@@ -563,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_nov4_scalar_scan_bounds_each_offset_array_independently() {
+    fn scalar_scan_bounds_each_offset_array_independently() {
         for (starts_len, ends_len) in [(0, 3), (3, 0), (1, 3), (3, 1)] {
             let mut starts = vec![usize::MAX; starts_len];
             let mut ends = vec![usize::MAX; ends_len];

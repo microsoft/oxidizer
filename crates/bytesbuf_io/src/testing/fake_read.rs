@@ -22,7 +22,7 @@ fn read_size(requested: usize, remaining: usize, maximum: Option<NonZero<usize>>
 
 // A public read cannot contain usize::MAX bytes, so test the size planner directly.
 #[test]
-fn gamma_round2_unlimited_fake_read_plan_preserves_the_full_usize_range() {
+fn unlimited_fake_read_plan_preserves_the_full_usize_range() {
     assert_eq!(read_size(usize::MAX, usize::MAX, None), usize::MAX);
     assert_eq!(read_size(usize::MAX, 17, None), 17);
     assert_eq!(read_size(11, usize::MAX, None), 11);

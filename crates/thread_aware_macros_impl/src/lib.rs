@@ -34,7 +34,7 @@ mod field_attrs;
 mod struct_gen;
 
 #[cfg(test)]
-mod gamma_round2;
+mod parser_tests;
 
 use enum_gen::build_enum_body;
 use field_attrs::parse_field_attrs;
