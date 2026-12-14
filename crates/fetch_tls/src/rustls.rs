@@ -40,12 +40,12 @@ impl RustlsOptions {
             .or_else(|| rustls_defaults.map(|d| Arc::clone(&d.crypto_provider)))
             .ok_or_else(|| {
                 BackendError::caused_by(
-                    "No rustls crypto provider was provided. Call TlsOptionsBuilder::crypto_provider or TlsBackendBuilder::configure_rustls(...)",
+                    "No rustls crypto provider was provided. Call TlsOptionsBuilder::crypto_provider, TlsBackendBuilder::configure_rustls_crypto_provider, or TlsBackendBuilder::configure_rustls(...)",
                 )
             })?;
         let verifier = match self.verifier_factory {
             Some(factory) => factory.invoke(Arc::clone(&crypto_provider)),
-            None => rustls_defaults.map(|d| Arc::clone(&d.verifier)).ok_or_else(|| {
+            None => rustls_defaults.and_then(|d| d.verifier.as_ref()).map(Arc::clone).ok_or_else(|| {
                 BackendError::caused_by(
                     "No rustls server certificate verifier was provided. Call TlsOptionsBuilder::server_certificate_verifier or TlsBackendBuilder::configure_rustls(...)",
                 )

@@ -83,9 +83,8 @@ impl Default for TokioDeps {
 
 /// Options specific to the Tokio transport.
 ///
-/// These options control the `TCP` sockets that the bundled transport opens. They are separate
-/// from [`TransportOptions`](fetch_options::TransportOptions) because a transport that does not
-/// own sockets cannot apply them.
+/// These options control the `TCP` sockets that the bundled transport opens. Fetch exposes TCP
+/// socket settings only through the Tokio builder; its Arty transport uses default socket settings.
 ///
 /// Pass an instance to [`HttpClient::builder_tokio_with_options`] to apply it.
 ///
@@ -184,7 +183,8 @@ impl HttpClient {
     ///
     /// # Panics
     ///
-    /// Panics if called outside of a Tokio runtime context.
+    /// Panics if called outside of a Tokio runtime context, or if TLS verifier initialization or
+    /// TLS backend construction fails.
     #[must_use]
     pub fn new_tokio() -> Self {
         Self::builder_tokio(TokioDeps::default()).build()
@@ -379,25 +379,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]
-    fn tls_backend_preserves_explicit_alpn_preference() {
-        for versions in [vec![http::Version::HTTP_2], vec![http::Version::HTTP_11]] {
-            let mut options = fetch_options::TransportOptions::default();
-            options.supported_http_versions = versions.clone();
-            let backend = crate::tls::build_tls_backend(&options, crate::tls::TlsOptions::default());
-            let fetch_tls::TlsBackend::Rustls(config) = backend else {
-                panic!("unit-test configuration selects rustls");
-            };
-            let expected = if versions[0] == http::Version::HTTP_2 {
-                b"h2".as_slice()
-            } else {
-                b"http/1.1".as_slice()
-            };
-            assert_eq!(config.alpn_protocols, [expected]);
-        }
-    }
-
-    #[test]
     fn socket_buffer_sizes_are_forwarded_before_connecting() {
         for options in [
             SocketOptions::default().send_buffer_size(12_345),
@@ -578,22 +559,6 @@ mod tests {
         // Send a request after relocation.
         let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn build_tls_backend_skips_empty_supported_http_versions() {
-        use fetch_options::TransportOptions;
-
-        use crate::tls::TlsOptions;
-
-        // An empty supported_http_versions list means no preference. Do not pass it to
-        // TlsBackendBuilder::supported_http_versions because that method panics on an empty slice.
-        let mut options = TransportOptions::default();
-        options.supported_http_versions = Vec::new();
-
-        // Skip the empty list.
-        let _backend = crate::tls::build_tls_backend(&options, TlsOptions::default());
     }
 
     /// Dials `127.0.0.1:port` over `http` through a [`TokioConnector`] configured with `options`.

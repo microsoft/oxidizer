@@ -29,11 +29,24 @@ use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 /// `HttpClient::new_tokio()` is for examples and demos. Production services should use
 /// `TokioDeps::new` with application-owned memory and telemetry, then pass those dependencies to
 /// `HttpClient::builder_tokio`.
-///
-/// `HttpClient::new_arty(&context)` is also for examples and demos. The `From<&Context>` conversion
-/// creates an instance-local `GlobalPool` and uses `Sink::noop()`. Production services should use
-/// `ArtyDeps::from_context` with application-owned memory and telemetry, then pass those
-/// dependencies to `HttpClient::builder_arty`.
+#[cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "[`HttpClient::new_arty`](crate::HttpClient::new_arty) is also for examples and demos. The `From<&Context>` conversion creates instance-local memory and uses no-op telemetry."
+)]
+#[cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "`HttpClient::new_arty` is also for examples and demos after enabling `arty` and `rustls` or `native-tls`. The `tls` feature aliases `rustls`."
+)]
+/// Production services should supply application-owned memory and telemetry to the Arty
+/// dependencies.
+#[cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "Use [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and [`HttpClient::builder_arty`](crate::HttpClient::builder_arty)."
+)]
+#[cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "Use `ArtyDeps::from_context` and `HttpClient::builder_arty` after enabling `arty` and `rustls` or `native-tls`. The `tls` feature aliases `rustls`."
+)]
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport
 /// > [`Isolation`](crate::custom::Isolation) mode.

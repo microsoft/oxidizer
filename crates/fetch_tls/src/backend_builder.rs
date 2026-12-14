@@ -35,7 +35,7 @@ pub struct TlsBackendBuilder {
 #[derive(Clone, Debug)]
 pub(crate) struct RustlsDefaults {
     pub(crate) crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>,
-    pub(crate) verifier: std::sync::Arc<dyn ::rustls::client::danger::ServerCertVerifier>,
+    pub(crate) verifier: Option<std::sync::Arc<dyn ::rustls::client::danger::ServerCertVerifier>>,
 }
 
 impl TlsBackendBuilder {
@@ -66,6 +66,29 @@ impl TlsBackendBuilder {
         self
     }
 
+    /// Sets the rustls crypto provider without selecting a default verifier.
+    ///
+    /// This method lets callers provide the provider before they determine
+    /// whether they need to construct a platform certificate verifier. A
+    /// previously configured verifier is discarded because it may depend on
+    /// the replaced provider.
+    ///
+    /// If no default backend is selected, this method selects rustls.
+    #[cfg(any(feature = "rustls", test))]
+    #[must_use]
+    pub fn configure_rustls_crypto_provider(mut self, crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>) -> Self {
+        self.rustls = Some(RustlsDefaults {
+            crypto_provider,
+            verifier: None,
+        });
+
+        if matches!(self.default, DefaultBackend::Unselected) {
+            self.default = DefaultBackend::Rustls;
+        }
+
+        self
+    }
+
     /// Sets the rustls crypto provider and default server certificate verifier.
     ///
     /// The builder uses this verifier when the application does not provide one.
@@ -79,7 +102,10 @@ impl TlsBackendBuilder {
         crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>,
         verifier: std::sync::Arc<dyn ::rustls::client::danger::ServerCertVerifier>,
     ) -> Self {
-        self.rustls = Some(RustlsDefaults { crypto_provider, verifier });
+        self.rustls = Some(RustlsDefaults {
+            crypto_provider,
+            verifier: Some(verifier),
+        });
 
         if matches!(self.default, DefaultBackend::Unselected) {
             self.default = DefaultBackend::Rustls;
