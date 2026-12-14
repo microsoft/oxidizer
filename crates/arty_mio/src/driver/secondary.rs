@@ -334,7 +334,7 @@ impl SecondaryShared {
 
     #[cfg(test)]
     pub(super) fn fail(&self, error: io::Error) {
-        let worker = self.try_worker().expect("the test attaches a worker before recording a failure");
+        let worker = self.try_worker().unwrap();
         if worker.record_failure(error) {
             worker.wake_owner();
         }

@@ -3,6 +3,7 @@
 
 //! Runs a one-megabyte Tcp echo transfer through Arty Mio.
 
+use std::error::Error;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 
@@ -27,38 +28,35 @@ const CONNECT_IN_PROGRESS_OS_ERROR: i32 = 36;
 const CONNECT_IN_PROGRESS_OS_ERROR: i32 = 115;
 
 #[arty::main(workers = 1)]
-async fn main(cx: Context) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback address must be available");
-    let address = listener.local_addr().expect("the listener must have a local address");
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("the client must connect to the echo server");
+async fn main(cx: Context) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
         let mut buffer = vec![0; PAYLOAD_SIZE];
-        stream.read_exact(&mut buffer).expect("the client must send the full payload");
-        stream.write_all(&buffer).expect("the echo server must write the full payload");
+        stream.read_exact(&mut buffer)?;
+        stream.write_all(&buffer)?;
+        Ok(())
     });
 
     let io = cx.io().context::<MioContext>(&MioOptions::default());
-    let stream = connect(address).expect("the nonblocking connection must start");
-    let mut registration = io
-        .register(stream, Interest::READABLE | Interest::WRITABLE)
-        .expect("Mio must register the connected stream");
-    wait_connected(&mut registration)
-        .await
-        .expect("the nonblocking connection must complete");
+    let stream = connect(address)?;
+    let mut registration = io.register(stream, Interest::READABLE | Interest::WRITABLE)?;
+    wait_connected(&mut registration).await?;
 
     let payload: Vec<_> = (0_u8..=u8::MAX).cycle().take(PAYLOAD_SIZE).collect();
-    write_all(&mut registration, &payload)
-        .await
-        .expect("the client must send the full payload");
+    write_all(&mut registration, &payload).await?;
     let mut received = vec![0; payload.len()];
-    read_exact(&mut registration, &mut received)
-        .await
-        .expect("the client must receive the full echo");
+    read_exact(&mut registration, &mut received).await?;
     assert_eq!(received, payload);
 
     drop(registration);
-    server.join().expect("the echo server must finish cleanly");
+    match server.join() {
+        Ok(result) => result?,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
     println!("echoed {PAYLOAD_SIZE} bytes through Arty Mio");
+    Ok(())
 }
 
 fn connect(address: std::net::SocketAddr) -> io::Result<TcpStream> {
