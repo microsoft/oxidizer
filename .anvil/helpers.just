@@ -4,11 +4,19 @@
 # Update cargo-anvil and regenerate; repository-specific edits stop automatic updates.
 # Regenerate with cargo-anvil to update this file.
 
-# Used by scheduled and full wrappers to disable impact scoping before dependencies run.
+# `_anvil-unscoped` sets this for `anvil-full` so `anvil-pr` does not run
+# full-workspace Miri twice, once in its own tier and once in `_anvil-scheduled`.
+# Keeping the setting here also preserves `anvil-full` when a downstream catalog
+# replaces `helpers/groups/pr-miri.just`.
+anvil_pr_miri_skip := ""
+
+# Scheduled and full wrappers pass impact mode through both Just configuration
+# and the process environment before the child evaluates its dependencies.
 [private]
 [no-exit-message]
+[env("ANVIL_IMPACT", "off")]
 _anvil-unscoped name:
-    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set anvil_impact_override off _anvil-{{ name }}
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set anvil_impact_override off {{ if name == "full" { "--set anvil_pr_miri_skip true" } else { "" } }} _anvil-{{ name }}
 
 anvil_impact_override := ""
 anvil_impact_mode := if anvil_impact_override != "" {
@@ -46,7 +54,7 @@ anvil_impact_skip_prefix := if anvil_impact_mode != "" {
 } else {
     ""
 }
-anvil_impact_config_arg := if path_exists(".delta.toml") { "--config " + quote(absolute_path(".delta.toml")) } else { "" }
+anvil_impact_config_arg := if path_exists(".delta.toml") == "true" { "--config " + quote(absolute_path(".delta.toml")) } else { "" }
 anvil_impact_toolchain := if anvil_impact_mode == "" {
     trim(shell("rustc " + anvil_stable_toolchain_arg + " --print sysroot"))
 } else {
@@ -95,9 +103,9 @@ workspace_rust_version_line := if anvil_root_msrv == "" {
 workspace_rust_version := replace(workspace_rust_version_line, "workspace-rust-version=", "")
 
 anvil_stable_toolchain_arg := if env("RUSTUP_TOOLCHAIN", "") == "" {
-    if path_exists(justfile_directory() + "/rust-toolchain.toml") {
+    if path_exists(justfile_directory() + "/rust-toolchain.toml") == "true" {
         ""
-    } else if path_exists(justfile_directory() + "/rust-toolchain") {
+    } else if path_exists(justfile_directory() + "/rust-toolchain") == "true" {
         ""
     } else if workspace_rust_version == "" {
         ""
@@ -114,7 +122,21 @@ anvil_msrv_workspace_selection := if workspace_rust_version == "" { "--none" } e
 # Validate downloaded inputs without invoking cargo-delta or recomputing impact.
 [private]
 _anvil-impact-consume-file tier file=(anvil_impact_input_dir + "/" + tier + ".packages"):
-    {{ if anvil_impact_mode != "consume" { "# no downloaded impact input required" } else if path_exists(file) { if read(file) == "" { "# empty impact selection: " + tier } else { "# downloaded impact selection: " + tier } } else { error("anvil-impact: ANVIL_IMPACT=consume requires " + file + "; download a complete impact artifact or correct ANVIL_IMPACT_INPUT_DIR") } }}
+    {{ if anvil_impact_mode != "consume" { "# no downloaded impact input required" } else if path_exists(file) == "true" { if read(file) == "" { "# empty impact selection: " + tier } else { "# downloaded impact selection: " + tier } } else { error("anvil-impact: ANVIL_IMPACT=consume requires " + file + "; download a complete impact artifact or correct ANVIL_IMPACT_INPUT_DIR") } }}
+
+# Validate a downloaded boolean impact flag file without recomputing it.
+[private]
+_anvil-impact-consume-flag name file=(anvil_impact_input_dir + "/" + name):
+    {{ if anvil_impact_mode != "consume" { "# no downloaded impact flag required" } else if path_exists(file) == "true" { if trim(read(file)) == "true" { "# downloaded impact flag: " + name + "=true" } else if trim(read(file)) == "false" { "# downloaded impact flag: " + name + "=false" } else { error("anvil-impact: " + file + " must contain 'true' or 'false'") } } else { error("anvil-impact: ANVIL_IMPACT=consume requires " + file + "; download a complete impact artifact or correct ANVIL_IMPACT_INPUT_DIR") } }}
+
+# Best-effort heuristic: detect whether changed `.rs` files appear to contain
+# `unsafe` outside `//...` line comments, using a large diff context window in
+# one platform-agnostic `git diff` call. Pure file renames without content edits
+# are intentionally ignored. Scheduled runtime analysis remains the full-workspace
+# backstop.
+[private]
+_anvil-impact-detect-unsafe diff=(if anvil_impact_mode == "" { shell("git diff --find-renames=100% -U99999 " + quote(trim(shell("git merge-base " + quote(anvil_base_ref) + " HEAD"))) + " -- " + quote("*.rs")) } else { "" }) stripped=(replace_regex(replace_regex(diff, '(?m)^(\+\+\+|---) [^\r\n]*\r?$', ''), '//[^\r\n]*', '')) touched=(if stripped =~ '(?m)^[ +-][^\r\n]*\bunsafe\b' { "true" } else { "false" }):
+    {{ anvil_impact_skip_prefix }}echo {{ touched }} > {{ quote(anvil_impact_input_dir + "/unsafe-rs-touched") }}
 
 # Used by anvil-scheduled and _anvil-full to fan out all scheduled groups.
 [private]
@@ -134,7 +156,7 @@ anvil_bolero_host_target := shell("rustc +" + rust_nightly + " --print host-tupl
 # Used by anvil-bolero to create its JSONL output directory after impact analysis.
 [private]
 _ensure-target-dir: anvil-impact
-    {{ if path_exists("target") { "# target directory already exists" } else { "mkdir target" } }}
+    {{ if path_exists("target") == "true" { "# target directory already exists" } else { "mkdir target" } }}
 
 anvil_careful_prefix := if anvil_impact_mode == "off" {
     ""
@@ -147,7 +169,7 @@ anvil_careful_target_dir := if anvil_careful_prefix == "" {
     "target" / "anvil" / "careful" / sha256(
         shell("rustup run " + rust_nightly + " rustc -vV")
         + "\n"
-        + sha256_file(which("cargo-careful"))
+        + sha256_file(require("cargo-careful"))
     )
 } else {
     ""
@@ -183,15 +205,6 @@ anvil_miri_build_dir_layout_opt_out := if os() == "windows" { "1" } else { env("
 anvil_miri_race_seed_windows := "01=1..3 02=3..5 03=5..7 04=7..9 05=9..11 06=11..13 07=13..15 08=15..17 09=17..19 10=19..21 11=21..23 12=23..25 13=25..27 14=27..29 15=29..31 16=31..33 17=33..35 18=35..37 19=37..39 20=39..41 21=41..43 22=43..45 23=45..47 24=47..49 25=49..51 26=51..53 27=53..55 28=55..57 29=57..59 30=59..61 31=61..63"
 anvil_miri_race_seed_window := replace_regex(anvil_miri_race_seed_windows, ".*(?:^| )" + datetime("%d") + "=([^ ]+)(?: |$).*", "$1")
 
-anvil_miri_selection(package) := if package == "" { anvil_affected_selection } else { "--package " + quote(package) }
-
-anvil_miri_flags(profile) := trim(if profile == "tree-borrows" { "-Zmiri-tree-borrows " + env("MIRIFLAGS", "") } else if profile == "strict-provenance" { "-Zmiri-strict-provenance " + env("MIRIFLAGS", "") } else if profile == "race-coverage" { "-Zmiri-many-seeds=" + anvil_miri_race_seed_window + " " + env("MIRIFLAGS", "") } else { env("MIRIFLAGS", "") })
-
-anvil_miri_rustflags(profile) := trim(if profile == "tree-borrows" { "--cfg miri_tree_borrows " + env("RUSTFLAGS", "") } else if profile == "strict-provenance" { "--cfg miri_strict_provenance " + env("RUSTFLAGS", "") } else if profile == "race-coverage" { "--cfg miri_race_coverage " + env("RUSTFLAGS", "") } else { env("RUSTFLAGS", "") })
-
-anvil_toml_basic_string(value) := '"' + replace(replace(replace(replace(value, '\', '\\'), '"', '\"'), "\r", '\r'), "\n", '\n') + '"'
-anvil_cargo_env_config(name, value) := "--config " + quote("env." + name + ".value=" + anvil_toml_basic_string(value)) + " --config " + quote("env." + name + ".force=true")
-
 # Test mode compiles once and lets cargo-each run Cargo's executable test
 # artifacts from their package roots. Example mode runs directly through Miri.
 [env("MIRI_BE_RUSTC", "host")]
@@ -199,13 +212,13 @@ anvil_cargo_env_config(name, value) := "--config " + quote("env." + name + ".val
 [env(anvil_miri_library_path_name, anvil_miri_library_path)]
 [env("__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT", anvil_miri_build_dir_layout_opt_out)]
 [private]
-_anvil-miri-test profile package="" test_filter="" example="": anvil-impact _ensure-target-dir
-    {{ if profile == "standard" || profile == "tree-borrows" || profile == "strict-provenance" || profile == "race-coverage" { "# valid Miri profile" } else { error("anvil miri: unknown profile '" + profile + "'") } }}
-    {{ if test_filter != "" && example != "" { error("anvil-miri: choose exactly one of --test or --example") } else { "# valid test/example selection" } }}
-    {{ if example != "" && package == "" { error("anvil-miri: --example requires --package to avoid workspace ambiguity") } else { "# valid example package selection" } }}
-    {{ if example == "" { "# " } else { "" } }}cargo +{{ rust_nightly }} {{ anvil_cargo_env_config("MIRIFLAGS", anvil_miri_flags(profile)) }} {{ anvil_cargo_env_config("RUSTFLAGS", anvil_miri_rustflags(profile)) }} each {{ anvil_miri_selection(package) }} --filter {{ quote("not metadata:anvil.miri.exclude=true") }} --once -- cargo +{{ rust_nightly }} miri run '{cargo-specs}' --all-features --locked --example {{ quote(example) }}
-    {{ if example != "" { "# " } else { "" } }}cargo +{{ rust_nightly }} {{ anvil_cargo_env_config("MIRIFLAGS", anvil_miri_flags(profile)) }} {{ anvil_cargo_env_config("RUSTFLAGS", anvil_miri_rustflags(profile)) }} each {{ anvil_miri_selection(package) }} --filter {{ quote("not metadata:anvil.miri.exclude=true") }} --once -- cargo +{{ rust_nightly }} miri test '{cargo-specs}' --all-features --tests --no-run --locked --message-format=json,json-render-diagnostics > {{ quote(anvil_miri_artifacts_file) }}
-    {{ if example != "" { "# " } else { "" } }}cargo +{{ rust_nightly }} {{ anvil_cargo_env_config("MIRIFLAGS", anvil_miri_flags(profile)) }} each --json-lines-file {{ quote(anvil_miri_artifacts_file) }} --json-filter {{ quote("reason=compiler-artifact and profile.test=true and executable") }} --json-work-dir-parent manifest_path --jobs {{ quote(env("ANVIL_MIRI_JOBS", "auto")) }} --keep-going -- rustup run {{ rust_nightly }} cargo-miri runner '{json:executable}' {{ if test_filter == "" { "" } else { quote(test_filter) } }}
+_anvil-miri-test profile package="" test_filter="" example="" selection=(if package == "" { anvil_affected_selection } else { "--package " + quote(package) }) $MIRIFLAGS=(trim(if profile == "tree-borrows" { "-Zmiri-tree-borrows " + env("MIRIFLAGS", "") } else if profile == "strict-provenance" { "-Zmiri-strict-provenance " + env("MIRIFLAGS", "") } else if profile == "race-coverage" { "-Zmiri-many-seeds=" + anvil_miri_race_seed_window + " " + env("MIRIFLAGS", "") } else { env("MIRIFLAGS", "") })) $RUSTFLAGS=(trim(if profile == "tree-borrows" { "--cfg miri_tree_borrows " + env("RUSTFLAGS", "") } else if profile == "strict-provenance" { "--cfg miri_strict_provenance " + env("RUSTFLAGS", "") } else if profile == "race-coverage" { "--cfg miri_race_coverage " + env("RUSTFLAGS", "") } else { env("RUSTFLAGS", "") })): anvil-impact _ensure-target-dir
+    {{ if profile == "standard" { "# valid Miri profile" } else if profile == "tree-borrows" { "# valid Miri profile" } else if profile == "strict-provenance" { "# valid Miri profile" } else if profile == "race-coverage" { "# valid Miri profile" } else { error("anvil miri: unknown profile '" + profile + "'") } }}
+    {{ if test_filter == "" { "# valid test/example selection" } else if example == "" { "# valid test/example selection" } else { error("anvil-miri: choose exactly one of --test or --example") } }}
+    {{ if example == "" { "# valid example package selection" } else if package == "" { error("anvil-miri: --example requires --package to avoid workspace ambiguity") } else { "# valid example package selection" } }}
+    {{ if example == "" { "# " } else { "" } }}cargo +{{ rust_nightly }} each {{ selection }} --filter {{ quote("not metadata:anvil.miri.exclude=true") }} --once -- cargo +{{ rust_nightly }} miri run '{cargo-specs}' --all-features --locked --example {{ quote(example) }}
+    {{ if example != "" { "# " } else { "" } }}cargo +{{ rust_nightly }} each {{ selection }} --filter {{ quote("not metadata:anvil.miri.exclude=true") }} --once -- cargo +{{ rust_nightly }} miri test '{cargo-specs}' --all-features --tests --no-run --locked --message-format=json,json-render-diagnostics > {{ quote(anvil_miri_artifacts_file) }}
+    {{ if example != "" { "# " } else { "" } }}cargo +{{ rust_nightly }} each --json-lines-file {{ quote(anvil_miri_artifacts_file) }} --json-filter {{ quote("reason=compiler-artifact and profile.test=true and executable") }} --json-work-dir-parent manifest_path --jobs {{ quote(env("ANVIL_MIRI_JOBS", "auto")) }} --keep-going -- rustup run {{ rust_nightly }} cargo-miri runner '{json:executable}' {{ if test_filter == "" { "" } else { quote(test_filter) } }}
     {{ if example != "" { "# " } else { "" } }}rm {{ quote(anvil_miri_artifacts_file) }}
 
 anvil_mutants_diff_dir := env("RUNNER_TEMP", env("AGENT_TEMPDIRECTORY", env("TEMP", env("TMPDIR", "."))))
@@ -217,9 +230,9 @@ anvil_pr_title := env("PR_TITLE", "")
 anvil_pr_title_pattern := '^(?i:feat|fix|chore|docs|refactor|test|build|ci|perf|revert)(?:\([^)]+\))?!?: .+$'
 anvil_pr_title_error := "PR title '" + anvil_pr_title + "' does not match the accepted Conventional Commits subset.\nAllowed patterns: <type>: <description>, <type>(<scope>): <description>, <type>!: <description>, <type>(<scope>)!: <description>\nAllowed types (case-insensitive): feat, fix, chore, docs, refactor, test, build, ci, perf, revert"
 
-anvil_readme_template := if path_exists("crates/README.j2") {
+anvil_readme_template := if path_exists("crates/README.j2") == "true" {
     absolute_path("crates/README.j2")
-} else if path_exists("README.j2") {
+} else if path_exists("README.j2") == "true" {
     absolute_path("README.j2")
 } else {
     ""
@@ -235,6 +248,15 @@ _anvil-readme mode: anvil-readme-check-validate-prereqs
     cargo each --workspace --filter {{ quote("publishable and not metadata:ox-gen-readme.disable=true and (target-kind:lib or target-kind:proc-macro)") }} --chdir --keep-going -- cargo {{ anvil_stable_toolchain_arg }} doc2readme --lib {{ if mode == "check" { "--check" } else if mode == "generate" { "" } else { error("invalid README mode '" + mode + "'; expected 'generate' or 'check'") } }} {{ anvil_readme_template_arg }}
     cargo each --workspace --filter {{ quote("publishable and not metadata:ox-gen-readme.disable=true and target-kind:bin and not (target-kind:lib or target-kind:proc-macro)") }} --chdir --keep-going -- cargo {{ anvil_stable_toolchain_arg }} doc2readme --bin {{ if mode == "check" { "--check" } else if mode == "generate" { "" } else { error("invalid README mode '" + mode + "'; expected 'generate' or 'check'") } }} {{ anvil_readme_template_arg }}
 
+# Skip the pull-request Miri group explicitly when `anvil-full` will cover it
+# through scheduled runtime analysis. This check precedes the impact-mode check
+# because unscoped execution otherwise treats every file as touched and would
+# run Miri before the scheduled tier can cover it.
+[private]
+[env("ANVIL_IMPACT_INPUT_DIR", anvil_impact_input_dir)]
+_anvil-pr-miri-run touched=(if anvil_impact_mode == "off" { "true" } else { trim(read(anvil_impact_input_dir + "/unsafe-rs-touched")) }) child_mode=(if anvil_impact_mode == "off" { "off" } else { "consume" }):
+    {{ if anvil_pr_miri_skip == "true" { "echo " + quote("anvil-pr-miri: skipping in anvil-full (covered by scheduled runtime analysis)") } else if touched == "true" { just_executable() + " --justfile " + quote(justfile()) + " --set anvil_impact_override " + child_mode + " anvil-miri" } else { "echo " + quote("anvil-pr-miri: no unsafe code detected in changed Rust files; skipping Miri") } }}
+
 # Used by anvil-scheduled-test to run its full-workspace check fan-out.
 [private]
 _anvil-scheduled-test: anvil-scheduled-test-validate-prereqs \
@@ -248,17 +270,18 @@ _anvil-scheduled-test: anvil-scheduled-test-validate-prereqs \
 [private]
 _anvil-scheduled-advisories: anvil-scheduled-advisories-validate-prereqs \
     anvil-deny \
-    anvil-audit \
     anvil-aprz \
     anvil-clippy
 
-# Used by anvil-scheduled-runtime-analysis to run all scheduled Miri profiles.
+# Used by anvil-scheduled-runtime-analysis to run all scheduled runtime analysis checks.
 [private]
 _anvil-scheduled-runtime-analysis: anvil-scheduled-runtime-analysis-validate-prereqs \
     anvil-miri \
     anvil-miri-tree-borrows \
     anvil-miri-strict-provenance \
-    anvil-miri-race-coverage
+    anvil-miri-race-coverage \
+    anvil-careful \
+    anvil-loom
 
 # Used by anvil-scheduled-exhaustive to run exhaustive workspace checks.
 [private]

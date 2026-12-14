@@ -12,6 +12,8 @@ anvil-pr: anvil-pr-validate-prereqs \
 # Run every scheduled check group across the full workspace.
 [group("anvil")]
 anvil-scheduled: (_anvil-unscoped "scheduled")
+# `_anvil-unscoped` skips `anvil-pr-miri` for `anvil-full`, avoiding duplicate
+# full-workspace Miri coverage from `anvil-pr` and `_anvil-scheduled`.
 # Run both pull-request and scheduled tiers across the full workspace.
 [group("anvil")]
 anvil-full: (_anvil-unscoped "full")
@@ -30,8 +32,7 @@ anvil-pr-fast: anvil-pr-fast-validate-prereqs \
     anvil-readme-check \
     anvil-spellcheck \
     anvil-pr-title \
-    anvil-deny \
-    anvil-audit \
+    (anvil-deny "false") \
     anvil-unused-deps \
     anvil-udeps \
     anvil-external-types
@@ -42,7 +43,7 @@ anvil-pr-msrv: anvil-pr-msrv-validate-prereqs anvil-msrv-test
 
 # Run all slow pull-request groups sequentially.
 [group("anvil")]
-anvil-pr-slow: anvil-pr-slow-validate-prereqs anvil-pr-test anvil-pr-msrv anvil-pr-runtime-analysis anvil-pr-fuzzing anvil-pr-mutants
+anvil-pr-slow: anvil-pr-slow-validate-prereqs anvil-pr-test anvil-pr-msrv anvil-pr-fuzzing anvil-pr-mutants anvil-pr-miri
 
 # Run pull-request tests, coverage, doctests, and examples.
 [group("anvil")]
@@ -50,13 +51,6 @@ anvil-pr-test: anvil-pr-test-validate-prereqs \
     anvil-llvm-cov \
     anvil-doc-test \
     anvil-examples
-
-# Run pull-request Miri, Careful, and Loom checks.
-[group("anvil")]
-anvil-pr-runtime-analysis: anvil-pr-runtime-analysis-validate-prereqs \
-    anvil-miri \
-    anvil-careful \
-    anvil-loom
 
 # Run the pull request fuzzing smoke checks.
 [group("anvil")]
@@ -67,6 +61,10 @@ anvil-pr-fuzzing: anvil-pr-fuzzing-validate-prereqs \
 [group("anvil")]
 anvil-pr-mutants: anvil-pr-mutants-validate-prereqs anvil-mutants-diff
 
+# Run pull-request Miri checks when changed Rust files contain `unsafe`.
+[group("anvil")]
+anvil-pr-miri: anvil-pr-miri-validate-prereqs anvil-impact _anvil-pr-miri-run
+
 # Run full-workspace tests, coverage, doctests, and examples.
 [group("anvil")]
 anvil-scheduled-test: (_anvil-unscoped "scheduled-test")
@@ -75,7 +73,7 @@ anvil-scheduled-test: (_anvil-unscoped "scheduled-test")
 [group("anvil")]
 anvil-scheduled-advisories: (_anvil-unscoped "scheduled-advisories")
 
-# Run full-workspace Miri profiles on the schedule.
+# Run full-workspace Miri, Careful, and Loom checks on the schedule.
 [group("anvil")]
 anvil-scheduled-runtime-analysis: (_anvil-unscoped "scheduled-runtime-analysis")
 

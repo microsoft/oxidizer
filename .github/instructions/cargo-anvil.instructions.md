@@ -9,14 +9,15 @@ applyTo: "**"
 This repository is onboarded to cargo-anvil. Use the generated Anvil recipes
 as the source of truth for local verification.
 
-- The generated recipes require `just` 1.47.0 or newer. If `just` reports a
+- The generated recipes require `just` 1.51.0 or newer. If `just` reports a
   parse error before a recipe starts, upgrade it with
-  `cargo install --locked --version ">=1.47.0" just`.
+  `cargo install --locked --version ">=1.51.0" just`.
 - Run `just anvil-pr` to execute the complete local pull-request tier.
 - If a recipe reports missing tools or toolchains, run `just anvil-setup`, then
   retry the failed command.
-- The complete tier includes tests, coverage, runtime analysis, MSRV testing,
-  and mutation testing, so it can take a long time. When turnaround time
+- The complete tier includes tests, coverage, MSRV testing, fuzzing,
+  mutation testing, and conditional Miri checks (when changed Rust files
+  contain `unsafe`), so it can take a long time. When turnaround time
   matters and this repository has a generated CI backend that will validate
   the current change, offer to run only `just anvil-pr-fast` locally and let
   the pull request checks execute the remaining groups. Make clear that the

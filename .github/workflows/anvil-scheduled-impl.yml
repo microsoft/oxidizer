@@ -26,7 +26,7 @@ on:
     secrets:
       CODECOV_TOKEN:
         description: |
-          Codecov upload token. Optional for public repos that have OIDC
+          Codecov token. Optional for public repos that have OIDC
           configured at Codecov; required for private repos.
         required: false
 
@@ -81,6 +81,25 @@ jobs:
         shell: pwsh -NoProfile -Command ". '{0}'"
         run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
 
+  publish-codecov:
+    name: "Publish Codecov"
+    needs: [scheduled-test]
+    if: ${{ always() && !cancelled() && (needs.scheduled-test.result == 'success' || needs.scheduled-test.result == 'failure') }}
+    runs-on: ${{ inputs.linux_runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          run_command: send-notifications
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+      - name: Report disk usage
+        if: always()
+        continue-on-error: true
+        shell: pwsh -NoProfile -Command ". '{0}'"
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+
   scheduled-advisories:
     # Clippy and udeps compile host-specific cfg-gated code.
     strategy:
@@ -106,8 +125,8 @@ jobs:
         run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
 
   scheduled-runtime-analysis:
-    # Each OS leg runs all Miri profiles sequentially so they share setup and
-    # artifacts; OS legs run in parallel.
+    # Each OS leg runs all runtime analysis checks (Miri profiles, Careful, and
+    # Loom) sequentially so they share setup and artifacts; OS legs run in parallel.
     strategy:
       fail-fast: false
       matrix:

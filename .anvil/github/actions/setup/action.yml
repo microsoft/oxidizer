@@ -97,8 +97,36 @@ runs:
           ~/.cargo/.crates.toml
           ~/.cargo/.crates2.json
 
-    # cargo-binstall keeps the cold bootstrap path fast.
-    - name: Install cargo-binstall
+    # cargo-binstall keeps the cold bootstrap path fast. Retry the whole action
+    # because its internal curl policy does not cover every transient HTTP
+    # failure, and its Windows installer has no retry policy.
+    - name: Install cargo-binstall (attempt 1 of 3)
+      id: cargo_binstall_attempt_1
+      continue-on-error: true
+      uses: cargo-bins/cargo-binstall@851112458b5f28a29e5bc14a690c3f283d9dcc6f # v1.26.2
+
+    # Space outer attempts apart so short-lived release and CDN failures can
+    # clear without multiplying the action's internal retries indefinitely.
+    - name: Wait before cargo-binstall retry 1
+      if: steps.cargo_binstall_attempt_1.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+
+    - name: Install cargo-binstall (attempt 2 of 3)
+      id: cargo_binstall_attempt_2
+      if: steps.cargo_binstall_attempt_1.outcome == 'failure'
+      continue-on-error: true
+      uses: cargo-bins/cargo-binstall@851112458b5f28a29e5bc14a690c3f283d9dcc6f # v1.26.2
+
+    - name: Wait before cargo-binstall retry 2
+      if: steps.cargo_binstall_attempt_2.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+
+    # This final attempt is deliberately unguarded so retry exhaustion fails
+    # setup rather than continuing without cargo-binstall.
+    - name: Install cargo-binstall (attempt 3 of 3)
+      if: steps.cargo_binstall_attempt_2.outcome == 'failure'
       uses: cargo-bins/cargo-binstall@851112458b5f28a29e5bc14a690c3f283d9dcc6f # v1.26.2
 
     # Setup inventory and source-install fallbacks invoke Cargo before
@@ -108,22 +136,13 @@ runs:
       shell: bash
       run: rustup toolchain install --profile minimal
 
-    # cargo-spellcheck links libclang when cargo-binstall falls back to a source
-    # build. Install it eagerly on Linux jobs whose selected setup group includes
-    # spellcheck, keeping package-manager policy in the GitHub runner adapter
-    # rather than in the portable Just catalog.
-    - name: Install libclang (Linux spellcheck groups)
-      if: runner.environment == 'github-hosted' && runner.os == 'Linux' && (inputs.group == '' || inputs.group == 'spellcheck' || inputs.group == 'pr-fast' || inputs.group == 'pr' || inputs.group == 'full')
-      shell: bash
-      run: sudo apt-get update && sudo apt-get install -y libclang-dev
-
     - name: Install just
       shell: pwsh -NoProfile -Command ". '{0}'"
       env:
         # cargo-binstall uses GitHub Releases; authenticate its API requests.
         GITHUB_TOKEN: ${{ github.token }}
       run: |
-        $minimum = [version]'1.47.0'
+        $minimum = [version]'1.51.0'
         $installed = if (Get-Command just -ErrorAction SilentlyContinue) {
           [version]((& just --version) -replace '^just\s+', '')
         } else {
@@ -148,6 +167,7 @@ runs:
       shell: bash
       # Keep action input out of shell source; validate before recipe-name use.
       env:
+        JUST_VERBOSE: "1"
         ANVIL_GROUP: ${{ inputs.group }}
         GITHUB_TOKEN: ${{ github.token }}
       # Empty means the full catalog; `none` skips tools; any other value names

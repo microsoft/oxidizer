@@ -5,43 +5,39 @@
 # Regenerate with cargo-anvil to update this file.
 
 set lazy
-set lists
 
 # Cargo's inventory is captured once, and only when a setup or validation
 # recipe actually references it.
 installed_cargo_tools := `cargo install --list`
 cargo_binstall_version := replace_regex(installed_cargo_tools, '(?ms)\A.*^cargo-binstall v([^:\r\n]+):\r?$.*\z', '$1')
-cargo_binstall_found := if cargo_binstall_version == installed_cargo_tools { "false" } else { "true" }
+cargo_binstall_path := env("ANVIL_CARGO_BINSTALL", "")
+cargo_binstall_command := if cargo_binstall_path == "" { "cargo binstall" } else if os() == "windows" { "& '" + replace(cargo_binstall_path, "'", "''") + "'" } else { quote(cargo_binstall_path) }
+cargo_binstall_found := if cargo_binstall_version != installed_cargo_tools {
+    "true"
+} else if cargo_binstall_path == "" {
+    "false"
+} else if path_exists(cargo_binstall_path) == "true" {
+    "true"
+} else {
+    "false"
+}
+anvil_cargo_install_toolchain := env("ANVIL_CARGO_INSTALL_TOOLCHAIN", env("RUSTUP_TOOLCHAIN", ""))
 bolero_command_prefix := if os() == "linux" { "" } else { "# " }
 anvil_nightly_sysroot := shell("rustup run " + rust_nightly + " rustc --print sysroot")
 anvil_nightly_host := shell("rustup run " + rust_nightly + " rustc --print host-tuple")
 anvil_nightly_rust_src_dir := anvil_nightly_sysroot / "lib/rustlib/src/rust/library"
 anvil_nightly_llvm_profdata := anvil_nightly_sysroot / "lib/rustlib" / anvil_nightly_host / "bin" / (if os() == "windows" { "llvm-profdata.exe" } else { "llvm-profdata" })
 
-# Check cargo-spellcheck source-build prerequisites.
-[private]
-anvil-tool-cargo-spellcheck-source-deps-check: anvil-tool-cargo-spellcheck-helper-validate-prereqs
-    cargo spellcheck-helper check-source-deps
-
 # Install exactly the catalog version when the installed version is too old.
 # A newer local version is accepted. `binstall` prefers a prebuilt binary and
 # lets cargo-binstall compile when no binary strategy succeeds; installer mode
 # is caller policy.
 [arg("installer", pattern="^(install|binstall)$")]
+[env("RUSTUP_TOOLCHAIN", anvil_cargo_install_toolchain)]
 [private]
-_install-tool name minimum installer="install" extracted=(replace_regex(installed_cargo_tools, ('(?ms)\A.*^' + name + ' v([^:\r\n]+):\r?$.*\z'), '$1')) found=(if extracted == installed_cargo_tools { "false" } else { "true" }) installed=(if found == "true" { extracted } else { "" }) satisfied=(if found == "true" { semver_matches(installed, ">=" + minimum) } else { "false" }) source_command=("cargo install --locked --version =" + minimum + " " + name) binary_command=("cargo binstall --no-confirm --locked --version =" + minimum + " " + name):
+_install-tool name minimum installer="install" extracted=(replace_regex(installed_cargo_tools, ('(?ms)\A.*^' + name + ' v([^:\r\n]+):\r?$.*\z'), '$1')) found=(if extracted == installed_cargo_tools { "false" } else { "true" }) installed=(if found == "true" { extracted } else { "" }) satisfied=(if found == "true" { semver_matches(installed, ">=" + minimum) } else { "false" }) source_command=("cargo install --locked --version =" + minimum + " " + name) binary_command=(cargo_binstall_command + " --no-confirm --locked --version =" + minimum + " " + name):
     {{ if satisfied == "true" { "# cargo-binstall not needed" } else if installer == "binstall" { if cargo_binstall_found == "true" { "# cargo-binstall already available" } else { "cargo install --locked cargo-binstall" } } else { "# cargo-binstall not needed" } }}
     {{ if satisfied == "true" { "# " + name + " " + installed + " satisfies >= " + minimum } else if installer == "install" { source_command } else { binary_command } }}
-
-[private]
-_install-source-tool name minimum prerequisite extracted=(replace_regex(installed_cargo_tools, ('(?ms)\A.*^' + name + ' v([^:\r\n]+):\r?$.*\z'), '$1')) found=(if extracted == installed_cargo_tools { "false" } else { "true" }) satisfied=(if found == "true" { semver_matches(extracted, ">=" + minimum) } else { "false" }):
-    {{ if satisfied == "true" { "# binary install satisfied the requirement" } else { just_executable() + " " + prerequisite } }}
-    {{ if satisfied == "true" { "# source fallback not needed" } else { "cargo install --locked --version =" + minimum + " " + name } }}
-
-_binstall-with-source-fallback name minimum prerequisite:
-    {{ if cargo_binstall_found == "true" { "# cargo-binstall already available" } else { "cargo install --locked cargo-binstall" } }}
-    -cargo binstall --no-confirm --locked --disable-strategies compile --version ={{ minimum }} {{ name }}
-    {{ just_executable() }} _install-source-tool {{ name }} {{ minimum }} {{ prerequisite }}
 
 # Fail before a check starts when a required Cargo tool is missing or too old.
 [private]
@@ -131,7 +127,7 @@ anvil-component-nightly-rust-src-install: anvil-toolchain-nightly-install (_inst
 [group("anvil-setup")]
 [private]
 anvil-component-nightly-rust-src-validate-prereqs: anvil-toolchain-nightly-validate-prereqs
-    {{ if path_exists(anvil_nightly_rust_src_dir) { "# rust-src component available" } else { error("rust-src is missing from " + rust_nightly + "; run `just anvil-component-nightly-rust-src-install`") } }}
+    {{ if path_exists(anvil_nightly_rust_src_dir) == "true" { "# rust-src component available" } else { error("rust-src is missing from " + rust_nightly + "; run `just anvil-component-nightly-rust-src-install`") } }}
 
 [group("anvil-setup")]
 [private]
@@ -140,7 +136,7 @@ anvil-component-nightly-llvm-tools-install: anvil-toolchain-nightly-install (_in
 [group("anvil-setup")]
 [private]
 anvil-component-nightly-llvm-tools-validate-prereqs: anvil-toolchain-nightly-validate-prereqs
-    {{ if path_exists(anvil_nightly_llvm_profdata) { "# llvm-tools component available" } else { error("llvm-tools is missing from " + rust_nightly + "; run `just anvil-component-nightly-llvm-tools-install`") } }}
+    {{ if path_exists(anvil_nightly_llvm_profdata) == "true" { "# llvm-tools component available" } else { error("llvm-tools is missing from " + rust_nightly + "; run `just anvil-component-nightly-llvm-tools-install`") } }}
 
 # Cargo subcommands.
 [group("anvil-setup")]
@@ -274,18 +270,10 @@ anvil-tool-cargo-sort-validate-prereqs: (_check-tool "cargo-sort" cargo_sort_ver
 
 [group("anvil-setup")]
 [private]
-anvil-tool-cargo-spellcheck-install installer="install": (anvil-tool-cargo-spellcheck-helper-install installer)
-    {{ if installer == "install" { just_executable() + " _install-source-tool cargo-spellcheck " + cargo_spellcheck_version + " anvil-tool-cargo-spellcheck-source-deps-check" } else if installer == "binstall" { just_executable() + " _binstall-with-source-fallback cargo-spellcheck " + cargo_spellcheck_version + " anvil-tool-cargo-spellcheck-source-deps-check" } else { error("invalid installer '" + installer + "'; expected install or binstall") } }}
+anvil-tool-cargo-spellotron-install installer="install": (_install-tool "cargo-spellotron" cargo_spellotron_version installer)
 [group("anvil-setup")]
 [private]
-anvil-tool-cargo-spellcheck-validate-prereqs: (_check-tool "cargo-spellcheck" cargo_spellcheck_version)
-
-[group("anvil-setup")]
-[private]
-anvil-tool-cargo-spellcheck-helper-install installer="install": (_install-tool "cargo-spellcheck-helper" cargo_spellcheck_helper_version installer)
-[group("anvil-setup")]
-[private]
-anvil-tool-cargo-spellcheck-helper-validate-prereqs: (_check-tool "cargo-spellcheck-helper" cargo_spellcheck_helper_version)
+anvil-tool-cargo-spellotron-validate-prereqs: (_check-tool "cargo-spellotron" cargo_spellotron_version)
 
 [group("anvil-setup")]
 [private]
@@ -317,7 +305,7 @@ cargo_bolero_version := "0.13.5"
 cargo_careful_version := "0.4.10"
 cargo_check_external_types_version := "0.5.0"
 cargo_coverage_gate_version := "0.7.6"
-cargo_delta_version := "0.5.0"
+cargo_delta_version := "0.5.1"
 cargo_deny_version := "0.20.2"
 cargo_doc2readme_version := "0.7.3"
 cargo_each_version := "0.9.0"
@@ -326,14 +314,13 @@ cargo_ensure_no_default_features_version := "1.1.1"
 cargo_ensure_no_test_features_version := "0.1.0"
 cargo_hack_version := "0.6.45"
 cargo_heather_version := "0.3.0"
-cargo_gamma_version := "0.8.0"
+cargo_gamma_version := "0.9.0"
 cargo_llvm_cov_version := "0.9.1"
 cargo_nextest_version := "0.9.150"
 cargo_sort_version := "2.1.4"
-cargo_spellcheck_version := "0.15.7"
-cargo_spellcheck_helper_version := "0.1.0"
+cargo_spellotron_version := "0.1.1"
 cargo_udeps_version := "0.1.61"
-cargo_unused_deps_version := "0.3.0"
+cargo_unused_deps_version := "0.3.3"
 
 # Install prerequisites for the `anvil-pr` recipe.
 [private]
@@ -377,11 +364,11 @@ anvil-full-validate-prereqs: \
 
 # Install every tool and component in the anvil catalog.
 [group("anvil-setup")]
-anvil-setup installer="install": (anvil-full-setup installer) (anvil-tool-cargo-delta-install installer)
+anvil-setup installer="install": (anvil-full-setup installer) (anvil-audit-setup installer) (anvil-tool-cargo-delta-install installer)
 
 # Validate every tool and component in the anvil catalog.
 [group("anvil-setup")]
-anvil-validate-prereqs: anvil-full-validate-prereqs anvil-tool-cargo-delta-validate-prereqs
+anvil-validate-prereqs: anvil-full-validate-prereqs anvil-audit-validate-prereqs anvil-tool-cargo-delta-validate-prereqs
 
 # Install prerequisites for the `anvil-build` recipe.
 [group("anvil-setup")]
@@ -601,8 +588,6 @@ anvil-loom-setup installer="install": (anvil-tool-cargo-each-install installer) 
 [private]
 anvil-loom-validate-prereqs: anvil-tool-rustc-validate-prereqs anvil-tool-cargo-each-validate-prereqs anvil-tool-cargo-nextest-validate-prereqs
 
-# --- pr-runtime-analysis members ---
-
 # Install prerequisites and prepare the sysroot for the `anvil-miri` recipe.
 [private]
 anvil-miri-setup installer="install": anvil-component-nightly-miri-install anvil-component-nightly-rust-src-install (anvil-tool-cargo-each-install installer)
@@ -705,12 +690,12 @@ anvil-readme-check-validate-prereqs: anvil-tool-cargo-doc2readme-validate-prereq
 # Install prerequisites for the `anvil-spellcheck` recipe.
 [group("anvil-setup")]
 [private]
-anvil-spellcheck-setup installer="install": (anvil-tool-cargo-spellcheck-install installer) (anvil-tool-cargo-each-install installer)
+anvil-spellcheck-setup installer="install": (anvil-tool-cargo-spellotron-install installer)
 
 # Validate prerequisites for the `anvil-spellcheck` recipe.
 [group("anvil-setup")]
 [private]
-anvil-spellcheck-validate-prereqs: anvil-tool-cargo-spellcheck-helper-validate-prereqs anvil-tool-cargo-spellcheck-validate-prereqs anvil-tool-cargo-each-validate-prereqs
+anvil-spellcheck-validate-prereqs: anvil-tool-cargo-spellotron-validate-prereqs
 
 # Install prerequisites for the `anvil-udeps` recipe.
 [group("anvil-setup")]
@@ -748,7 +733,6 @@ anvil-pr-fast-setup installer="install": \
     (anvil-spellcheck-setup installer) \
     (anvil-pr-title-setup installer) \
     (anvil-deny-setup installer) \
-    (anvil-audit-setup installer) \
     (anvil-unused-deps-setup installer) \
     (anvil-udeps-setup installer) \
     (anvil-external-types-setup installer)
@@ -769,7 +753,6 @@ anvil-pr-fast-validate-prereqs: \
     anvil-spellcheck-validate-prereqs \
     anvil-pr-title-validate-prereqs \
     anvil-deny-validate-prereqs \
-    anvil-audit-validate-prereqs \
     anvil-unused-deps-validate-prereqs \
     anvil-udeps-validate-prereqs \
     anvil-external-types-validate-prereqs
@@ -791,18 +774,18 @@ anvil-pr-msrv-validate-prereqs: \
 anvil-pr-slow-setup installer="install": \
     (anvil-pr-test-setup installer) \
     (anvil-pr-msrv-setup installer) \
-    (anvil-pr-runtime-analysis-setup installer) \
     (anvil-pr-fuzzing-setup installer) \
-    (anvil-pr-mutants-setup installer)
+    (anvil-pr-mutants-setup installer) \
+    (anvil-pr-miri-setup installer)
 
 # Validate prerequisites for the `anvil-pr-slow` recipe.
 [private]
 anvil-pr-slow-validate-prereqs: \
     anvil-pr-test-validate-prereqs \
     anvil-pr-msrv-validate-prereqs \
-    anvil-pr-runtime-analysis-validate-prereqs \
     anvil-pr-fuzzing-validate-prereqs \
-    anvil-pr-mutants-validate-prereqs
+    anvil-pr-mutants-validate-prereqs \
+    anvil-pr-miri-validate-prereqs
 
 # Install prerequisites for the `anvil-pr-test` recipe.
 [private]
@@ -819,22 +802,6 @@ anvil-pr-test-validate-prereqs: \
     anvil-llvm-cov-validate-prereqs \
     anvil-doc-test-validate-prereqs \
     anvil-examples-validate-prereqs
-
-# Install prerequisites for the `anvil-pr-runtime-analysis` recipe.
-[private]
-anvil-pr-runtime-analysis-setup installer="install": \
-    (anvil-tool-cargo-delta-install installer) \
-    (anvil-miri-setup installer) \
-    (anvil-careful-setup installer) \
-    (anvil-loom-setup installer)
-
-# Validate prerequisites for the `anvil-pr-runtime-analysis` recipe.
-[private]
-anvil-pr-runtime-analysis-validate-prereqs: \
-    anvil-tool-cargo-delta-validate-prereqs \
-    anvil-miri-validate-prereqs \
-    anvil-careful-validate-prereqs \
-    anvil-loom-validate-prereqs
 
 # Install prerequisites for the `anvil-pr-fuzzing` recipe.
 [private]
@@ -858,6 +825,18 @@ anvil-pr-mutants-validate-prereqs: \
     anvil-tool-cargo-delta-validate-prereqs \
     anvil-mutants-diff-validate-prereqs
 
+# Install prerequisites for the `anvil-pr-miri` recipe.
+[private]
+anvil-pr-miri-setup installer="install": \
+    (anvil-tool-cargo-delta-install installer) \
+    (anvil-miri-setup installer)
+
+# Validate prerequisites for the `anvil-pr-miri` recipe.
+[private]
+anvil-pr-miri-validate-prereqs: \
+    anvil-tool-cargo-delta-validate-prereqs \
+    anvil-miri-validate-prereqs
+
 # Install prerequisites for the `anvil-scheduled-test` recipe.
 [private]
 anvil-scheduled-test-setup installer="install": \
@@ -880,7 +859,6 @@ anvil-scheduled-test-validate-prereqs: \
 [private]
 anvil-scheduled-advisories-setup installer="install": \
     (anvil-deny-setup installer) \
-    (anvil-audit-setup installer) \
     (anvil-aprz-setup installer) \
     (anvil-clippy-setup installer)
 
@@ -888,7 +866,6 @@ anvil-scheduled-advisories-setup installer="install": \
 [private]
 anvil-scheduled-advisories-validate-prereqs: \
     anvil-deny-validate-prereqs \
-    anvil-audit-validate-prereqs \
     anvil-aprz-validate-prereqs \
     anvil-clippy-validate-prereqs
 
@@ -898,7 +875,9 @@ anvil-scheduled-runtime-analysis-setup installer="install": \
     (anvil-miri-setup installer) \
     (anvil-miri-tree-borrows-setup installer) \
     (anvil-miri-strict-provenance-setup installer) \
-    (anvil-miri-race-coverage-setup installer)
+    (anvil-miri-race-coverage-setup installer) \
+    (anvil-careful-setup installer) \
+    (anvil-loom-setup installer)
 
 # Validate prerequisites for the `anvil-scheduled-runtime-analysis` recipe.
 [private]
@@ -906,7 +885,9 @@ anvil-scheduled-runtime-analysis-validate-prereqs: \
     anvil-miri-validate-prereqs \
     anvil-miri-tree-borrows-validate-prereqs \
     anvil-miri-strict-provenance-validate-prereqs \
-    anvil-miri-race-coverage-validate-prereqs
+    anvil-miri-race-coverage-validate-prereqs \
+    anvil-careful-validate-prereqs \
+    anvil-loom-validate-prereqs
 
 # Install prerequisites for the `anvil-scheduled-exhaustive` recipe.
 [private]

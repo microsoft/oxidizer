@@ -4,7 +4,7 @@
 
 Scope: every test target that `cargo test` runs (unit tests in `src/`, integration tests under `tests/`, and doctests), their helpers, and tests in Cargo example targets under `<crate>/examples/`. Benchmarks are out of scope. End-to-end or system tests that need provisioned services, credentials, or dedicated CI jobs are also out of scope: such coverage requires a separate design document defining purpose, boundaries, prerequisites, isolation, and runtime budget, so do not suggest it ad hoc.
 
-This guide is the repository's test policy. Within its scope it takes precedence over the convention rule in `SKILL.md`: request these forms even where Clippy permits alternatives. Apply them to tests that the pull request adds and to changed behavior within existing tests; adding an entry to an existing test's data does not require rewriting its setup. Do not request cleanup of unrelated existing tests.
+This guide is the repository's test policy. Within its scope it takes precedence over the convention rule in `SKILL.md`: request these forms even where Clippy permits alternatives. Apply them to new or changed test behavior and setup, including test-only work in Cargo crate build scripts. Adding an entry to an existing test's data does not require rewriting its setup. Do not request cleanup of unrelated existing tests.
 
 ## Determinism first
 
@@ -74,13 +74,25 @@ Tests must not write input fixtures to disk during setup. Prefer in-memory value
 
 Markers: `fs::write`, `File::create`, `create_dir_all`.
 
+### Cargo crate build scripts
+
+In a crate's Cargo build script (`build.rs` or the path set by `package.build` in `Cargo.toml`), flag an added or changed step when only test code consumes its output or setting. This includes generating a deterministic test fixture or helper and probing a tool solely for a test. Cite the step and the test code that consumes the result. Leave steps needed by production builds alone, even when tests also use their output.
+
+Request in-memory inputs or checked-in fixtures, ordinary test helper code, or injected configuration and tool results. Moving a prohibited fixture write or subprocess from a test into a build step is not a fix.
+
+Markers: `OUT_DIR`, `rustc-env`, `rustc-cfg`.
+
 ### Shared mutable state
 
 Tests must not share mutable fixtures, caches, or output directories. Each test owns its mutable state; share only immutable inputs. When writing files is the behavior under test, give each test its own output directory, such as a `tempfile::TempDir` that is removed when the test ends.
 
+Exception: When the behavior under test requires a shared mutable resource, use the `serial_test` crate. Every reader and writer must hold the same lock from setup through cleanup. Each test must establish its own required initial state without relying on another test to run first. Do not serialize tests with custom locks or workarounds, such as a static `Mutex` guard or a handwritten lockfile. This restriction does not apply to production synchronization being tested.
+
+`#[serial(resource)]` locks only within one process. Anvil uses nextest, which runs each test in a separate process even for tests in the same binary. If those processes must share an external mutable resource, use `serial_test`'s `file_serial` with the same lock file in every process that accesses it.
+
 ### Global state
 
-Atomics, save/restore, or partial locks do not prevent global-state interference or first-use ordering between parallel tests. Inject owned state instead. Initialize unavoidable shared infrastructure deterministically before concurrent tests, and isolate observations per test. Thread-local state works only if all observed work stays on that thread. Resetting state afterward does not prevent concurrent interference; unavoidable global mutation needs a separate test design.
+Inject owned state where possible. Initialize unavoidable shared infrastructure deterministically before concurrent tests. Isolate each test's observations or, when the behavior requires sharing, follow the shared mutable state rule above. Atomics, save/restore, and partial locks alone do not provide isolation. Thread-local state works only if all observed work stays on that thread. Serialization does not permit tests to mutate the process environment or working directory.
 
 Markers: `static`, `AtomicUsize`, `thread_local!`, `set_hook`, `set_global_default`.
 

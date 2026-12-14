@@ -13,9 +13,10 @@ Generated recipes live in `.anvil/` and the root `justfile` imports
 `.anvil/manifest.toml` records generated file ownership.
 GitHub actions live in `.anvil/github/actions/`.
 Workflow entry points remain in `.github/workflows/`.
+The adopted release is Cargo Anvil 0.33.4.
 Repository-specific workflows use the generated setup action at its new path.
 The root `justfile` enables unstable Just features because the generated
-recipes use the `lists` setting.
+recipes use lazy evaluation.
 
 ## Upgrading Anvil
 
@@ -53,6 +54,10 @@ templates. PR and scheduled Miri use the same bounded test inputs and
 test-level exclusions. Scheduled validation still runs all four Miri profiles
 across the whole workspace. Native tests and `cargo careful` retain exhaustive
 input combinations. There is no separate exhaustive Miri flag or wrapper.
+PR Miri runs when the impact analysis detects changes to unsafe Rust.
+Careful, Loom, and the additional Miri profiles run in scheduled validation.
+Miri profile flags reach Cargo Each and its child processes through exported
+`MIRIFLAGS` and `RUSTFLAGS` environment variables.
 
 Anvil does not install `cargo-semver-checks`.
 The repository release planner still requires this tool to classify API changes.
@@ -65,6 +70,22 @@ The root dependency catalog retains declarations for local workspace members,
 even when no member inherits them. Unused registry dependency declarations
 remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
 The workspace includes every crate under `crates/`.
+
+Spelling checks use Cargo Spellotron with the shared `.spelling` word list.
+The configuration retains the previous documentation-comment and README scope.
+The repository does not keep a second Cargo Spellcheck configuration.
+The check covers Rust files and crate README files, not unrelated repository prose.
+Rustdoc checks Rust links. Spellotron's filesystem link check is disabled
+because generated READMEs retain Rustdoc macro links.
+
+Codecov uses the generated configuration and publishes notifications after
+the coverage jobs finish. It displays coverage without project or patch status gates.
+The Anvil coverage gate enforces package thresholds.
+Codecov displays packages with reduced thresholds instead of hiding them.
+
+The PR dependency gate checks bans, licenses, and sources.
+Scheduled validation also checks advisories against the current advisory database.
+`just anvil-deny` includes advisories when run directly.
 
 Dependencies used only by tests belong in development dependencies.
 Platform-specific benchmark dependencies follow the platform of their callers.
@@ -183,6 +204,7 @@ systems. These are ordinary correctness tests, not an additional coverage or
 mutation requirement for no_std-only code.
 
 Mutation testing uses Cargo Gamma through the generated Anvil recipes.
+Anvil provisions Cargo Gamma 0.9.0.
 `gamma.toml` holds the shared repository configuration.
 It enables all features, selects the `mutants` Cargo profile, and requires the lockfile.
 Gamma selects unit and integration test targets itself.

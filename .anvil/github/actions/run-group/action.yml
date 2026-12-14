@@ -46,6 +46,7 @@ runs:
       if: steps.setup.outcome == 'success'
       shell: bash
       env:
+        JUST_VERBOSE: "1"
         ANVIL_GROUP: ${{ inputs.group }}
         # Scoped checks read downloaded target/anvil/impact package files.
         ANVIL_IMPACT: ${{ inputs.impact_mode }}
@@ -112,7 +113,7 @@ runs:
       if: >-
         always() && (inputs.group == 'pr-mutants' || inputs.group == 'scheduled-exhaustive')
         && hashFiles('target/cargo-gamma/gamma-report.sarif') != ''
-      uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
         sarif_file: target/cargo-gamma/gamma-report.sarif
         category: cargo-gamma-${{ inputs.group }}-${{ runner.os }}-${{ runner.arch }}

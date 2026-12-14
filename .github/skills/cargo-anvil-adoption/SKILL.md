@@ -79,7 +79,7 @@ Resolve differences at the policy source:
   rustfmt, and Clippy configuration outside Anvil-managed regions.
 - Preserve license, source, advisory, ban, and duplicate-dependency policy in
   `deny.toml` or the relevant tool configuration.
-- Move spelling exceptions into `.spelling`.
+- Move spelling exceptions into a word list named by `spellotron.toml`.
 - Express coverage thresholds and opt-outs through cargo-coverage-gate metadata
   or narrowly scoped source attributes. Do not preserve a second coverage
   exclusion list when the Anvil gate cannot read it.
@@ -126,9 +126,9 @@ its failures first. Examples:
 - `just anvil-doc-build`
 - `just anvil-pr-test`
 - `just anvil-pr-msrv`
-- `just anvil-pr-runtime-analysis`
 - `just anvil-pr-fuzzing`
 - `just anvil-pr-mutants`
+- `just anvil-pr-miri`
 
 When a check fails, fix the root cause and rerun that specific recipe instead of
 repeating the entire tier. Install missing prerequisites with the matching

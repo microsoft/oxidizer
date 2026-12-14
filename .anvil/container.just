@@ -13,8 +13,9 @@
 # override would not reach the nested invocations that resolve the engine.
 anvil_container_engine := env_var_or_default("ANVIL_CONTAINER_ENGINE", "docker")
 
-# Where the repository is mounted inside the container.
-anvil_container_workdir := "/workspace"
+# Where the repository is mounted inside the container. The writable parent
+# lets cargo-delta create a temporary baseline worktree beside the Git root.
+anvil_container_workdir := "/workspace/repo"
 
 # Image and cache-volume prefix derived from the repository directory. Checkouts
 # with the same directory name share Cargo download caches.

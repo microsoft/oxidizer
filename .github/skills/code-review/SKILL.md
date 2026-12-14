@@ -11,7 +11,7 @@ license: MIT
 This skill applies when reviewing pull requests. It does not apply to the coding
 agent when it writes code â€” see `AGENTS.md` for that.
 
-When reviewing tests, test helpers, or tests in `examples/`, apply [Test review rules](test-review.md).
+Apply [Test review rules](test-review.md) to tests (including tests in `examples/`) and test helpers. Also apply them when a Cargo crate build script (`build.rs` or the `package.build` path in `Cargo.toml`) changes how it supplies inputs or settings used only by test code, even if no test file changes.
 
 Every rule below exists because a review comment was filed, argued, and
 withdrawn. The cost of a wrong comment is not zero: the author has to reproduce
@@ -93,7 +93,7 @@ If a convention is real but only partly applied, say so and scope the request â€
 filing it on five of twenty sites leaves the codebase less consistent than
 before, not more.
 
-## 5. Do not generalise a local pattern past the policy that governs it
+## 5. Do not generalize a local pattern past the policy that governs it
 
 "This entry should also include X, like the others" requires checking *all* the
 others. Two withdrawn comments asked for an exception to be added to a list that

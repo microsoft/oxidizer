@@ -16,6 +16,10 @@ description: |
   Computed once per OS family (see anvil-pr-impl.yml) because an
   OS-conditional dependency changes the reverse-dep set only in that host's
   cargo-metadata graph.
+outputs:
+  unsafe_touched:
+    description: Whether heuristics detected modification of unsafe code or unsafe-adjacent code.
+    value: ${{ steps.compute.outputs.unsafe_touched }}
 runs:
   using: composite
   steps:
@@ -29,11 +33,16 @@ runs:
         group: none
     - name: Install impact tools
       shell: bash
+      env:
+        JUST_VERBOSE: "1"
       run: |
         just anvil-tool-cargo-each-install binstall
         just anvil-tool-cargo-delta-install binstall
     - name: Compute impact
+      id: compute
       shell: bash
+      env:
+        JUST_VERBOSE: "1"
       # Run the shared anvil-impact recipe -- the same impact building block
       # adopters run locally. It resolves the base ref, delegates snapshots
       # and caching to cargo-delta, and writes package selections under
@@ -41,7 +50,9 @@ runs:
       # compute the impact set; group jobs install it as a setup prereq (for
       # local recompute-capable runs) but consume the downloaded artifact
       # instead of recomputing.
-      run: just anvil-impact
+      run: |
+        just anvil-impact
+        echo "unsafe_touched=$(tr -d '\r\n ' < target/anvil/impact/unsafe-rs-touched)" >> "$GITHUB_OUTPUT"
     - name: Upload impact artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
