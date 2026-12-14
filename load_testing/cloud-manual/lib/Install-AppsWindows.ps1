@@ -6,9 +6,11 @@
     First-boot installer for HTTP load test Windows VMs.
 
 .DESCRIPTION
-    Runs as a Custom Script Extension on Windows Server VMs that the
-    first time the VM boots. Idempotent: re-running is safe but the CSE itself
-    will only execute once unless the extension's settings hash changes.
+    Runs as the `install-apps` Managed Run Command on Windows Server VMs when
+    they are created. Re-running the installer manually is safe, but Azure does
+    not rerun the fixed-name command during a normal redeploy. To apply changed
+    bootstrap content, tear down the environment without -Purge and deploy it
+    again.
 
     Performs:
       - OpenSSH Server install + service start + firewall rule + key-only auth
@@ -40,6 +42,7 @@ param(
     [string]$SshPublicKey
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 # NOTE: Azure's Windows runCommand executes this script under Windows PowerShell
@@ -66,6 +69,19 @@ function Invoke-Download {
     Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
 }
 
+function Invoke-RequiredNative {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter()][object[]]$ArgumentList = @()
+    )
+
+    & $FilePath @ArgumentList
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        throw "$([IO.Path]::GetFileName($FilePath)) failed with exit code $exitCode."
+    }
+}
+
 function Add-MachinePathEntry {
     param([Parameter(Mandatory = $true)][string]$Path)
     $current = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -80,10 +96,10 @@ function Add-MachinePathEntry {
 function Get-InstalledPowerShellVersion {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path $Path)) { return [version]'0.0' }
-    $versionText = & $Path -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not determine the installed PowerShell version (exit $LASTEXITCODE)."
-    }
+    $versionText = Invoke-RequiredNative -FilePath $Path -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+        '$PSVersionTable.PSVersion.ToString()'
+    )
     return [version]$versionText
 }
 
@@ -95,7 +111,7 @@ try {
     $oxuser = Get-LocalUser -Name 'oxuser' -ErrorAction Stop
     Set-LocalUser -SID $oxuser.SID -PasswordNeverExpires $true
     # Force the security baseline to honor 'never expires' even if the policy says otherwise.
-    & net.exe accounts /maxpwage:UNLIMITED | Out-Null
+    Invoke-RequiredNative -FilePath 'net.exe' -ArgumentList @('accounts', '/maxpwage:UNLIMITED') | Out-Null
 
     # Stop Server Manager auto-launching at logon (the "Do not start Server
     # Manager automatically at logon" checkbox). Set it machine-wide so it
@@ -107,10 +123,10 @@ try {
     # Keep interactive sessions awake: turn off the display power-off, sleep, and
     # auto-lock so a connected RDP session doesn't lock after ~10 minutes idle.
     Write-Log 'Disabling display power-off, sleep, and auto-lock'
-    & powercfg.exe /change monitor-timeout-ac 0 | Out-Null
-    & powercfg.exe /change monitor-timeout-dc 0 | Out-Null
-    & powercfg.exe /change standby-timeout-ac 0 | Out-Null
-    & powercfg.exe /change standby-timeout-dc 0 | Out-Null
+    Invoke-RequiredNative -FilePath 'powercfg.exe' -ArgumentList @('/change', 'monitor-timeout-ac', '0') | Out-Null
+    Invoke-RequiredNative -FilePath 'powercfg.exe' -ArgumentList @('/change', 'monitor-timeout-dc', '0') | Out-Null
+    Invoke-RequiredNative -FilePath 'powercfg.exe' -ArgumentList @('/change', 'standby-timeout-ac', '0') | Out-Null
+    Invoke-RequiredNative -FilePath 'powercfg.exe' -ArgumentList @('/change', 'standby-timeout-dc', '0') | Out-Null
     # Machine inactivity limit = 0 disables the policy-driven auto-lock for every account.
     New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name InactivityTimeoutSecs -Value 0 -PropertyType DWord -Force | Out-Null
     # Turn off the (secure) screensaver for new profiles via the default user
@@ -171,15 +187,24 @@ try {
 
     # Tighten ACL: only SYSTEM + Administrators may read. OpenSSH refuses to load
     # the file otherwise.
-    icacls.exe $adminAuthKeys /inheritance:r | Out-Null
-    icacls.exe $adminAuthKeys /grant 'SYSTEM:F' 'BUILTIN\Administrators:F' | Out-Null
+    Invoke-RequiredNative -FilePath 'icacls.exe' -ArgumentList @(
+        $adminAuthKeys, '/inheritance:r'
+    ) | Out-Null
+    Invoke-RequiredNative -FilePath 'icacls.exe' -ArgumentList @(
+        $adminAuthKeys, '/grant', 'SYSTEM:F', 'BUILTIN\Administrators:F'
+    ) | Out-Null
 
     # Also stash a per-user copy in case oxuser is ever demoted to non-admin.
     $oxuserSsh = 'C:\Users\oxuser\.ssh'
     $null = New-Item -ItemType Directory -Path $oxuserSsh -Force
     Set-Content -Path (Join-Path $oxuserSsh 'authorized_keys') -Value $SshPublicKey -Encoding ascii -Force
-    icacls.exe (Join-Path $oxuserSsh 'authorized_keys') /inheritance:r | Out-Null
-    icacls.exe (Join-Path $oxuserSsh 'authorized_keys') /grant 'oxuser:F' 'SYSTEM:F' 'BUILTIN\Administrators:F' | Out-Null
+    $oxuserAuthKeys = Join-Path $oxuserSsh 'authorized_keys'
+    Invoke-RequiredNative -FilePath 'icacls.exe' -ArgumentList @(
+        $oxuserAuthKeys, '/inheritance:r'
+    ) | Out-Null
+    Invoke-RequiredNative -FilePath 'icacls.exe' -ArgumentList @(
+        $oxuserAuthKeys, '/grant', 'oxuser:F', 'SYSTEM:F', 'BUILTIN\Administrators:F'
+    ) | Out-Null
 
     # --- 4. Enforce key-only auth in sshd_config --------------------------------
     Write-Log 'Configuring sshd for key-only auth + default shell pwsh'
@@ -191,14 +216,30 @@ try {
         $_ -notmatch '^\s*PubkeyAuthentication\b' -and
         $_ -notmatch '^\s*ChallengeResponseAuthentication\b'
     }) -join "`n"
-    $contents += @"
-
-# Managed by oxld-firstboot
-PasswordAuthentication no
-PubkeyAuthentication yes
-ChallengeResponseAuthentication no
-"@
+    $managedAuthentication = @(
+        '',
+        '# Managed by oxld-firstboot',
+        'PasswordAuthentication no',
+        'PubkeyAuthentication yes',
+        'ChallengeResponseAuthentication no'
+    )
+    $lines = @($contents -split "`r?`n")
+    $firstMatchIndex = [Array]::FindIndex(
+        [string[]]$lines,
+        [Predicate[string]]{ param($line) $line -match '^\s*Match\b' }
+    )
+    if ($firstMatchIndex -lt 0) {
+        $contents = (($lines + $managedAuthentication) -join "`n") + "`n"
+    }
+    else {
+        $beforeMatch = @($lines | Select-Object -First $firstMatchIndex)
+        $fromMatch = @($lines | Select-Object -Skip $firstMatchIndex)
+        $contents = (($beforeMatch + $managedAuthentication + $fromMatch) -join "`n") + "`n"
+    }
     Set-Content -Path $sshdConfig -Value $contents -Encoding ascii -Force
+    Invoke-RequiredNative -FilePath 'C:\Windows\System32\OpenSSH\sshd.exe' -ArgumentList @(
+        '-t', '-f', $sshdConfig
+    ) | Out-Null
     Restart-Service -Name sshd
 
     # Default shell for SSH sessions = PowerShell 7.6 (installed below). If pwsh
@@ -250,7 +291,7 @@ ChallengeResponseAuthentication no
     # --- 6. .NET SDK ------------------------------------------------------------
     $dotnetExe = 'C:\Program Files\dotnet\dotnet.exe'
     $dotnet10Sdk = if (Test-Path $dotnetExe) {
-        & $dotnetExe --list-sdks |
+        Invoke-RequiredNative -FilePath $dotnetExe -ArgumentList @('--list-sdks') |
             Where-Object { $_ -match '^10\.' } |
             Select-Object -First 1
     }
@@ -300,18 +341,6 @@ ChallengeResponseAuthentication no
         if (-not (Test-Path $vsBuildToolsRoot)) {
             throw "VS Build Tools did not install to expected path $vsBuildToolsRoot."
         }
-        # Self-heal a stray C:\Program directory. It is never a legitimate
-        # Windows folder (the real ones are 'Program Files' / 'Program Files
-        # (x86)') and its presence makes Windows warn at every logon. It is the
-        # tell-tale of an unquoted spaced path leaking through Start-Process; the
-        # quoting above prevents new ones, this clears any left by an earlier run.
-        if (Test-Path -LiteralPath 'C:\Program') {
-            Write-Log 'Removing stray C:\Program directory (logon-warning artifact)'
-            Remove-Item -LiteralPath 'C:\Program' -Recurse -Force -ErrorAction SilentlyContinue
-            if (Test-Path -LiteralPath 'C:\Program') {
-                Write-Log 'WARNING: could not fully remove C:\Program; delete it manually.'
-            }
-        }
     }
 
     # --- 8. 7-Zip --------------------------------------------------------------
@@ -326,8 +355,11 @@ ChallengeResponseAuthentication no
         Invoke-Download -Uri $sevenZipMsi -OutFile $tmp
         $msi = Start-Process msiexec.exe -ArgumentList @('/i', "`"$tmp`"", '/quiet', '/norestart') -Wait -PassThru
         Remove-Item $tmp -Force
-        if ($msi.ExitCode -ne 0) {
+        if ($msi.ExitCode -ne 0 -and $msi.ExitCode -ne 3010) {
             throw "7-Zip MSI install failed with exit code $($msi.ExitCode)"
+        }
+        if ($msi.ExitCode -eq 3010) {
+            Write-Log '7-Zip installation completed; a reboot is required.'
         }
         Add-MachinePathEntry 'C:\Program Files\7-Zip'
     }
@@ -336,22 +368,18 @@ ChallengeResponseAuthentication no
     # rustup is per-user. We must install as oxuser so toolchains land in
     # C:\Users\oxuser\.cargo and behave as expected for SSH/RDP sessions.
     $cargoBin = 'C:\Users\oxuser\.cargo\bin'
-    if (-not (Test-Path (Join-Path $cargoBin 'rustup.exe'))) {
-        Write-Log 'Installing rustup + stable + nightly toolchains for oxuser'
+    $rustupPath = Join-Path $cargoBin 'rustup.exe'
+    $env:CARGO_HOME  = 'C:\Users\oxuser\.cargo'
+    $env:RUSTUP_HOME = 'C:\Users\oxuser\.rustup'
+    $null = New-Item -ItemType Directory -Path $env:CARGO_HOME, $env:RUSTUP_HOME -Force
+    if (-not (Test-Path -LiteralPath $rustupPath)) {
+        Write-Log 'Installing rustup for oxuser'
         $rustupExe = "$env:TEMP\rustup-init.exe"
         Invoke-Download -Uri 'https://win.rustup.rs/x86_64' -OutFile $rustupExe
 
-        # We need a profile for oxuser to exist. CSE runs as SYSTEM. The simplest
-        # robust path: invoke rustup-init.exe via PsExec-style 'runas oxuser' is
-        # awkward. Instead, drop the installer somewhere oxuser-readable and
-        # schedule a one-shot RunOnce that fires the next time oxuser logs in.
-        # That is fragile for an unattended VM. Better: invoke rustup-init.exe
-        # with explicit env vars pointing CARGO_HOME and RUSTUP_HOME at oxuser's
-        # profile, then chown via icacls.
-        $env:CARGO_HOME  = 'C:\Users\oxuser\.cargo'
-        $env:RUSTUP_HOME = 'C:\Users\oxuser\.rustup'
-        $null = New-Item -ItemType Directory -Path $env:CARGO_HOME, $env:RUSTUP_HOME -Force
-
+        # Managed Run Command runs as SYSTEM. Explicit homes place all rustup
+        # state in oxuser's profile; the ACL and PATH steps below make that state
+        # usable from SSH and RDP sessions.
         $rustupArgs = @(
             '-y',
             '--no-modify-path',
@@ -363,47 +391,69 @@ ChallengeResponseAuthentication no
             throw "rustup-init failed with exit code $($proc.ExitCode)"
         }
         Remove-Item $rustupExe -Force
+    }
 
-        # Install nightly with the same env vars.
-        & (Join-Path $cargoBin 'rustup.exe') toolchain install nightly --profile default
-        if ($LASTEXITCODE -ne 0) {
-            throw "rustup toolchain install nightly failed with exit code $LASTEXITCODE"
-        }
-        & (Join-Path $cargoBin 'rustup.exe') component add rust-src --toolchain nightly
-        if ($LASTEXITCODE -ne 0) {
-            throw "rustup component add rust-src failed with exit code $LASTEXITCODE"
-        }
+    Write-Log 'Ensuring stable, nightly, and nightly rust-src are installed for oxuser'
+    Invoke-RequiredNative -FilePath $rustupPath -ArgumentList @(
+        'toolchain', 'install', 'stable', '--profile', 'default'
+    ) | Out-Null
+    Invoke-RequiredNative -FilePath $rustupPath -ArgumentList @(
+        'toolchain', 'install', 'nightly', '--profile', 'default'
+    ) | Out-Null
+    Invoke-RequiredNative -FilePath $rustupPath -ArgumentList @(
+        'component', 'add', 'rust-src', '--toolchain', 'nightly'
+    ) | Out-Null
 
-        # Hand ownership to oxuser.
-        icacls.exe 'C:\Users\oxuser\.cargo'  /grant 'oxuser:(OI)(CI)F' /T /C | Out-Null
-        icacls.exe 'C:\Users\oxuser\.rustup' /grant 'oxuser:(OI)(CI)F' /T /C | Out-Null
+    # Hand ownership to oxuser.
+    Invoke-RequiredNative -FilePath 'icacls.exe' -ArgumentList @(
+        'C:\Users\oxuser\.cargo', '/grant', 'oxuser:(OI)(CI)F', '/T', '/C'
+    ) | Out-Null
+    Invoke-RequiredNative -FilePath 'icacls.exe' -ArgumentList @(
+        'C:\Users\oxuser\.rustup', '/grant', 'oxuser:(OI)(CI)F', '/T', '/C'
+    ) | Out-Null
 
-        # Persist PATH for oxuser by appending to their user PATH via registry.
-        # CSE runs as SYSTEM so we can't easily use [Environment]::SetEnvironmentVariable('Path','...','User')
-        # for another user. Use the per-user Environment hive key directly.
-        $sid = (Get-LocalUser oxuser).SID.Value
-        $hivePath = "Registry::HKEY_USERS\$sid\Environment"
-        # Load oxuser's hive if not yet present (first login hasn't happened).
-        if (-not (Test-Path $hivePath)) {
-            $ntDat = 'C:\Users\oxuser\NTUSER.DAT'
-            if (Test-Path $ntDat) {
-                & reg.exe LOAD "HKU\$sid" $ntDat | Out-Null
-                $loaded = $true
-            }
+    # Managed Run Command runs as SYSTEM, so edit oxuser's Environment hive
+    # directly when that profile has not loaded into HKEY_USERS.
+    $sid = (Get-LocalUser oxuser).SID.Value
+    $hivePath = "Registry::HKEY_USERS\$sid\Environment"
+    $loaded = $false
+    if (-not (Test-Path $hivePath)) {
+        $ntDat = 'C:\Users\oxuser\NTUSER.DAT'
+        if (Test-Path $ntDat) {
+            Invoke-RequiredNative -FilePath 'reg.exe' -ArgumentList @(
+                'LOAD', "HKU\$sid", $ntDat
+            ) | Out-Null
+            $loaded = $true
         }
+    }
+    try {
         if (Test-Path $hivePath) {
-            $userPath = (Get-ItemProperty -Path $hivePath -Name Path -ErrorAction SilentlyContinue).Path
-            if (-not $userPath) { $userPath = '' }
+            $userPath = ''
+            $pathProperty = Get-ItemProperty -Path $hivePath -Name Path -ErrorAction SilentlyContinue
+            if ($null -ne $pathProperty -and $null -ne $pathProperty.PSObject.Properties['Path']) {
+                $userPath = [string]$pathProperty.Path
+            }
             if (($userPath -split ';') -notcontains $cargoBin) {
                 if ($userPath) { $userPath = "$userPath;$cargoBin" } else { $userPath = $cargoBin }
                 New-ItemProperty -Path $hivePath -Name Path -Value $userPath -PropertyType ExpandString -Force | Out-Null
             }
         }
-        if ($loaded) { & reg.exe UNLOAD "HKU\$sid" | Out-Null }
-
-        # Also add cargo to the machine PATH so SSH non-login shells find it.
-        Add-MachinePathEntry $cargoBin
     }
+    finally {
+        if ($loaded) {
+            Invoke-RequiredNative -FilePath 'reg.exe' -ArgumentList @(
+                'UNLOAD', "HKU\$sid"
+            ) | Out-Null
+        }
+    }
+
+    Add-MachinePathEntry $cargoBin
+    Invoke-RequiredNative -FilePath $rustupPath -ArgumentList @(
+        'run', 'stable', 'rustc', '--version'
+    ) | Out-Null
+    Invoke-RequiredNative -FilePath $rustupPath -ArgumentList @(
+        'run', 'nightly', 'rustc', '--version'
+    ) | Out-Null
 
     Write-Log '=== oxld-firstboot complete ==='
 }

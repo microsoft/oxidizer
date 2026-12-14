@@ -71,24 +71,28 @@
     Leave VMs running after their first-boot status is verified. Useful for
     diagnosing a failed first boot. Default: deallocate after verification.
 
-.PARAMETER WindowsFirstBootRunTag is intentionally absent: see "First-boot
-    install is one-shot per VM" in README.md. First-boot runs once at VM
-    creation on both OSes. To apply changed first-boot payloads, run
-    teardown.ps1 without -Purge and then run deploy.ps1. The Key Vault is
-    recovered and the existing credentials are reused.
-
 .EXAMPLE
-    pwsh -File deploy.ps1 -SubscriptionId <subscription-id> -OperatorsGroupName <group-name>
+    pwsh -File deploy.ps1 `
+        -SubscriptionId <subscription-id> `
+        -OperatorsGroupName <group-name> `
+        -ResourceGroupName loadtests `
+        -NamePrefix oxld
 
 .EXAMPLE
     # After AAD group is created with a non-default name:
-    pwsh -File deploy.ps1 -OperatorsGroupName 'oxidizer-loadtest-operators'
+    pwsh -File deploy.ps1 `
+        -SubscriptionId <subscription-id> `
+        -OperatorsGroupName 'oxidizer-loadtest-operators' `
+        -ResourceGroupName loadtests `
+        -NamePrefix oxld
 
 .EXAMPLE
     # Recreate the environment with current first-boot payloads while preserving
     # the Windows password and SSH key through Key Vault recovery:
-    pwsh -File teardown.ps1
-    pwsh -File deploy.ps1
+    pwsh -File teardown.ps1 -SubscriptionId <subscription-id> `
+        -ResourceGroupName loadtests -NamePrefix oxld
+    pwsh -File deploy.ps1 -SubscriptionId <subscription-id> `
+        -OperatorsGroupName <group-name> -ResourceGroupName loadtests -NamePrefix oxld
 
 .NOTES
     Prerequisites for the human running this script:
@@ -141,11 +145,24 @@ function Get-DefaultSshPrivateKeyFile {
     Join-Path $HOME ".ssh\${identity}_oxuser_id_ed25519"
 }
 
+function Resolve-LiteralFilePath {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
+function ConvertTo-PowerShellSingleQuotedString {
+    param([Parameter(Mandatory)][string]$Value)
+
+    "'" + ($Value -replace "'", "''") + "'"
+}
+
 $sshPrivateKeyFileWasProvided = $PSBoundParameters.ContainsKey('SshPrivateKeyFile')
 if (-not $sshPrivateKeyFileWasProvided) {
     $SshPrivateKeyFile = Get-DefaultSshPrivateKeyFile -Subscription $SubscriptionId `
         -ResourceGroup $ResourceGroupName -Prefix $NamePrefix
 }
+$SshPrivateKeyFile = Resolve-LiteralFilePath -Path $SshPrivateKeyFile
 
 # Resolve script-relative paths once.
 $ScriptDir       = $PSScriptRoot
@@ -226,7 +243,12 @@ function Invoke-AzJson {
                 if (-not $raw) { return $null }
                 return ($raw -join "`n") | ConvertFrom-Json
             }
-            $stderr = if (Test-Path $stderrFile) { (Get-Content $stderrFile -Raw) } else { '' }
+            $stderr = if (Test-Path -LiteralPath $stderrFile) {
+                (Get-Content -LiteralPath $stderrFile -Raw)
+            }
+            else {
+                ''
+            }
             $isTransient = $stderr -match 'WinError 10048|Connection aborted|RemoteDisconnected|Read timed out|Temporary failure in name resolution|HTTPSConnectionPool|Failed to establish a new connection'
             if ($isTransient -and $attempt -lt $MaxAttempts) {
                 $delay = [Math]::Min(30, [Math]::Pow(2, $attempt) * 3)
@@ -238,7 +260,7 @@ function Invoke-AzJson {
         }
     }
     finally {
-        Remove-Item $stderrFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -511,7 +533,7 @@ function Invoke-BicepDeployment {
         foreach ($k in $Parameters.Keys) {
             $body.parameters[$k] = @{ value = $Parameters[$k] }
         }
-        $body | ConvertTo-Json -Depth 10 | Set-Content -Path $paramsFile.FullName -Encoding utf8
+        $body | ConvertTo-Json -Depth 10 |         Set-Content -LiteralPath $paramsFile.FullName -Encoding utf8
 
         Write-Step "Deploying $Name (Bicep: $TemplateFile)"
         $result = Invoke-AzJson @(
@@ -525,7 +547,7 @@ function Invoke-BicepDeployment {
         return $result
     }
     finally {
-        Remove-Item -Path $paramsFile.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $paramsFile.FullName -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -548,12 +570,12 @@ function Ensure-Secret {
     Write-Info "Secret '$SecretName': missing, creating"
     $tmp = New-TemporaryFile
     try {
-        Set-Content -Path $tmp.FullName -Value $NewValueIfMissing -Encoding utf8 -NoNewline
+        Set-Content -LiteralPath $tmp.FullName -Value $NewValueIfMissing -Encoding utf8 -NoNewline
         & az keyvault secret set --vault-name $VaultName --name $SecretName --file $tmp.FullName | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Failed to write secret '$SecretName'." }
     }
     finally {
-        Remove-Item -Path $tmp.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp.FullName -Force -ErrorAction SilentlyContinue
     }
     return $NewValueIfMissing
 }
@@ -758,7 +780,7 @@ function Resolve-SshKeyPair {
             $localDerived = Get-DerivedPublicKey -PrivateKeyPath $LocalPrivateKeyPath
             $localPrivateMatches = Test-PublicKeyMatch -Left $localDerived -Right $kvPublic
             $localPublicMatches = -not $localPublicExists -or `
-                (Test-PublicKeyMatch -Left (Get-Content $localPub -Raw) -Right $kvPublic)
+                (Test-PublicKeyMatch -Left (Get-Content -LiteralPath $localPub -Raw) -Right $kvPublic)
 
             if ($localPrivateMatches -and $localPublicMatches) {
                 Write-Info "SSH key in KV matches local key at $LocalPrivateKeyPath"
@@ -772,23 +794,23 @@ function Resolve-SshKeyPair {
             Write-Warning "Local SSH key at $LocalPrivateKeyPath disagrees with Key Vault. Overwriting the default local files with the KV copy (KV is source of truth)."
         }
         elseif ($localPublicExists) {
-            $localPublicMatches = Test-PublicKeyMatch -Left (Get-Content $localPub -Raw) -Right $kvPublic
+            $localPublicMatches = Test-PublicKeyMatch -Left (Get-Content -LiteralPath $localPub -Raw) -Right $kvPublic
             if (-not $localPublicMatches -and $ImportLocalKey) {
                 throw "The explicitly supplied public key '$localPub' does not match the public SSH key in Key Vault '$VaultName'. No local key files were changed."
             }
         }
 
         Write-Info "Restoring SSH key from Key Vault to $LocalPrivateKeyPath"
-        $dir = Split-Path -Parent $LocalPrivateKeyPath
-        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $dir = Split-Path -LiteralPath $LocalPrivateKeyPath
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         # Mirror both halves with exactly one trailing LF, matching ssh-keygen output.
         # Preserve any existing file selected explicitly; mismatches already
         # fail above, so only missing halves need to be restored in that mode.
         if (-not $ImportLocalKey -or -not $localPrivateExists) {
-            Set-Content -Path $LocalPrivateKeyPath -Value ($kvPrivate.TrimEnd("`n") + "`n") -Encoding utf8 -NoNewline
+            Set-Content -LiteralPath $LocalPrivateKeyPath -Value ($kvPrivate.TrimEnd("`n") + "`n") -Encoding utf8 -NoNewline
         }
         if (-not $ImportLocalKey -or -not $localPublicExists) {
-            Set-Content -Path $localPub -Value ($kvPublic.TrimEnd() + "`n") -Encoding utf8 -NoNewline
+            Set-Content -LiteralPath $localPub -Value ($kvPublic.TrimEnd() + "`n") -Encoding utf8 -NoNewline
         }
         if ($IsWindows) {
             icacls.exe $LocalPrivateKeyPath /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
@@ -810,7 +832,7 @@ function Resolve-SshKeyPair {
             Write-Info "Recovered the missing Key Vault SSH private secret from matching local key at $LocalPrivateKeyPath"
             return @{
                 PublicKey  = $kvPublic.TrimEnd()
-                PrivateKey = (Get-Content $LocalPrivateKeyPath -Raw)
+                PrivateKey = (Get-Content -LiteralPath $LocalPrivateKeyPath -Raw)
             }
         }
 
@@ -822,21 +844,21 @@ function Resolve-SshKeyPair {
             }
         }
         if ($localPublicExists) {
-            $localPublic = Get-Content $localPub -Raw
+            $localPublic = Get-Content -LiteralPath $localPub -Raw
             if (-not (Test-PublicKeyMatch -Left $localPublic -Right $derivedPublic)) {
                 throw "Key Vault '$VaultName' contains SSH private secret '$SecretPrivate' but is missing public secret '$SecretPublic', and '$localPub' does not match the stored private key. No credentials were changed."
             }
         }
 
-        $dir = Split-Path -Parent $LocalPrivateKeyPath
-        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $dir = Split-Path -LiteralPath $LocalPrivateKeyPath
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         # The vault private key is authoritative. Preserve existing explicitly
         # supplied files after validation, and restore only missing halves.
         if (-not $ImportLocalKey -or -not $localPrivateExists) {
-            Set-Content -Path $LocalPrivateKeyPath -Value ($kvPrivate.TrimEnd("`n") + "`n") -Encoding utf8 -NoNewline
+            Set-Content -LiteralPath $LocalPrivateKeyPath -Value ($kvPrivate.TrimEnd("`n") + "`n") -Encoding utf8 -NoNewline
         }
         if (-not $ImportLocalKey -or -not $localPublicExists) {
-            Set-Content -Path $localPub -Value ($derivedPublic + "`n") -Encoding utf8 -NoNewline
+            Set-Content -LiteralPath $localPub -Value ($derivedPublic + "`n") -Encoding utf8 -NoNewline
         }
         if ($IsWindows) {
             icacls.exe $LocalPrivateKeyPath /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
@@ -851,7 +873,7 @@ function Resolve-SshKeyPair {
 
     if ($localPrivateExists -and $ImportLocalKey) {
         $publicKey = if ($localPublicExists) {
-            Get-Content $localPub -Raw
+            Get-Content -LiteralPath $localPub -Raw
         }
         else {
             Get-DerivedPublicKey -PrivateKeyPath $LocalPrivateKeyPath
@@ -865,7 +887,7 @@ function Resolve-SshKeyPair {
         Write-Info "Using explicitly supplied SSH private key at $LocalPrivateKeyPath (the matching public half will be mirrored to KV)"
         return @{
             PublicKey  = $publicKey.TrimEnd()
-            PrivateKey = (Get-Content $LocalPrivateKeyPath -Raw)
+            PrivateKey = (Get-Content -LiteralPath $LocalPrivateKeyPath -Raw)
         }
     }
 
@@ -879,8 +901,8 @@ function Resolve-SshKeyPair {
     }
 
     Write-Step "Generating new ed25519 SSH key pair at $LocalPrivateKeyPath"
-    $dir = Split-Path -Parent $LocalPrivateKeyPath
-    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $dir = Split-Path -LiteralPath $LocalPrivateKeyPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $sshKeygen = Get-Command ssh-keygen -ErrorAction SilentlyContinue
     if (-not $sshKeygen) { throw 'ssh-keygen not found on PATH. Install OpenSSH client first.' }
     & ssh-keygen -t ed25519 -f $LocalPrivateKeyPath -N '' -C 'oxuser@oxld-loadtest' -q
@@ -889,8 +911,8 @@ function Resolve-SshKeyPair {
         icacls.exe $LocalPrivateKeyPath /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
     }
     return @{
-        PublicKey  = (Get-Content $localPub -Raw).TrimEnd()
-        PrivateKey = (Get-Content $LocalPrivateKeyPath -Raw)
+        PublicKey  = (Get-Content -LiteralPath $localPub -Raw).TrimEnd()
+        PrivateKey = (Get-Content -LiteralPath $LocalPrivateKeyPath -Raw)
     }
 }
 
@@ -907,12 +929,19 @@ function Resolve-WindowsAdminPassword {
         [string]$ResourceGroupName,
         [string]$NamePrefix
     )
-    $existing = & az keyvault secret show --vault-name $VaultName --name $SecretName --query value -o tsv 2>$null
-    if ($LASTEXITCODE -eq 0 -and $existing) {
+    $existing = Get-KvSecretText -VaultName $VaultName -SecretName $SecretName
+    if ($existing) {
         Write-Info "Windows password secret '$SecretName': reusing existing value"
         return $existing
     }
-    $existingWinVms = & az vm list -g $ResourceGroupName --query "[?starts_with(name, '${NamePrefix}-win-')].name" -o tsv 2>$null
+
+    $vmListOutput = & az vm list -g $ResourceGroupName --query "[?starts_with(name, '${NamePrefix}-win-')].name" -o tsv 2>&1
+    $vmListExitCode = $LASTEXITCODE
+    if ($vmListExitCode -ne 0) {
+        $vmListError = @($vmListOutput | ForEach-Object { $_.ToString() }) -join "`n"
+        throw "Failed to query Windows VMs in resource group '$ResourceGroupName' (exit $vmListExitCode): $vmListError"
+    }
+    $existingWinVms = @($vmListOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($existingWinVms) {
         throw @"
 The Windows admin password secret '$SecretName' is missing from Key Vault '$VaultName', but Windows VMs already exist in resource group '$ResourceGroupName':
@@ -930,12 +959,12 @@ Generating a new password now would lock you out of those VMs because Azure does
     Write-Info "Windows password secret '$SecretName': generating new value (no existing Windows VMs)"
     $tmp = New-TemporaryFile
     try {
-        Set-Content -Path $tmp.FullName -Value $new -Encoding utf8 -NoNewline
+        Set-Content -LiteralPath $tmp.FullName -Value $new -Encoding utf8 -NoNewline
         & az keyvault secret set --vault-name $VaultName --name $SecretName --file $tmp.FullName | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Failed to write password secret '$SecretName'." }
     }
     finally {
-        Remove-Item -Path $tmp.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp.FullName -Force -ErrorAction SilentlyContinue
     }
     return $new
 }
@@ -988,6 +1017,7 @@ function Invoke-PostDeployDeallocation {
     )
     Write-Step 'Post-deploy: deallocating all VMs'
     $allVms = @($LinuxVmNames) + @($WindowsVmNames)
+    $failures = [System.Collections.Generic.List[string]]::new()
     foreach ($v in $allVms) {
         Write-Info "Deallocating $v"
         # Retry on transient socket / connection errors. We can't use Invoke-AzJson
@@ -999,15 +1029,21 @@ function Invoke-PostDeployDeallocation {
             try {
                 & az vm deallocate -g $ResourceGroupName -n $v --no-wait --only-show-errors 2>$stderrFile | Out-Null
                 $exit = $LASTEXITCODE
-                $stderr = if (Test-Path $stderrFile) { (Get-Content $stderrFile -Raw) } else { '' }
+                $stderr = if (Test-Path -LiteralPath $stderrFile) {
+                    (Get-Content -LiteralPath $stderrFile -Raw)
+                }
+                else {
+                    ''
+                }
             }
             finally {
-                Remove-Item -ErrorAction SilentlyContinue $stderrFile
+                Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
             }
             if ($exit -eq 0) { break }
             $isTransient = $stderr -match '(WinError 10048|Connection aborted|HTTPSConnectionPool|RemoteDisconnected|TimeoutError|ConnectTimeoutError)'
             if (-not $isTransient -or $attempt -eq $maxAttempts) {
                 Write-Warning "Failed to issue deallocate for ${v}: $stderr"
+                $failures.Add("$v (exit $exit)")
                 break
             }
             $sleep = [Math]::Min(30, [int][Math]::Pow(2, $attempt) * 3)
@@ -1015,7 +1051,10 @@ function Invoke-PostDeployDeallocation {
             Start-Sleep -Seconds $sleep
         }
     }
-    Write-Info 'Deallocate requested for all VMs (issued with --no-wait; completes in a few minutes).'
+    if ($failures.Count -eq 0) {
+        Write-Info 'Deallocate requested for all VMs (issued with --no-wait; completes in a few minutes).'
+    }
+    $failures.ToArray()
 }
 
 function Wait-ForLinuxFirstBoot {
@@ -1172,29 +1211,49 @@ catch {
     $linuxFirstBootFailure = $_.Exception.Message
 }
 
+$deallocationFailures = @()
 if ($NoDeallocate) {
     Write-Info 'Skipping post-deploy deallocation (-NoDeallocate). REMEMBER to manually deallocate to avoid HBv4 charges.'
 }
 else {
-    Invoke-PostDeployDeallocation `
+    $deallocationFailures = @(Invoke-PostDeployDeallocation `
         -ResourceGroupName $ResourceGroupName `
         -LinuxVmNames $linuxVms `
-        -WindowsVmNames $windowsVms
+        -WindowsVmNames $windowsVms)
 }
 
-if ($linuxFirstBootFailure) {
+if ($linuxFirstBootFailure -or $deallocationFailures.Count -gt 0) {
     $vmDisposition = if ($NoDeallocate) {
         'The VMs remain running for diagnosis because -NoDeallocate was specified.'
     }
     else {
-        'Deallocation was requested for every VM to stop billing.'
+        if ($deallocationFailures.Count -eq 0) {
+            'Deallocation was requested for every VM to stop billing.'
+        }
+        else {
+            'One or more VM deallocation requests were not accepted; the affected VMs may continue to incur compute charges.'
+        }
     }
     $connectScript = Join-Path $PSScriptRoot 'Connect-Vm.ps1'
+    $connectCommand = (
+        "pwsh -File $(ConvertTo-PowerShellSingleQuotedString $connectScript) " +
+        "-SubscriptionId $(ConvertTo-PowerShellSingleQuotedString $SubscriptionId) " +
+        "-ResourceGroupName $(ConvertTo-PowerShellSingleQuotedString $ResourceGroupName) " +
+        "-NamePrefix $(ConvertTo-PowerShellSingleQuotedString $NamePrefix) -VmName <name>"
+    )
+    $failureParts = [System.Collections.Generic.List[string]]::new()
+    if ($linuxFirstBootFailure) {
+        $failureParts.Add("Linux first-boot failed on one or more VMs.`n`n$linuxFirstBootFailure")
+    }
+    if ($deallocationFailures.Count -gt 0) {
+        $failureParts.Add("Deallocation request failed for: $($deallocationFailures -join ', ').")
+    }
     throw @"
-Linux first-boot failed on one or more VMs. $vmDisposition Start an affected
-host with pwsh -File "$connectScript" -VmName <name> to inspect its logs.
+$($failureParts -join "`n`n")
 
-$linuxFirstBootFailure
+$vmDisposition To inspect an affected host, use:
+  $connectCommand
+
 "@
 }
 
@@ -1203,6 +1262,16 @@ $stopScript = Join-Path $PSScriptRoot 'Stop-Vm.ps1'
 Write-Host ''
 Write-Host 'Next steps:' -ForegroundColor Green
 Write-Host '  - Start a VM and open a Bastion session:'
-Write-Host "      pwsh -File `"$connectScript`" -VmName lin-1"
+Write-Host (
+    "      pwsh -File $(ConvertTo-PowerShellSingleQuotedString $connectScript) " +
+    "-SubscriptionId $(ConvertTo-PowerShellSingleQuotedString $SubscriptionId) " +
+    "-ResourceGroupName $(ConvertTo-PowerShellSingleQuotedString $ResourceGroupName) " +
+    "-NamePrefix $(ConvertTo-PowerShellSingleQuotedString $NamePrefix) -VmName lin-1"
+)
 Write-Host '  - Stop a VM after use to save cost:'
-Write-Host "      pwsh -File `"$stopScript`" -VmName lin-1"
+Write-Host (
+    "      pwsh -File $(ConvertTo-PowerShellSingleQuotedString $stopScript) " +
+    "-SubscriptionId $(ConvertTo-PowerShellSingleQuotedString $SubscriptionId) " +
+    "-ResourceGroupName $(ConvertTo-PowerShellSingleQuotedString $ResourceGroupName) " +
+    "-NamePrefix $(ConvertTo-PowerShellSingleQuotedString $NamePrefix) -VmName lin-1"
+)

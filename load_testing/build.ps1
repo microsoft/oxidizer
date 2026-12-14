@@ -350,19 +350,12 @@ function Assert-HostRustTarget {
     Push-Location -LiteralPath $repositoryRoot
     try {
         $rustc = Get-RequiredNativeCommand -Name 'rustc'
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $targetLibDirectory = & $rustc --print target-libdir --target $RustTarget 2>$null
-            $available = $LASTEXITCODE -eq 0 -and
-                $targetLibDirectory -and
-                (Test-Path -LiteralPath $targetLibDirectory -PathType Container)
-        }
-        finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+        $targetLibDirectory = (& $rustc --print target-libdir --target $RustTarget | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($targetLibDirectory)) {
+            throw "Rustc returned no target library directory for '$RustTarget'."
         }
 
-        if (-not $available) {
+        if (-not (Test-Path -LiteralPath $targetLibDirectory -PathType Container)) {
             # Keep diagnostics in the same repository toolchain context as the Cargo build.
             $toolchain = Get-HostRustToolchain
             throw @"
@@ -399,7 +392,7 @@ function Invoke-WindowsRustBuild {
     }
     Assert-HostRustTarget -BuildPlatform $BuildPlatform -RustTarget $cargoTarget
     $targetRoot = Get-CargoTargetRoot
-    $artifactDirectory = Join-Path $targetRoot "$cargoTarget\release"
+    $artifactDirectory = Join-Path (Join-Path $targetRoot $cargoTarget) 'release'
 
     Push-Location -LiteralPath $repositoryRoot
     try {
@@ -426,7 +419,13 @@ function Invoke-LinuxRustBuild {
         [Parameter(Mandatory)][string]$OutputDirectory
     )
 
-    $buildArguments = @('build', '--release')
+    $cargoTarget = if ($BuildPlatform -eq 'linux-arm64') {
+        'aarch64-unknown-linux-gnu'
+    }
+    else {
+        'x86_64-unknown-linux-gnu'
+    }
+    $buildArguments = @('build', '--release', '--target', $cargoTarget)
     foreach ($binaryName in $BinaryNames) {
         $buildArguments += @('-p', $binaryName)
     }
@@ -437,6 +436,11 @@ function Invoke-LinuxRustBuild {
         $cargo = Get-WslCargoPath -WslPath $wsl
         $wslSystemPath = & $wsl --distribution $wslDistribution --exec /usr/bin/printenv PATH
         $cargoDirectory = $cargo.Substring(0, $cargo.LastIndexOf('/'))
+        $rustc = "$cargoDirectory/rustc"
+
+        & $wsl --distribution $wslDistribution --cd $repositoryRoot --exec /usr/bin/env `
+            "PATH=$cargoDirectory`:$wslSystemPath" $rustc `
+            --print target-libdir --target $cargoTarget | Out-Null
 
         # Use the repository-local target directory so the artifact path remains shared with
         # Windows and cannot inherit an incompatible CARGO_TARGET_DIR through WSL interop.
@@ -449,6 +453,7 @@ function Invoke-LinuxRustBuild {
     }
     elseif ($IsLinux) {
         Assert-LinuxNativePlatform -BuildPlatform $BuildPlatform
+        Assert-HostRustTarget -BuildPlatform $BuildPlatform -RustTarget $cargoTarget
         $cargo = Get-RequiredNativeCommand -Name 'cargo'
         Push-Location -LiteralPath $repositoryRoot
         try {
@@ -463,7 +468,7 @@ function Invoke-LinuxRustBuild {
         throw "The '$BuildPlatform' Rust binaries require Windows or Linux."
     }
 
-    $artifactDirectory = Join-Path $targetRoot 'release'
+    $artifactDirectory = Join-Path (Join-Path $targetRoot $cargoTarget) 'release'
     Copy-RustArtifacts -ArtifactDirectory $artifactDirectory `
         -OutputDirectory $OutputDirectory -BinaryNames $BinaryNames `
         -ExecutableExtension ''
@@ -509,6 +514,105 @@ function Invoke-DotnetPublish {
         -p:PublishSingleFile=true -o $OutputDirectory
 }
 
+# Marks ZIP entries that contain POSIX modes as Unix-created. ZipArchive on
+# Windows otherwise writes the MS-DOS creator ID even though ExternalAttributes
+# contains Unix file modes, and unzip clients can then ignore those modes.
+function Set-ZipUnixCreator {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $minimumEndRecordLength = 22
+    if ($bytes.Length -lt $minimumEndRecordLength) {
+        throw "Cannot mark ZIP creator IDs because '$Path' is not a valid ZIP archive."
+    }
+
+    $maximumEndRecordSearch = [Math]::Min($bytes.Length, $minimumEndRecordLength + 0xFFFF)
+    $firstPossibleEndRecord = $bytes.Length - $maximumEndRecordSearch
+    $endRecordOffset = -1
+    for (
+        $candidate = $bytes.Length - $minimumEndRecordLength;
+        $candidate -ge $firstPossibleEndRecord;
+        $candidate--
+    ) {
+        if (
+            $bytes[$candidate] -eq 0x50 -and
+            $bytes[$candidate + 1] -eq 0x4B -and
+            $bytes[$candidate + 2] -eq 0x05 -and
+            $bytes[$candidate + 3] -eq 0x06
+        ) {
+            $commentLength = [int]$bytes[$candidate + 20] -bor
+                ([int]$bytes[$candidate + 21] -shl 8)
+            if ($candidate + $minimumEndRecordLength + $commentLength -eq $bytes.Length) {
+                $endRecordOffset = $candidate
+                break
+            }
+        }
+    }
+
+    if ($endRecordOffset -lt 0) {
+        throw "Cannot mark ZIP creator IDs because '$Path' has no End of Central Directory record."
+    }
+
+    $entryCount = [int]$bytes[$endRecordOffset + 10] -bor
+        ([int]$bytes[$endRecordOffset + 11] -shl 8)
+    $centralDirectorySize = [uint64](
+        [uint64]$bytes[$endRecordOffset + 12] -bor
+        ([uint64]$bytes[$endRecordOffset + 13] -shl 8) -bor
+        ([uint64]$bytes[$endRecordOffset + 14] -shl 16) -bor
+        ([uint64]$bytes[$endRecordOffset + 15] -shl 24)
+    )
+    $centralDirectoryOffset = [uint64](
+        [uint64]$bytes[$endRecordOffset + 16] -bor
+        ([uint64]$bytes[$endRecordOffset + 17] -shl 8) -bor
+        ([uint64]$bytes[$endRecordOffset + 18] -shl 16) -bor
+        ([uint64]$bytes[$endRecordOffset + 19] -shl 24)
+    )
+    if ($centralDirectoryOffset + $centralDirectorySize -gt $endRecordOffset) {
+        throw "Cannot mark ZIP creator IDs because '$Path' has an invalid central directory boundary."
+    }
+    if ($entryCount -eq 0xFFFF -or $centralDirectorySize -eq 0xFFFFFFFF -or
+        $centralDirectoryOffset -eq 0xFFFFFFFF) {
+        throw "Cannot mark ZIP creator IDs because '$Path' uses the unsupported ZIP64 format."
+    }
+
+    $entryOffset = $centralDirectoryOffset
+    for ($index = 0; $index -lt $entryCount; $index++) {
+        $minimumEntryLength = 46
+        if ($entryOffset + $minimumEntryLength -gt $endRecordOffset -or
+            $bytes[$entryOffset] -ne 0x50 -or
+            $bytes[$entryOffset + 1] -ne 0x4B -or
+            $bytes[$entryOffset + 2] -ne 0x01 -or
+            $bytes[$entryOffset + 3] -ne 0x02) {
+            throw "Cannot mark ZIP creator IDs because '$Path' has an invalid central directory entry."
+        }
+
+        $externalAttributes = [uint32](
+            [uint64]$bytes[$entryOffset + 38] -bor
+            ([uint64]$bytes[$entryOffset + 39] -shl 8) -bor
+            ([uint64]$bytes[$entryOffset + 40] -shl 16) -bor
+            ([uint64]$bytes[$entryOffset + 41] -shl 24)
+        )
+        if (($externalAttributes -band 0xFFFF0000) -ne 0) {
+            $bytes[$entryOffset + 5] = 0x03
+        }
+
+        $nameLength = [int]$bytes[$entryOffset + 28] -bor
+            ([int]$bytes[$entryOffset + 29] -shl 8)
+        $extraLength = [int]$bytes[$entryOffset + 30] -bor
+            ([int]$bytes[$entryOffset + 31] -shl 8)
+        $commentLength = [int]$bytes[$entryOffset + 32] -bor
+            ([int]$bytes[$entryOffset + 33] -shl 8)
+        $entryOffset += $minimumEntryLength + $nameLength + $extraLength + $commentLength
+    }
+
+    if ($entryOffset -ne $centralDirectoryOffset + $centralDirectorySize) {
+        throw "Cannot mark ZIP creator IDs because '$Path' has inconsistent central directory metadata."
+    }
+
+    [System.IO.File]::WriteAllBytes($Path, $bytes)
+}
+
 # Packages the exact deployable directory tree so operators can transfer one coherent artifact.
 function New-LoadTestingArchive {
     [CmdletBinding()]
@@ -533,7 +637,68 @@ function New-LoadTestingArchive {
     }
 
     # The explicit path list prevents source, test, and previous archive files from entering the payload.
-    Compress-Archive -Path $paths -DestinationPath $archivePath -CompressionLevel Optimal
+    # Build the ZIP explicitly so Linux extensionless executables retain POSIX execute bits when
+    # the package is created on Windows.
+    $stream = [System.IO.FileStream]::new(
+        $archivePath,
+        [System.IO.FileMode]::CreateNew,
+        [System.IO.FileAccess]::Write,
+        [System.IO.FileShare]::None
+    )
+    try {
+        $archive = [System.IO.Compression.ZipArchive]::new(
+            $stream,
+            [System.IO.Compression.ZipArchiveMode]::Create,
+            $false
+        )
+        try {
+            foreach ($path in $paths) {
+                $item = Get-Item -LiteralPath $path -Force
+                $files = if ($item.PSIsContainer) {
+                    @(Get-ChildItem -LiteralPath $path -File -Recurse -Force)
+                }
+                else {
+                    @($item)
+                }
+
+                foreach ($file in $files) {
+                    $relativePath = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace('\', '/')
+                    $entry = $archive.CreateEntry($relativePath, [System.IO.Compression.CompressionLevel]::Optimal)
+                    $entry.ExternalAttributes = if (
+                        $relativePath -match '^bin/(x64|arm64)/[^/]+$' -and
+                        -not [System.IO.Path]::HasExtension($file.Name)
+                    ) {
+                        0x81ED -shl 16
+                    }
+                    else {
+                        0x81A4 -shl 16
+                    }
+
+                    $input = [System.IO.File]::OpenRead($file.FullName)
+                    try {
+                        $output = $entry.Open()
+                        try {
+                            $input.CopyTo($output)
+                        }
+                        finally {
+                            $output.Dispose()
+                        }
+                    }
+                    finally {
+                        $input.Dispose()
+                    }
+                }
+            }
+        }
+        finally {
+            $archive.Dispose()
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
+
+    Set-ZipUnixCreator -Path $archivePath
     $archivePath
 }
 
@@ -602,6 +767,13 @@ if ($IsWindows -and
 elseif ($IsLinux -and $selectedRustBinaries.Count -gt 0) {
     foreach ($linuxPlatform in $buildPlatforms | Where-Object { $_.StartsWith('linux-') }) {
         Assert-LinuxNativePlatform -BuildPlatform $linuxPlatform
+    }
+}
+
+if (-not $DryRun -and -not $IsWindows -and $selectedRustBinaries.Count -gt 0) {
+    $unsupportedWindowsPlatforms = @($buildPlatforms | Where-Object { $_.StartsWith('win-') })
+    if ($unsupportedWindowsPlatforms.Count -gt 0) {
+        throw "Cannot build Windows Rust binaries for $($unsupportedWindowsPlatforms -join ', ') on this host. Run the Windows selection on a Windows host or select .NET-only components."
     }
 }
 

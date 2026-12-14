@@ -23,6 +23,7 @@ Inputs are explicit and reusable through presets, overrides, and standalone
 benchmark configuration. Results identify the effective configuration and can
 be combined without losing attribution, including when client versions expose
 different metrics.
+Run names are single-line so each result remains one record when merged.
 
 ## Measurement
 
@@ -41,6 +42,8 @@ Linux.
 Linux Rust artifacts build on a Linux host with a matching architecture.
 On Windows, the build script uses WSL. The Rust client and server use rustls
 with AWS-LC. The .NET server retains HTTP.sys on Windows.
+Automatic Linux affinity selects concrete processor IDs from the launching
+process's effective allowed set.
 
 ## Evolution
 

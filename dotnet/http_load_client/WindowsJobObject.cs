@@ -12,13 +12,6 @@ namespace HttpLoad;
 /// </summary>
 internal static class WindowsJobObject
 {
-    private static IntPtr s_currentProcessJobHandle = IntPtr.Zero;
-
-    static WindowsJobObject()
-    {
-        AppDomain.CurrentDomain.ProcessExit += static (_, _) => ReleaseCurrentProcessJobHandle();
-    }
-
     /// <summary>
     /// Returns <c>true</c> when the current process is already associated with a Job Object.
     /// </summary>
@@ -48,34 +41,13 @@ internal static class WindowsJobObject
     }
 
     /// <summary>
-    /// Ensures the current process is constrained to the first <paramref name="workers"/>
-    /// processor IDs via processor affinity.
-    /// </summary>
-    public static void ApplyCpuLimit(int workers)
-    {
-        using var current = Process.GetCurrentProcess();
-        if (!NativeMethods.IsProcessInJob(current.Handle, IntPtr.Zero, out var inJob))
-        {
-            ThrowWin32("IsProcessInJob");
-        }
-
-        if (inJob && CurrentJobHasExpectedAffinity(workers))
-        {
-            return;
-        }
-
-        ReleaseCurrentProcessJobHandle();
-
-        var jobHandle = CreateAndAssignJob(current.Handle, workers);
-        s_currentProcessJobHandle = jobHandle;
-    }
-
-    /// <summary>
     /// Launches a suspended clone of the current process, assigns it to a processor-affined Job Object,
     /// resumes execution, and waits for completion.
     /// </summary>
     public static int RelaunchSelfWithJobObject(int workers)
     {
+        _ = BuildAffinityMask(workers, Environment.ProcessorCount);
+
         var executablePath = Environment.ProcessPath ?? throw new InvalidOperationException("Process path is not available.");
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
         var commandLine = BuildCommandLine(executablePath, arguments);
@@ -97,6 +69,7 @@ internal static class WindowsJobObject
         }
 
         IntPtr jobHandle = IntPtr.Zero;
+        var childHandedOff = false;
         try
         {
             jobHandle = CreateAndAssignJob(processInfo.hProcess, workers);
@@ -106,6 +79,7 @@ internal static class WindowsJobObject
                 ThrowWin32("ResumeThread");
             }
 
+            childHandedOff = true;
             NativeMethods.CloseHandle(processInfo.hThread);
             processInfo.hThread = IntPtr.Zero;
 
@@ -124,6 +98,11 @@ internal static class WindowsJobObject
         }
         finally
         {
+            if (!childHandedOff && processInfo.hProcess != IntPtr.Zero)
+            {
+                TerminateAndReapProcess(processInfo.hProcess);
+            }
+
             if (processInfo.hThread != IntPtr.Zero)
             {
                 NativeMethods.CloseHandle(processInfo.hThread);
@@ -138,6 +117,14 @@ internal static class WindowsJobObject
             {
                 NativeMethods.CloseHandle(jobHandle);
             }
+        }
+    }
+
+    private static void TerminateAndReapProcess(IntPtr processHandle)
+    {
+        if (NativeMethods.TerminateProcess(processHandle, 1))
+        {
+            _ = NativeMethods.WaitForSingleObject(processHandle, NativeMethods.INFINITE);
         }
     }
 
@@ -375,15 +362,6 @@ internal static class WindowsJobObject
         return builder.ToString();
     }
 
-    private static void ReleaseCurrentProcessJobHandle()
-    {
-        if (s_currentProcessJobHandle != IntPtr.Zero)
-        {
-            NativeMethods.CloseHandle(s_currentProcessJobHandle);
-            s_currentProcessJobHandle = IntPtr.Zero;
-        }
-    }
-
     private static void ThrowWin32(string api)
     {
         var error = Marshal.GetLastWin32Error();
@@ -529,5 +507,8 @@ internal static class WindowsJobObject
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GetExitCodeProcess(IntPtr processHandle, out uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool TerminateProcess(IntPtr processHandle, uint exitCode);
     }
 }

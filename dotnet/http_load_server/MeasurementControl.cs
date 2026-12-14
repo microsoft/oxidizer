@@ -176,7 +176,10 @@ internal sealed record ProcessSnapshot(
 /// <summary>Reads the platform's cumulative process cycle counter.</summary>
 internal static class ProcessCycles
 {
-    /// <summary>Reads process cycles on Windows; other platforms report zero.</summary>
+    /// <summary>
+    /// Reads cumulative process cycles when available on Windows; returns <see langword="null"/>
+    /// on other platforms or when the Windows counter cannot be read.
+    /// </summary>
     public static ulong? Query(Process process)
     {
         if (!OperatingSystem.IsWindows())

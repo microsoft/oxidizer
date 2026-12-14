@@ -2766,7 +2766,6 @@ dependencies = [
  "libc",
  "many_cpus",
  "mimalloc",
- "nm",
  "observed",
  "ohno 0.5.4",
  "performables",

@@ -24,6 +24,79 @@ function Assert-Rejected {
     Assert-Contract $rejected $Message
 }
 
+# Reads creator and mode metadata by walking the ZIP central directory from its
+# End of Central Directory record. This keeps the contract test independent from
+# the build script's ZIP patch.
+function Get-ZipCentralDirectoryMetadata {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $minimumEndRecordLength = 22
+    $maximumEndRecordSearch = [Math]::Min($bytes.Length, $minimumEndRecordLength + 0xFFFF)
+    $firstPossibleEndRecord = $bytes.Length - $maximumEndRecordSearch
+    $endRecordOffset = -1
+    for (
+        $candidate = $bytes.Length - $minimumEndRecordLength;
+        $candidate -ge $firstPossibleEndRecord;
+        $candidate--
+    ) {
+        $isSignature = $bytes[$candidate] -eq 0x50 -and
+            $bytes[$candidate + 1] -eq 0x4B -and
+            $bytes[$candidate + 2] -eq 0x05 -and
+            $bytes[$candidate + 3] -eq 0x06
+        if ($isSignature) {
+            $commentLength = [int]$bytes[$candidate + 20] -bor
+                ([int]$bytes[$candidate + 21] -shl 8)
+            if ($candidate + $minimumEndRecordLength + $commentLength -eq $bytes.Length) {
+                $endRecordOffset = $candidate
+                break
+            }
+        }
+    }
+    Assert-Contract ($endRecordOffset -ge 0) "ZIP '$Path' has no End of Central Directory record."
+
+    $entryCount = [int]$bytes[$endRecordOffset + 10] -bor
+        ([int]$bytes[$endRecordOffset + 11] -shl 8)
+    $centralDirectoryOffset = [uint64](
+        [uint64]$bytes[$endRecordOffset + 16] -bor
+        ([uint64]$bytes[$endRecordOffset + 17] -shl 8) -bor
+        ([uint64]$bytes[$endRecordOffset + 18] -shl 16) -bor
+        ([uint64]$bytes[$endRecordOffset + 19] -shl 24)
+    )
+    $metadata = @{}
+    $entryOffset = $centralDirectoryOffset
+    for ($index = 0; $index -lt $entryCount; $index++) {
+        Assert-Contract (
+            $bytes[$entryOffset] -eq 0x50 -and
+            $bytes[$entryOffset + 1] -eq 0x4B -and
+            $bytes[$entryOffset + 2] -eq 0x01 -and
+            $bytes[$entryOffset + 3] -eq 0x02
+        ) "ZIP '$Path' contains an invalid central directory entry."
+
+        $nameLength = [int]$bytes[$entryOffset + 28] -bor
+            ([int]$bytes[$entryOffset + 29] -shl 8)
+        $extraLength = [int]$bytes[$entryOffset + 30] -bor
+            ([int]$bytes[$entryOffset + 31] -shl 8)
+        $commentLength = [int]$bytes[$entryOffset + 32] -bor
+            ([int]$bytes[$entryOffset + 33] -shl 8)
+        $name = [System.Text.Encoding]::UTF8.GetString(
+            $bytes, $entryOffset + 46, $nameLength
+        )
+        $externalAttributes = [uint32](
+            [uint64]$bytes[$entryOffset + 38] -bor
+            ([uint64]$bytes[$entryOffset + 39] -shl 8) -bor
+            ([uint64]$bytes[$entryOffset + 40] -shl 16) -bor
+            ([uint64]$bytes[$entryOffset + 41] -shl 24)
+        )
+        $metadata[$name] = @{
+            Creator = $bytes[$entryOffset + 5]
+            Mode = ($externalAttributes -shr 16) -band 0x1FF
+        }
+        $entryOffset += 46 + $nameLength + $extraLength + $commentLength
+    }
+    $metadata
+}
+
 $scripts = @(
     Get-Item -LiteralPath @(
         (Join-Path $root 'build.ps1'),
@@ -80,6 +153,19 @@ $defaultOverrides.Remove('Clients')
 $defaultPlan = Resolve-RunPlan -Server 'https://127.0.0.1:8080' -Overrides $defaultOverrides
 Assert-Contract (($defaultPlan[0].Clients -join ',') -eq 'fetch-with-tokio') `
     'An omitted client list must select fetch-with-tokio.'
+foreach ($lineBreak in @("`r", "`n")) {
+    $invalidNameOverrides = $overrides.Clone()
+    $invalidNameOverrides.Name = "invalid$($lineBreak)name"
+    Assert-Rejected {
+        Resolve-RunPlan -Server 'https://127.0.0.1:8080' -Overrides $invalidNameOverrides
+    } 'A direct multiline run name was accepted.'
+
+    $multilinePresetName = "preset$($lineBreak)name"
+    Assert-Rejected {
+        Resolve-RunPlan -Server 'https://127.0.0.1:8080' -PresetName $multilinePresetName `
+            -Overrides $overrides -Catalog @{ $multilinePresetName = @{} }
+    } 'A preset-derived multiline run name was accepted.'
+}
 $commaSeparatedOverrides = $overrides.Clone()
 $commaSeparatedOverrides.Clients = @('fetch-with-tokio,reqwest')
 $commaSeparatedPlan = Resolve-RunPlan -Server 'https://127.0.0.1:8080' -Overrides $commaSeparatedOverrides
@@ -123,6 +209,24 @@ Assert-Contract ($binaryOverrides.ContainsKey('http_load_client_dotnet')) '.NET 
 $platformBin = Get-PlatformBinDir -Root $root
 Assert-Contract ($platformBin -eq (Join-Path (Join-Path $root 'bin') (Get-HostArchitectureName))) `
     'The platform-specific binary directory did not resolve from the host architecture.'
+if ($IsLinux) {
+    [int[]]$allowedLinuxProcessors = Get-AllowedLinuxProcessors
+    $automaticAffinity = Get-AffinityPlan -Workers 1
+    Assert-Contract (
+        $automaticAffinity.LinuxWrapper.PrefixArgs[-1] -eq [string]$allowedLinuxProcessors[0]
+    ) 'Automatic Linux affinity did not select an allowed processor ID.'
+
+    & {
+        function Get-AllowedLinuxProcessors {
+            ConvertTo-ProcessorList -Spec '4-7,12'
+        }
+
+        $multiProcessorAffinity = Get-AffinityPlan -Workers 2
+        Assert-Contract (
+            $multiProcessorAffinity.LinuxWrapper.PrefixArgs[-1] -eq '4,5'
+        ) 'Automatic Linux affinity did not select exactly the first two allowed processor IDs.'
+    }
+}
 
 $buildScript = Join-Path $root 'build.ps1'
 $buildParameters = (Get-Command $buildScript).Parameters
@@ -185,11 +289,14 @@ Assert-Contract ($allComponentsPlan.Contains(
     'Building components: http_load_client, http_load_server, http_load_client_dotnet, http_load_server_dotnet'
 )) 'Omitting -Components did not select every supported component.'
 
-$archiveRoot = Join-Path $root ('.contract-' + [guid]::NewGuid().ToString('N'))
+$archiveRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
+    '[contract]-' + [guid]::NewGuid().ToString('N')
+)
 try {
     New-Item -ItemType Directory -Path $archiveRoot | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $archiveRoot 'bin\x64') -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $archiveRoot 'lib') | Out-Null
+    Set-Content -LiteralPath (Join-Path $archiveRoot 'bin\x64\artifact') -Value executable
     Set-Content -LiteralPath (Join-Path $archiveRoot 'bin\x64\artifact.exe') -Value artifact
     Set-Content -LiteralPath (Join-Path $archiveRoot 'lib\engine.ps1') -Value engine
     Set-Content -LiteralPath (Join-Path $archiveRoot 'client.ps1') -Value client
@@ -203,6 +310,7 @@ try {
             $entries = @($archive.Entries | Select-Object -ExpandProperty FullName)
             foreach ($expected in @(
                 'bin/x64/artifact.exe',
+                'bin/x64/artifact',
                 'lib/engine.ps1',
                 'client.ps1',
                 'server.ps1'
@@ -211,6 +319,25 @@ try {
             }
             Assert-Contract (@($entries | Where-Object { $_ -eq 'load_testing.zip' }).Count -eq 0) `
                 'The deployment archive included itself.'
+            $executableEntry = $archive.GetEntry('bin/x64/artifact')
+            $archiveMode = $executableEntry.ExternalAttributes -shr 16 -band 0x1FF
+            Assert-Contract ($archiveMode -eq 0x1ED) `
+                'The deployment archive did not preserve execute permission for a Linux executable.'
+            $centralMetadata = Get-ZipCentralDirectoryMetadata -Path $archivePath
+            Assert-Contract ($centralMetadata['bin/x64/artifact'].Mode -eq 0x1ED) `
+                'The central directory did not contain the POSIX mode for a Linux executable.'
+            Assert-Contract ($centralMetadata['bin/x64/artifact'].Creator -eq 0x03) `
+                'The central directory did not identify the POSIX mode as Unix-created.'
+            if ($IsLinux) {
+                $extractRoot = Join-Path $archiveRoot 'extract'
+                [System.IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $extractRoot)
+                $extractedMode = [System.IO.File]::GetUnixFileMode(
+                    (Join-Path $extractRoot 'bin/x64/artifact')
+                )
+                Assert-Contract (
+                    ($extractedMode -band [System.IO.UnixFileMode]::UserExecute) -ne 0
+                ) 'A Linux executable lost execute permission after archive extraction.'
+            }
         }
         finally {
             $archive.Dispose()
@@ -274,7 +401,9 @@ Assert-Contract ($emptyExtensionDryRun.Contains((Join-Path $spacedBin 'http_load
         $true
     }
 
-    $scratch = Join-Path $root ('.contract-' + [guid]::NewGuid().ToString('N'))
+    $scratch = Join-Path ([System.IO.Path]::GetTempPath()) (
+        '.contract-' + [guid]::NewGuid().ToString('N')
+    )
     try {
         $failures = Invoke-SingleRun -Spec $spec -Clients $comparisonClients -BinDir $spacedBin `
             -ExeExtension '' -ResultsRoot $scratch -BinaryOverrides $binaryOverrides 6>$null
@@ -361,9 +490,20 @@ $parameters = (Get-Command $server).Parameters
 $layers = ($parameters['servingLayer'].Attributes |
     Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] }).ValidValues
 Assert-Contract ('axum' -in $layers -and 'arty' -notin $layers -and 'oxidizer' -notin $layers) 'Server-layer parameter validation does not match the Rust executable.'
+Assert-Contract (-not $parameters.ContainsKey('router')) 'The inert Router parameter remains.'
 # These fail before the launcher can enumerate interfaces or start a server.
 Assert-Rejected { & $server -ServingLayer oxidizer } 'The server launcher accepted the removed runtime.'
 Assert-Rejected { & $server -ServingLayer arty } 'The server launcher accepted a removed Rust configuration.'
-Assert-Rejected { & $server -ServingLayer axum -Router routerama } 'The removed router configuration was accepted.'
+$routerRejection = $null
+try {
+    & $server -ServingLayer axum -Router routerama -Processors invalid
+}
+catch {
+    $routerRejection = $_.Exception.Message
+}
+Assert-Contract (
+    $routerRejection -match 'Router' -and
+    $routerRejection -match 'parameter'
+) 'The server launcher did not reject the removed Router parameter at binding.'
 
 Write-Host "CLI contract verification passed: $assertions assertions; no load processes started."

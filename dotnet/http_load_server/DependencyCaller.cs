@@ -29,6 +29,7 @@ public sealed class DependencyCaller : IDisposable
         _mode = mode;
         _client = new HttpClient(new SocketsHttpHandler
         {
+            AllowAutoRedirect = false,
             EnableMultipleHttp2Connections = true
         })
         {

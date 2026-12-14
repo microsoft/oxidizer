@@ -178,7 +178,7 @@ function Assert-ExtraArgsAreClientFlags {
 
     foreach ($token in $ExtraArgs) {
         if ($token -match '^-[A-Za-z]') {
-            throw "Unrecognized parameter '$token'. If it is a client.ps1 parameter, check the spelling; if it is a flag for the load client, pass it double-dashed after a '--' separator (for example: -- --task-spawn per-task)."
+            throw "Unrecognized parameter '$token'. If it is a client.ps1 parameter, check the spelling; if it is a flag for the load client, pass it double-dashed after a '--' separator (for example: -- --task-spawn frequent)."
         }
     }
 }
@@ -309,6 +309,9 @@ function Resolve-RunPlan {
         if (-not [string]::IsNullOrWhiteSpace($userName)) { $userName }
         elseif (-not [string]::IsNullOrWhiteSpace($PresetName)) { $PresetName }
         else { 'custom' }
+    if ($baseName -match "[\r\n]") {
+        throw 'Run names must be single-line and cannot contain carriage returns or line feeds.'
+    }
 
     $plan = @()
     foreach ($varyValue in $varyValues) {

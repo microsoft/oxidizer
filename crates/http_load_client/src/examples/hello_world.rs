@@ -4,8 +4,10 @@
 use crate::clients::HttpClient;
 use crate::common::ExampleContext;
 use crate::examples::Example;
-use crate::examples::support::get_and_drain;
+use crate::examples::support::get_bytes;
 use crate::url::Url;
+
+const GREETING: &[u8] = b"Hello World!";
 
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -26,6 +28,11 @@ impl Example for HelloWorld {
         url: Url,
         _context: ExampleContext,
     ) -> Result<(), ohno::AppError> {
-        get_and_drain(client, url, "hello-world endpoint returned an error").await
+        let body = get_bytes(client, url, "hello-world endpoint returned an error").await?;
+        if body.as_ref() != GREETING {
+            ohno::bail!("hello-world endpoint returned an unexpected response body");
+        }
+
+        Ok(())
     }
 }

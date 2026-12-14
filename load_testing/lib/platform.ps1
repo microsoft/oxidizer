@@ -8,7 +8,8 @@
 # the platform-appropriate mechanism. Two modes are supported:
 #
 #   * Automatic (no -Processors): on Linux the launcher pins the process to the
-#     first <worker-count> processors via a `taskset` prefix. On Windows the
+#     first <worker-count> processor IDs allowed by the process's effective
+#     affinity via a `taskset` prefix. On Windows the
 #     launcher imposes nothing: the Rust clients size their runtime from --workers
 #     and let the OS schedule those threads across the host, while the .NET client
 #     self-limits to the worker count by relaunching into its own Job Object.
@@ -115,6 +116,20 @@ function Assert-ProcessorsWithinHost {
     }
 }
 
+# Reads the processor IDs available to this Linux process from procfs.
+function Get-AllowedLinuxProcessors {
+    [CmdletBinding()]
+    param()
+
+    $statusPath = "/proc/$PID/status"
+    $allowedLine = Select-String -LiteralPath $statusPath -Pattern '^Cpus_allowed_list:\s*(.+)$' -List
+    if (-not $allowedLine -or [string]::IsNullOrWhiteSpace($allowedLine.Matches[0].Groups[1].Value)) {
+        throw "Cannot determine the Linux processor IDs allowed to process $PID."
+    }
+
+    ConvertTo-ProcessorList -Spec $allowedLine.Matches[0].Groups[1].Value
+}
+
 # Returns a processor-affinity wrapper for the given worker count, or $null when
 # the host needs none. The wrapper is @{ FileName; PrefixArgs = @(...) } and is
 # prepended to the real command (FileName + its own arguments) at launch time.
@@ -132,17 +147,18 @@ function Get-AffinityWrapper {
         return $null
     }
 
-    # taskset --cpu-list expects an inclusive range of *existing* CPUs. Clamp to
-    # the available processors so we never name a CPU that does not exist (which
-    # taskset rejects). A single worker maps to "0", four workers to "0-3".
-    $upperInclusive = [Math]::Min($Workers, $ProcessorCount) - 1
-    if ($upperInclusive -lt 0) { $upperInclusive = 0 }
-
-    if ($Workers -gt $ProcessorCount) {
-        Write-Warning "Requested $Workers workers but only $ProcessorCount processors are available; pinning to 0-$upperInclusive."
+    # The effective affinity can be restricted to a noncontiguous or non-zero-based
+    # CPU set by the parent process or a cpuset. Select concrete IDs from that set
+    # instead of deriving IDs from the processor count.
+    [int[]]$allowedProcessors = Get-AllowedLinuxProcessors
+    $selectedCount = [Math]::Min($Workers, $allowedProcessors.Count)
+    if ($selectedCount -lt 1) {
+        throw 'Cannot select a Linux processor for automatic affinity.'
     }
-
-    $cpuList = if ($upperInclusive -eq 0) { '0' } else { "0-$upperInclusive" }
+    if ($Workers -gt $allowedProcessors.Count) {
+        Write-Warning "Requested $Workers workers but only $($allowedProcessors.Count) processor(s) are allowed to this process; pinning to the allowed set."
+    }
+    $cpuList = ($allowedProcessors | Select-Object -First $selectedCount) -join ','
 
     @{
         FileName   = 'taskset'

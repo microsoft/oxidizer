@@ -11,8 +11,8 @@
     Two modes:
       - Default: copy the Windows admin password for `oxuser` to the clipboard.
       - `-Output SshKey`: restore the SSH private key to a local file (for
-        Connect-Vm.ps1 / direct ssh use). Will not overwrite an existing file
-        unless `-Force` is given.
+        Connect-Vm.ps1 / direct ssh use). Will not overwrite either the private
+        key or its public companion unless `-Force` is given.
 
     Caller must be a member of the operators AAD group (see deploy.ps1
     docstring) and `az login`'d to the selected Azure subscription.
@@ -25,7 +25,8 @@
     Where to restore the SSH private key. The default path matches deploy.ps1.
 
 .PARAMETER Force
-    When `-Output SshKey`, overwrites an existing file.
+    When `-Output SshKey`, permits replacing either the private-key output or
+    its `.pub` companion.
 
 .PARAMETER SubscriptionId, ResourceGroupName, NamePrefix
     See deploy.ps1 for defaults.
@@ -70,10 +71,18 @@ function Get-DefaultSshPrivateKeyFile {
     Join-Path $HOME ".ssh\${identity}_oxuser_id_ed25519"
 }
 
+function Resolve-LiteralFilePath {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
 if (-not $PSBoundParameters.ContainsKey('SshPrivateKeyFile')) {
     $SshPrivateKeyFile = Get-DefaultSshPrivateKeyFile -Subscription $SubscriptionId `
         -ResourceGroup $ResourceGroupName -Prefix $NamePrefix
 }
+$SshPrivateKeyFile = Resolve-LiteralFilePath -Path $SshPrivateKeyFile
+$SshPublicKeyFile = "$SshPrivateKeyFile.pub"
 
 & az account set --subscription $SubscriptionId | Out-Null
 
@@ -91,11 +100,15 @@ switch ($Output) {
         Write-Host "oxuser Windows password copied to clipboard." -ForegroundColor Green
     }
     'SshKey' {
-        if ((Test-Path $SshPrivateKeyFile) -and -not $Force) {
-            throw "File exists at $SshPrivateKeyFile. Re-run with -Force to overwrite."
+        $existingOutputs = @(
+            $SshPrivateKeyFile, $SshPublicKeyFile |
+                Where-Object { Test-Path -LiteralPath $_ }
+        )
+        if ($existingOutputs.Count -gt 0 -and -not $Force) {
+            throw "SSH key output exists at $($existingOutputs -join ', '). Re-run with -Force to replace the private and public outputs."
         }
-        $dir = Split-Path -Parent $SshPrivateKeyFile
-        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $dir = Split-Path -LiteralPath $SshPrivateKeyFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         # `az keyvault secret download` writes the value straight to the file,
         # avoiding the string-array capture that an `-o tsv` round-trip would
         # otherwise collapse into an unparseable single line. On Windows the PEM
@@ -103,11 +116,11 @@ switch ($Output) {
         # already enforces the overwrite policy, so --overwrite is always safe.
         try {
             & az keyvault secret download --vault-name $vault --name 'oxuser-ssh-private' --file $SshPrivateKeyFile        --overwrite
-            & az keyvault secret download --vault-name $vault --name 'oxuser-ssh-public'  --file "$SshPrivateKeyFile.pub"  --overwrite
+            & az keyvault secret download --vault-name $vault --name 'oxuser-ssh-public'  --file $SshPublicKeyFile  --overwrite
         } catch {
             throw "Could not read SSH key secrets from $vault. Check your Key Vault RBAC access."
         }
-        if ((Get-Item $SshPrivateKeyFile).Length -eq 0) { throw "SSH private key secret in $vault is empty." }
+        if ((Get-Item -LiteralPath $SshPrivateKeyFile).Length -eq 0) { throw "SSH private key secret in $vault is empty." }
         if ($IsWindows) {
             icacls.exe $SshPrivateKeyFile /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
         }

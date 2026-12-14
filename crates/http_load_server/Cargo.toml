@@ -60,7 +60,6 @@ hyper-util = { workspace = true, features = [
 ] }
 many_cpus = { workspace = true }
 mimalloc = { workspace = true }
-nm = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 observed = { workspace = true }
 performables = { workspace = true }

@@ -93,11 +93,14 @@ write_files:
       # --- .NET SDK ------------------------------------------------------------
       if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks | grep -qE '^10\.'; then
         echo "[oxld-firstboot] installing .NET 10 SDK"
-        curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
-        chmod +x /tmp/dotnet-install.sh
+        DOTNET_INSTALL_DIR=$(mktemp -d /root/oxld-dotnet-install.XXXXXX)
+        trap 'rm -rf "$DOTNET_INSTALL_DIR"' EXIT
+        curl -fsSL https://dot.net/v1/dotnet-install.sh -o "$DOTNET_INSTALL_DIR/dotnet-install.sh"
+        chmod +x "$DOTNET_INSTALL_DIR/dotnet-install.sh"
         # The workspace global.json and load-test target frameworks require .NET 10.
-        /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/share/dotnet
-        rm /tmp/dotnet-install.sh
+        "$DOTNET_INSTALL_DIR/dotnet-install.sh" --channel 10.0 --install-dir /usr/share/dotnet
+        rm -rf "$DOTNET_INSTALL_DIR"
+        trap - EXIT
         ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
         # Make it available system-wide for new shells.
         cat >/etc/profile.d/dotnet.sh <<'EOF'
@@ -188,6 +191,6 @@ write_files:
       echo "[oxld-firstboot] complete $(date --iso-8601=seconds)"
 
 runcmd:
-  - [ /bin/bash, -lc, "/usr/local/sbin/oxld-firstboot.sh" ]
+  - [ /bin/bash, -lc, /usr/local/sbin/oxld-firstboot.sh ]
 
-final_message: "oxld first-boot complete after $UPTIME seconds"
+final_message: oxld first-boot complete after $UPTIME seconds

@@ -151,7 +151,7 @@ fn reserve_port() -> u16 {
 fn spawn_server(port: u16) -> ServerProcess {
     let exe = env!("CARGO_BIN_EXE_http_load_server");
     let mut child = Command::new(exe)
-        .args(["--port", &port.to_string()])
+        .args(["--bind-address", "127.0.0.1", "--port", &port.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

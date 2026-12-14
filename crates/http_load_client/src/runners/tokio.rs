@@ -2,7 +2,10 @@
 // Licensed under the MIT License.
 
 use std::ops::Add;
+use std::sync::atomic::Ordering;
 
+use futures::future::{Either, select};
+use futures::stream::{FuturesUnordered, StreamExt};
 use ohno::AppError;
 use tick::Clock;
 use tokio::task::JoinHandle;
@@ -15,6 +18,10 @@ use crate::runners::RunOptions;
 use crate::scheduler::Scheduler;
 use crate::server_control::ServerControl;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the runner must keep worker creation, readiness, measurement, and shutdown in one ordered scope"
+)]
 pub(super) fn run_tokio(
     example: impl Example,
     options: RunOptions,
@@ -60,6 +67,8 @@ pub(super) fn run_tokio(
                 let handle: JoinHandle<Result<Statistics, AppError>> = tokio::spawn({
                     let warmed_up_barrier = resource_tracker.warmed_up_barrier();
                     let start_barrier = resource_tracker.start_barrier();
+                    let schedule_started = resource_tracker.schedule_started();
+                    let warmup_failed = resource_tracker.warmup_failed();
 
                     let scheduler = Scheduler::new_tokio(options.task_spawn);
                     let task_index = worker_index * tasks_per_worker + concurrency_index;
@@ -68,16 +77,25 @@ pub(super) fn run_tokio(
                         clock.clone(),
                         options.arrival_offset(task_index),
                         options.arrival_interval(),
+                        schedule_started,
                     );
 
                     async move {
-                        cloned_scenario
-                            .run_warmup(&task_client, &cloned_uri, warmup, &context)
-                            .await?;
-
                         let statistics = Statistics::default();
+                        let warmup_result = cloned_scenario
+                            .run_warmup(&task_client, &cloned_uri, warmup, &context)
+                            .await;
+                        if warmup_result.is_err() {
+                            warmup_failed.store(true, Ordering::Release);
+                        }
+
                         warmed_up_barrier.wait_async().await;
                         start_barrier.wait_async().await;
+                        warmup_result?;
+
+                        if warmup_failed.load(Ordering::Acquire) {
+                            return Ok(statistics);
+                        }
 
                         let statistics = cloned_scenario
                             .run_measured(
@@ -97,14 +115,30 @@ pub(super) fn run_tokio(
             }
         }
 
-        resource_tracker
-            .transition_from_warmup_to_measured_phase()
-            .await?;
+        let mut handles: FuturesUnordered<_> = handles.into_iter().collect();
+        let warmed_up_barrier = resource_tracker.warmed_up_barrier();
+        match select(
+            Box::pin(async move { warmed_up_barrier.wait_async().await }),
+            handles.next(),
+        )
+        .await
+        {
+            Either::Left(_) => {}
+            Either::Right((Some(result), _)) => {
+                _ = result??;
+                ohno::bail!("a load worker completed before warmup readiness");
+            }
+            Either::Right((None, _)) => {
+                ohno::bail!("all load workers exited before warmup readiness");
+            }
+        }
+
+        resource_tracker.start_measured_phase(&clock).await?;
 
         let mut statistics = Statistics::default();
 
-        for handle in handles {
-            statistics = statistics.add(handle.await??);
+        while let Some(result) = handles.next().await {
+            statistics = statistics.add(result??);
         }
 
         let mut statistics =

@@ -16,7 +16,7 @@ mod tls;
 mod workload;
 
 use performables::arc::Arc;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc as StdArc;
@@ -33,6 +33,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server;
 use many_cpus::SystemHardware;
 use observed::Sink;
+use ohno::IntoAppError;
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -44,6 +45,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tower::Service;
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -75,6 +77,12 @@ pub struct Args {
     /// port to listen on (default: 8080)
     #[argh(option, short = 'p', default = "DEFAULT_PORT")]
     port: u16,
+
+    /// address to bind to (default: 0.0.0.0)
+    #[argh(option, default = "IpAddr::V4(Ipv4Addr::UNSPECIFIED)")]
+    // The bind address is immutable configuration and does not contain thread-local state.
+    #[thread_aware(skip)]
+    bind_address: IpAddr,
 
     /// processor budget for the hosting configuration (default: every processor)
     ///
@@ -228,7 +236,7 @@ fn main() -> Result<(), ohno::AppError> {
     let args: Args = argh::from_env();
     args.validate()?;
 
-    let _logging = args.log_to_file.then(initialize_logging);
+    let _logging = args.log_to_file.then(initialize_logging).transpose()?;
 
     match args.serving_layer {
         ServingLayer::Axum => run_axum(args),
@@ -240,7 +248,6 @@ fn build_control_plane(args: &Args) -> Arc<ControlPlane> {
     Arc::new(ControlPlane::new(
         args.serving_layer.as_str(),
         args.processor_count(),
-        false,
     ))
 }
 
@@ -330,7 +337,7 @@ async fn async_main(args: Args) -> Result<(), ohno::AppError> {
     )));
 
     // Configure address to bind the server to
-    let addr = SocketAddr::from(([0, 0, 0, 0], args.port));
+    let addr = SocketAddr::new(args.bind_address, args.port);
 
     // Configure and start the HTTP server
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -406,17 +413,23 @@ where
     }
 }
 
-fn initialize_logging() -> WorkerGuard {
+fn initialize_logging() -> Result<WorkerGuard, ohno::AppError> {
     // The filename will be unique for each run, "http_load_server-unix_seconds.log".
-    let file_name = format!(
-        "http_load_server-{}.log",
-        UNIX_EPOCH
-            .elapsed()
-            .expect("the system clock must be after the Unix epoch")
-            .as_secs()
-    );
+    let unix_seconds = UNIX_EPOCH
+        .elapsed()
+        .into_app_err("Failed to read the system clock while creating the load server log")?
+        .as_secs();
+    let file_name = format!("http_load_server-{unix_seconds}.log");
+    let log_path = PathBuf::from(".").join(&file_name);
 
-    let file_appender = tracing_appender::rolling::never(".", &file_name);
+    let file_appender = RollingFileAppender::builder()
+        .rotation(Rotation::NEVER)
+        .filename_prefix(&file_name)
+        .build(".")
+        .into_app_err(format!(
+            "Failed to initialize load server log file: {}",
+            log_path.display()
+        ))?;
 
     let (non_blocking, guard) = NonBlockingBuilder::default()
         // NB! This is lossy - if the buffer is full, log lines are dropped.
@@ -431,9 +444,9 @@ fn initialize_logging() -> WorkerGuard {
     tracing_subscriber::registry()
         .with(file_layer)
         .try_init()
-        .expect("the load server must initialize logging exactly once");
+        .into_app_err("Failed to initialize load server file logging")?;
 
-    guard
+    Ok(guard)
 }
 
 #[cfg(test)]
@@ -447,6 +460,7 @@ mod tests {
         assert_eq!(args.serving_layer, ServingLayer::Axum);
         assert_eq!(args.serving_layer.as_str(), "axum");
         _ = Args::from_args(&["http_load_server"], &["--serving-layer", "oxidizer"]).unwrap_err();
+        _ = Args::from_args(&["http_load_server"], &["--serving-layer", "httpsys"]).unwrap_err();
         _ = Args::from_args(&["http_load_server"], &["--server-impl", "axum"]).unwrap_err();
     }
 
@@ -464,12 +478,13 @@ mod tests {
         assert_eq!(args.response_body_bytes.get(), 10240);
     }
 
-    #[cfg(not(windows))]
     #[test]
-    fn http_sys_is_unavailable_off_windows() {
-        let error =
-            Args::from_args(&["http_load_server"], &["--serving-layer", "httpsys"]).unwrap_err();
-        assert!(error.output.contains("requires Windows"));
-        _ = Args::from_args(&["http_load_server"], &["--tls"]).unwrap_err();
+    fn bind_address_defaults_to_all_interfaces_and_accepts_loopback() {
+        let args = Args::from_args(&["http_load_server"], &[]).unwrap();
+        assert_eq!(args.bind_address, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+
+        let args =
+            Args::from_args(&["http_load_server"], &["--bind-address", "127.0.0.1"]).unwrap();
+        assert_eq!(args.bind_address, IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
 }

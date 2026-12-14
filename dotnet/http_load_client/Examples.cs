@@ -116,7 +116,8 @@ public class JsonExample : IExample
         response.Headers.Count();
 
         var responseBody = await response.Content.ReadAsStringAsync();
-        var _ = JsonSerializer.Deserialize<AccessLog>(responseBody, JsonOptions);
+        _ = JsonSerializer.Deserialize<AccessLog>(responseBody, JsonOptions)
+            ?? throw new JsonException("The /json response must contain an access-log object.");
     }
 }
 
