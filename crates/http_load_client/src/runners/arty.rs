@@ -4,12 +4,15 @@
 //! SDK HTTP client workloads hosted on Arty workers.
 
 use std::ops::Add;
+use std::sync::atomic::Ordering;
 
 use arty::runtime::Runtime;
 use arty::runtime::ThreadPool;
 use arty::task::Context as ArtyContext;
 use arty::task::JoinHandle;
 use arty_tokio::TokioCompatExt as _;
+use futures::future::{Either, select};
+use futures::stream::{FuturesUnordered, StreamExt};
 use ohno::AppError;
 use thread_aware::Unaware;
 
@@ -21,6 +24,10 @@ use crate::runners::RunOptions;
 use crate::scheduler::Scheduler;
 use crate::server_control::ServerControl;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the runner must keep worker creation, readiness, measurement, and shutdown in one ordered scope"
+)]
 pub(super) fn run_arty(example: impl Example, options: RunOptions) -> Result<Statistics, AppError> {
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(options.workers.get())
@@ -54,6 +61,8 @@ pub(super) fn run_arty(example: impl Example, options: RunOptions) -> Result<Sta
                         Unaware(scenario_cloned),
                         Unaware(resource_tracker.warmed_up_barrier()),
                         Unaware(resource_tracker.start_barrier()),
+                        Unaware(resource_tracker.schedule_started()),
+                        Unaware(resource_tracker.warmup_failed()),
                         client.clone(),
                         builtins.clone(),
                         task_index,
@@ -63,6 +72,8 @@ pub(super) fn run_arty(example: impl Example, options: RunOptions) -> Result<Sta
                         scenario_cloned,
                         warmed_up_barrier,
                         start_barrier,
+                        schedule_started,
+                        warmup_failed,
                         client,
                         builtins,
                         task_index,
@@ -79,15 +90,24 @@ pub(super) fn run_arty(example: impl Example, options: RunOptions) -> Result<Sta
                             builtins.clock().clone(),
                             options.arrival_offset(task_index),
                             options.arrival_interval(),
+                            schedule_started.into_inner(),
                         );
 
-                        scenario_cloned
-                            .run_warmup(&task_client, &options.uri, options.warmup, &context)
-                            .await?;
-
                         let statistics = Statistics::default();
+                        let warmup_result = scenario_cloned
+                            .run_warmup(&task_client, &options.uri, options.warmup, &context)
+                            .await;
+                        if warmup_result.is_err() {
+                            warmup_failed.store(true, Ordering::Release);
+                        }
+
                         warmed_up_barrier.wait_async().await;
                         start_barrier.wait_async().await;
+                        warmup_result?;
+
+                        if warmup_failed.load(Ordering::Acquire) {
+                            return Ok(statistics);
+                        }
 
                         let statistics = scenario_cloned
                             .run_measured(
@@ -104,14 +124,32 @@ pub(super) fn run_arty(example: impl Example, options: RunOptions) -> Result<Sta
                 ));
             }
 
+            let mut handles: FuturesUnordered<_> = handles.into_iter().collect();
+            let warmed_up_barrier = resource_tracker.warmed_up_barrier();
+            match select(
+                Box::pin(async move { warmed_up_barrier.wait_async().await }),
+                handles.next(),
+            )
+            .await
+            {
+                Either::Left(_) => {}
+                Either::Right((Some(result), _)) => {
+                    _ = result?.map_err(Unaware::into_inner)?;
+                    ohno::bail!("a load worker completed before warmup readiness");
+                }
+                Either::Right((None, _)) => {
+                    ohno::bail!("all load workers exited before warmup readiness");
+                }
+            }
+
             resource_tracker
-                .transition_from_warmup_to_measured_phase()
+                .start_measured_phase(builtins.clock())
                 .await?;
 
             let mut statistics = Statistics::default();
 
-            for handle in handles {
-                statistics = statistics.add(handle.await?.map_err(Unaware::into_inner)?);
+            while let Some(result) = handles.next().await {
+                statistics = statistics.add(result?.map_err(Unaware::into_inner)?);
             }
 
             let mut statistics =

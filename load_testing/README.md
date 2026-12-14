@@ -23,6 +23,7 @@ pwsh -NoProfile -File .\load_testing\build.ps1
 ```
 
 Use `-Platform` to select `win-x64`, `win-arm64`, `linux-x64`, or `linux-arm64`. Use `-Components` to select a subset of the load clients and servers.
+Each non-dry-run build replaces both `load_testing/bin` and `load_testing/load_testing.zip`. Select every platform and component needed for the payload in one invocation, or save the previous payload before rebuilding. A selective build does not preserve artifacts from an earlier build.
 
 Linux Rust builds must run on a Linux host with a matching architecture. On Windows, the script uses WSL.
 
@@ -35,6 +36,8 @@ pwsh -NoProfile -File .\load_testing\server.ps1 -ServingLayer axum -Tls
 ```
 
 Start the .NET HTTP.sys server on Windows:
+
+HTTP.sys requires an existing Windows TLS certificate binding for the selected hostname or IP address and port. The command below requires a binding for `127.0.0.1:8080`. Run `netsh http show sslcert` to inspect installed bindings before starting the server. Create or install the required binding through your Windows certificate-management process. A non-elevated listener can also require a separate URL reservation.
 
 ```powershell
 pwsh -NoProfile -File .\load_testing\server.ps1 -Dotnet `

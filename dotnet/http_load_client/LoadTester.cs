@@ -225,24 +225,28 @@ internal static class LoadTester
         result.Total++;
     }
 
-    private sealed class MeasurementCoordinator
+    internal sealed class MeasurementCoordinator
     {
         private readonly int _expectedWorkers;
         private readonly LatencyHistogram _requestLatencies;
+        private readonly Func<MeasurementSnapshot> _captureSnapshot;
+        private readonly Func<TimeSpan>? _durationProvider;
         private int _startedCount;
         private int _completedCount;
-        private long _startProcessorTicks;
-        private long _startAllocatedBytes;
-        private ulong _startProcessorCycles;
+        private MeasurementSnapshot _startSnapshot;
         private long _totalProcessorTicks;
         private long _totalAllocatedBytes;
         private ulong _totalProcessorCycles;
-        private long _totalDurationTicks;
+        private TimeSpan _totalDuration;
         private Stopwatch? _stopwatch;
         private readonly TaskCompletionSource<bool> _startGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<bool> _completionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public MeasurementCoordinator(int expectedWorkers, int workerCount)
+        public MeasurementCoordinator(
+            int expectedWorkers,
+            int workerCount,
+            Func<MeasurementSnapshot>? captureSnapshot = null,
+            Func<TimeSpan>? durationProvider = null)
         {
             if (expectedWorkers <= 0)
             {
@@ -251,6 +255,8 @@ internal static class LoadTester
 
             _expectedWorkers = expectedWorkers;
             _requestLatencies = new LatencyHistogram(workerCount);
+            _captureSnapshot = captureSnapshot ?? CaptureCurrentProcessSnapshot;
+            _durationProvider = durationProvider;
         }
 
         public void RecordSuccessfulRequestLatency(long startTimestamp, long endTimestamp)
@@ -263,12 +269,16 @@ internal static class LoadTester
             var count = Interlocked.Increment(ref _startedCount);
             if (count == _expectedWorkers)
             {
-                using var process = Process.GetCurrentProcess();
-                _startProcessorTicks = process.TotalProcessorTime.Ticks;
-                _startAllocatedBytes = GC.GetTotalAllocatedBytes(precise: true);
-                _startProcessorCycles = ProcessCycles.GetProcessCycleTime();
-                _stopwatch = Stopwatch.StartNew();
-                _startGate.TrySetResult(true);
+                try
+                {
+                    _startSnapshot = _captureSnapshot();
+                    _stopwatch = Stopwatch.StartNew();
+                    _startGate.TrySetResult(true);
+                }
+                catch (Exception ex)
+                {
+                    _startGate.TrySetException(ex);
+                }
             }
             else if (count > _expectedWorkers)
             {
@@ -283,20 +293,23 @@ internal static class LoadTester
             var count = Interlocked.Increment(ref _completedCount);
             if (count == _expectedWorkers)
             {
-                using var process = Process.GetCurrentProcess();
-                var endProcessorTicks = process.TotalProcessorTime.Ticks;
-                var endAllocatedBytes = GC.GetTotalAllocatedBytes(precise: true);
-                var endProcessorCycles = ProcessCycles.GetProcessCycleTime();
+                try
+                {
+                    var endSnapshot = _captureSnapshot();
+                    var stopwatch = _stopwatch ?? throw new InvalidOperationException("Measurement has not been started.");
+                    stopwatch.Stop();
+                    _totalDuration = _durationProvider?.Invoke() ?? stopwatch.Elapsed;
 
-                var stopwatch = _stopwatch ?? throw new InvalidOperationException("Measurement has not been started.");
-                stopwatch.Stop();
-                _totalDurationTicks = stopwatch.ElapsedTicks;
+                    _totalProcessorTicks = endSnapshot.ProcessorTicks - _startSnapshot.ProcessorTicks;
+                    _totalAllocatedBytes = endSnapshot.AllocatedBytes - _startSnapshot.AllocatedBytes;
+                    _totalProcessorCycles = endSnapshot.ProcessorCycles - _startSnapshot.ProcessorCycles;
 
-                _totalProcessorTicks = endProcessorTicks - _startProcessorTicks;
-                _totalAllocatedBytes = endAllocatedBytes - _startAllocatedBytes;
-                _totalProcessorCycles = endProcessorCycles - _startProcessorCycles;
-
-                _completionGate.TrySetResult(true);
+                    _completionGate.TrySetResult(true);
+                }
+                catch (Exception ex)
+                {
+                    _completionGate.TrySetException(ex);
+                }
             }
             else if (count > _expectedWorkers)
             {
@@ -326,8 +339,20 @@ internal static class LoadTester
 
         public ulong LatencySamples => _requestLatencies.Count;
 
-        public TimeSpan TotalDuration => _totalDurationTicks == 0
-            ? TimeSpan.Zero
-            : TimeSpan.FromTicks(_totalDurationTicks);
+        public TimeSpan TotalDuration => _totalDuration;
+
+        internal readonly record struct MeasurementSnapshot(
+            long ProcessorTicks,
+            long AllocatedBytes,
+            ulong ProcessorCycles);
+
+        private static MeasurementSnapshot CaptureCurrentProcessSnapshot()
+        {
+            using var process = Process.GetCurrentProcess();
+            return new MeasurementSnapshot(
+                process.TotalProcessorTime.Ticks,
+                GC.GetTotalAllocatedBytes(precise: true),
+                ProcessCycles.GetProcessCycleTime());
+        }
     }
 }

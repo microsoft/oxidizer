@@ -4,6 +4,10 @@
 use performables::arc::Arc;
 use performables::sync::Async;
 use performables::sync::barrier::Barrier;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+use tick::Clock;
 
 use crate::common::Statistics;
 use crate::process_cycles;
@@ -20,6 +24,12 @@ pub(crate) struct ResourceTracker {
 
     // The barrier is released when all tasks are allowed to start their measured run.
     start_barrier: Arc<Barrier<Async>>,
+
+    /// The open-loop epoch shared by all workers.
+    schedule_started: Arc<OnceLock<Instant>>,
+
+    /// Set by a worker that cannot complete warmup.
+    warmup_failed: Arc<AtomicBool>,
 
     memory_span: Option<alloc_tracker::ProcessSpan>,
     time_span: Option<all_the_time::ProcessSpan>,
@@ -40,6 +50,9 @@ impl ResourceTracker {
 
             warmed_up_barrier,
             start_barrier,
+
+            schedule_started: Arc::new(OnceLock::new()),
+            warmup_failed: Arc::new(AtomicBool::new(false)),
 
             memory_span: None,
             time_span: None,
@@ -62,11 +75,28 @@ impl ResourceTracker {
         Arc::clone(&self.start_barrier)
     }
 
-    /// Waits for all tasks to complete their warmup phase and starts the measured phase.
-    pub(crate) async fn transition_from_warmup_to_measured_phase(
+    /// Returns the shared measured-run epoch.
+    pub(crate) fn schedule_started(&self) -> Arc<OnceLock<Instant>> {
+        Arc::clone(&self.schedule_started)
+    }
+
+    /// Returns the flag used to prevent measured traffic after a warmup failure.
+    pub(crate) fn warmup_failed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.warmup_failed)
+    }
+
+    /// Starts the measured phase after every worker reported its warmup state.
+    pub(crate) async fn start_measured_phase(
         &mut self,
+        clock: &Clock,
     ) -> Result<(), ohno::AppError> {
-        self.warmed_up_barrier.wait_async().await;
+        // A failed warmup must still release the workers, but must not arm the server or begin
+        // local measurement. Workers then return their retained error without sending traffic.
+        if self.warmup_failed.load(Ordering::Acquire) {
+            self.publish_schedule_start(clock);
+            self.start_barrier.wait_async().await;
+            return Ok(());
+        }
 
         // Arm the server before any local counter, so the server's window is a superset of ours
         // and cannot miss requests that the client counts.
@@ -85,9 +115,17 @@ impl ResourceTracker {
 
         self.start_cycles = process_cycles::query_process_cycle_time();
 
+        self.publish_schedule_start(clock);
         self.start_barrier.wait_async().await;
 
         Ok(())
+    }
+
+    /// Publishes the only epoch used by the open-loop schedules.
+    fn publish_schedule_start(&self, clock: &Clock) {
+        self.schedule_started
+            .set(clock.instant())
+            .expect("the measured schedule starts exactly once");
     }
 
     /// Closes the server's measurement window, if one was armed.

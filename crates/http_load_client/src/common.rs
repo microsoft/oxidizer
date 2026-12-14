@@ -3,9 +3,11 @@
 
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use http::Version;
+use performables::arc::Arc;
 use thread_aware::ThreadAware;
 use tick::Clock;
 
@@ -25,6 +27,9 @@ pub(crate) struct ExampleContext {
     /// Gap between successive arrivals for this task when running open loop, or `None` for the
     /// closed-loop default where the next request is issued once the previous one answered.
     pub arrival_interval: Option<Duration>,
+
+    /// One shared start instant for every measured open-loop worker.
+    pub schedule_started: Arc<OnceLock<Instant>>,
 }
 
 impl ExampleContext {
@@ -33,12 +38,14 @@ impl ExampleContext {
         clock: Clock,
         arrival_offset: Duration,
         arrival_interval: Option<Duration>,
+        schedule_started: Arc<OnceLock<Instant>>,
     ) -> Self {
         Self {
             scheduler,
             clock,
             arrival_offset,
             arrival_interval,
+            schedule_started,
         }
     }
 }

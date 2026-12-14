@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use fetch::Uri;
-use futures::future::try_join_all;
+use futures::future::join_all;
 use ohno::AppError;
 use templated_uri::EscapedString;
 
@@ -64,10 +64,21 @@ impl Example for Fanout {
             results.push(async move { scheduler.spawn(future).await? });
         }
 
-        try_join_all(results).await?;
+        wait_for_all(results).await?;
 
         Ok(())
     }
+}
+
+async fn wait_for_all<F>(results: Vec<F>) -> Result<(), AppError>
+where
+    F: Future<Output = Result<(), AppError>>,
+{
+    for result in join_all(results).await {
+        result?;
+    }
+
+    Ok(())
 }
 
 // The template exercises escaped path and query values in every fan-out request.
@@ -78,4 +89,31 @@ impl Example for Fanout {
 struct FanoutEndpoint {
     tenant_id: EscapedString,
     domain: EscapedString,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use future_assert::FutureTestExt;
+    use futures::channel::oneshot;
+
+    use super::*;
+
+    #[test]
+    fn all_children_finish_before_an_error_is_returned() {
+        let (sender, receiver) = oneshot::channel();
+        let failing: std::pin::Pin<Box<dyn Future<Output = Result<(), AppError>>>> =
+            Box::pin(async { Err(ohno::app_err!("child failed")) });
+        let pending: std::pin::Pin<Box<dyn Future<Output = Result<(), AppError>>>> =
+            Box::pin(async move {
+                receiver.await.unwrap();
+                Ok(())
+            });
+
+        let mut wait = pin!(wait_for_all(vec![failing, pending]));
+        wait.as_mut().unwrap_pending();
+        sender.send(()).unwrap();
+        _ = wait.unwrap_ready().unwrap_err();
+    }
 }

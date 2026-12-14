@@ -114,9 +114,7 @@ resource sshPublicKeyResource 'Microsoft.Compute/sshPublicKeys@2024-11-01' = {
 }
 
 // ---------------- Image references ----------------
-// Resolve the storageProfile.imageReference object once based on
-// useMarketplaceImages, then feed it into every VM module call. This keeps the
-// vm.bicep module agnostic of the underlying image-source mechanism.
+// Pass each operating system's image-reference parameter to its VM module calls.
 
 var linuxImageReference = linuxMarketplaceImage
 var windowsImageReference = windowsMarketplaceImage

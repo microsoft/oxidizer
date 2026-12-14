@@ -94,8 +94,11 @@ async fn measure_open_loop<E: Example>(
     interval: Duration,
     mut statistics: Statistics,
 ) -> Result<Statistics, AppError> {
-    let schedule_started = context.clock.instant();
-    let first_due = schedule_started + context.arrival_offset;
+    let schedule_started = *context
+        .schedule_started
+        .get()
+        .expect("the runner publishes the schedule epoch before measured work starts");
+    let first_due = first_arrival(context);
     let mut in_flight = FuturesUnordered::new();
     let mut issued: u32 = 0;
 
@@ -141,6 +144,14 @@ async fn measure_open_loop<E: Example>(
         .saturating_duration_since(schedule_started);
 
     Ok(statistics)
+}
+
+fn first_arrival(context: &ExampleContext) -> Instant {
+    *context
+        .schedule_started
+        .get()
+        .expect("the runner publishes the schedule epoch before measured work starts")
+        + context.arrival_offset
 }
 
 pub(super) async fn run_warmup<E: Example>(
@@ -268,6 +279,7 @@ mod tests {
 
     use future_assert::FutureTestExt;
     use futures::channel::oneshot;
+    use performables::arc::Arc;
     use tick::ClockControl;
 
     use super::*;
@@ -303,6 +315,34 @@ mod tests {
             overdue_due_time,
             0,
         ));
+    }
+
+    #[test]
+    fn delayed_workers_keep_the_shared_open_loop_epoch() {
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let schedule_started = Arc::new(std::sync::OnceLock::new());
+        let epoch = clock.instant();
+        schedule_started.set(epoch).unwrap();
+        let first = ExampleContext::new(
+            crate::scheduler::Scheduler::new_tokio(crate::common::TaskSpawn::Limited),
+            clock.clone(),
+            Duration::from_millis(10),
+            Some(Duration::from_millis(20)),
+            Arc::clone(&schedule_started),
+        );
+        let second = ExampleContext::new(
+            crate::scheduler::Scheduler::new_tokio(crate::common::TaskSpawn::Limited),
+            clock,
+            Duration::from_millis(20),
+            Some(Duration::from_millis(20)),
+            Arc::clone(&schedule_started),
+        );
+
+        control.advance(Duration::from_secs(1));
+
+        assert_eq!(first_arrival(&first), epoch + Duration::from_millis(10));
+        assert_eq!(first_arrival(&second), epoch + Duration::from_millis(20));
     }
 
     #[test]

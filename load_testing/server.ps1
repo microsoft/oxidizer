@@ -3,6 +3,7 @@
 
 # PowerShell script to start the HTTP load server.
 
+[CmdletBinding()]
 param(
     # Port to listen on. Both the Rust and .NET servers default to 8080.
     [int]$port = 8080,
@@ -14,15 +15,13 @@ param(
 
     # Launcher baseline: a 100 ms wait models an I/O-bound handler. Direct binaries default to no
     # delay; changing this launcher baseline changes the standard experiment rather than CLI parity.
+    [ValidateRange(0, [int]::MaxValue)]
     [int]$logicalLatency = 100,
     [switch]$dotnet,
 
     # Defaults to axum for Rust and kestrel for .NET.
     [ValidateSet('axum', 'kestrel', 'httpsys')]
     [string]$servingLayer,
-
-    [ValidateSet('axum')]
-    [string]$router = 'axum',
 
     # HTTP.sys URL-prefix host. Use the receiver's private IP or DNS name for remote clients.
     [string]$hostname,
@@ -212,7 +211,7 @@ if ($tls) {
         $keyPath = Join-Path $PSScriptRoot "key.pem"
 
         # Generate certificates if they do not exist.
-        if (-not ((Test-Path $certPath) -and (Test-Path $keyPath))) {
+        if (-not ((Test-Path -LiteralPath $certPath) -and (Test-Path -LiteralPath $keyPath))) {
             Write-Host ""
             Write-Host "TLS certificates not found. Generating certificates..." -ForegroundColor Yellow
             & (Join-Path (Join-Path $PSScriptRoot 'bin') 'generate-cert.ps1') `

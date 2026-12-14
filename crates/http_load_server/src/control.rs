@@ -21,70 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use many_cpus::SystemHardware;
-use nm::Report;
 use serde::Serialize;
 
 use crate::process_stats::{self, ProcessStats};
-
-/// Counts of the I/O operations the hyper adapters performed, read from their `nm` metrics.
-///
-/// Only the Oxidizer I/O transport runs those adapters, so a run on the Tokio transport reports
-/// zeros.
-/// These answer whether the transport is doing many small operations or few large ones, which is
-/// what separates per-operation overhead from per-byte cost.
-///
-/// The kernel's own tallies in `/proc/self/io` are not transport-neutral: they account VFS read
-/// and write paths, so a socket read issued as `recvmsg` is omitted while one issued as `read` is
-/// counted. The resulting columns would represent different work across transports.
-#[derive(Debug, Clone, Copy, Default)]
-struct IoCounters {
-    reads: u64,
-    read_bytes: i64,
-    writes: u64,
-    write_bytes: i64,
-}
-
-impl IoCounters {
-    /// Event recording the bytes each completed read delivered. Declared in
-    /// The server's HTTP request path.
-    const READ_COMPLETED: &'static str = "ox_io_hyper_poll_read_completed";
-    /// Events from each write performed by the server's HTTP response path
-    /// submission. Hyper may grow the buffer between polls, which starts a further write, so the
-    /// "extended" variants are submissions too.
-    const WRITE_STARTED: [&'static str; 4] = [
-        "ox_net_tcp_hyper_poll_write_started",
-        "ox_net_tcp_hyper_poll_write_extended",
-        "ox_net_tcp_hyper_poll_vectored_write_started",
-        "ox_net_tcp_hyper_poll_vectored_write_extended",
-    ];
-
-    fn capture() -> Self {
-        let mut counters = Self::default();
-
-        for event in Report::collect().events() {
-            let name: &str = event.name();
-
-            if name == Self::READ_COMPLETED {
-                counters.reads = counters.reads.saturating_add(event.count());
-                counters.read_bytes = counters.read_bytes.saturating_add(event.sum());
-            } else if Self::WRITE_STARTED.contains(&name) {
-                counters.writes = counters.writes.saturating_add(event.count());
-                counters.write_bytes = counters.write_bytes.saturating_add(event.sum());
-            }
-        }
-
-        counters
-    }
-
-    fn since(self, start: Self) -> Self {
-        Self {
-            reads: self.reads.saturating_sub(start.reads),
-            read_bytes: self.read_bytes.saturating_sub(start.read_bytes),
-            writes: self.writes.saturating_sub(start.writes),
-            write_bytes: self.write_bytes.saturating_sub(start.write_bytes),
-        }
-    }
-}
 
 /// The state captured when a measurement window is armed.
 #[derive(Debug, Clone)]
@@ -92,7 +31,6 @@ struct Window {
     started_at: Instant,
     requests: Vec<u64>,
     stats: ProcessStats,
-    io: Option<IoCounters>,
 }
 
 /// A request tally isolated from other processor tallies.
@@ -118,19 +56,12 @@ pub(crate) struct ControlPlane {
     /// Processor budget configured for the serving layer.
     processors: usize,
 
-    /// Whether the selected serving layer emits the transport events collected below.
-    io_metrics_available: bool,
-
     /// The armed window, or `None` before the first `/control/start`.
     window: Mutex<Option<Window>>,
 }
 
 impl ControlPlane {
-    pub(crate) fn new(
-        server_configuration: &'static str,
-        processors: usize,
-        io_metrics_available: bool,
-    ) -> Self {
+    pub(crate) fn new(server_configuration: &'static str, processors: usize) -> Self {
         // Processor IDs are not necessarily contiguous, so this includes any gaps up to the
         // highest possible ID.
         let slots = SystemHardware::current().max_processor_count();
@@ -139,7 +70,6 @@ impl ControlPlane {
             server_configuration,
             requests: (0..slots).map(|_| ProcessorTally::default()).collect(),
             processors,
-            io_metrics_available,
             window: Mutex::<_>::new(None),
         }
     }
@@ -172,14 +102,12 @@ impl ControlPlane {
     /// for every subsequent run in a sweep.
     fn start(&self) -> Window {
         let requests = self.tallies();
-        let io = self.io_metrics_available.then(IoCounters::capture);
         let stats = process_stats::capture();
 
         let window = Window {
             started_at: Instant::now(),
             requests,
             stats,
-            io,
         };
 
         *self
@@ -231,8 +159,6 @@ impl ControlPlane {
             .cycles
             .zip(start.stats.cycles)
             .map(|(end, start)| end.saturating_sub(start));
-        let io = start.io.map(|start| IoCounters::capture().since(start));
-
         // A window with no requests would make the per-request figures meaningless, so they are
         // reported as zero rather than as a division artifact.
         let per_request = |total: f64| {
@@ -262,22 +188,12 @@ impl ControlPlane {
             us_per_req: per_request(processor_time.as_secs_f64() * 1e6),
             cycles,
             cycles_per_req: cycles.map(|cycles| cycles.checked_div(requests).unwrap_or(0)),
-            reads_per_req: io.map(|io| per_request(io.reads as f64)),
-            bytes_per_read: io.map(|io| {
-                if io.reads == 0 {
-                    0.0
-                } else {
-                    io.read_bytes as f64 / io.reads as f64
-                }
-            }),
-            writes_per_req: io.map(|io| per_request(io.writes as f64)),
-            bytes_per_write: io.map(|io| {
-                if io.writes == 0 {
-                    0.0
-                } else {
-                    io.write_bytes as f64 / io.writes as f64
-                }
-            }),
+            // The Axum/Tokio transport does not emit the operation events needed for these
+            // transport-neutral counters, so reports preserve `None` and CSV renders `n/a`.
+            reads_per_req: None,
+            bytes_per_read: None,
+            writes_per_req: None,
+            bytes_per_write: None,
             end_working_set_bytes: stats.working_set_bytes,
             peak_working_set_bytes: stats.peak_working_set_bytes,
             end_private_bytes: stats.private_bytes,
@@ -303,9 +219,13 @@ pub(crate) struct WindowReport {
     us_per_req: f64,
     cycles: Option<u64>,
     cycles_per_req: Option<u64>,
+    /// Unavailable when the serving transport does not emit transport operation events.
     reads_per_req: Option<f64>,
+    /// Unavailable when the serving transport does not emit transport operation events.
     bytes_per_read: Option<f64>,
+    /// Unavailable when the serving transport does not emit transport operation events.
     writes_per_req: Option<f64>,
+    /// Unavailable when the serving transport does not emit transport operation events.
     bytes_per_write: Option<f64>,
     end_working_set_bytes: u64,
     peak_working_set_bytes: u64,
@@ -334,12 +254,16 @@ mod tests {
 
     #[test]
     fn report_uses_the_configured_processor_budget() {
-        let control = ControlPlane::new("test", 2, false);
+        let control = ControlPlane::new("test", 2);
 
         control.start();
         let report = control.end().unwrap();
 
         assert_eq!(report.server_configuration, "test");
         assert_eq!(report.processors, 2);
+        assert_eq!(report.reads_per_req, None);
+        assert_eq!(report.bytes_per_read, None);
+        assert_eq!(report.writes_per_req, None);
+        assert_eq!(report.bytes_per_write, None);
     }
 }

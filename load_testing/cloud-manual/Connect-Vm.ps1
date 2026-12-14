@@ -85,10 +85,23 @@ function Get-DefaultSshPrivateKeyFile {
     Join-Path $HOME ".ssh\${identity}_oxuser_id_ed25519"
 }
 
+function Resolve-LiteralFilePath {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
+function ConvertTo-PowerShellSingleQuotedString {
+    param([Parameter(Mandatory)][string]$Value)
+
+    "'" + ($Value -replace "'", "''") + "'"
+}
+
 if (-not $PSBoundParameters.ContainsKey('SshPrivateKeyFile')) {
     $SshPrivateKeyFile = Get-DefaultSshPrivateKeyFile -Subscription $SubscriptionId `
         -ResourceGroup $ResourceGroupName -Prefix $NamePrefix
 }
+$SshPrivateKeyFile = Resolve-LiteralFilePath -Path $SshPrivateKeyFile
 
 # SSH client options applied to every printed ssh command. The Bastion tunnel
 # exposes each VM on a loopback port that gets reused for a different VM on the
@@ -166,9 +179,9 @@ function Get-PreferredPort {
 function Resolve-LocalPort {
     # Prefer the deterministic port; fall back to a random free port if it is
     # unavailable (already reserved this run, occupied, or no ordinal). $Used
-    # tracks ports handed out this run so allocations never collide. If the
-    # deterministic port is held by an orphaned tunnel from a hard-terminated
-    # prior run, reclaim it rather than drifting to a random port.
+    # tracks ports handed out this run so allocations never collide. Occupied
+    # preferred ports belong to existing listeners and are never terminated;
+    # deterministic port reuse resumes after the listener is closed.
     param(
         [int]$Preferred,
         [string]$Label,
@@ -176,9 +189,6 @@ function Resolve-LocalPort {
     )
     if ($Preferred -gt 0 -and $Used.Add($Preferred)) {
         if (Test-PortFree -Port $Preferred) { return $Preferred }
-        if ((Clear-OrphanTunnelOnPort -Port $Preferred) -and (Test-PortFree -Port $Preferred)) {
-            return $Preferred
-        }
     }
     if ($Preferred -gt 0) {
         Write-Warning "Preferred port $Preferred ($Label) is unavailable; using a random free port."
@@ -215,42 +225,6 @@ function Stop-ProcessTree {
     Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
 }
 
-function Test-IsBastionTunnelProcess {
-    # True if the process itself is an `az network bastion tunnel` invocation.
-    # The azure-cli python process that binds the local port carries the full
-    # command line ("... network bastion tunnel ..."), so we match on it
-    # directly. We deliberately do NOT inspect ancestor processes: an unrelated
-    # parent shell whose command line happens to mention those words must never
-    # cause us to kill a process. A false negative (missing a real orphan) is
-    # safe — we simply fall back to a random port.
-    param([int]$ProcessId)
-    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
-    if (-not $proc -or -not $proc.CommandLine) { return $false }
-    return ($proc.CommandLine -match 'bastion' -and $proc.CommandLine -match 'tunnel')
-}
-
-function Clear-OrphanTunnelOnPort {
-    # A previous run that was hard-terminated (terminal closed, process killed)
-    # leaves its `az network bastion tunnel` children running, still bound to
-    # their deterministic local ports. If such an orphan is squatting on a port
-    # we want, reap it so the port stays stable across runs. Returns $true if an
-    # orphan was killed. Scoped to bastion-tunnel processes only, so unrelated
-    # software (and intentional sessions on other ports) is left untouched.
-    param([int]$Port)
-    if (-not $IsWindows) { return $false }
-    $reaped = $false
-    foreach ($conn in @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)) {
-        $owner = [int]$conn.OwningProcess
-        if ($owner -gt 0 -and (Test-IsBastionTunnelProcess -ProcessId $owner)) {
-            Write-Warning "Port $Port was held by an orphaned Bastion tunnel (PID $owner) from a previous run; closing it."
-            Stop-ProcessTree -ProcessId $owner
-            $reaped = $true
-        }
-    }
-    if ($reaped) { Start-Sleep -Milliseconds 500 }  # let the socket release before re-test
-    return $reaped
-}
-
 function Format-SshCommand {
     param([string]$KeyFile, [int]$Port, [string]$Forward)
     $parts = @('ssh', '-i', "`"$KeyFile`"", '-p', $Port)
@@ -264,15 +238,26 @@ function Write-ConnectCommands {
     param([object[]]$Sessions)
     $hasRdp = [bool]($Sessions | Where-Object { $_.Protocol -eq 'Rdp' })
     $hasSsh = [bool]($Sessions | Where-Object { $_.Protocol -eq 'Ssh' })
+    $credentialsScript = Join-Path $PSScriptRoot 'Get-Credentials.ps1'
+    $credentialIdentityArgs = (
+        "-SubscriptionId $(ConvertTo-PowerShellSingleQuotedString $SubscriptionId) " +
+        "-ResourceGroupName $(ConvertTo-PowerShellSingleQuotedString $ResourceGroupName) " +
+        "-NamePrefix $(ConvertTo-PowerShellSingleQuotedString $NamePrefix)"
+    )
 
     Write-Host ''
     Write-Host '----- Credentials -----' -ForegroundColor Cyan
     Write-Host '  Username: oxuser'
     if ($hasRdp) {
-        Write-Host '  Windows password: run Get-Credentials.ps1 to copy it to the clipboard'
+        Write-Host "  Windows password: pwsh -File $(ConvertTo-PowerShellSingleQuotedString $credentialsScript) $credentialIdentityArgs"
     }
     if ($hasSsh) {
-        Write-Host "  SSH key: $SshPrivateKeyFile (run Get-Credentials.ps1 -Output SshKey to restore it)"
+        Write-Host (
+            "  SSH key: $SshPrivateKeyFile`n" +
+            "    Restore with: pwsh -File $(ConvertTo-PowerShellSingleQuotedString $credentialsScript) " +
+            "-Output SshKey $credentialIdentityArgs " +
+            "-SshPrivateKeyFile $(ConvertTo-PowerShellSingleQuotedString $SshPrivateKeyFile)"
+        )
     }
 
     Write-Host ''
@@ -392,10 +377,16 @@ foreach ($name in $resolvedNames) {
 }
 
 if ($sessions | Where-Object { $_.Protocol -eq 'Ssh' }) {
-    if (-not (Test-Path $SshPrivateKeyFile)) {
+    if (-not (Test-Path -LiteralPath $SshPrivateKeyFile)) {
         $credentialsScript = Join-Path $PSScriptRoot 'Get-Credentials.ps1'
         Write-Warning "SSH private key not found at $SshPrivateKeyFile."
-        Write-Warning "Run: pwsh -File `"$credentialsScript`" -Output SshKey"
+        Write-Warning (
+            "Run: pwsh -File $(ConvertTo-PowerShellSingleQuotedString $credentialsScript) " +
+            "-Output SshKey -SubscriptionId $(ConvertTo-PowerShellSingleQuotedString $SubscriptionId) " +
+            "-ResourceGroupName $(ConvertTo-PowerShellSingleQuotedString $ResourceGroupName) " +
+            "-NamePrefix $(ConvertTo-PowerShellSingleQuotedString $NamePrefix) " +
+            "-SshPrivateKeyFile $(ConvertTo-PowerShellSingleQuotedString $SshPrivateKeyFile)"
+        )
     }
 }
 
@@ -435,7 +426,13 @@ else {
             # platforms throws. Operators on Windows still get a hidden window.
             if ($IsWindows) { $startArgs.WindowStyle = 'Hidden' }
             $proc = Start-Process @startArgs
-            $tunnels.Add([pscustomobject]@{ Name = $s.Name; Protocol = $s.Protocol; Port = $s.TunnelPort; Process = $proc })
+            $tunnels.Add([pscustomobject]@{
+                Name = $s.Name
+                Protocol = $s.Protocol
+                Port = $s.TunnelPort
+                Process = $proc
+                Session = $s
+            })
         }
 
         # Give the tunnels a moment to bind, then report any that died early.
@@ -448,12 +445,29 @@ else {
             }
         }
 
-        Write-ConnectCommands -Sessions $sessions
-        Write-Host '----- All tunnels open (Ctrl+C to close them all) -----' -ForegroundColor Cyan
+        $activeTunnels = @($tunnels | Where-Object { -not $_.Process.HasExited })
+        if ($activeTunnels.Count -eq 0) {
+            throw "All requested Bastion tunnels failed to start. $(
+                @($tunnels | ForEach-Object {
+                    "$($_.Name) ($($_.Protocol)) PID $($_.Process.Id) exit $($_.Process.ExitCode)"
+                }) -join '; '
+            )"
+        }
+
+        Write-ConnectCommands -Sessions @($activeTunnels | ForEach-Object Session)
+        Write-Host '----- Available tunnels open (Ctrl+C to close them all) -----' -ForegroundColor Cyan
 
         while ($true) {
             Start-Sleep -Seconds 1
             if (-not ($tunnels | Where-Object { -not $_.Process.HasExited })) {
+                $failedTunnels = @($tunnels | Where-Object { $_.Process.ExitCode -ne 0 })
+                if ($failedTunnels.Count -gt 0) {
+                    throw "All Bastion tunnels exited unsuccessfully. $(
+                        @($failedTunnels | ForEach-Object {
+                            "$($_.Name) ($($_.Protocol)) PID $($_.Process.Id) exit $($_.Process.ExitCode)"
+                        }) -join '; '
+                    )"
+                }
                 Write-Warning 'All tunnels have exited.'
                 break
             }

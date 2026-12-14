@@ -197,6 +197,33 @@ public class Program
             var compression = context.ParseResult.GetValueForOption(compressionOption);
             var csvOutputPath = context.ParseResult.GetValueForOption(csvOutputOption);
 
+            // Validate mutually exclusive options before starting or relaunching a workload.
+            if (duration.HasValue && requestsPerTask.HasValue)
+            {
+                Console.Error.WriteLine("Error: --duration and --requests-per-task are mutually exclusive");
+                context.ExitCode = 1;
+                return;
+            }
+
+            if (!duration.HasValue && !requestsPerTask.HasValue)
+            {
+                duration = 10; // Default to 10 seconds if neither is specified
+            }
+
+            if (duration is <= 0)
+            {
+                Console.Error.WriteLine("Error: --duration must be greater than zero");
+                context.ExitCode = 1;
+                return;
+            }
+
+            if (requestsPerTask is <= 0)
+            {
+                Console.Error.WriteLine("Error: --requests-per-task must be greater than zero");
+                context.ExitCode = 1;
+                return;
+            }
+
             if (OperatingSystem.IsWindows()
                 && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_EXTERNAL_AFFINITY")))
             {
@@ -265,19 +292,6 @@ public class Program
 
                     return;
                 }
-            }
-
-            // Validate mutually exclusive options
-            if (duration.HasValue && requestsPerTask.HasValue)
-            {
-                Console.Error.WriteLine("Error: --duration and --requests-per-task are mutually exclusive");
-                context.ExitCode = 1;
-                return;
-            }
-
-            if (!duration.HasValue && !requestsPerTask.HasValue)
-            {
-                duration = 10; // Default to 10 seconds if neither is specified
             }
 
             // Validate pipeline option
@@ -506,7 +520,7 @@ public class Program
 
         bool writeHeader = !fileInfo.Exists || fileInfo.Length == 0;
 
-        using var writer = new StreamWriter(path, append: true);
+        using var writer = new StreamWriter(fileInfo.FullName, append: true);
         if (writeHeader)
         {
             writer.WriteLine(CsvHeader);

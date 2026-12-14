@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 // Single Linux or Windows VM associated with a single-instance VMSS Flex.
-// One module call = one VM + one VMSS + one NIC + (Windows only) one CSE.
+// One module call = one VM + one VMSS + one NIC + (Windows only) one Managed Run Command.
 //
 // Topology rationale: The user wants VMSS Flex per-VM for the automation hooks
 // (Auto OS Upgrade, fleet operations) without paying for actual fleet behavior.

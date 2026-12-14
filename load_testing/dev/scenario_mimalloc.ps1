@@ -11,7 +11,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = $PSScriptRoot
-$ProjectDir = Join-Path $ScriptDir ".." ".." | Resolve-Path
+$ProjectDir = (Resolve-Path -LiteralPath (Join-Path (Join-Path $ScriptDir '..') '..')).Path
 
 $Url = "https://localhost:8080"
 $CommonArgs = @(
@@ -32,7 +32,7 @@ function Run-Test($Client, $Features = $null) {
     $cargoArgs += "--", $Url, "--client", $Client
     $cargoArgs += $CommonArgs
 
-    Push-Location $ProjectDir
+    Push-Location -LiteralPath $ProjectDir
     try {
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) { throw "Test failed: $Client ($label)" }

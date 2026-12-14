@@ -14,6 +14,7 @@
 
 use performables::sync::once::OnceLock;
 use std::fmt::{Display, Formatter};
+use std::io::Write;
 use std::str::FromStr;
 use std::time::Instant;
 
@@ -171,7 +172,10 @@ pub(crate) async fn reply(dependency: Option<&Dependency>) -> Reply {
             // Report only the first repeated downstream failure to keep stderr bounded. The load
             // client receives the status code for every failed request.
             static REPORTED: OnceLock<()> = OnceLock::new();
-            REPORTED.get_or_init(|| eprintln!("downstream call failed: {error}"));
+            REPORTED.get_or_init(|| {
+                let mut stderr = std::io::stderr().lock();
+                _ = writeln!(stderr, "downstream call failed: {error}");
+            });
 
             text_reply(
                 StatusCode::BAD_GATEWAY,

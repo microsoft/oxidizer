@@ -39,13 +39,16 @@
 .EXAMPLE
     # Recreate the environment with current first-boot payloads while preserving
     # the Windows password and SSH key:
-    pwsh -File teardown.ps1
-    pwsh -File deploy.ps1
+    pwsh -File teardown.ps1 -SubscriptionId <subscription-id> `
+        -ResourceGroupName loadtests -NamePrefix oxld
+    pwsh -File deploy.ps1 -SubscriptionId <subscription-id> `
+        -OperatorsGroupName <group-name> -ResourceGroupName loadtests -NamePrefix oxld
 
 .EXAMPLE
     # Permanently discard the recoverable vault and local SSH key before a
     # subsequent deployment:
-    pwsh -File teardown.ps1 -Purge
+    pwsh -File teardown.ps1 -SubscriptionId <subscription-id> `
+        -ResourceGroupName loadtests -NamePrefix oxld -Purge
 #>
 [CmdletBinding()]
 param(
@@ -137,9 +140,9 @@ if ($Purge) {
     }
 
     foreach ($f in @($SshPrivateKeyFile, "$SshPrivateKeyFile.pub")) {
-        if (Test-Path $f) {
+        if (Test-Path -LiteralPath $f) {
             Write-Verbose "Removing local key file $f"
-            Remove-Item -Path $f -Force
+            Remove-Item -LiteralPath $f -Force
         }
     }
     Write-Host "Purge complete. Next deploy.ps1 will mint a fresh key and password." -ForegroundColor Green

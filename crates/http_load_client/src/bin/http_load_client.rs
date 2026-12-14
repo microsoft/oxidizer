@@ -16,11 +16,11 @@
     reason = "this is a test program"
 )]
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::net::ToSocketAddrs;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -38,6 +38,7 @@ use nm::Report;
 use ohno::IntoAppError;
 use tracing::debug;
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -172,12 +173,17 @@ impl FromStr for Output {
 
 fn main() -> Result<(), ohno::AppError> {
     let args: Args = argh::from_env();
-    validate(&args)?;
+    let server = validate(&args)?;
+    let mut csv_output = args
+        .csv_output
+        .as_deref()
+        .map(CsvOutput::open)
+        .transpose()?;
 
-    let options = create_run_options(&args);
+    let options = create_run_options(&args, server);
 
     if args.log_to_file {
-        let _logging = initialize_logging();
+        let _logging = initialize_logging()?;
 
         // When verbose logging is enabled, we dump metrics every 10 seconds. This is mostly to
         // ensure they get emitted even if the load test fails to complete normally and never
@@ -189,20 +195,20 @@ fn main() -> Result<(), ohno::AppError> {
             }
         });
 
-        _ = run_load_test(&options, args.output, args.csv_output)?;
+        _ = run_load_test(&options, args.output, csv_output.as_mut())?;
 
         // We dump the metrics to the log at the end of the run when verbose logging is enabled.
         dump_metrics();
 
         Ok(())
     } else {
-        _ = run_load_test(&options, args.output, args.csv_output)?;
+        _ = run_load_test(&options, args.output, csv_output.as_mut())?;
 
         Ok(())
     }
 }
 
-fn validate(args: &Args) -> Result<(), ohno::AppError> {
+fn validate(args: &Args) -> Result<Url, ohno::AppError> {
     if args.requests_per_task.is_some() && args.duration.is_some() {
         ohno::bail!(
             "Error: --duration and --requests-per-task are mutually exclusive. Please specify only one."
@@ -219,7 +225,7 @@ fn validate(args: &Args) -> Result<(), ohno::AppError> {
         _ => {}
     }
 
-    let server = Url::from(args.server.as_str());
+    let server = Url::parse(&args.server)?;
 
     // Check the example first
     _ = ToSocketAddrs::to_socket_addrs(&(server.host(), server.port())).into_app_err(format!(
@@ -227,17 +233,26 @@ fn validate(args: &Args) -> Result<(), ohno::AppError> {
         args.server
     ))?;
 
-    Ok(())
+    Ok(server)
 }
 
-fn initialize_logging() -> WorkerGuard {
+fn initialize_logging() -> Result<WorkerGuard, ohno::AppError> {
     // The filename will be unique for each run, "http_load_client-unix_seconds.log".
-    let file_name = format!(
-        "http_load_client-{}.log",
-        UNIX_EPOCH.elapsed().unwrap().as_secs()
-    );
+    let unix_seconds = UNIX_EPOCH
+        .elapsed()
+        .into_app_err("Failed to read the system clock while creating the load client log")?
+        .as_secs();
+    let file_name = format!("http_load_client-{unix_seconds}.log");
+    let log_path = Path::new(".").join(&file_name);
 
-    let file_appender = tracing_appender::rolling::never(".", &file_name);
+    let file_appender = RollingFileAppender::builder()
+        .rotation(Rotation::NEVER)
+        .filename_prefix(&file_name)
+        .build(".")
+        .into_app_err(format!(
+            "Failed to initialize load client log file: {}",
+            log_path.display()
+        ))?;
 
     let (non_blocking, guard) = NonBlockingBuilder::default()
         // NB! This is lossy - if the buffer is full, log lines are dropped.
@@ -253,9 +268,9 @@ fn initialize_logging() -> WorkerGuard {
     tracing_subscriber::registry()
         .with(file_layer)
         .try_init()
-        .expect("the load client must initialize logging exactly once");
+        .into_app_err("Failed to initialize load client file logging")?;
 
-    guard
+    Ok(guard)
 }
 
 fn dump_metrics() {
@@ -263,7 +278,7 @@ fn dump_metrics() {
     debug!(message = "I/O metrics report", report = %report);
 }
 
-fn create_run_options(args: &Args) -> RunOptions {
+fn create_run_options(args: &Args, server: Url) -> RunOptions {
     let execution_mode = args.requests_per_task.map_or_else(
         || {
             let duration_seconds = args.duration.unwrap_or(DEFAULT_DURATION_SECONDS);
@@ -283,7 +298,7 @@ fn create_run_options(args: &Args) -> RunOptions {
     RunOptions {
         client: args.client,
         execution_mode,
-        uri: Url::from(args.server.as_str()),
+        uri: server,
         warmup,
         workers: args.workers,
         rate_control,
@@ -301,7 +316,7 @@ fn create_run_options(args: &Args) -> RunOptions {
 fn run_load_test(
     options: &RunOptions,
     output: Output,
-    csv_output: Option<PathBuf>,
+    csv_output: Option<&mut CsvOutput>,
 ) -> Result<Summary, ohno::AppError> {
     let statistics = http_load_client::run_load_test(options.clone())?;
 
@@ -358,8 +373,8 @@ fn run_load_test(
         }
     }
 
-    if let Some(csv_path) = csv_output {
-        write_csv_to_file(&csv_path, &csv_line)?;
+    if let Some(csv_output) = csv_output {
+        csv_output.write(&csv_line)?;
     }
 
     Ok(summary)
@@ -461,31 +476,49 @@ fn print_server_report(server: &ServerReport) {
 /// Writes a CSV line to a file, appending if the file exists.
 ///
 /// If the file doesn't exist or is empty, a header row is written first.
-fn write_csv_to_file(path: &PathBuf, csv_line: &str) -> Result<(), ohno::AppError> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .into_app_err(format!(
-            "Failed to open CSV output file: {}",
-            path.display()
-        ))?;
+struct CsvOutput {
+    path: PathBuf,
+    file: File,
+}
 
-    if file
-        .metadata()
-        .into_app_err(format!(
-            "Failed to read CSV output file metadata: {}",
-            path.display()
-        ))?
-        .len()
-        == 0
-    {
-        writeln!(file, "{CSV_HEADER}")
-            .into_app_err(format!("Failed to write CSV header to: {}", path.display()))?;
+impl CsvOutput {
+    /// Opens the selected destination and writes the schema header to an empty file.
+    fn open(path: &Path) -> Result<Self, ohno::AppError> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .into_app_err(format!(
+                "Failed to open CSV output file: {}",
+                path.display()
+            ))?;
+
+        if file
+            .metadata()
+            .into_app_err(format!(
+                "Failed to read CSV output file metadata: {}",
+                path.display()
+            ))?
+            .len()
+            == 0
+        {
+            writeln!(file, "{CSV_HEADER}")
+                .into_app_err(format!("Failed to write CSV header to: {}", path.display()))?;
+        }
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+        })
     }
 
-    writeln!(file, "{csv_line}")
-        .into_app_err(format!("Failed to write CSV data to: {}", path.display()))?;
+    /// Appends one completed benchmark result.
+    fn write(&mut self, csv_line: &str) -> Result<(), ohno::AppError> {
+        writeln!(self.file, "{csv_line}").into_app_err(format!(
+            "Failed to write CSV data to: {}",
+            self.path.display()
+        ))?;
 
-    Ok(())
+        Ok(())
+    }
 }

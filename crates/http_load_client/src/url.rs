@@ -16,6 +16,27 @@ use http::uri::PathAndQuery;
 pub struct Url(Arc<Inner>);
 
 impl Url {
+    /// Parses an absolute HTTP or HTTPS URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value is malformed, uses another scheme, or omits a host.
+    pub fn parse(value: &str) -> Result<Self, ohno::AppError> {
+        let reqwest_url = reqwest::Url::parse(value)
+            .map_err(|_error| ohno::app_err!("the provided server '{value}' is not a valid URL"))?;
+
+        if !matches!(reqwest_url.scheme(), "http" | "https") || reqwest_url.host_str().is_none() {
+            ohno::bail!(
+                "the provided server '{value}' must be an absolute HTTP or HTTPS URL with a host"
+            );
+        }
+
+        let uri = Uri::from_str(value)
+            .map_err(|_error| ohno::app_err!("the provided server '{value}' is not a valid URL"))?;
+
+        Ok(Self(Arc::new(Inner { reqwest_url, uri })))
+    }
+
     #[must_use]
     pub fn host(&self) -> &str {
         self.0
@@ -85,4 +106,28 @@ impl TryFrom<Url> for templated_uri::Uri {
 struct Inner {
     reqwest_url: reqwest::Url,
     uri: Uri,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_malformed_and_relative_server_urls() {
+        for server in [
+            "localhost",
+            "/",
+            "http:///missing-host",
+            "ftp://example.com",
+        ] {
+            assert!(Url::parse(server).is_err(), "{server}");
+        }
+    }
+
+    #[test]
+    fn parse_accepts_absolute_http_and_https_urls() {
+        for server in ["http://127.0.0.1:8080", "https://example.com/path"] {
+            Url::parse(server).unwrap();
+        }
+    }
 }

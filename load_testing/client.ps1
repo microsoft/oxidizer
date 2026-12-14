@@ -52,7 +52,7 @@
     ./client.ps1 -Server https://host:8080 -Preset workers -Clients fetch-with-tokio -Name pr123 -RustBin ..\target\release\http_load_client.exe
 
 .EXAMPLE
-    ./client.ps1 -Server https://host:8080 -Workers 8 -Concurrency 200 -Duration 15 -Clients fetch-with-tokio -- --task-spawn per-task
+    ./client.ps1 -Server https://host:8080 -Workers 8 -Concurrency 200 -Duration 15 -Clients fetch-with-tokio -- --task-spawn frequent
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
