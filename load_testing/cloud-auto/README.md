@@ -6,13 +6,15 @@ The entrypoint is `Invoke-CloudLoadTest.ps1`. It uses the active Azure CLI subsc
 
 ## Prerequisites
 
-Sign in with `az login`.
+Install PowerShell 7.6 or later, Azure CLI, and the OpenSSH client that provides `ssh-keygen`. The automation uses `ssh-keygen` to create an ephemeral key for VM provisioning.
+
+Sign in with `az login`. Sign-in must resolve to an Azure user because the preflight calls `az ad signed-in-user show`; service principals are not supported. At the target subscription scope, the user must have `Owner`, `User Access Administrator`, or `Role Based Access Control Administrator`, including a qualifying group or inherited assignment. The user must also have permission to create resources and role assignments. See the [operator guide](../../docs/cloud-load-testing.md) for the complete prerequisites.
 
 The default `-BuildMode Local` builds the `http_load_client` and `http_load_server` Rust components. It requires a Linux build environment that matches the selected VM architecture. On Windows, install WSL and the Rust build tools for that architecture.
 
 Use `-BuildMode Remote` when the host does not have a matching Linux build environment. The client VM builds the Rust `http_load_client` and `http_load_server` binaries from the current local working tree. This mode supports Windows ARM64 hosts and other hosts without a matching WSL or Linux environment.
 
-The signed-in identity must create resources and role assignments. It receives access to the private Blob Storage account.
+The signed-in user receives role-based access to the run's Blob Storage account. The account enables its public HTTPS endpoint (`publicNetworkAccess: 'Enabled'`) so the local operator can transfer bundles and results. It disables anonymous Blob access and shared-key access (`allowSharedKeyAccess: false`). Azure role-based access control (RBAC) authorizes data access.
 
 ## Run once
 
@@ -44,7 +46,9 @@ pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
     -BuildMode Remote
 ```
 
-`-BuildMode Remote` sends tracked and untracked working-tree files to the client VM. It builds the Rust client and server there. You cannot combine this mode with `-SkipBuild`.
+`-BuildMode Remote` sends Git-tracked files, including local edits, and non-ignored untracked files to the client VM. It builds the Rust client and server there. You cannot combine this mode with `-SkipBuild`.
+
+`RunAll` attempts automatic teardown in a `finally` block, including when the run fails. If teardown fails or is interrupted, retry it with `-Action Down -RunId <run-id>`.
 
 If you select a .NET component with `-Components`, the local host publishes that component for the selected Linux architecture. The script also adds the .NET client when `-ClientArgs` includes `dotnet`. It adds the .NET server when you select `-ServerRuntime dotnet`. The local host must have the required .NET SDK.
 
@@ -57,12 +61,22 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Up
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Deploy
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Run -Label baseline
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Deploy
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Run -Label candidate
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Down
+$script = '.\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1'
+$runId = "warm-$((Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss'))-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+$stateFile = ".\load_testing\cloud-auto\.state\$runId.json"
+
+try {
+    pwsh -NoProfile -File $script -Action Up -RunId $runId
+    pwsh -NoProfile -File $script -Action Deploy -RunId $runId
+    pwsh -NoProfile -File $script -Action Run -RunId $runId -Label baseline
+    pwsh -NoProfile -File $script -Action Deploy -RunId $runId
+    pwsh -NoProfile -File $script -Action Run -RunId $runId -Label candidate
+}
+finally {
+    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+        pwsh -NoProfile -File $script -Action Down -RunId $runId
+    }
+}
 ```
 
 Pass `-BuildMode Remote` to each `Deploy` action when the VMs should build the changed working tree.
@@ -73,7 +87,7 @@ Pass `-RunId <run-id>` when more than one state file exists.
 
 The `Run` action uses the `validation` preset by default. Pass `-Preset <name>` or `-ClientArgs <client-arguments>` to select other load-client arguments.
 
-The following configuration selects the .NET server:
+The following configuration deploys and selects the .NET server:
 
 ```powershell
 #Requires -Version 7.6
@@ -82,8 +96,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 `
+$script = '.\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1'
+$runId = '<run-id>'
+
+pwsh -NoProfile -File $script -Action Deploy -RunId $runId -ServerRuntime dotnet
+pwsh -NoProfile -File $script `
     -Action Run `
+    -RunId $runId `
     -Label dotnet `
     -ServerRuntime dotnet
 ```
@@ -105,7 +124,7 @@ pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action
 pwsh -NoProfile -File .\load_testing\cloud-auto\Invoke-CloudLoadTest.ps1 -Action Down
 ```
 
-The script writes downloaded results under `load_testing/results/cloud/<run-id>/<job-id>/`.
+The script writes downloaded results under `load_testing/results/cloud/<run-id>/<job-id>/`. The `Results` action reads blobs from the run's Storage Account, so it must run before `Down` or another teardown removes the Azure resources.
 
 The default x64 VM size is `Standard_D8s_v5`. The default Arm64 VM size is `Standard_D8ps_v6`. Both VMs use Trusted Launch with Secure Boot and vTPM.
 

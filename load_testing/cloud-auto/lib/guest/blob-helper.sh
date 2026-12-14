@@ -18,7 +18,9 @@ trap finish EXIT
 readonly IMDS_TOKEN_URL='http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F'
 readonly BLOB_API_VERSION='2023-11-03'
 readonly RETRY_DEADLINE_SECONDS=180
+# Small uploads stay within a single request to avoid memory and request-time spikes, while larger payloads use block operations.
 readonly LARGE_BLOB_THRESHOLD=$((100 * 1024 * 1024))
+# This block size bounds individual transfers while keeping Azure Block Blob block counts modest for typical benchmark artifacts.
 readonly BLOCK_SIZE=$((4 * 1024 * 1024))
 
 upload_temporary_directory=
@@ -71,6 +73,14 @@ request_blob() {
     local url=$2
     local output=$3
     shift 3
+    local -a output_options=()
+    local write_out
+    if [[ -n "$output" ]]; then
+        output_options=(-o "$output")
+        write_out='%{http_code}'
+    else
+        write_out=$'\n%{http_code}'
+    fi
     local deadline=$((SECONDS + RETRY_DEADLINE_SECONDS))
     local delay=1
     local token response curl_code http_code body request_date
@@ -80,26 +90,15 @@ request_blob() {
         # Azure Storage REST requires RFC 1123 GMT rather than numeric +0000 offsets.
         request_date="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')"
         set +e
-        if [[ -n "$output" ]]; then
-            response="$(curl -sS --path-as-is --connect-timeout 5 --max-time 120 \
-                -X "$method" \
-                -H "Authorization: Bearer $token" \
-                -H "x-ms-date: $request_date" \
-                -H "x-ms-version: $BLOB_API_VERSION" \
-                -o "$output" \
-                -w '%{http_code}' \
-                "$@" \
-                "$url" 2>&1)"
-        else
-            response="$(curl -sS --path-as-is --connect-timeout 5 --max-time 120 \
-                -X "$method" \
-                -H "Authorization: Bearer $token" \
-                -H "x-ms-date: $request_date" \
-                -H "x-ms-version: $BLOB_API_VERSION" \
-                -w '\n%{http_code}' \
-                "$@" \
-                "$url" 2>&1)"
-        fi
+        response="$(curl -sS --path-as-is --connect-timeout 5 --max-time 120 \
+            -X "$method" \
+            -H "Authorization: Bearer $token" \
+            -H "x-ms-date: $request_date" \
+            -H "x-ms-version: $BLOB_API_VERSION" \
+            "${output_options[@]}" \
+            -w "$write_out" \
+            "$@" \
+            "$url" 2>&1)"
         curl_code=$?
         set -e
 
@@ -129,9 +128,6 @@ request_blob() {
             continue
         fi
 
-        if [[ "$http_code" =~ ^(400|404|409)$ ]]; then
-            fail "Blob REST request failed with HTTP $http_code: $body"
-        fi
         fail "Blob REST request failed with HTTP $http_code: $body"
     done
 
@@ -185,7 +181,7 @@ upload_large_blob() {
     local source_size
     local uploaded_bytes=0
     local -a chunks=()
-    source_size="$(stat -c '%s' "$source")"
+    source_size="$(stat -L -c '%s' "$source")"
     upload_temporary_directory="$(mktemp -d /var/tmp/ox-upload-blocks.XXXXXX)"
     block_file="$upload_temporary_directory/chunk"
     block_list="$upload_temporary_directory/block-list.xml"
@@ -231,7 +227,7 @@ upload_blob() {
     local source=$4
     local size
     [[ -f "$source" ]] || fail "Upload source does not exist: $source"
-    size="$(stat -c '%s' "$source")"
+    size="$(stat -L -c '%s' "$source")"
 
     if ((size <= LARGE_BLOB_THRESHOLD)); then
         upload_block_blob "$account" "$container" "$blob" "$source"

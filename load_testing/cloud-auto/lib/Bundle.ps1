@@ -170,7 +170,25 @@ function New-CloudSourceArchive {
             )
         }
 
-        $paths = @($paths | Sort-Object -Unique)
+        foreach ($path in $paths) {
+            if (
+                $path.Contains("`r") -or
+                $path.Contains("`n") -or
+                $path.StartsWith('-', [StringComparison]::Ordinal)
+            ) {
+                throw "Source path '$path' cannot be represented safely in the archive file list."
+            }
+        }
+
+        $uniquePaths = [Collections.Generic.HashSet[string]]::new(
+            [StringComparer]::Ordinal
+        )
+        foreach ($path in $paths) {
+            [void]$uniquePaths.Add($path)
+        }
+        $paths = [string[]]::new($uniquePaths.Count)
+        $uniquePaths.CopyTo($paths)
+        [Array]::Sort($paths, [StringComparer]::Ordinal)
         if ($paths.Count -eq 0) {
             throw 'Git did not report any files for the remote build source archive.'
         }
@@ -182,14 +200,14 @@ function New-CloudSourceArchive {
         $fileListPath = Join-Path $temporaryDirectory 'source-files.txt'
         try {
             [void](New-Item -ItemType Directory -Path $temporaryDirectory -Force)
-            [IO.File]::WriteAllLines(
+            $fileList = ($paths -join "`0") + "`0"
+            [IO.File]::WriteAllBytes(
                 $fileListPath,
-                [string[]]$paths,
-                [Text.UTF8Encoding]::new($false)
+                [Text.UTF8Encoding]::new($false).GetBytes($fileList)
             )
 
             $tar = @(Get-Command 'tar' -CommandType Application -ErrorAction Stop)[0].Source
-            & $tar -czf $archivePath -C $repositoryRoot -T $fileListPath
+            & $tar --null -czf $archivePath -C $repositoryRoot -T $fileListPath
             $sha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
             $namedArchivePath = Join-Path $temporaryDirectory "source-$sha256.tar.gz"
             Move-Item -LiteralPath $archivePath -Destination $namedArchivePath -Force

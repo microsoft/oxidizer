@@ -169,13 +169,19 @@ function Resolve-SubscriptionId {
     [CmdletBinding()]
     param([string]$RequestedSubscriptionId)
 
+    if ($RequestedSubscriptionId) {
+        Assert-AzureCliValue -Name 'requested subscription ID' -Value $RequestedSubscriptionId
+    }
+
     $arguments = @('account', 'show', '--output', 'json')
     $account = Invoke-Az -Arguments $arguments | ConvertFrom-Json
     if ($RequestedSubscriptionId) {
         Invoke-Az -Arguments @('account', 'set', '--subscription', $RequestedSubscriptionId) | Out-Null
         $account = Invoke-Az -Arguments $arguments | ConvertFrom-Json
     }
-    [string]$account.id
+    $resolvedSubscriptionId = [string]$account.id
+    Assert-AzureCliValue -Name 'resolved subscription ID' -Value $resolvedSubscriptionId
+    $resolvedSubscriptionId
 }
 
 # Creates a short, safe identifier when the operator leaves the run ID unset.
@@ -197,6 +203,9 @@ function Invoke-CloudUp {
     $effectiveRunId = if ($RequestedRunId) { $RequestedRunId } else { New-CloudRunId }
     Assert-CloudPathSegment -Name 'run ID' -Value $effectiveRunId
     Assert-AzureCliValue -Name 'location' -Value $Location
+    $sshKeygen = @(
+        Get-Command 'ssh-keygen' -CommandType Application -ErrorAction Stop
+    )[0].Source
     $statePath = Get-CloudStatePath -RunId $effectiveRunId
     if (Test-Path -LiteralPath $statePath -PathType Leaf) {
         throw "Cloud load test state already exists for run '$effectiveRunId'. Choose another -RunId."
@@ -204,6 +213,7 @@ function Invoke-CloudUp {
 
     $context = Initialize-AzureCloudContext -SubscriptionId $SubscriptionId
     $resourceGroup = "oxload-$($effectiveRunId.ToLowerInvariant())"
+    Assert-AzureCliValue -Name 'resource group name' -Value $resourceGroup
     $existing = [System.Convert]::ToBoolean(
         (Invoke-Az -Arguments @(
             'group', 'exists',
@@ -236,7 +246,7 @@ function Invoke-CloudUp {
         artifactsContainer = 'artifacts'
         resultsContainer   = 'results'
     }
-    Save-CloudState -State $state
+    New-CloudState -State $state
     if ($null -ne $StateWritten) {
         $StateWritten.Value = $true
     }
@@ -245,7 +255,6 @@ function Invoke-CloudUp {
     try {
         [void](New-Item -ItemType Directory -Path $temporaryDirectory -Force)
         $privateKeyPath = Join-Path $temporaryDirectory 'id_ed25519'
-        $sshKeygen = @(Get-Command 'ssh-keygen' -CommandType Application -ErrorAction Stop)[0].Source
         & $sshKeygen -q -t ed25519 -N '' -f $privateKeyPath
         $publicKey = (Get-Content -LiteralPath "$privateKeyPath.pub" -Raw).Trim()
 
@@ -286,13 +295,17 @@ function Invoke-CloudUp {
         } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $parametersPath -Encoding utf8NoBOM
 
         $deploymentName = "deploy-$effectiveRunId"
+        $templateFileArgument = Join-Path $cloudRoot 'lib\main.bicep'
+        $parametersFileArgument = "@$parametersPath"
+        Assert-AzureCliValue -Name 'template file path' -Value $templateFileArgument
+        Assert-AzureCliValue -Name 'parameters file path' -Value $parametersFileArgument
         Invoke-Az -Arguments @(
             'deployment', 'group', 'create',
             '--subscription', $context.SubscriptionId,
             '--resource-group', $resourceGroup,
             '--name', $deploymentName,
-            '--template-file', (Join-Path $cloudRoot 'lib\main.bicep'),
-            '--parameters', "@$parametersPath",
+            '--template-file', $templateFileArgument,
+            '--parameters', $parametersFileArgument,
             '--output', 'json'
         ) | Out-Null
 
@@ -308,6 +321,7 @@ function Invoke-CloudUp {
         $state.storageAccountName = [string]$outputs.storageAccountName.value
         $state.serverPrivateIp = [string]$outputs.serverPrivateIp.value
         $state.clientPrivateIp = [string]$outputs.clientPrivateIp.value
+        Assert-AzureCliValue -Name 'storage account name' -Value $state.storageAccountName
         Save-CloudState -State $state
 
         $storageResourceId = Invoke-Az -Arguments @(
@@ -373,6 +387,8 @@ function Invoke-CloudVerifiedBundleDeploy {
         [Parameter(Mandatory)][string]$Sha256
     )
 
+    $State.deployedSha256 = $null
+    Save-CloudState -State $State
     Invoke-ParallelVmCommands `
         -Subscription $State.subscriptionId `
         -ResourceGroup $State.resourceGroup `
@@ -514,6 +530,62 @@ function Invoke-CloudDeploy {
     }
 }
 
+# Replaces local job results atomically and restores the previous directory on failure.
+function Publish-CloudJobResultsDirectory {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$StagingDirectory,
+        [Parameter(Mandatory)][string]$RunResultsRoot,
+        [Parameter(Mandatory)][string]$CurrentJobId
+    )
+
+    [void](New-Item -ItemType Directory -Path $RunResultsRoot -Force)
+    $runDirectory = [IO.DirectoryInfo]::new($RunResultsRoot)
+    foreach ($existingDirectory in $runDirectory.GetDirectories()) {
+        if (
+            $existingDirectory.Name.Equals(
+                $CurrentJobId,
+                [StringComparison]::OrdinalIgnoreCase
+            ) -and
+            -not $existingDirectory.Name.Equals(
+                $CurrentJobId,
+                [StringComparison]::Ordinal
+            )
+        ) {
+            throw "Refusing to replace job '$CurrentJobId' because '$($existingDirectory.Name)' already exists with different letter case."
+        }
+    }
+
+    $jobDirectory = Join-Path $RunResultsRoot $CurrentJobId
+    $backupDirectory = "${jobDirectory}.preexisting-" +
+        [Guid]::NewGuid().ToString('N')
+    $movedExisting = $false
+    if (Test-Path -LiteralPath $jobDirectory -PathType Container) {
+        [IO.Directory]::Move($jobDirectory, $backupDirectory)
+        $movedExisting = $true
+    }
+
+    try {
+        [IO.Directory]::Move($StagingDirectory, $jobDirectory)
+    }
+    catch {
+        if ($movedExisting) {
+            try {
+                [IO.Directory]::Move($backupDirectory, $jobDirectory)
+                $movedExisting = $false
+            }
+            catch {
+                Write-Warning "Could not restore the previous results from '$backupDirectory': $_"
+            }
+        }
+        throw
+    }
+
+    if ($movedExisting) {
+        Remove-Item -LiteralPath $backupDirectory -Recurse -Force
+    }
+}
+
 # Downloads every result blob for one job into an isolated local directory.
 function Get-CloudJobResults {
     [CmdletBinding()]
@@ -526,12 +598,11 @@ function Get-CloudJobResults {
     Assert-CloudPathSegment -Name 'job ID' -Value $CurrentJobId
 
     $runResultsDirectory = Join-Path $cloudRoot "..\results\cloud\$($State.runId)"
+    [void](New-Item -ItemType Directory -Path $runResultsDirectory -Force)
     $jobDirectory = Join-Path $runResultsDirectory $CurrentJobId
-    $stagingDirectory = Join-Path ([IO.Path]::GetTempPath()) (
-        'ox-cloud-results-' + [Guid]::NewGuid().ToString('N')
+    $stagingDirectory = Join-Path $runResultsDirectory (
+        ".staging-$CurrentJobId-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     )
-    $backupDirectory = "${jobDirectory}.preexisting-" + [Guid]::NewGuid().ToString('N')
-    $movedExisting = $false
 
     try {
         [void](New-Item -ItemType Directory -Path $stagingDirectory -Force)
@@ -562,18 +633,23 @@ function Get-CloudJobResults {
             }
 
             $relativePath = $blobName.Substring($prefix.Length)
-            $pathSegments = @($relativePath -split '[\\/]+')
+            $pathSegments = @($relativePath -split '[\\/]')
             if (
                 [string]::IsNullOrWhiteSpace($relativePath) -or
-                $blobName.Contains('..') -or
                 [IO.Path]::IsPathRooted($relativePath) -or
-                $pathSegments -contains '..' -or
-                @($pathSegments | Where-Object { [IO.Path]::IsPathRooted($_) }).Count -gt 0
+                @(
+                    $pathSegments | Where-Object {
+                        $_ -in @('.', '..') -or
+                        $_.Trim() -ne $_ -or
+                        $_ -notmatch '^[A-Za-z0-9._ -]+$'
+                    }
+                ).Count -gt 0
             ) {
                 throw "Result blob '$blobName' contains an invalid path."
             }
 
             $destination = Join-Path $stagingDirectory $relativePath
+            $destinationPath = [string]$destination
             $normalizedDestination = [IO.Path]::GetFullPath($destination)
             if (
                 -not $normalizedDestination.StartsWith(
@@ -585,12 +661,14 @@ function Get-CloudJobResults {
             }
 
             [void](New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force)
+            Assert-AzureCliValue -Name 'blob name' -Value $blobName
+            Assert-AzureCliValue -Name 'destination path' -Value $destinationPath
             Invoke-AzStorageBlob -Arguments @(
                 'download',
                 '--account-name', $State.storageAccountName,
                 '--container-name', $State.resultsContainer,
                 '--name', $blobName,
-                '--file', $destination,
+                '--file', $destinationPath,
                 '--auth-mode', 'login',
                 '--overwrite', 'true',
                 '--output', 'none'
@@ -602,36 +680,13 @@ function Get-CloudJobResults {
             throw "No result blobs were downloaded for job '$CurrentJobId'."
         }
 
-        [void](New-Item -ItemType Directory -Path $runResultsDirectory -Force)
-        if (Test-Path -LiteralPath $jobDirectory) {
-            Move-Item -LiteralPath $jobDirectory -Destination $backupDirectory
-            $movedExisting = $true
-        }
-        try {
-            Move-Item -LiteralPath $stagingDirectory -Destination $jobDirectory
-        }
-        catch {
-            if ($movedExisting) {
-                try {
-                    Move-Item -LiteralPath $backupDirectory -Destination $jobDirectory
-                    $movedExisting = $false
-                }
-                catch {
-                    Write-Warning "Could not restore the previous results from '$backupDirectory': $_"
-                    $movedExisting = $false
-                }
-            }
-            throw
-        }
-        if ($movedExisting) {
-            Remove-Item -LiteralPath $backupDirectory -Recurse -Force
-        }
+        Publish-CloudJobResultsDirectory `
+            -StagingDirectory $stagingDirectory `
+            -RunResultsRoot $runResultsDirectory `
+            -CurrentJobId $CurrentJobId
     }
     finally {
         Remove-Item -LiteralPath $stagingDirectory -Recurse -Force -ErrorAction SilentlyContinue
-        if ($movedExisting) {
-            Remove-Item -LiteralPath $backupDirectory -Recurse -Force -ErrorAction SilentlyContinue
-        }
     }
 
     $jobDirectory
@@ -642,23 +697,25 @@ function Show-CloudResultSummary {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$JobDirectory)
 
-    $rows = foreach ($csvFile in Get-ChildItem -LiteralPath $JobDirectory -Filter '*.csv' -Recurse -File) {
-        foreach ($row in Import-Csv -LiteralPath $csvFile.FullName) {
-            [pscustomobject]@{
-                Client         = $row.client
-                Example        = $row.example
-                Protocol       = $row.protocol
-                Workers        = $row.workers
-                Concurrency    = $row.concurrency
-                'Throughput/RPS' = $row.completion_throughput
-                'Success%'     = $row.success_rate
-                'p50 ms'       = $row.lat_p50_ms
-                'p95 ms'       = $row.lat_p95_ms
-                'p99 ms'       = $row.lat_p99_ms
-                'Server CPU%'  = $row.srv_processor_usage_pct
+    $rows = @(
+        foreach ($csvFile in Get-ChildItem -LiteralPath $JobDirectory -Filter '*.csv' -Recurse -File) {
+            foreach ($row in Import-Csv -LiteralPath $csvFile.FullName) {
+                [pscustomobject]@{
+                    Client         = $row.client
+                    Example        = $row.example
+                    Protocol       = $row.protocol
+                    Workers        = $row.workers
+                    Concurrency    = $row.concurrency
+                    'Throughput/RPS' = $row.completion_throughput
+                    'Success%'     = $row.success_rate
+                    'p50 ms'       = $row.lat_p50_ms
+                    'p95 ms'       = $row.lat_p95_ms
+                    'p99 ms'       = $row.lat_p99_ms
+                    'Server CPU%'  = $row.srv_processor_usage_pct
+                }
             }
         }
-    }
+    )
 
     if ($rows.Count -eq 0) {
         Write-Warning "No CSV result rows were downloaded into '$JobDirectory'."
@@ -686,6 +743,7 @@ function Invoke-CloudRun {
     else {
         @(
             [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
+            [Guid]::NewGuid().ToString('N').Substring(0, 6)
             $safeLabel
         ) | Where-Object { $_ } | Join-String -Separator '-'
     }
@@ -693,6 +751,46 @@ function Invoke-CloudRun {
         throw 'The selected job ID is empty. Use letters, digits, periods, underscores, or hyphens.'
     }
     Assert-CloudPathSegment -Name 'job ID' -Value $currentJobId
+
+    $runResultsDirectory = Join-Path $cloudRoot "..\results\cloud\$($state.runId)"
+    $localJobDirectory = Join-Path $runResultsDirectory $currentJobId
+    if (Test-Path -LiteralPath $localJobDirectory -PathType Container) {
+        throw "Local results already exist for job '$currentJobId'. Choose another -JobId."
+    }
+    $existingBlob = Invoke-AzStorageBlob -Arguments @(
+        'list',
+        '--account-name', $state.storageAccountName,
+        '--container-name', $state.resultsContainer,
+        '--prefix', "$currentJobId/",
+        '--num-results', '1',
+        '--auth-mode', 'login',
+        '--query', '[0].name',
+        '--output', 'tsv'
+    )
+    if (-not [string]::IsNullOrWhiteSpace([string]$existingBlob)) {
+        throw "Remote results already exist for job '$currentJobId'. Choose another -JobId."
+    }
+
+    # Store reservations under a leading-dot prefix that Assert-ValidIdentifier rejects as a job ID,
+    # so reservation blobs never collide with any "<job-id>/" results listing.
+    try {
+        Invoke-AzStorageBlob -Arguments @(
+            'upload',
+            '--if-none-match', '*',
+            '--data', 'reserved',
+            '--account-name', $state.storageAccountName,
+            '--container-name', $state.resultsContainer,
+            '--name', ".reservations/$currentJobId.reserved",
+            '--auth-mode', 'login',
+            '--output', 'none'
+        ) | Out-Null
+    }
+    catch {
+        if ($_ -match '412|BlobAlreadyExists|ConditionNotMet') {
+            throw "Job ID '$currentJobId' is already reserved. Choose another -JobId."
+        }
+        throw
+    }
 
     $state.latestJobId = $currentJobId
     Save-CloudState -State $state
@@ -724,27 +822,22 @@ function Invoke-CloudRun {
                 }
             ) | Out-Host
 
-        try {
-            Invoke-VmRunCommand `
-                -SubscriptionId $state.subscriptionId `
-                -ResourceGroup $state.resourceGroup `
-                -VmName $state.clientVmName `
-                -ScriptPath (Join-Path $cloudRoot 'lib\guest\client-run.sh') `
-                -Parameters @(
-                    ConvertTo-RunCommandPayload -Parameters @{
-                        STORAGE_ACCOUNT = [string]$state.storageAccountName
-                        CONTAINER       = [string]$state.resultsContainer
-                        JOB_ID          = $currentJobId
-                        SERVER_URL      = $serverUrl
-                        CLIENT_ARGS     = $resolvedClientArgs
-                        SERVER_RUNTIME  = $ServerRuntime
-                        TLS             = $Tls.ToString().ToLowerInvariant()
-                    }
-                ) | Out-Host
-        }
-        catch {
-            $failure = $_
-        }
+        Invoke-VmRunCommand `
+            -SubscriptionId $state.subscriptionId `
+            -ResourceGroup $state.resourceGroup `
+            -VmName $state.clientVmName `
+            -ScriptPath (Join-Path $cloudRoot 'lib\guest\client-run.sh') `
+            -Parameters @(
+                ConvertTo-RunCommandPayload -Parameters @{
+                    STORAGE_ACCOUNT = [string]$state.storageAccountName
+                    CONTAINER       = [string]$state.resultsContainer
+                    JOB_ID          = $currentJobId
+                    SERVER_URL      = $serverUrl
+                    CLIENT_ARGS     = $resolvedClientArgs
+                    SERVER_RUNTIME  = $ServerRuntime
+                    TLS             = $Tls.ToString().ToLowerInvariant()
+                }
+            ) | Out-Host
     }
     catch {
         $failure = $_
@@ -906,7 +999,7 @@ function Invoke-CloudDown {
     }
 }
 
-# Provisions, deploys, runs, and removes a one-shot environment with guaranteed cleanup.
+# Provisions, deploys, runs, and attempts to remove a one-shot environment.
 function Invoke-CloudRunAll {
     [CmdletBinding()]
     param()
