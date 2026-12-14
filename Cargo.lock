@@ -3905,7 +3905,6 @@ dependencies = [
  "rustc-hash",
  "smallvec",
  "tempfile",
- "testing_aids",
  "thread_local",
  "tick",
 ]
