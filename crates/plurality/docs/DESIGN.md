@@ -106,8 +106,9 @@ invariants:
 8. **Pinning follows retained ownership.** Ordinary allocations and
    `core::pin::Pin::new` on an existing owner whose target is `Unpin` do not
    require `A: 'static`. Plurality's pinned operations do. Bound owners are not
-   pinnable; unique detached owners retain their slots, and shared pinning is
-   established during fresh construction before an ordinary alias can escape.
+   pinnable; unique detached owners retain their slots, and shared pinning for
+   `!Unpin` values is established during fresh construction before an ordinary
+   alias can escape.
    Forgetting a pinned detachable owner leaves its pool claim outstanding,
    retaining the `PoolInner`, its allocator instance (the layout pool's clone
    in `MultiPool`), and the chunks. `A: 'static` excludes allocator types with

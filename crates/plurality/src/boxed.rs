@@ -130,7 +130,8 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// the returned pointer. The value is not dropped and the slot is not
     /// returned to the pool until the pointer is handed back to
     /// [`from_raw`](Self::from_raw). The pointer stays valid and stable (the
-    /// value never moves) until then.
+    /// value never moves) until then, provided the allocator's backing storage
+    /// remains valid.
     #[must_use]
     #[inline]
     pub fn into_raw(this: Self) -> NonNull<T> {
@@ -147,6 +148,10 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// `ptr` must be the exact pointer returned by [`into_raw`](Self::into_raw),
     /// including unchanged metadata for a slice or trait object, and the
     /// reconstructed `Box` must use the same allocator type `A` as the original.
+    /// The allocator's backing storage must have remained valid since
+    /// [`into_raw`](Self::into_raw) and must remain valid for the lifetime of
+    /// the reconstructed `Box`. In particular, a non-`'static` allocator must
+    /// not have reclaimed the slot.
     /// The pointer must be passed to `from_raw` **exactly once**. After this call
     /// the reconstructed `Box` owns the slot; dropping it runs the value's
     /// destructor and returns the slot to the pool.

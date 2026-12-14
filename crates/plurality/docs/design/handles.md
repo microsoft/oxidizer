@@ -67,10 +67,11 @@ owners provide them according to their ownership discipline:
 - A unique detached owner may be converted into a pin. It independently keeps
   the pool alive, so forgetting it leaks the slot and its pool claim rather than
   permitting reuse.
-- Atomic and local shared owners may be pinned only while freshly constructed,
-  before an ordinary alias can escape. Converting an existing shared owner
-  would be unsafe because another ordinary alias might later become unique and
-  gain mutable access to a `!Unpin` value.
+- Atomic and local shared owners of `!Unpin` values may be pinned only while
+  freshly constructed, before an ordinary alias can escape. Converting an
+  existing shared owner of a `!Unpin` value would be unsafe because another
+  ordinary alias might later become unique and gain mutable access to that
+  value.
 - A pinned shared owner may be unsized while remaining pinned. Unsizing changes
   pointer metadata, not the allocation or the value's address, and never
   exposes an ordinary owner.
@@ -85,7 +86,7 @@ allocated chunk valid if the forgotten value's `T::drop` has not run.
 
 Uniqueness-checked mutable access on ordinary shared owners is compatible with
 this model precisely because pinned shared construction prevents ordinary
-owners from coexisting with the pinned family.
+owners from coexisting with a pinned `!Unpin` value.
 
 Shared uninitialized owners do not support a pin-then-initialize transition.
 The uninitialized wrapper is movable, which would make it possible for an
