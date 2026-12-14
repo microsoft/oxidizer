@@ -434,6 +434,11 @@ fn source_storage_and_debug_work() {
 }
 
 #[test]
+fn copying_source_bytes_returns_no_storage_after_allocation_failure() {
+    assert!(SystemBytes::copy_from_with(b"payload", |_| None).is_none());
+}
+
+#[test]
 fn local_source_chains_detect_duplicates_and_capture_failures() {
     fn capture(_context: SnapshotContext<'_>) -> Result<SourceData, Error> {
         SourceData::copy_from(b"ok")
@@ -456,16 +461,23 @@ fn local_source_chains_detect_duplicates_and_capture_failures() {
     )
     .unwrap_err();
 
-    for source in [
-        Source::new(SourceId::new(102), "failed", 1, fail),
-        Source::new(SourceId::new(103), "panicked", 1, panic_during_capture),
+    for (source, message) in [
+        (
+            Source::new(SourceId::new(102), "failed", 1, fail),
+            "seismograph source 102 failed: injected source failure",
+        ),
+        (
+            Source::new(SourceId::new(103), "panicked", 1, panic_during_capture),
+            "seismograph source 103 failed: seismograph source panicked during snapshot capture",
+        ),
     ] {
-        capture_sources_from(
+        let error = capture_sources_from(
             ptr::from_ref(&source).cast_mut(),
             SnapshotContext {
                 events: &Events::default(),
             },
         )
         .unwrap_err();
+        assert_eq!(error.to_string(), message);
     }
 }

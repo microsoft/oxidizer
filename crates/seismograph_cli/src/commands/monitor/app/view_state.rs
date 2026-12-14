@@ -227,19 +227,15 @@ impl HeapViewState {
     }
 
     pub(super) fn refresh_native(&mut self, snapshot: &CapturedSnapshot) {
-        let mut native = self.native;
-        native.reconcile(snapshot.native_heaps());
-        let mut mimalloc = self.mimalloc;
+        self.native.reconcile(snapshot.native_heaps());
         if let Some(state) = snapshot.mimalloc_heaps() {
-            mimalloc.reconcile(state);
+            self.mimalloc.reconcile(state);
         } else {
             // Both expressions dispatch to the same concrete Default implementation.
             // #[gamma::skip(assign_value.default)]
-            mimalloc = mimalloc_ui::Navigation::default();
+            self.mimalloc = mimalloc_ui::Navigation::default();
         }
         self.backend = self.backend(Some(snapshot));
-        self.native = native;
-        self.mimalloc = mimalloc;
     }
 }
 
@@ -422,11 +418,29 @@ impl RuntimeViewState {
     }
 
     pub(super) fn reset(&mut self) {
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Resetting selections still runs and returns unit.")]
+        Self::reset_runtime_selections(self);
         self.runtime_selected = 0;
         self.focus = RuntimeWorkersFocus::Asynchronous;
+        self.detail_mode = RuntimeDetailMode::Group;
+    }
+
+    pub(super) fn reset_runtime_selections(&mut self) {
         self.section = RuntimeSectionFocus::Workers;
         self.asynchronous_selected = 0;
         self.blocking_selected = 0;
+        self.activity_scroll = 0;
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Clearing the task selection still runs and returns unit.")]
+        Self::clear_runtime_task_selection(self);
+    }
+
+    pub(in super::super) fn reset_runtime_group_selection(&mut self) {
+        self.detail_mode = RuntimeDetailMode::Group;
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "Clearing the task selection still runs and returns unit.")]
+        Self::clear_runtime_task_selection(self);
+    }
+
+    fn clear_runtime_task_selection(&mut self) {
         self.asynchronous_task_selected = 0;
         self.blocking_task_selected = 0;
         self.group_selected_explicitly = false;
@@ -435,9 +449,13 @@ impl RuntimeViewState {
         self.busy_period_selected = 0;
         self.cycle_selected = 0;
         self.selected_poll = None;
-        self.activity_scroll = 0;
-        self.detail_mode = RuntimeDetailMode::Group;
         self.events.reset();
+    }
+
+    pub(in super::super) fn select_runtime_task(&mut self) {
+        self.task_selected_explicitly = true;
+        self.selected_poll = None;
+        self.detail_mode = RuntimeDetailMode::Task;
     }
 
     pub(in super::super) fn selected_poll(self, runtime_id: u64, task_id: u64) -> Option<usize> {

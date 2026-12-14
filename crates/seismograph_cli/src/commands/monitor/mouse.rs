@@ -391,7 +391,7 @@ impl App {
             );
             *selected = 0;
             self.runtime_view.activity_scroll = 0;
-            super::app::reset_runtime_group_selection(&mut self.runtime_view);
+            self.runtime_view.reset_runtime_group_selection();
             self.last_runtime_worker_click = None;
             self.last_runtime_task_click = None;
             return;
@@ -413,7 +413,7 @@ impl App {
         if target == ListTarget::AsynchronousWorkersTab {
             self.runtime_view.focus = RuntimeWorkersFocus::Asynchronous;
             self.runtime_view.activity_scroll = 0;
-            super::app::reset_runtime_group_selection(&mut self.runtime_view);
+            self.runtime_view.reset_runtime_group_selection();
             self.last_runtime_worker_click = None;
             self.last_runtime_task_click = None;
             return;
@@ -421,7 +421,7 @@ impl App {
         if target == ListTarget::BlockingWorkersTab {
             self.runtime_view.focus = RuntimeWorkersFocus::Blocking;
             self.runtime_view.activity_scroll = 0;
-            super::app::reset_runtime_group_selection(&mut self.runtime_view);
+            self.runtime_view.reset_runtime_group_selection();
             self.last_runtime_worker_click = None;
             self.last_runtime_task_click = None;
             return;
@@ -486,7 +486,7 @@ impl App {
                 self.runtime_view.section = RuntimeSectionFocus::Workers;
                 self.runtime_view.asynchronous_selected = index;
                 self.runtime_view.activity_scroll = 0;
-                super::app::reset_runtime_group_selection(&mut self.runtime_view);
+                self.runtime_view.reset_runtime_group_selection();
                 self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
                 self.last_runtime_task_click = None;
                 let now = self.io.instant();
@@ -511,7 +511,7 @@ impl App {
                 self.runtime_view.section = RuntimeSectionFocus::Workers;
                 self.runtime_view.blocking_selected = index;
                 self.runtime_view.activity_scroll = 0;
-                super::app::reset_runtime_group_selection(&mut self.runtime_view);
+                self.runtime_view.reset_runtime_group_selection();
                 self.last_runtime_worker_click = None;
                 self.last_runtime_task_click = None;
                 return;
@@ -543,10 +543,8 @@ impl App {
             ListTarget::RuntimeGroupTasks => {
                 self.runtime_view.activity_scroll = 0;
                 self.runtime_view.section = RuntimeSectionFocus::GroupTasks;
-                self.runtime_view.detail_mode = RuntimeDetailMode::Task;
                 self.runtime_view.task_selected = index;
-                self.runtime_view.task_selected_explicitly = true;
-                self.runtime_view.selected_poll = None;
+                self.runtime_view.select_runtime_task();
                 self.last_runtime_worker_click = None;
                 let now = self.io.instant();
                 let double_click = self.last_runtime_task_click.is_some_and(|(previous, at)| {

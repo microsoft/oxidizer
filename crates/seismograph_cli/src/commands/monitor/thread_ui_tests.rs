@@ -130,6 +130,10 @@ fn stack_snapshot() -> Box<CapturedSnapshot> {
 }
 
 fn navigation_snapshot() -> Box<CapturedSnapshot> {
+    navigation_snapshot_with_peer(2)
+}
+
+fn navigation_snapshot_with_peer(peer: u64) -> Box<CapturedSnapshot> {
     let event = |thread, sequence, kind, object, stack| {
         Event::new(
             ThreadId::new(thread),
@@ -147,7 +151,7 @@ fn navigation_snapshot() -> Box<CapturedSnapshot> {
             value.total_events = 8;
             value.threads = vec![
                 ThreadLog::new(ThreadId::new(1)).total_events(5).name("zeta"),
-                ThreadLog::new(ThreadId::new(2)).total_events(3).name("alpha"),
+                ThreadLog::new(ThreadId::new(peer)).total_events(3).name("alpha"),
             ];
             value.events = vec![
                 event(1, 1, EventKind::ArcClone, 7, 0x1000),
@@ -155,9 +159,9 @@ fn navigation_snapshot() -> Box<CapturedSnapshot> {
                 event(1, 3, EventKind::ArcClone, 8, 0x2000),
                 event(1, 4, EventKind::ArcDrop, 7, 0x5000),
                 event(1, 5, EventKind::ArcDrop, 8, 0x6000),
-                event(2, 6, EventKind::ArcDeref, 7, 0x3000),
-                event(2, 7, EventKind::ArcDeref, 8, 0x4000),
-                event(2, 8, EventKind::ArcDeref, 8, 0x4000),
+                event(peer, 6, EventKind::ArcDeref, 7, 0x3000),
+                event(peer, 7, EventKind::ArcDeref, 8, 0x4000),
+                event(peer, 8, EventKind::ArcDeref, 8, 0x4000),
             ];
             value
         };
@@ -575,6 +579,55 @@ fn navigation_sorts_and_selection_refresh_cached_tables() {
 }
 
 #[test]
+fn thread_and_participant_header_edges_target_the_displayed_metric() {
+    let snapshot = navigation_snapshot();
+    let mouse = MouseRows::default();
+    let bounds = Rect::new(0, 0, 110, 28);
+    let mut terminal = Terminal::new(TestBackend::new(bounds.width, bounds.height)).unwrap();
+    terminal
+        .draw(|frame| {
+            mouse.begin(frame.area());
+            draw(frame, &mouse, areas(110), Some(&snapshot), None, view());
+        })
+        .unwrap();
+
+    for (x, y, target) in [
+        (10, 1, ListTarget::ThreadHeader(ThreadListSort::Id)),
+        (86, 1, ListTarget::ThreadHeader(ThreadListSort::Name)),
+        (96, 1, ListTarget::ThreadHeader(ThreadListSort::Retained)),
+        (10, 11, ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id)),
+        (92, 11, ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name)),
+        (100, 11, ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects)),
+    ] {
+        assert_eq!(mouse.at(bounds, x, y), Some((target, 0)));
+        assert_eq!(mouse.at(bounds, x + 1, y), None);
+    }
+}
+
+#[test]
+fn compact_tables_with_long_ids_keep_header_hit_areas_aligned() {
+    let snapshot = navigation_snapshot_with_peer(1_000_000_000_000);
+    for (width, x, y, target) in [
+        (48, 12, 1, ListTarget::ThreadHeader(ThreadListSort::Id)),
+        (51, 14, 1, ListTarget::ThreadHeader(ThreadListSort::Id)),
+        (45, 14, 11, ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id)),
+    ] {
+        let mouse = MouseRows::default();
+        let bounds = Rect::new(0, 0, width, 28);
+        let mut terminal = Terminal::new(TestBackend::new(width, bounds.height)).unwrap();
+        terminal
+            .draw(|frame| {
+                mouse.begin(frame.area());
+                draw(frame, &mouse, areas(width), Some(&snapshot), None, view());
+            })
+            .unwrap();
+
+        assert_eq!(mouse.at(bounds, x, y), Some((target, 0)));
+        assert_eq!(mouse.at(bounds, x + 1, y), None);
+    }
+}
+
+#[test]
 fn contention_operations_are_highlighted_without_highlighting_other_operations() {
     let snapshot = contention_snapshot();
     let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
@@ -585,15 +638,16 @@ fn contention_operations_are_highlighted_without_highlighting_other_operations()
             draw_operations(frame, &MouseRows::default(), Rect::new(0, 0, 100, 8), &mut grid, thread, view());
         })
         .unwrap();
-    let colors = terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .filter_map(|cell| cell.style().fg)
-        .collect::<Vec<_>>();
-    assert!(colors.contains(&Color::Yellow));
-    assert!(colors.iter().any(|color| *color != Color::Yellow));
+    let buffer = terminal.backend().buffer();
+    let text = buffer_text(&terminal);
+    for (operation, yellow) in [(Operation::MutexAccess, false), (Operation::MutexContention, true)] {
+        let y = text
+            .lines()
+            .skip(1)
+            .position(|row| row.contains(operation_label(operation)))
+            .unwrap();
+        assert_eq!(buffer[(1, u16::try_from(y).unwrap())].fg == Color::Yellow, yellow);
+    }
 }
 
 #[test]
