@@ -154,14 +154,10 @@ impl Io {
     {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
-        let access = Box::new(
-            move |_: &Context| match RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, options_provider) {
-                ContextLookup::Resolved(result) => _ = result_tx.send(result),
-                ContextLookup::NoMatchingHost(_) => {
-                    unreachable!("the dispatcher invokes I/O access on the worker identified by the Io thread coordinate")
-                }
-            },
-        );
+        let access = Box::new(move |_: &Context| {
+            let result = RuntimeDriverHost::context_current_assigned(&io.runtime, &io.thread, options_provider);
+            _ = result_tx.send(result);
+        });
         self.dispatcher.access_io(worker, access)?;
         receive_context(&result_rx, &self.dispatcher)
     }

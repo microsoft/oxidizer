@@ -924,6 +924,67 @@ fn options_failure_does_not_poison_runtime_or_claim_primary() {
 }
 
 #[test]
+fn nested_lookup_observes_unavailable_without_retrying_its_provider() {
+    let runtime = test_runtime();
+    let host = host(&runtime);
+    let failed = Arc::new(State::default());
+    let primary = Arc::new(State::default());
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+
+    let error = host
+        .context_with::<Context<false>, std::io::Error>(|| Err(std::io::Error::other("options failed")))
+        .err()
+        .unwrap();
+    assert!(matches!(error, arty_io_host::ContextError::Options(_)));
+
+    let nested_calls = Arc::clone(&provider_calls);
+    let nested_failed = Arc::clone(&failed);
+    let resolved = host
+        .context_with::<Context<true>, std::convert::Infallible>(|| {
+            let nested = host
+                .context_with::<Context<false>, std::convert::Infallible>(move || {
+                    nested_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(nested_failed)
+                })
+                .err()
+                .unwrap();
+            assert!(matches!(nested, arty_io_host::ContextError::Unavailable));
+            Ok(Arc::clone(&primary))
+        })
+        .unwrap();
+    drop(resolved);
+
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(primary.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
+}
+
+#[test]
+fn nested_lookup_of_unregistered_type_reports_initialization_conflict() {
+    let host = host(&test_runtime());
+    let outer = Arc::new(State::default());
+    let nested = Arc::new(State::default());
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+
+    let resolved = host
+        .context_with::<Context<false>, std::convert::Infallible>(|| {
+            let error = host
+                .context_with::<Context<true>, std::convert::Infallible>(|| {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Arc::clone(&nested))
+                })
+                .err()
+                .unwrap();
+            assert!(matches!(error, arty_io_host::ContextError::Driver(_)));
+            assert_eq!(error.to_string(), "I/O context retrieval cannot be nested during initialization");
+            Ok(Arc::clone(&outer))
+        })
+        .unwrap();
+    drop(resolved);
+
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn same_type_retrieval_through_another_host_rejects_reentrant_initialization() {
     let runtime = test_runtime();
     let host = host(&runtime);

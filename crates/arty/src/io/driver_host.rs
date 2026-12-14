@@ -74,13 +74,28 @@ impl RuntimeDriverHost {
         C: IoContext,
         F: FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>>,
     {
-        if Self::with_current(runtime, thread, |_| ()).is_none() {
-            return ContextLookup::NoMatchingHost(options_provider);
+        let mut options_provider = Some(options_provider);
+        match Self::with_current(runtime, thread, |host| {
+            let options_provider = options_provider.take().expect("a matching host consumes the options provider once");
+            let context = host.host.context_with::<C, _>(options_provider).map_err(|error| match error {
+                ContextError::Options(error) => Error::new(error),
+                ContextError::Unavailable => Error::io_context_unavailable(),
+                ContextError::Driver(error) => fail_runtime(&host.dispatcher, error),
+            })?;
+            runtime_error(&host.dispatcher).map_or(Ok(context), Err)
+        }) {
+            Some(result) => ContextLookup::Resolved(result),
+            None => ContextLookup::NoMatchingHost(options_provider.expect("a non-matching host leaves the options provider available")),
         }
+    }
 
-        // No user code runs between these thread-local lookups, so the host
-        // cannot be uninstalled before this call consumes the provider.
-        let result = Self::with_current(runtime, thread, |host| {
+    /// Resolves a context on the host assigned to `thread`.
+    pub(crate) fn context_current_assigned<C, F>(runtime: &IoRuntime, thread: &Thread, options_provider: F) -> Result<C, Error>
+    where
+        C: IoContext,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>>,
+    {
+        Self::with_current(runtime, thread, |host| {
             let context = host.host.context_with::<C, _>(options_provider).map_err(|error| match error {
                 ContextError::Options(error) => Error::new(error),
                 ContextError::Unavailable => Error::io_context_unavailable(),
@@ -88,8 +103,7 @@ impl RuntimeDriverHost {
             })?;
             runtime_error(&host.dispatcher).map_or(Ok(context), Err)
         })
-        .expect("a matching driver host cannot disappear during synchronous lookup");
-        ContextLookup::Resolved(result)
+        .expect("the dispatcher invokes I/O access on the worker identified by the Io thread coordinate")
     }
 
     fn with_current<R>(runtime: &IoRuntime, thread: &Thread, f: impl FnOnce(&Self) -> R) -> Option<R> {

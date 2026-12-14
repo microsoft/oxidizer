@@ -194,6 +194,8 @@ pub struct DriverHost {
     interrupt: Arc<DriverInterrupt>,
     drivers: RefCell<DriverSet>,
     initializing: Cell<bool>,
+    #[cfg(test)]
+    before_unavailable_hook: Option<Arc<dyn Fn()>>,
     _single_threaded: PhantomData<Rc<()>>,
 }
 
@@ -212,6 +214,8 @@ impl DriverHost {
             interrupt: Arc::new(DriverInterrupt::default()),
             drivers: RefCell::new(DriverSet::default()),
             initializing: Cell::new(false),
+            #[cfg(test)]
+            before_unavailable_hook: None,
             _single_threaded: PhantomData,
         }
     }
@@ -323,6 +327,10 @@ impl DriverHost {
             return Ok(context);
         }
         if self.initializing.replace(true) {
+            #[cfg(test)]
+            if let Some(hook) = &self.before_unavailable_hook {
+                hook();
+            }
             if self.runtime.is_unavailable::<C>().map_err(ContextError::Driver)? {
                 return Err(ContextError::Unavailable);
             }
@@ -362,6 +370,11 @@ impl DriverHost {
         drop(drivers);
         self.runtime.check_failed().map_err(ContextError::Driver)?;
         Ok(context)
+    }
+
+    #[cfg(test)]
+    fn set_before_unavailable_hook(&mut self, hook: Arc<dyn Fn()>) {
+        self.before_unavailable_hook = Some(hook);
     }
 
     /// Shuts down one driver that is already detached from the host.
@@ -465,15 +478,16 @@ impl Drop for DriverHost {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::sync::Arc;
+    use std::error::Error as StdError;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::task::Waker;
 
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
     use observed::Sink;
     use thread_aware::{Thread, ThreadAware, ThreadBuilder};
 
-    use crate::IoRuntime;
+    use crate::{ContextError, IoRuntime};
 
     #[derive(Clone)]
     struct TestContext;
@@ -509,6 +523,163 @@ mod tests {
         fn shutdown(self) -> Result<(), DriverError> {
             Ok(())
         }
+    }
+
+    #[derive(Clone)]
+    struct NestedTestContext;
+
+    impl ThreadAware for NestedTestContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    impl IoContext for NestedTestContext {
+        type ContextOptions = ();
+        type Driver = TestDriver;
+
+        fn new((): Self::ContextOptions) -> Self {
+            Self
+        }
+
+        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+            Ok(TestDriver)
+        }
+    }
+
+    #[derive(Clone)]
+    struct RuntimeFailingDriverContext {
+        runtime: Arc<Mutex<Option<IoRuntime>>>,
+    }
+
+    impl ThreadAware for RuntimeFailingDriverContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    impl IoContext for RuntimeFailingDriverContext {
+        type ContextOptions = Arc<Mutex<Option<IoRuntime>>>;
+        type Driver = TestDriver;
+
+        fn new(options: Self::ContextOptions) -> Self {
+            Self { runtime: options }
+        }
+
+        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+            let runtime = self
+                .runtime
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the driver factory runs once for a runtime-failing context");
+            runtime.fail(&DriverError::from_message("driver reported fatal failure"));
+            Ok(TestDriver)
+        }
+    }
+
+    #[test]
+    fn context_error_unavailable_display_explains_initialization_failure() {
+        let message = ContextError::<std::io::Error>::Unavailable.to_string();
+
+        assert!(message.contains("unavailable"));
+        assert!(message.contains("initialization failed"));
+    }
+
+    #[test]
+    fn context_error_sources_preserve_all_error_variants() {
+        let options = std::io::Error::other("options payload");
+        let unavailable = ContextError::<std::io::Error>::Unavailable;
+        let driver = ContextError::<std::io::Error>::Driver(DriverError::from_message("driver payload"));
+
+        let options = ContextError::Options(options);
+        assert_eq!(
+            StdError::source(&options)
+                .unwrap()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .to_string(),
+            "options payload"
+        );
+        assert!(StdError::source(&unavailable).is_none());
+        assert_eq!(
+            StdError::source(&driver)
+                .unwrap()
+                .downcast_ref::<DriverError>()
+                .unwrap()
+                .to_string(),
+            "driver payload"
+        );
+    }
+
+    #[test]
+    fn nested_lookup_observes_failure_recorded_during_provider() {
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        let runtime = IoRuntime::new(Sink::noop());
+        let host = runtime.clone().driver_host(thread, Waker::noop().clone()).unwrap();
+        let nested_errors = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let failing = std::thread::spawn(move || {
+            started_rx.recv().unwrap();
+            runtime.fail(&DriverError::from_message("failure during options provider"));
+            release_tx.send(()).unwrap();
+        });
+
+        let error = host
+            .context_with::<TestContext, std::convert::Infallible>(|| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                let error = host
+                    .context_with::<NestedTestContext, std::convert::Infallible>(|| Ok(()))
+                    .err()
+                    .unwrap();
+                nested_errors.lock().unwrap().push(error.to_string());
+                assert!(matches!(error, ContextError::Driver(_)));
+                Ok(())
+            })
+            .err()
+            .unwrap();
+        failing.join().unwrap();
+
+        assert!(matches!(error, ContextError::Driver(_)));
+        assert_eq!(error.to_string(), "failure during options provider");
+        assert_eq!(nested_errors.lock().unwrap().as_slice(), ["failure during options provider"]);
+    }
+
+    #[test]
+    fn nested_unavailability_check_returns_failure_without_panicking() {
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        let runtime = IoRuntime::new(Sink::noop());
+        let mut host = runtime.clone().driver_host(thread, Waker::noop().clone()).unwrap();
+        let unavailable = host
+            .context_with::<TestContext, std::io::Error>(|| Err(std::io::Error::other("options failed")))
+            .err()
+            .unwrap();
+        assert!(matches!(unavailable, ContextError::Options(_)));
+        host.set_before_unavailable_hook(Arc::new(move || {
+            runtime.fail(&DriverError::from_message("failure before availability check"));
+        }));
+
+        let error = host
+            .context_with::<NestedTestContext, std::convert::Infallible>(|| {
+                let nested = host.context::<TestContext>(()).err().unwrap();
+                assert_eq!(nested.to_string(), "failure before availability check");
+                Ok(())
+            })
+            .err()
+            .unwrap();
+
+        assert_eq!(error.to_string(), "failure before availability check");
+    }
+
+    #[test]
+    fn driver_that_fails_runtime_before_returning_is_rejected_without_panicking() {
+        let thread = ThreadBuilder::default().build(std::thread::current().id());
+        let runtime = IoRuntime::new(Sink::noop());
+        let host = runtime.clone().driver_host(thread, Waker::noop().clone()).unwrap();
+
+        let runtime_options = Arc::new(Mutex::new(Some(runtime)));
+        let error = host.context::<RuntimeFailingDriverContext>(runtime_options).err().unwrap();
+
+        assert_eq!(error.to_string(), "driver reported fatal failure");
     }
 
     #[test]

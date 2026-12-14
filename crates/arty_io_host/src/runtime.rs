@@ -52,6 +52,9 @@ struct RegisteredContext {
     context: Mutex<Option<Box<dyn ErasedContext>>>,
     /// Wakes a caller after a borrowed context becomes available again.
     context_available: Condvar,
+    /// Signals tests after a caller starts waiting to borrow the context.
+    #[cfg(test)]
+    wait_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl RegisteredContext {
@@ -63,19 +66,26 @@ impl RegisteredContext {
         // context to one caller. The caller clones it without holding the lock,
         // so user cloning code cannot poison this synchronization state.
         let context = {
-            let mut context = self
+            let context = self
                 .context
                 .lock()
                 .expect("registered contexts are never borrowed while holding their lock");
-            loop {
-                if let Some(context) = context.take() {
-                    break context;
-                }
-                context = self
-                    .context_available
-                    .wait(context)
-                    .expect("registered contexts remain available after condition-variable waits");
-            }
+            let mut context = self
+                .context_available
+                .wait_while(context, |context| {
+                    #[cfg(test)]
+                    if context.is_none()
+                        && let Some(hook) = &self.wait_hook
+                    {
+                        hook();
+                    }
+                    // #[gamma::skip(option.is_none_to_is_some, tag = "timeout", reason = "Waiting while the registered context is present blocks the first clone forever, and no caller can later return it.")]
+                    context.is_none()
+                })
+                .expect("registered contexts remain available after condition-variable waits");
+            context
+                .take()
+                .expect("wait_while returns only after the registered context is available")
         };
         let access = RegisteredContextAccess {
             registered: self,
@@ -98,6 +108,7 @@ struct RegisteredContextAccess<'a> {
 }
 
 impl Drop for RegisteredContextAccess<'_> {
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Omitting context restoration permanently blocks callers waiting to clone the registered context.")]
     fn drop(&mut self) {
         let context = self
             .context
@@ -113,6 +124,7 @@ impl Drop for RegisteredContextAccess<'_> {
             "an active access guard is the only owner of a borrowed registered context"
         );
         drop(registered);
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "A contending clone waits indefinitely if restoration does not wake it.")]
         self.registered.context_available.notify_one();
     }
 }
@@ -180,19 +192,27 @@ impl ContextSlot {
 struct InitAttemptGuard<'a>(&'a ContextSlot);
 
 impl Drop for InitAttemptGuard<'_> {
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Omitting the failure transition leaves concurrent context waiters blocked in initialization.")]
     fn drop(&mut self) {
         let mut state = self
             .0
             .state
             .lock()
             .expect("slot state remains valid because this guard records the terminal state");
+        debug_assert!(
+            matches!(state.phase, SlotPhase::Initializing),
+            "a successful publication disarms its initialization guard after releasing the state lock"
+        );
+        // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Leaving the slot in initialization blocks concurrent waiters forever.")]
         state.phase = SlotPhase::Unavailable;
         drop(state);
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Waiters cannot observe the unavailable state unless initialization notifies them.")]
         self.0.state_changed.notify_all();
     }
 }
 
 impl InitAttemptGuard<'_> {
+    // This guard drops after its caller releases the state and registry locks.
     fn disarm(self) {
         std::mem::forget(self);
     }
@@ -267,6 +287,8 @@ pub struct IoRuntime {
     resolution_hook: Option<Arc<dyn Fn(TypeId) + Send + Sync>>,
     #[cfg(test)]
     waiter_hook: Option<Arc<dyn Fn(TypeId) + Send + Sync>>,
+    #[cfg(test)]
+    initializing_hook: Option<Arc<dyn Fn(TypeId) + Send + Sync>>,
 }
 
 impl fmt::Debug for IoRuntime {
@@ -294,6 +316,8 @@ impl IoRuntime {
             resolution_hook: None,
             #[cfg(test)]
             waiter_hook: None,
+            #[cfg(test)]
+            initializing_hook: None,
         }
     }
 
@@ -342,55 +366,65 @@ impl IoRuntime {
         }
         let initialization = slot.begin_initialization().map_err(ContextError::Driver)?;
 
-        loop {
-            // This mutex protects the one initialization attempt and the
-            // published context. Its condition variable wakes waiters only
-            // when initialization publishes or closes that state.
-            let mut state = slot
-                .state
-                .lock()
-                .expect("slot state remains valid because user code never runs under its lock");
-            if let Some(message) = &state.failed {
-                return Err(ContextError::Driver(DriverError::from_message(message.as_ref())));
-            }
-            match &state.phase {
-                SlotPhase::Ready { context, role } => {
-                    let context = Arc::clone(context);
-                    let role = *role;
-                    drop(state);
-                    return Ok(Resolution {
-                        context: context.clone_context::<C>(),
-                        role,
-                        initialization,
-                    });
+        // This mutex protects the one initialization attempt and the
+        // published context. Its condition variable wakes waiters only
+        // when initialization publishes or closes that state.
+        let state = slot
+            .state
+            .lock()
+            .expect("slot state remains valid because user code never runs under its lock");
+        let mut state = slot
+            .state_changed
+            .wait_while(state, |state| {
+                let initializing = matches!(state.phase, SlotPhase::Initializing);
+                #[cfg(test)]
+                if initializing
+                    && state.failed.is_none()
+                    && let Some(hook) = &self.waiter_hook
+                {
+                    hook(context_type);
                 }
-                SlotPhase::Initializing => {
-                    #[cfg(test)]
-                    if let Some(hook) = &self.waiter_hook {
-                        hook(context_type);
-                    }
-                    state = slot
-                        .state_changed
-                        .wait(state)
-                        .expect("slot state remains valid after a condition-variable wait");
-                }
-                SlotPhase::Uninitialized => {
-                    state.phase = SlotPhase::Initializing;
-                    break;
-                }
-                SlotPhase::Unavailable => return Err(ContextError::Unavailable),
-            }
+                // #[gamma::skip(logical.and_remove_left, tag = "timeout", reason = "Deleting the left operand leaves `state.failed.is_none()` and blocks the first healthy initializer.")]
+                // #[gamma::skip(logical.and_remove_right, tag = "timeout", reason = "Deleting the right operand leaves `initializing` and keeps a waiter asleep after a fatal failure.")]
+                // #[gamma::skip(logical.and_to_or, tag = "timeout", reason = "Replacing `&&` with `||` blocks the first healthy initializer.")]
+                initializing && state.failed.is_none()
+            })
+            .expect("slot state remains valid after a condition-variable wait");
+        if let Some(message) = &state.failed {
+            return Err(ContextError::Driver(DriverError::from_message(message.as_ref())));
         }
+        match &state.phase {
+            SlotPhase::Ready { context, role } => {
+                let context = Arc::clone(context);
+                let role = *role;
+                drop(state);
+                return Ok(Resolution {
+                    context: context.clone_context::<C>(),
+                    role,
+                    initialization,
+                });
+            }
+            SlotPhase::Uninitialized => state.phase = SlotPhase::Initializing,
+            SlotPhase::Initializing | SlotPhase::Unavailable => return Err(ContextError::Unavailable),
+        }
+        drop(state);
 
         // This guard permanently closes the slot if initialization returns or
-        // unwinds. It is disarmed before Ready becomes visible.
+        // unwinds. It is disarmed after Ready becomes visible.
         let attempt = InitAttemptGuard(&slot);
+        #[cfg(test)]
+        if let Some(hook) = &self.initializing_hook {
+            hook(context_type);
+        }
         self.check_failed().map_err(ContextError::Driver)?;
         let options = options_provider().map_err(ContextError::Options)?;
         let context = C::new(options);
         let registered = Arc::new(RegisteredContext {
+            // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "Publishing no context makes the initializer and concurrent waiters wait forever for a value that cannot be returned.")]
             context: Mutex::new(Some(Box::new(NeutralContext(context)))),
             context_available: Condvar::new(),
+            #[cfg(test)]
+            wait_hook: None,
         });
 
         // Holding the registry through the slot update prevents failure from
@@ -414,14 +448,19 @@ impl IoRuntime {
             registry.has_primary = true;
             DriverRole::Primary
         };
+        // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Concurrent waiters remain blocked if the slot stays in initialization.")]
         state.phase = SlotPhase::Ready {
             context: Arc::clone(&registered),
             role,
         };
-        attempt.disarm();
-        slot.state_changed.notify_all();
+        // The state and registry locks must be released before `Drop` can run.
+        // A failed disarm then records unavailability without re-locking either
+        // mutex on this thread.
         drop(state);
         drop(registry);
+        attempt.disarm();
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Concurrent waiters remain blocked if Ready publication does not wake them.")]
+        slot.state_changed.notify_all();
 
         Ok(Resolution {
             context: registered.clone_context::<C>(),
@@ -448,9 +487,9 @@ impl IoRuntime {
             .state
             .lock()
             .expect("slot state remains valid because user code never runs under its lock");
-        if let Some(message) = &state.failed {
-            return Err(DriverError::from_message(message.as_ref()));
-        }
+        // `registry.check()` above and this slot read share the registry lock.
+        // `fail()` records every slot failure while holding that same lock, so
+        // a checked registry cannot contain a failed slot.
         Ok(matches!(state.phase, SlotPhase::Unavailable))
     }
 
@@ -469,7 +508,9 @@ impl IoRuntime {
                 .state
                 .lock()
                 .expect("slot state remains valid because user code never runs under its lock");
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Waiters cannot observe a fatal failure if the slot never records the registry failure message.")]
             state.failed.get_or_insert_with(|| Arc::clone(&message));
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Resolvers wait forever if a fatal runtime failure does not wake them.")]
             slot.state_changed.notify_all();
             drop(state);
         }
@@ -488,6 +529,11 @@ impl IoRuntime {
     #[cfg(test)]
     fn set_waiter_hook(&mut self, hook: Arc<dyn Fn(TypeId) + Send + Sync>) {
         self.waiter_hook = Some(hook);
+    }
+
+    #[cfg(test)]
+    fn set_initializing_hook(&mut self, hook: Arc<dyn Fn(TypeId) + Send + Sync>) {
+        self.initializing_hook = Some(hook);
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> {
@@ -514,13 +560,13 @@ mod tests {
 
     use std::any::TypeId;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, Mutex, mpsc};
+    use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 
     use arty_io_core::{Driver, DriverError, DriverOptions, DriverRole, IoContext};
     use observed::Sink;
     use thread_aware_core::{Thread, ThreadAware};
 
-    use super::{ContextError, IoRuntime, SlotPhase};
+    use super::{ContextError, IoRuntime, NeutralContext, RegisteredContext, SlotPhase};
 
     #[derive(Clone)]
     struct TestContext;
@@ -534,6 +580,30 @@ mod tests {
     struct CloneTrackingContext {
         is_original: bool,
         was_cloned_from_original: bool,
+    }
+
+    struct BlockingCloneState {
+        started: Mutex<Option<mpsc::Sender<()>>>,
+        release: (Mutex<bool>, Condvar),
+    }
+
+    struct BlockingCloneContext {
+        state: Arc<BlockingCloneState>,
+    }
+
+    impl Clone for BlockingCloneContext {
+        fn clone(&self) -> Self {
+            let started = self.state.started.lock().unwrap().take();
+            if let Some(started) = started {
+                started.send(()).unwrap();
+                let (released, changed) = &self.state.release;
+                let released = released.lock().unwrap();
+                let _released = changed.wait_while(released, |released| !*released).unwrap();
+            }
+            Self {
+                state: Arc::clone(&self.state),
+            }
+        }
     }
 
     impl Clone for CloneTrackingContext {
@@ -609,6 +679,23 @@ mod tests {
                 is_original: true,
                 was_cloned_from_original: false,
             }
+        }
+
+        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+            Ok(TestDriver)
+        }
+    }
+
+    impl ThreadAware for BlockingCloneContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    impl IoContext for BlockingCloneContext {
+        type ContextOptions = Arc<BlockingCloneState>;
+        type Driver = TestDriver;
+
+        fn new(options: Self::ContextOptions) -> Self {
+            Self { state: options }
         }
 
         fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
@@ -740,6 +827,49 @@ mod tests {
         assert!(matches!(error, ContextError::Driver(_)));
         assert_eq!(error.to_string(), "fatal failure after registry check");
         assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn failure_after_initializing_transition_prevents_options_provider() {
+        let mut runtime = IoRuntime::new(Sink::noop());
+        let (initializing_tx, initializing_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        runtime.set_initializing_hook(Arc::new(move |context_type| {
+            assert_eq!(context_type, TypeId::of::<TestContext>());
+            initializing_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+        }));
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+
+        let lookup = std::thread::spawn({
+            let runtime = runtime.clone();
+            let provider_calls = Arc::clone(&provider_calls);
+            move || {
+                runtime.resolve_context::<TestContext, std::convert::Infallible>(move || {
+                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        });
+        initializing_rx.recv().unwrap();
+        runtime.fail(&DriverError::from_message("failed during initialization"));
+        release_tx.send(()).unwrap();
+
+        let error = lookup.join().unwrap().err().unwrap();
+        assert!(matches!(error, ContextError::Driver(_)));
+        assert_eq!(error.to_string(), "failed during initialization");
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn is_unavailable_returns_fatal_runtime_error() {
+        let runtime = IoRuntime::new(Sink::noop());
+        runtime.fail(&DriverError::from_message("fatal availability failure"));
+
+        let error = runtime.is_unavailable::<TestContext>().err().unwrap();
+
+        assert_eq!(error.to_string(), "fatal availability failure");
     }
 
     #[test]
@@ -966,5 +1096,36 @@ mod tests {
             .downcast_ref::<CloneTrackingContext>()
             .unwrap();
         assert!(original.is_original);
+    }
+
+    #[test]
+    fn registered_context_waiter_receives_clone_after_borrow_returns() {
+        let (clone_started_tx, clone_started_rx) = mpsc::channel();
+        let (wait_started_tx, wait_started_rx) = mpsc::channel();
+        let state = Arc::new(BlockingCloneState {
+            started: Mutex::new(Some(clone_started_tx)),
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let registered = Arc::new(RegisteredContext {
+            context: Mutex::new(Some(Box::new(NeutralContext(BlockingCloneContext { state: Arc::clone(&state) })))),
+            context_available: Condvar::new(),
+            wait_hook: Some(Arc::new(move || wait_started_tx.send(()).unwrap())),
+        });
+
+        let first = std::thread::spawn({
+            let registered = Arc::clone(&registered);
+            move || registered.clone_context::<BlockingCloneContext>()
+        });
+        clone_started_rx.recv().unwrap();
+        let second = std::thread::spawn({
+            let registered = Arc::clone(&registered);
+            move || registered.clone_context::<BlockingCloneContext>()
+        });
+        wait_started_rx.recv().unwrap();
+        *state.release.0.lock().unwrap() = true;
+        state.release.1.notify_all();
+
+        first.join().unwrap();
+        second.join().unwrap();
     }
 }

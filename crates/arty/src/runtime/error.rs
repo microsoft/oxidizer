@@ -161,6 +161,8 @@ impl StdError for SharedDriverError {
 mod tests {
     use std::io;
 
+    use thread_aware::ThreadBuilder;
+
     use super::*;
 
     #[test]
@@ -175,6 +177,19 @@ mod tests {
         assert_eq!(
             error.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn relocation_preserves_typed_source() {
+        let mut error = Error::new(io::Error::other("options failed"));
+        let destination = ThreadBuilder::default().build(std::thread::current().id());
+
+        error.relocate(None, &destination);
+
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<io::Error>().unwrap().to_string(),
+            "options failed"
         );
     }
 
