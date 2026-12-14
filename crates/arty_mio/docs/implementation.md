@@ -12,14 +12,13 @@ active drivers in a mutex-guarded `HashMap<ThreadId, Arc<WorkerState>>`.
 During registration, `MioContext::registration_worker` resolves the target
 worker through a deliberate lookup chain:
 
-1. **Fast path**: if the retained `WorkerState` already belongs to
-   `thread::current().id()`, reuse it without acquiring `ContextState`'s lock.
-2. **Current-thread lookup**: query `ContextState::worker(current)` so a
-   context moved or cloned onto an Arty worker still binds new sources to that
-   worker's local driver without relying on global state.
-3. **Retained fallback**: if the calling thread has no driver of its own, fall
-   back to the retained `WorkerState`, supporting registration from helper or
-   blocking threads.
+1. **Current-thread lookup**: lock `ContextState` and query its active worker
+   map for `thread::current().id()`, so a context moved or cloned onto an Arty
+   worker still binds new sources to that worker's local driver without
+   relying on global state.
+2. **Retained fallback**: if the calling thread has no active driver of its
+   own, fall back to the retained `WorkerState`, supporting registration from
+   helper or blocking threads.
 
 `ThreadAware::relocate` uses `ContextState::try_worker` (`try_lock_result`)
 rather than a blocking lock acquisition. Blocking during relocation could stall
@@ -235,11 +234,17 @@ direction; once consumed, `inner.closed` wins and all subsequent polls return
 `WorkerState::failure` is a first-write-wins `Mutex<Option<WorkerFailure>>`
 slot covering all post-creation failures that cannot be returned directly to a
 caller (deregistration errors in `Registered::drop` or rollback, and poll
-failures on the secondary helper thread). The first failure populates the slot
-and schedules an owner wake via a `WakeOwner` RAII guard; later failures never
-overwrite the original root cause. Recording the failure before running
-telemetry or waking the owner ensures a panic in either cannot drop the root
-cause or leave the worker unnotified.
+failures on the secondary helper thread). The first recorded failure stays in
+the slot until `take_failure` removes it during a driver cycle or shutdown.
+Later records do not overwrite it while it remains there.
+
+The secondary helper calls `wake_owner` directly after it records the first
+helper failure. Registration rollback and `Registered::drop` instead use a
+source-side `WakeOwner` guard that attempts the wake when the operation leaves
+its error-handling scope. Each path records the failure before telemetry and
+before it attempts the owner notification. A panic during those later steps
+therefore does not replace the retained cause, and the wake attempt does not
+claim that owner notification completed.
 
 To prevent tight failure loops from flooding the telemetry sink, `ContextState`
 and `WorkerState` gate attachment, registration, and deregistration failure

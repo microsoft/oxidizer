@@ -379,7 +379,9 @@ fn readiness_signals(
 pub(crate) struct RegistrationEntry {
     /// Readiness and waiter state updated from worker event delivery and task polls.
     inner: Mutex<RegistrationInner>,
-    /// Fast closure flag used by source access before it locks detailed state.
+    /// Lock-free gate for fresh source borrows.
+    ///
+    /// [`Self::close_and_take_waiters`] publishes the separate readiness transition under the mutex.
     closed: AtomicBool,
 }
 
@@ -410,22 +412,14 @@ impl RegistrationEntry {
                 if wake_write { inner.write.mark_ready() } else { None },
             )
         };
-        if let Some(waiter) = read_waiter {
-            waiter.wake();
-        }
-        if let Some(waiter) = write_waiter {
-            waiter.wake();
-        }
+        // #[gamma::skip(call_result.default, reason = "wake_waiters returns unit, so replacing its result with Default::default() is an equivalent mutant.")]
+        wake_waiters(<[Option<Waker>; 2]>::from((read_waiter, write_waiter)));
     }
 
     pub(crate) fn close(&self) {
         let (read_waiter, write_waiter) = self.close_and_take_waiters();
-        if let Some(waiter) = read_waiter {
-            waiter.wake();
-        }
-        if let Some(waiter) = write_waiter {
-            waiter.wake();
-        }
+        // #[gamma::skip(call_result.default, reason = "wake_waiters returns unit, so replacing its result with Default::default() is an equivalent mutant.")]
+        wake_waiters(<[Option<Waker>; 2]>::from((read_waiter, write_waiter)));
     }
 
     pub(crate) fn close_and_take_waiters(&self) -> (Option<Waker>, Option<Waker>) {
@@ -455,18 +449,15 @@ impl RegistrationEntry {
                 let mut inner = self.inner.lock();
                 let closed = inner.closed;
                 let state = inner.direction_mut(direction);
-                if matches!(state, DirectionState::Ready) {
-                    *state = DirectionState::Idle;
-                    return Poll::Ready(Ok(()));
-                }
-                // #[gamma::skip(cond.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
-                if closed {
-                    return Poll::Ready(Err(RegistrationClosed::new()));
-                }
                 match state {
+                    DirectionState::Ready => {
+                        *state = DirectionState::Idle;
+                        return Poll::Ready(Ok(()));
+                    }
+                    // #[gamma::skip(match_guard.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
+                    _ if closed => return Poll::Ready(Err(RegistrationClosed::new())),
                     DirectionState::Waiting(waiter) => !waiter.will_wake(waker),
                     DirectionState::Idle => true,
-                    DirectionState::Ready => unreachable!("ready state returns from this lock scope above"),
                 }
             };
             // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
@@ -479,20 +470,16 @@ impl RegistrationEntry {
                 let mut inner = self.inner.lock();
                 let closed = inner.closed;
                 let state = inner.direction_mut(direction);
-                if matches!(state, DirectionState::Ready) {
-                    WaiterUpdate::Ready(replacement)
-                } else if closed {
-                    WaiterUpdate::Closed(replacement)
-                // #[gamma::skip(cond.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
-                } else if matches!(state, DirectionState::Waiting(waiter) if waiter.will_wake(waker)) {
-                    WaiterUpdate::Unchanged(replacement)
-                } else {
-                    let displaced = match std::mem::replace(state, DirectionState::Waiting(replacement)) {
-                        DirectionState::Waiting(waiter) => Some(waiter),
-                        DirectionState::Idle => None,
-                        DirectionState::Ready => unreachable!("ready state selects its own update above"),
-                    };
-                    WaiterUpdate::Replaced(displaced)
+                match state {
+                    DirectionState::Ready => WaiterUpdate::Ready(replacement),
+                    _ if closed => WaiterUpdate::Closed(replacement),
+                    // #[gamma::skip(match_guard.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
+                    DirectionState::Waiting(waiter) if waiter.will_wake(waker) => WaiterUpdate::Unchanged(replacement),
+                    DirectionState::Waiting(waiter) => WaiterUpdate::Replaced(Some(std::mem::replace(waiter, replacement))),
+                    DirectionState::Idle => {
+                        *state = DirectionState::Waiting(replacement);
+                        WaiterUpdate::Replaced(None)
+                    }
                 }
             };
             match update {
@@ -514,6 +501,48 @@ impl RegistrationEntry {
                     return Poll::Pending;
                 }
             }
+        }
+    }
+}
+
+/// Wakes extracted waiters while preserving remaining work if one wake panics.
+pub(crate) fn wake_waiters(waiters: impl IntoIterator<Item = Option<Waker>>) {
+    let mut wake_waiters = WakeWaiters {
+        remaining: waiters.into_iter(),
+    };
+    wake_waiters.wake_all();
+}
+
+/// Owns extracted waiters until each waker has run outside readiness locks.
+struct WakeWaiters<I>
+where
+    I: Iterator<Item = Option<Waker>>,
+{
+    /// Extracted waiters that have not run yet.
+    remaining: I,
+}
+
+impl<I> WakeWaiters<I>
+where
+    I: Iterator<Item = Option<Waker>>,
+{
+    /// Takes and wakes each remaining waker in its established order.
+    fn wake_all(&mut self) {
+        for waiter in self.remaining.by_ref().flatten() {
+            waiter.wake();
+        }
+    }
+}
+
+impl<I> Drop for WakeWaiters<I>
+where
+    I: Iterator<Item = Option<Waker>>,
+{
+    fn drop(&mut self) {
+        for waiter in self.remaining.by_ref().flatten() {
+            // A panic brought execution here, so suppress later wake panics to
+            // preserve the original payload and finish invoking every waiter.
+            _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waiter.wake()));
         }
     }
 }
@@ -861,6 +890,43 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_waiter_drops_a_panicking_displaced_waker_outside_the_lock() {
+        let state = RegistrationEntry::default();
+        let displaced = panic_drop_clone_waker(|| {});
+        assert!(state.poll_read(&displaced).is_pending());
+
+        let result = catch_unwind(AssertUnwindSafe(|| state.poll_read(Waker::noop())));
+        _ = result.unwrap_err();
+
+        state.notify_signals(READABLE);
+        assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Ok(()))));
+    }
+
+    #[test]
+    fn waiter_wake_panic_does_not_skip_the_other_readiness_direction() {
+        for close in [false, true] {
+            let state = RegistrationEntry::default();
+            let read = StdArc::new(PanickingWake::new("scripted read waiter panic"));
+            let write = StdArc::new(PanickingWake::new("scripted write waiter panic"));
+            let read_waker = Waker::from(StdArc::clone(&read));
+            assert!(state.poll_read(&read_waker).is_pending());
+            assert!(state.poll_write(&Waker::from(StdArc::clone(&write))).is_pending());
+
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                if close {
+                    state.close();
+                } else {
+                    state.notify_signals(ERROR);
+                }
+            }));
+
+            let payload = panic.unwrap_err();
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"scripted read waiter panic"));
+            assert_eq!((read.count(), write.count()), (1, 1));
+        }
+    }
+
+    #[test]
     fn readiness_waiters_handoff_across_threads() {
         for (read, close) in [(true, false), (false, false), (true, true), (false, true)] {
             let state = StdArc::new(RegistrationEntry::default());
@@ -1129,6 +1195,36 @@ mod tests {
 
         fn wake_by_ref(self: &StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Records and then panics from readiness wake to exercise cleanup.
+    struct PanickingWake {
+        /// Counts calls so tests can observe that every extracted waiter ran.
+        count: AtomicUsize,
+        /// Panic payload that identifies which waiter ran first.
+        payload: &'static str,
+    }
+
+    impl PanickingWake {
+        /// Creates a waiter that reports the requested panic payload.
+        fn new(payload: &'static str) -> Self {
+            Self {
+                count: AtomicUsize::new(0),
+                payload,
+            }
+        }
+
+        /// Returns the number of wake requests this waiter observed.
+        fn count(&self) -> usize {
+            self.count.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Wake for PanickingWake {
+        fn wake(self: StdArc<Self>) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            std::panic::panic_any(self.payload);
         }
     }
 

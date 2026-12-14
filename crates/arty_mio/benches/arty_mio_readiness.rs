@@ -106,12 +106,13 @@ impl UdpReadinessState {
 
     /// Stages readable readiness and lets configured interests collect events.
     fn deliver_readable(&mut self) {
+        let read = Arc::new(ReadinessWake::default());
+        assert!(
+            poll_read(&self.registration, &Waker::from(Arc::clone(&read))).is_pending(),
+            "read readiness must not be present before readable setup"
+        );
         self.sender.send(&[1]).unwrap();
-        self.driver
-            .as_mut()
-            .unwrap()
-            .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
-            .unwrap();
+        self.drive_until_notified(&read, "readable readiness setup timed out");
     }
 
     /// Waits until one registration reports both configured readiness directions.
@@ -142,11 +143,27 @@ impl UdpReadinessState {
 
     /// Records writable readiness before a measured poll.
     fn deliver_writable(&mut self) {
-        self.driver
-            .as_mut()
-            .unwrap()
-            .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
-            .unwrap();
+        let write = Arc::new(ReadinessWake::default());
+        assert!(
+            poll_write(&self.registration, &Waker::from(Arc::clone(&write))).is_pending(),
+            "write readiness must not be present before writable setup"
+        );
+        self.drive_until_notified(&write, "writable readiness setup timed out");
+    }
+
+    /// Runs bounded setup cycles until the requested waiter receives readiness.
+    fn drive_until_notified(&mut self, wake: &ReadinessWake, timeout: &str) {
+        // This is a last-chance setup guard; loopback readiness should arrive
+        // sooner, while a driver regression must not leave setup unbounded.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !wake.notified() {
+            self.driver
+                .as_mut()
+                .unwrap()
+                .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
+                .unwrap();
+            assert!(Instant::now() < deadline, "{timeout}");
+        }
     }
 
     /// Clears the datagram queue after a readable benchmark iteration.

@@ -50,9 +50,11 @@ registered them.
 
 ## Source ownership
 
-`MioContext::register` takes ownership of a `Source + Send + 'static` and runs
-Mio's registration and deregistration callbacks synchronously on the calling
-thread.
+`MioContext::register` takes ownership of a `Source + Send + 'static`. It runs
+Mio's registration and rollback callbacks synchronously on the thread that
+calls `register`. If deregistration is needed when the owner drops a
+`Registered<S>`, the callback runs synchronously on the dropping thread. This
+thread can differ from the thread that called `register`.
 
 - On success, the returned `Registered<S>` owns the source, exposes its
   assigned Mio `Token`, and grants shared (`source`) and exclusive

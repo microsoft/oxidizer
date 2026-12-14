@@ -11,11 +11,12 @@
 //!
 //! [`MioContext`] selects the Arty worker that observes a new source.
 //! [`MioContext::register`] returns one [`Registered`] value that owns the
-//! source. Custom [`Source`](mio::event::Source) callbacks run on the calling
-//! thread. The source's `register` and `deregister` callbacks must finish
-//! without waiting for work on the selected worker, later shutdown steps, or
-//! synchronous shutdown of the same driver. Shutdown waits for these
-//! callbacks, including registration rollback and drop-time deregistration.
+//! source. Custom [`Source`](mio::event::Source) registration callbacks run on
+//! the registration calling thread. If deregistration is needed, it runs on the
+//! dropping thread. The source callbacks must finish without waiting for work
+//! on the selected worker, later shutdown steps, or synchronous shutdown of
+//! the same driver. Shutdown waits for these callbacks, including registration
+//! rollback and drop-time deregistration.
 //!
 //! [`MioContext::register`] returns [`RegisterError`] when registration fails.
 //! [`Registered`] provides shared and exclusive source access. Read and write
@@ -38,6 +39,7 @@
 //!     let mut registration = io
 //!         .register(socket, Interest::READABLE)
 //!         .map_err(io::Error::other)?;
+//!     // This example expects one-byte datagrams.
 //!     let mut buffer = [0; 1];
 //!
 //!     loop {

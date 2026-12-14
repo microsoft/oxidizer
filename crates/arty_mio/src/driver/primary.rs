@@ -37,11 +37,8 @@ impl PrimaryDriver {
 
     pub(super) fn execute_cycle(&mut self, worker: &Arc<WorkerState>, max_wait: Duration) -> Result<(), WorkerFailure> {
         self.execute_cycle_with(worker, max_wait, |poll, events, batch, timeout| {
-            poll.poll(events, timeout).map(|()| {
-                batch.clear();
-                batch.extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
-                events.iter().count() == events.capacity()
-            })
+            // #[gamma::skip(call_result.default, reason = "Filling the entire native OS poll buffer in one syscall is not deterministically reproducible in a unit test; collect_batch full-buffer detection and execute_cycle_with owner waking are tested directly.")]
+            poll.poll(events, timeout).map(|()| collect_batch(events, batch))
         })
     }
 
@@ -58,6 +55,7 @@ impl PrimaryDriver {
         let poll_result = poll(&mut self.poll, &mut self.events, &mut self.batch, poll_timeout(max_wait));
         poll_with(poll_result, |event_buffer_full| {
             worker.dispatch_batch(&self.batch, &mut self.resolved);
+            // #[gamma::skip(cond.always_true, reason = "An extra owner wake is permitted because driver wake requests may be spurious.")]
             if event_buffer_full {
                 worker.wake_owner();
             }
@@ -74,6 +72,13 @@ impl PrimaryDriver {
     ) -> Result<(), WorkerFailure> {
         self.execute_cycle_with(worker, max_wait, poll)
     }
+}
+
+/// Clears a dispatch batch, refills it from native events, and reports capacity pressure.
+pub(super) fn collect_batch(events: &Events, batch: &mut Vec<Event>) -> bool {
+    batch.clear();
+    batch.extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
+    events.iter().count() == events.capacity()
 }
 
 /// Selects no timeout only for an unlimited Arty wait.

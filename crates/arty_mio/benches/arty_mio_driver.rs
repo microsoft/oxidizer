@@ -41,8 +41,8 @@ const LOW_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1).unwrap();
 const HIGH_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
 // These deliberately arbitrary payload points compare small and large transfers.
 // Keep the numeric benchmark case labels synchronized when retuning them.
-const LOW_PAYLOAD: usize = 64;
-const HIGH_PAYLOAD: usize = 65_536;
+const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 
 /// Stubs OS registration so driver bookkeeping can be measured independently.
 #[derive(Default)]
@@ -211,12 +211,12 @@ struct TcpRoundtripState {
 }
 
 impl TcpRoundtripState {
-    fn new(payload_size: usize) -> Self {
+    fn new(payload_size: NonZeroUsize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept()?;
-            let mut buffer = vec![0; payload_size];
+            let mut buffer = vec![0; payload_size.get()];
             loop {
                 match stream.read_exact(&mut buffer) {
                     Ok(()) => stream.write_all(&buffer)?,
@@ -232,8 +232,8 @@ impl TcpRoundtripState {
         let registration = io.register(stream, Interest::READABLE | Interest::WRITABLE).unwrap();
         Self {
             registration: Some(registration),
-            payload: vec![0xA5; payload_size],
-            received: vec![0; payload_size],
+            payload: vec![0xA5; payload_size.get()],
+            received: vec![0; payload_size.get()],
             server: Some(server),
             driver: Some(driver),
         }
@@ -276,7 +276,8 @@ impl TcpRoundtripState {
                 Err(error) => panic!("TCP read failed: {error}"),
             }
         }
-        self.received.iter().fold(0_usize, |sum, byte| sum ^ *byte as usize)
+        _ = black_box(self.received.as_slice());
+        read
     }
 
     fn wait_write(&mut self) {
@@ -338,9 +339,18 @@ impl TcpRoundtripState {
 
 impl Drop for TcpRoundtripState {
     fn drop(&mut self) {
-        self.close_client();
-        if let Some(server) = self.server.take() {
-            _ = server.join();
+        // Normal teardown reports fixture failures, while cleanup during an
+        // existing panic must not replace the original panic with another.
+        if std::thread::panicking() {
+            self.registration.take();
+            if let Some(driver) = self.driver.take() {
+                _ = driver.shutdown();
+            }
+            if let Some(server) = self.server.take() {
+                _ = server.join();
+            }
+        } else {
+            self.finish().unwrap();
         }
     }
 }
@@ -589,7 +599,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 
     let mut tcp = criterion.benchmark_group(TCP_ROUNDTRIP_GROUP);
     for (size, identity) in [(LOW_PAYLOAD, TCP_ROUNDTRIP_LOW), (HIGH_PAYLOAD, TCP_ROUNDTRIP_HIGH)] {
-        tcp.throughput(Throughput::Bytes(size as u64));
+        tcp.throughput(Throughput::Bytes(size.get() as u64));
         let mut state = TcpRoundtripState::new(size);
         tcp.bench_function(identity.benchmark_name(), |bencher| {
             bencher.iter(|| black_box(state.roundtrip()));

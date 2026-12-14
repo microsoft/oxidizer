@@ -17,14 +17,15 @@ use performables::arc::Arc;
 
 use super::lifecycle::{DriverMode, PollWakeDeactivation, ShutdownCleanup};
 use super::poll_wake::PollWake;
-use super::primary::{PrimaryDriver, poll_timeout, poll_with};
+use super::primary::{PrimaryDriver, collect_batch, poll_timeout, poll_with};
 use super::secondary::{
-    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, run_secondary_thread, start_secondary,
+    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, receive_started_and_join, record_runtime_result,
+    run_secondary_thread, start_secondary,
 };
 use super::{EVENT_CAPACITY, EVENT_DISPATCH_BUDGET};
 use crate::error::{NativePollFailed, PollCreationFailed, SecondaryThreadStoppedDuringCreation};
 use crate::registration::RegistrationEntry;
-use crate::worker::WorkerState;
+use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
@@ -126,6 +127,32 @@ fn secondary_startup_preserves_the_first_shared_cause() {
 
     let error = receive_started(&shared, &started_rx).err().unwrap();
     assert_error_chain_contains(&error, "could not create its native poll", "scripted first creation failure");
+}
+
+#[test]
+fn secondary_startup_returns_the_typed_error_after_the_helper_exits_normally() {
+    let shared = SecondaryShared::default();
+    let (started_tx, started_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || drop(started_tx));
+
+    let error = receive_started_and_join(&shared, &started_rx, thread).err().unwrap();
+    assert!(error.source().unwrap().is::<SecondaryThreadStoppedDuringCreation>());
+}
+
+#[test]
+fn secondary_startup_propagates_the_helper_panic() {
+    let shared = SecondaryShared::default();
+    let (started_tx, started_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _started_tx = started_tx;
+        panic!("scripted secondary startup panic");
+    });
+
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        _ = receive_started_and_join(&shared, &started_rx, thread);
+    }));
+    let payload = panic.unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"scripted secondary startup panic"));
 }
 
 #[test]
@@ -242,6 +269,38 @@ fn poll_wake_by_value_wakes_and_deactivation_is_latched() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn poll_wake_by_ref_wakes_the_native_poll() {
+    let mut poll = Poll::new().unwrap();
+    let mut events = Events::with_capacity(1);
+    let (wake, _native) = PollWake::new_shared(poll.registry()).unwrap();
+    let wake = Waker::from(StdArc::new(wake));
+
+    wake.wake_by_ref();
+    poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+
+    assert_eq!(events.iter().next().unwrap().token(), DRIVER_WAKE_TOKEN);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn collect_batch_reports_whether_the_native_buffer_is_full() {
+    let full_events = wake_events_for([Token(1)]);
+    let mut full_batch = Vec::new();
+    assert!(collect_batch(&full_events, &mut full_batch));
+    assert_eq!(full_batch.len(), full_events.capacity());
+
+    let mut poll = Poll::new().unwrap();
+    let waker = MioWaker::new(poll.registry(), Token(1)).unwrap();
+    let mut partial_events = Events::with_capacity(2);
+    waker.wake().unwrap();
+    poll.poll(&mut partial_events, Some(Duration::ZERO)).unwrap();
+    let mut partial_batch = Vec::new();
+    assert!(!collect_batch(&partial_events, &mut partial_batch));
+    assert_eq!(partial_batch.len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_helper_panic_resumes_during_shutdown() {
     let (panic_tx, panic_rx) = mpsc::channel();
     let owner_waker = Waker::from(StdArc::new(PanickingWake(panic_tx)));
@@ -334,20 +393,23 @@ fn primary_dispatch_clears_the_previous_batch() {
     assert!(first.poll_read(&Waker::from(StdArc::clone(&first_wake))).is_pending());
     assert!(second.poll_read(&Waker::from(StdArc::clone(&second_wake))).is_pending());
     let mut driver = PrimaryDriver::new(poll);
-    let mut source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let sender = StdUdpSocket::bind("127.0.0.1:0").unwrap();
-    worker.registry().register(&mut source, first_token, Interest::READABLE).unwrap();
 
-    sender.send_to(&[1], source.local_addr().unwrap()).unwrap();
-    driver.execute_cycle(&worker, Duration::from_secs(1)).unwrap();
+    driver
+        .execute_cycle_with_poll(&worker, Duration::ZERO, |_, events, batch, _| {
+            *events = wake_events_for([first_token]);
+            Ok(collect_batch(events, batch))
+        })
+        .unwrap();
     assert_eq!((first_wake.count(), second_wake.count()), (1, 0));
     assert!(first.poll_read(Waker::noop()).is_ready());
     assert!(first.poll_read(&Waker::from(StdArc::clone(&first_wake))).is_pending());
 
-    worker.registry().deregister(&mut source).unwrap();
-    worker.registry().register(&mut source, second_token, Interest::READABLE).unwrap();
-    sender.send_to(&[1], source.local_addr().unwrap()).unwrap();
-    driver.execute_cycle(&worker, Duration::from_secs(1)).unwrap();
+    driver
+        .execute_cycle_with_poll(&worker, Duration::ZERO, |_, events, batch, _| {
+            *events = wake_events_for([second_token]);
+            Ok(collect_batch(events, batch))
+        })
+        .unwrap();
 
     assert_eq!((first_wake.count(), second_wake.count()), (1, 1));
 }
@@ -524,6 +586,17 @@ fn secondary_cycle_resumes_and_wakes_owner_for_remaining_events() {
 
 fn wake_event() -> mio::event::Event {
     wake_event_for(Token(0))
+}
+
+fn wake_events_for<const N: usize>(tokens: [Token; N]) -> Events {
+    let mut poll = Poll::new().unwrap();
+    let wakers = tokens.map(|token| MioWaker::new(poll.registry(), token).unwrap());
+    for waker in &wakers {
+        waker.wake().unwrap();
+    }
+    let mut events = Events::with_capacity(N);
+    poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+    events
 }
 
 fn wake_event_for(token: Token) -> mio::event::Event {

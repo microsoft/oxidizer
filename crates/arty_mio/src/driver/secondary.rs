@@ -61,7 +61,6 @@ impl SecondaryDriver {
                     let registry = clone_registry(poll.registry()).map_err(RegistryCloneFailed::from)?;
                     Ok((poll, poll_waker, shutdown_waker, registry))
                 })();
-                // #[gamma::skip(call_result.default, tag = "timeout", reason = "Replacing the helper invocation with its unit default prevents the helper from publishing startup completion.")]
                 run_secondary_thread(created, &shared, &started_tx);
             }
         });
@@ -69,7 +68,7 @@ impl SecondaryDriver {
         let thread = spawn_result.map_err(SecondaryThreadSpawnFailed::from)?;
 
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Startup-error behavior is asserted through receive_started; this propagation only forwards its result.")]
-        let (poll_waker, shutdown_waker, registry) = receive_started(&shared, &started_rx)?;
+        let ((poll_waker, shutdown_waker, registry), thread) = receive_started_and_join(&shared, &started_rx, thread)?;
         Ok((
             Self {
                 shared,
@@ -103,12 +102,16 @@ impl SecondaryDriver {
     }
 
     /// Requests helper termination and interrupts a blocked native poll.
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Omitting shutdown signaling prevents the helper thread from terminating, so join blocks indefinitely.")]
     pub(super) fn request_shutdown(&self) {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Omitting shutdown signaling prevents the helper thread from terminating, so join blocks indefinitely.")]
         self.shared.set_shutdown();
+        // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Omitting the native wake prevents the helper thread from leaving a blocked poll, so join blocks indefinitely.")]
         _ = self.shutdown_waker.wake();
     }
 
     pub(super) fn shutdown(mut self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), WorkerFailure> {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Omitting the shutdown request prevents the helper thread from terminating, so join blocks indefinitely.")]
         self.request_shutdown();
         poll_waker.deactivate();
         if let Err(payload) = self
@@ -123,8 +126,11 @@ impl SecondaryDriver {
     }
 }
 
+/// Native resources transferred from the helper when startup completes.
+pub(super) type Started = (StdArc<PollWake>, StdArc<Waker>, Registry);
+
 /// Startup channel result shared by the helper and its worker driver.
-pub(super) type StartedResult = Result<(StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>;
+pub(super) type StartedResult = Result<Started, SecondaryCreationError>;
 
 /// Runs the secondary helper after its native resources have been created.
 pub(super) fn run_secondary_thread(
@@ -140,7 +146,9 @@ pub(super) fn run_secondary_thread(
         loop {
             // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence is only possible during shutdown and is tested through helper lifecycle behavior, not as a direct fault.")]
             thread_shared.worker(|| {})?;
+            // #[gamma::skip(cond.always_false, cond.negate, tag = "timeout", reason = "Missing the shutdown exit keeps the helper polling until another shutdown signal that cannot arrive, so join blocks indefinitely.")]
             if thread_shared.shutdown_requested() {
+                // #[gamma::skip(loop.break_to_continue, loop.delete_break, tag = "timeout", reason = "Continuing instead of exiting prevents the helper thread from terminating, so join blocks indefinitely.")]
                 break;
             }
 
@@ -206,6 +214,7 @@ pub(super) fn accept_creation(
 }
 
 /// Sends helper startup state and reports when the receiving constructor has gone away.
+// #[gamma::skip(fn_value.continue_default, tag = "timeout", reason = "Returning the default continuation after a failed send leaves the helper without an owner that can release shutdown, so join blocks indefinitely.")]
 pub(super) fn send_started(
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
@@ -239,16 +248,30 @@ pub(super) fn record_runtime_result(result: Result<(), WorkerFailure>, shared: &
 }
 
 /// Receives the helper startup result while retaining the first creation cause.
-pub(super) fn receive_started(
-    shared: &SecondaryShared,
-    started_rx: &Receiver<StartedResult>,
-) -> Result<(StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError> {
+pub(super) fn receive_started(shared: &SecondaryShared, started_rx: &Receiver<StartedResult>) -> Result<Started, SecondaryCreationError> {
     match started_rx.recv() {
         Ok(Ok(started)) => Ok(started),
         Ok(Err(error)) => Err(error),
         Err(_) => Err(shared
             .take_creation_failure()
             .unwrap_or_else(|| SecondaryThreadStoppedDuringCreation::new().into())),
+    }
+}
+
+/// Receives startup output and joins a helper that ended before startup completed.
+pub(super) fn receive_started_and_join(
+    shared: &SecondaryShared,
+    started_rx: &Receiver<StartedResult>,
+    thread: JoinHandle<()>,
+) -> Result<(Started, JoinHandle<()>), SecondaryCreationError> {
+    match receive_started(shared, started_rx) {
+        Ok(started) => Ok((started, thread)),
+        Err(error) => {
+            if let Err(payload) = thread.join() {
+                resume_unwind(payload);
+            }
+            Err(error)
+        }
     }
 }
 
@@ -259,6 +282,7 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
     events.extend(state.events.drain(..count));
     let has_events = !state.events.is_empty();
     let resume = !has_events;
+    // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Omitting backpressure state update in drain leaves the waiting helper blocked indefinitely.")]
     state.paused = has_events;
     (resume, has_events)
 }
@@ -352,6 +376,7 @@ impl SecondaryShared {
         self.set_worker(worker);
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Omitting the shutdown transition prevents helper waiters and the poll loop from terminating, so join blocks indefinitely.")]
     fn set_shutdown(&self) {
         let mut state = self.state();
         // #[gamma::skip(stmt.delete_assign, literal.bool_flip, tag = "timeout", reason = "Without the shutdown transition, a waiter with no worker has no other condition that can release it.")]
@@ -365,6 +390,7 @@ impl SecondaryShared {
         self.set_shutdown();
     }
 
+    // #[gamma::skip(fn_value.bool_false, tag = "timeout", reason = "Never observing shutdown prevents the helper poll loop from terminating, so join blocks indefinitely.")]
     fn shutdown_requested(&self) -> bool {
         self.state().shutdown
     }

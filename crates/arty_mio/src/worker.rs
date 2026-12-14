@@ -17,7 +17,7 @@ use performables::sync::condition::Condvar;
 use performables::sync::mutex::Mutex;
 
 use crate::error::{DriverClosed, DuplicateWorkerDriver, TokenSpaceExhausted, WorkerFailure};
-use crate::registration::RegistrationEntry;
+use crate::registration::{RegistrationEntry, wake_waiters};
 use crate::telemetry::{self, SourceOperation};
 
 /// Reserves a sentinel token for internal driver wakes.
@@ -193,6 +193,7 @@ impl WorkerState {
                 .is_some_and(|current| Arc::ptr_eq(current, entry))
                 .then(|| registrations.values.remove(&token))
                 .flatten();
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Failing to release the registry-operation permit leaves shutdown waiting indefinitely.")]
             self.finish_registry_operation_locked(&mut registrations);
             removed
         };
@@ -201,6 +202,7 @@ impl WorkerState {
 
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping commit leaks the operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn commit_registration(&self) {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Failing to release the registry-operation permit leaves shutdown waiting indefinitely.")]
         self.finish_registry_operation();
     }
 
@@ -231,10 +233,12 @@ impl WorkerState {
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping completion leaks the registry-operation permit and blocks shutdown indefinitely.")]
     fn finish_registry_operation(&self) {
         let mut registrations = self.registrations.lock();
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Failing to release the registry-operation permit leaves shutdown waiting indefinitely.")]
         self.finish_registry_operation_locked(&mut registrations);
     }
 
     /// Releases a registry-operation permit while the registration lock is held.
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Failing to release the registry-operation permit leaves shutdown waiting indefinitely.")]
     fn finish_registry_operation_locked(&self, registrations: &mut Registrations) {
         // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registry permit can leave shutdown waiting forever.")]
         registrations.active_operations -= 1;
@@ -267,7 +271,7 @@ impl WorkerState {
             registrations.closed = true;
             #[cfg(test)]
             if let Some(checkpoint) = registrations.close_checkpoint.take() {
-                checkpoint.send(registrations.closed).unwrap();
+                _ = checkpoint.send(registrations.closed);
             }
             // #[gamma::skip(cond.negate, relational.ne_to_eq, literal.int_increment, stmt.delete_assign, tag = "timeout", reason = "A broken idle wait can busy-loop or wait after all registry operations finish.")]
             while registrations.active_operations != 0 {
@@ -276,19 +280,17 @@ impl WorkerState {
             std::mem::take(&mut registrations.values)
         };
 
-        let mut read_waiters = Vec::new();
-        let mut write_waiters = Vec::new();
+        let mut waiters = Vec::new();
         for (_, registration) in registrations {
             let (read_waiter, write_waiter) = registration.close_and_take_waiters();
-            read_waiters.extend(read_waiter);
-            write_waiters.extend(write_waiter);
+            if let Some(waker) = read_waiter {
+                waiters.push(waker);
+            }
+            if let Some(waker) = write_waiter {
+                waiters.push(waker);
+            }
         }
-        for waiter in read_waiters {
-            waiter.wake();
-        }
-        for waiter in write_waiters {
-            waiter.wake();
-        }
+        wake_waiters(waiters.into_iter().map(Some));
     }
 
     #[cfg(test)]
@@ -362,7 +364,7 @@ struct Registrations {
     /// Reports the observed closure state to one shutdown synchronization test.
     #[cfg(test)]
     close_checkpoint: Option<Sender<bool>>,
-    /// Number of native registration and deregistration calls in progress.
+    /// Outstanding registry-operation permits, including commit and rollback transitions.
     active_operations: usize,
     /// Current event-token to readiness-state mapping.
     values: HashMap<Token, Arc<RegistrationEntry>>,
@@ -370,6 +372,7 @@ struct Registrations {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc as StdArc;
     use std::sync::atomic::Ordering;
     use std::task::{Wake, Waker};
@@ -451,6 +454,31 @@ mod tests {
         worker.close_registrations();
         assert!(worker.registrations_are_closed());
         assert_eq!((read.0.load(Ordering::Relaxed), write.0.load(Ordering::Relaxed)), (1, 1));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn closing_worker_continues_waking_waiters_after_one_wake_panics() {
+        let poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+        let entry = Arc::new(RegistrationEntry::default());
+        let token = worker.allocate_token().unwrap();
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(worker.finish_registration(token, &entry, true));
+        worker.commit_registration();
+
+        let write = StdArc::new(WakeCount::default());
+        assert!(entry.poll_read(&Waker::from(StdArc::new(PanickingWake))).is_pending());
+        assert!(entry.poll_write(&Waker::from(StdArc::clone(&write))).is_pending());
+
+        let panic = catch_unwind(AssertUnwindSafe(|| worker.close_registrations()));
+        _ = panic.unwrap_err();
+        assert_eq!(write.0.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -622,6 +650,15 @@ mod tests {
 
         fn wake_by_ref(self: &StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Panics on shutdown wake to exercise remaining extracted waiters.
+    struct PanickingWake;
+
+    impl Wake for PanickingWake {
+        fn wake(self: StdArc<Self>) {
+            panic!("scripted shutdown waiter panic");
         }
     }
 }

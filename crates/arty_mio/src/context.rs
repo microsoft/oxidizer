@@ -61,8 +61,9 @@ impl MioContext {
     /// [`Interest::WRITABLE`] to wait for write readiness, or both to wait in
     /// either direction. Registration does not add readiness interests later.
     ///
-    /// Custom [`Source`] callbacks run on the calling thread. The registration
-    /// and deregistration callbacks must finish without waiting for work on the
+    /// Custom [`Source`] registration callbacks run on the registration
+    /// calling thread. If deregistration is needed, it runs on the dropping
+    /// thread. These callbacks must finish without waiting for work on the
     /// selected worker, later shutdown steps, or synchronous shutdown of the
     /// same driver. Shutdown waits for these callbacks, including registration
     /// rollback and drop-time deregistration. See the [crate-level callback

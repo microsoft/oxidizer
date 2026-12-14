@@ -43,12 +43,19 @@ async fn main(cx: Context) -> Result<(), ohno::AppError> {
     let mut payload: Vec<_> = (0_u8..=u8::MAX).cycle().take(PAYLOAD_SIZE).collect();
     write_all(&mut registration, &payload).await?;
     read_exact(&mut registration, &mut payload).await?;
-    assert!(payload.iter().copied().eq((0_u8..=u8::MAX).cycle().take(PAYLOAD_SIZE)));
+    let payload_mismatched = !payload.iter().copied().eq((0_u8..=u8::MAX).cycle().take(PAYLOAD_SIZE));
 
     drop(registration);
     match server.join() {
         Ok(result) => result?,
         Err(payload) => std::panic::resume_unwind(payload),
+    }
+    if payload_mismatched {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the TCP echo server returned a payload that differed from the request",
+        )
+        .into());
     }
     println!("echoed {PAYLOAD_SIZE} bytes through Arty Mio");
     Ok(())

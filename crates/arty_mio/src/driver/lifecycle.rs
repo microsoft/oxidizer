@@ -234,7 +234,7 @@ pub(super) enum DriverMode {
     Secondary(SecondaryDriver),
 }
 
-/// Stops secondary polling and deactivates the poll waker during shutdown.
+/// Requests secondary helper shutdown and deactivates the poll waker.
 pub(super) struct ShutdownCleanup<'a> {
     /// Driver mode used to decide whether a helper thread needs a stop signal.
     mode: &'a DriverMode,

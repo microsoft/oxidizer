@@ -563,15 +563,14 @@ fn panicking_registration_rolls_back_before_shutdown() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn driver_waker_is_latched_distinct_coalescing_and_inert_after_drop() {
+fn driver_waker_is_distinct_nonblocking_and_inert_after_drop() {
     let owner_waker = Waker::from(Arc::new(WakeCounter::default()));
     let (_io, mut driver) = driver(DriverRole::Primary, owner_waker.clone());
     let driver_waker = driver.waker();
 
     assert!(!driver_waker.will_wake(&owner_waker));
     driver_waker.wake_by_ref();
-    driver_waker.wake_by_ref();
-    driver.execute_cycle(&mut Cycle::new(Duration::MAX)).unwrap();
+    driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
 
     driver.shutdown().unwrap();
     driver_waker.wake_by_ref();

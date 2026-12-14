@@ -25,6 +25,9 @@ use thread_aware_core::ThreadAware;
 // Short datagram values keep the UDP exchange independent of buffer limits.
 const UDP_REQUEST: &[u8] = b"request-over-udp";
 const UDP_RESPONSE: &[u8] = b"response-over-udp";
+// Loopback readiness usually arrives immediately. A bounded retry count keeps
+// regressions from waiting forever without requiring delivery in the first cycle.
+const UDP_READINESS_ATTEMPTS: usize = 64;
 // The value is small enough for loopback buffers and large enough for the
 // 128-byte read buffer to require many progress steps.
 const TCP_TRANSFER_SIZE: usize = 16 * 1024;
@@ -72,13 +75,21 @@ fn udp_worker_cycle_records_readiness_before_polling() {
     let registration = io.register(receiver, Interest::READABLE).unwrap();
 
     peer.send(UDP_REQUEST).unwrap();
-    let polled = loop {
-        driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-        let polled = registration.poll_read_ready(&mut TaskContext::from_waker(Waker::noop()));
-        if polled.is_ready() {
-            break polled;
+    let mut polled = None;
+    for _ in 0..UDP_READINESS_ATTEMPTS {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
+        let result = registration.poll_read_ready(&mut TaskContext::from_waker(Waker::noop()));
+        if result.is_ready() {
+            polled = Some(result);
+            break;
         }
-    };
+    }
+    let polled = polled.unwrap_or_else(|| {
+        panic!(
+            "the native UDP poller did not report readable readiness after \
+             {UDP_READINESS_ATTEMPTS} attempts"
+        )
+    });
     assert!(matches!(polled, Poll::Ready(Ok(()))));
 
     drop(registration);
