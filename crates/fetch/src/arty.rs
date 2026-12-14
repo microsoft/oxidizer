@@ -9,6 +9,9 @@
 //! Enable the `arty` feature and at least one TLS backend. Use `rustls` for the
 //! default TLS backend or `native-tls` for the platform TLS backend.
 
+use std::any::type_name;
+use std::fmt;
+
 use anyspawn::Spawner;
 use arty::io::Io;
 use arty::task::{Context, Scheduler};
@@ -26,14 +29,14 @@ use crate::{HttpClient, HttpClientBuilder};
 
 /// Dependencies for HTTP operations on Arty.
 ///
-/// It contains the clock, scheduler, I/O service, memory provider and `observed`
-/// sink.
+/// Arty provides the clock, scheduler, and I/O service. The application owns the memory provider
+/// and telemetry sink.
 ///
 /// Production services should create dependencies with [`from_context`][Self::from_context],
 /// supplying an application-owned memory provider and telemetry sink, and pass them to
 /// [`HttpClient::builder_arty`]. Converting directly from `&Context` is a convenience path for
-/// examples and demos that creates an instance-local [`GlobalPool`] and [`Sink::noop()`].
-#[derive(Debug, Clone, ThreadAware)]
+/// examples and demos that selects instance-local memory and no-op telemetry.
+#[derive(Clone, ThreadAware)]
 pub struct ArtyDeps {
     /// Clock for timing operations and timeouts.
     pub clock: Clock,
@@ -47,22 +50,38 @@ pub struct ArtyDeps {
     pub sink: Sink,
 }
 
+impl fmt::Debug for ArtyDeps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("clock", &self.clock)
+            .field("scheduler", &self.scheduler)
+            .field("io", &self.io)
+            .field("sink", &self.sink)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ArtyDeps {
     /// Creates dependencies from an Arty task context, memory provider and sink.
+    ///
+    /// The context supplies the clock, scheduler, and I/O service. The caller supplies the memory
+    /// provider and telemetry sink retained by the dependencies.
     ///
     /// # Examples
     ///
     /// ```
     /// # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
     /// # {
-    /// use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+    /// use bytesbuf::mem::OpaqueMemory;
     /// use fetch::arty::ArtyDeps;
     /// use observed::Sink;
     ///
-    /// #[arty::main]
-    /// async fn main(context: arty::task::Context) {
-    ///     let memory = OpaqueMemory::new(GlobalPool::new());
-    ///     let _deps = ArtyDeps::from_context(&context, memory, Sink::noop());
+    /// fn application_deps(
+    ///     context: &arty::task::Context,
+    ///     memory: impl Into<OpaqueMemory>,
+    ///     sink: Sink,
+    /// ) -> ArtyDeps {
+    ///     ArtyDeps::from_context(context, memory, sink)
     /// }
     /// # }
     /// ```
@@ -80,7 +99,7 @@ impl ArtyDeps {
 
 /// Creates convenience dependencies for examples and demos.
 ///
-/// This conversion creates an instance-local [`GlobalPool`] and uses [`Sink::noop()`]. For production
+/// This conversion selects an instance-local memory provider and no-op telemetry. For production
 /// services, pass application-owned memory and telemetry to [`ArtyDeps::from_context`], then pass
 /// those dependencies to [`HttpClient::builder_arty`].
 impl From<&Context> for ArtyDeps {
@@ -95,6 +114,20 @@ impl HttpClient {
     /// Production services should pass dependencies from [`ArtyDeps::from_context`]. Pass an Arty
     /// task context directly only for examples and demos. Enable the `arty` feature and at least one
     /// TLS backend (`rustls` or `native-tls`).
+    ///
+    /// A client built on or relocated to an Arty worker uses that worker's configured connection-pool
+    /// slots. The client creates one transport for each slot. An ordinary clone continues to use its
+    /// existing worker partition and pools.
+    ///
+    /// # Panics
+    ///
+    /// [`HttpClientBuilder::build`](crate::HttpClientBuilder::build) panics if the dependencies do
+    /// not belong to an available Arty worker, if another Arty async worker accesses the assigned
+    /// I/O context, or if I/O driver creation, TLS verifier initialization, or TLS backend
+    /// construction fails. Use dependencies from the current Arty task, or build on an external
+    /// thread while their assigned worker remains active. When transferring dependencies to
+    /// another worker, use Arty-aware relocation; an ordinary clone retains the original worker
+    /// assignment.
     pub fn builder_arty(deps: impl Into<ArtyDeps>) -> HttpClientBuilder {
         let ArtyDeps {
             clock,
@@ -108,6 +141,8 @@ impl HttpClient {
             crate::constants::ARTY_RUNTIME_NAME,
             crate::constants::HYPER_TRANSPORT_NAME,
             |cx| TransportHandler(build_arty_handler(cx).into()),
+            // Arty relocates I/O and scheduler services to each worker. Build in each isolated
+            // partition so the transport factory consumes those worker-local services.
             Isolation::Isolated,
             CustomDeps {
                 clock,
@@ -121,9 +156,18 @@ impl HttpClient {
     /// Creates an HTTP client for the Arty runtime.
     ///
     /// This convenience constructor is for examples and demos. When given an `&Context`, it creates
-    /// an instance-local [`GlobalPool`] and uses [`Sink::noop()`]. Production services should use
+    /// dependencies with instance-local memory and no-op telemetry. Production services should use
     /// [`builder_arty`](Self::builder_arty) with [`ArtyDeps::from_context`] and application-owned
     /// dependencies.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the dependencies do not belong to an available Arty worker, if another Arty async
+    /// worker accesses the assigned I/O context, or if I/O driver creation, TLS verifier
+    /// initialization, or TLS backend construction fails. Use dependencies from the current
+    /// task's [`Context`], or call from an external thread while their assigned worker remains
+    /// active. When transferring dependencies to another worker, use Arty-aware relocation; an
+    /// ordinary clone retains the original worker assignment.
     #[must_use]
     pub fn new_arty(deps: impl Into<ArtyDeps>) -> Self {
         Self::builder_arty(deps).build()

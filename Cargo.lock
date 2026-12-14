@@ -1931,6 +1931,7 @@ dependencies = [
  "observed_testing",
  "ohno 0.5.4",
  "performables",
+ "rcgen",
  "rustls",
  "rustls-platform-verifier",
  "seatbelt",

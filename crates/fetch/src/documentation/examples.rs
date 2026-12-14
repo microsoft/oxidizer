@@ -12,7 +12,7 @@
 //!
 //! ```sh
 //! cargo run -p fetch --all-features --example fetch_tokio
-//! cargo run -p fetch --all-features --example fetch_arty
+//! cargo run -p fetch --features arty,rustls --example fetch_arty
 //! ```
 //!
 //! # Getting started

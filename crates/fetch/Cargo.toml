@@ -183,6 +183,7 @@ insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 observed_testing = { path = "../observed_testing" }
 ohno = { workspace = true, features = ["test-util", "app-err"] }
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = [
     "tls12",
     "std",
@@ -314,11 +315,11 @@ name = "requests"
 required-features = ["tokio", "rustls", "test-util", "json"]
 
 [[test]]
-name = "arty"
+name = "fetch_arty_integration"
 required-features = ["arty", "rustls"]
 
 [[test]]
-name = "arty_native_tls"
+name = "fetch_arty_native_tls"
 required-features = ["arty", "native-tls"]
 
 [[test]]

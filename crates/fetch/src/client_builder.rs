@@ -31,7 +31,15 @@ use crate::{BaseUri, RequestHandler};
 ///
 /// # Construction
 ///
-/// Use `HttpClient::builder_tokio` or `HttpClient::builder_arty` for a bundled transport.
+/// Use `HttpClient::builder_tokio` for the bundled Tokio transport.
+#[cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "Use [`HttpClient::builder_arty`](crate::HttpClient::builder_arty) for the bundled Arty transport."
+)]
+#[cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "Use `HttpClient::builder_arty` for the bundled Arty transport after enabling `arty` and `rustls` or `native-tls`. The `tls` feature aliases `rustls`."
+)]
 /// Use [`custom::create_builder`][crate::custom::create_builder] for a custom transport.
 #[derive(Debug, Clone)]
 #[must_use]
@@ -426,6 +434,11 @@ impl HttpClientBuilder {
     /// Builds the configured [`HttpClient`](crate::HttpClient).
     ///
     /// The returned client uses every setting on this builder.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a transport factory cannot create its pipeline or a bundled transport's runtime,
+    /// I/O, or TLS initialization fails.
     #[must_use]
     pub fn build(self) -> crate::HttpClient {
         let clock = self.transport.clock().clone();

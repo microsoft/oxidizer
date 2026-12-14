@@ -38,8 +38,8 @@
 //! retries run above that handler.
 //!
 //! - Tokio and Arty each have a bundled transport integrated with that runtime's scheduler and I/O
-//!   services. Arty runs without Tokio or a Tokio compatibility layer. A custom transport can use
-//!   any other runtime and I/O implementation.
+//!   services. Fetch's bundled Arty transport runs without Tokio or a compatibility layer. A
+//!   custom transport can use any other runtime and I/O implementation.
 //! - A transport implements [`RequestHandler`]. It can use the bundled hyper transport, a custom
 //!   client, or another client such as [`reqwest`](https://docs.rs/reqwest/).
 //!
@@ -107,17 +107,19 @@
 //!
 //! ## Arty
 //!
-//! Arty runs directly on Arty's runtime and I/O services. It does not use Tokio or Arty's Tokio
-//! compatibility runtime. Arty applications can create a client from the task context:
+//! Fetch's bundled Arty transport uses Arty's scheduler and I/O services directly, without Tokio or
+//! a compatibility layer. Enable the `arty` feature and a TLS backend described in
+//! [TLS Support](#tls-support). Arty applications can create a client from the task context:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
 //! # {
 //! use arty::task::Context;
-//! use fetch::{HttpClient, HttpError};
+//! use fetch::HttpClient;
+//! use ohno::AppError;
 //!
 //! #[arty::main]
-//! async fn main(cx: Context) -> Result<(), HttpError> {
+//! async fn main(cx: Context) -> Result<(), AppError> {
 //!     let client = HttpClient::new_arty(&cx);
 //!     let response = client.get("https://example.com").fetch().await?;
 //!     println!("status: {}", response.status());
@@ -126,9 +128,44 @@
 //! # }
 //! ```
 //!
-//! `new_arty` and converting from `&Context` are convenience paths for examples and demos.
-//! Production services should use [`HttpClient::builder_arty`] with
-//! [`ArtyDeps::from_context`](arty::ArtyDeps::from_context) and application-owned dependencies.
+//! The getting-started program uses `ohno::AppError` as its application-level error. Enable
+//! `ohno`'s `app-err` feature in the application dependency.
+#![cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "[`HttpClient::new_arty`] and converting from `&Context` are convenience paths for examples and demos."
+)]
+#![cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "`HttpClient::new_arty` and converting from `&Context` are convenience paths for examples and demos. They require `arty` and a TLS backend."
+)]
+//! They select instance-local memory and no-op telemetry. Production services supply
+//! application-owned memory and telemetry:
+//!
+//! ```rust,no_run
+//! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+//! # {
+//! use arty::task::Context;
+//! use bytesbuf::mem::OpaqueMemory;
+//! use fetch::HttpClient;
+//! use fetch::arty::ArtyDeps;
+//! use observed::Sink;
+//!
+//! fn build_client(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> HttpClient {
+//!     let deps = ArtyDeps::from_context(context, memory, sink);
+//!     HttpClient::builder_arty(deps).build()
+//! }
+//! # }
+//! ```
+#![cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "Use [`HttpClient::builder_arty`] with [`ArtyDeps::from_context`](arty::ArtyDeps::from_context) for production clients."
+)]
+#![cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "Use `HttpClient::builder_arty` with `ArtyDeps::from_context` for production clients. Enable `arty` and `rustls` or `native-tls`; the `tls` feature aliases `rustls`."
+)]
+//! A client built on or relocated to an Arty worker uses that worker's connection-pool slots.
+//! An ordinary clone continues to use its existing worker partition and pools.
 //!
 //! # Making Requests
 //!
@@ -814,8 +851,8 @@
 //!
 //! - `arty` enables the Arty runtime integration. Combine it with `rustls`, `native-tls`, or the
 //!   `tls` alias to provide `HttpClient::builder_arty`, `HttpClient::new_arty`, and related APIs.
-//!   The bundled transport requires a TLS feature even when the client permits HTTP. It does not
-//!   require Tokio.
+//!   The bundled transport requires a TLS feature even when the client permits HTTP. Fetch's Arty
+//!   transport does not require Tokio.
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.

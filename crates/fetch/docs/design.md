@@ -9,8 +9,9 @@ Transports can also accept request bodies that already own storage from another 
 
 Production Tokio clients use `TokioDeps::new` and `HttpClient::builder_tokio`.
 Production Arty clients use `ArtyDeps::from_context` and `HttpClient::builder_arty`.
-Both paths require an application-owned provider. Arty runs directly on Arty's runtime and I/O
-services without Tokio or Arty's Tokio compatibility runtime.
+Both paths require an application-owned provider. Arty supplies the clock, scheduler, and I/O
+service from the task context. The application supplies memory and telemetry. Arty runs directly on
+Arty's runtime and I/O services without Tokio or Arty's Tokio compatibility runtime.
 
 `TokioDeps::default`, `TokioDeps::with_clock`, and `HttpClient::new_tokio` are convenience APIs for
 examples and demos. They create an instance-local `GlobalPool` instead of using an
@@ -25,4 +26,13 @@ Cloning client dependencies clones their provider.
 [Relocation](https://docs.rs/thread_aware/latest/thread_aware/#theory-of-operation) notifies the provider on its destination thread.
 The provider decides whether its clones share state.
 Transport isolation controls whether a thread gets a new handler or shares an existing handler.
+Tokio uses shared pipelines, so its configured connection-pool slots are shared by the client.
+A client built on or relocated to an Arty worker uses isolated pipelines with that worker's set of
+configured connection-pool slots. Connections from one Arty worker's pools are not available to
+another worker's pools. An ordinary client clone continues to use its existing worker partition.
+
+Fetch exposes TCP socket settings through the Tokio builder. The bundled Arty transport uses default
+socket settings. A caller must account for that configuration boundary when moving a client between
+the runtimes.
+
 Memory selection does not change response buffer limits, timeouts, cancellation, or connection management.

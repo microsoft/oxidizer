@@ -18,11 +18,18 @@ The Arty constructor copies `ArtyDeps::memory` into `CustomDeps`. It passes the 
 `Io` services through `ArtyExtras` to the transport factory. The factory builds the Arty Hyper
 transport directly over `arty_mio` and `fetch_mio`. It does not use Tokio or Arty's Tokio
 compatibility runtime.
+The factory runs under `Isolation::Isolated`. Thread-aware relocation moves the scheduler and I/O
+dependencies to each destination worker before that worker constructs its transport. A client
+built on or relocated to a worker gets one Hyper transport for every configured pool slot in that
+worker's partition; workers do not share those transports or their connections. An ordinary clone
+retains the client's existing partition.
+
 Production setup goes through `HttpClient::builder_arty` with dependencies from
-`ArtyDeps::from_context`. `HttpClient::new_arty(&context)` only supports examples and demos:
-`From<&Context> for ArtyDeps` creates an instance-local global pool and a no-op telemetry sink.
-Passing an existing `ArtyDeps` to `HttpClient::new_arty` retains its caller-supplied memory
-provider and telemetry sink.
+`ArtyDeps::from_context`. That constructor takes the clock, scheduler, and I/O service from the Arty
+task context while the application supplies the memory provider and telemetry sink.
+`HttpClient::new_arty(&context)` only supports examples and demos: `From<&Context> for ArtyDeps`
+creates an instance-local global pool and a no-op telemetry sink. Passing an existing `ArtyDeps` to
+`HttpClient::new_arty` retains its caller-supplied memory provider and telemetry sink.
 
 Fake constructors copy `FakeDeps::memory`. The test-only default clones the
 shared provider from `HttpBodyBuilder::new_fake`.
