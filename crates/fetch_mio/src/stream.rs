@@ -46,10 +46,11 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
 
 /// A nonblocking TCP stream registered with an Arty Mio worker.
 ///
-/// The stream implements [`Read`](hyper::rt::Read), [`Write`](hyper::rt::Write)
-/// (including vectored writes), and
-/// [`Connection`](hyper_util::client::legacy::connect::Connection). It remains
-/// bound to the registration selected by
+/// The stream implements [`Read`](https://docs.rs/hyper/latest/hyper/rt/trait.Read.html),
+/// [`Write`](https://docs.rs/hyper/latest/hyper/rt/trait.Write.html) (including
+/// vectored writes), and
+/// [`Connection`](https://docs.rs/hyper-util/latest/hyper_util/client/legacy/connect/trait.Connection.html).
+/// It remains bound to the registration selected by
 /// [`MioConnector`](crate::MioConnector) for its entire lifetime.
 ///
 /// Partial reads and partial writes are normal. `poll_flush` completes
@@ -58,10 +59,9 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
 ///
 /// Read and write readiness are tracked independently and treated as hints.
 /// Any operation that must consult a registration closed by driver shutdown
-/// returns [`io::ErrorKind::BrokenPipe`] with
-/// [`RegistrationClosed`](arty_mio::RegistrationClosed) as its source. Flush and
-/// a read into a zero-capacity buffer do not consult the registration, so they
-/// can complete successfully after driver shutdown.
+/// returns [`io::ErrorKind::BrokenPipe`] with `RegistrationClosed` as its
+/// source. Flush and a read into a zero-capacity buffer do not consult the
+/// registration, so they can complete successfully after driver shutdown.
 pub struct MioStream {
     /// Drives the registered socket through the shared readiness-retry loop.
     core: StreamCore<RegisteredIo>,

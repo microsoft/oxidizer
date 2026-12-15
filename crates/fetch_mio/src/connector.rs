@@ -45,9 +45,8 @@ const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 #[cfg(debug_assertions)]
 const MAX_INTERRUPT_RETRIES: u8 = 64;
 
-/// A cloneable [`Service`](layered::Service) for
-/// [`BaseUri`](templated_uri::BaseUri) that opens nonblocking TCP [`MioStream`]
-/// connections through [`arty_mio`].
+/// A cloneable [`Service`] for [`BaseUri`] that opens nonblocking TCP
+/// [`MioStream`] connections through `arty_mio`.
 ///
 /// The connector accepts only `http` and `https` endpoint URIs and rejects other
 /// schemes before DNS resolution or socket creation. It returns an unencrypted
@@ -66,13 +65,16 @@ const MAX_INTERRUPT_RETRIES: u8 = 64;
 ///
 /// Construct and invoke the connector on its intended Arty worker. New
 /// registrations prefer the calling worker's driver and fall back to the
-/// retained [`MioContext`](arty_mio::MioContext) attachment when no matching
-/// driver is active on the calling thread. Cloning preserves the retained
-/// context without retargeting the clone or moving existing registrations. The
-/// connector does not implement `ThreadAware`.
+/// retained `MioContext` attachment when no matching driver is active on the
+/// calling thread. Cloning preserves the retained context without retargeting
+/// the clone or moving existing registrations. The connector does not
+/// implement `ThreadAware`.
 ///
 /// The connector applies receive buffer, send buffer, and `TCP_NODELAY` settings
 /// from [`MioConnectorOptions`]. Unset options use operating-system defaults.
+///
+/// [`Service`]: https://docs.rs/layered/latest/layered/trait.Service.html
+/// [`BaseUri`]: https://docs.rs/templated_uri/latest/templated_uri/struct.BaseUri.html
 #[derive(Clone, Debug)]
 pub struct MioConnector {
     /// Registers each new TCP socket with an Arty worker driver.
@@ -86,12 +88,13 @@ pub struct MioConnector {
 }
 
 impl MioConnector {
-    /// Creates a connector bound to a [`MioContext`](arty_mio::MioContext),
-    /// [`Scheduler`](arty::task::Scheduler), [`Clock`](tick::Clock), and
+    /// Creates a connector bound to a `MioContext`,
+    /// [`Scheduler`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html),
+    /// [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), and
     /// [`MioConnectorOptions`].
     ///
-    /// The supplied [`MioContext`](arty_mio::MioContext) must be associated with
-    /// an active Mio driver on the intended Arty worker.
+    /// The supplied `MioContext` must be associated with an active Mio driver
+    /// on the intended Arty worker.
     ///
     /// # Examples
     ///
@@ -1234,8 +1237,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
 
-    use arty_io_core::{Driver as _, DriverOptions, DriverRole, IoContext as _};
-    use arty_mio::{MioDriver, MioOptions};
+    use arty_io_core::{Driver as _, DriverOptions, DriverRole, IoContext};
+    use arty_mio::MioOptions;
     use future_assert::FutureTestExt as _;
     use ohno::Labeled as _;
     use seatbelt::{Recovery as _, RecoveryKind};
@@ -1946,7 +1949,7 @@ mod tests {
         (TcpStream::from_std(stream), peer)
     }
 
-    fn manual_driver() -> (MioContext, MioDriver) {
+    fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
         let mut context = MioContext::new(MioOptions::default());
         let worker = ThreadBuilder::default().build(std::thread::current().id());
         context.relocate(None, &worker);

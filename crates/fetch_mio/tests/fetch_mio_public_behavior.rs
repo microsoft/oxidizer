@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use anyspawn::Spawner;
 use arty::task::Context;
-use arty_io_core::{Cycle, Driver as _, DriverOptions, DriverRole, IoContext as _};
-use arty_mio::{MioContext, MioDriver, MioOptions, RegistrationClosed};
+use arty_io_core::{Cycle, Driver as _, DriverOptions, DriverRole, IoContext};
+use arty_mio::{MioContext, MioOptions, RegistrationClosed};
 use fetch_hyper::{HyperIo, HyperTransportBuilder};
 use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
 use fetch_options::{RequestFilter, SocketOptions, TransportOptions};
@@ -458,8 +458,8 @@ async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStrea
     (stream, peer)
 }
 
-/// Creates a `MioContext` and primary `MioDriver` for direct test control.
-fn manual_driver() -> (MioContext, MioDriver) {
+/// Creates a `MioContext` and primary worker I/O driver for direct test control.
+fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
     let mut context = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(thread::current().id());
     context.relocate(None, &worker);
