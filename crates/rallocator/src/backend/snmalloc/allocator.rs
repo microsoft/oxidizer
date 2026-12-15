@@ -18,6 +18,10 @@ impl crate::backend::Backend for Snmalloc {}
 // SAFETY: Owner leases, request classes, and remote-return queues uphold
 // GlobalAlloc's contracts. Resize preparation keeps the original storage live.
 unsafe impl Operations for Snmalloc {
+    fn collect(&self) {
+        thread::flush();
+    }
+
     unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8 {
         if ZEROED {
             thread::allocate_zeroed(layout)

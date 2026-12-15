@@ -265,43 +265,7 @@ fn with_heap<R>(action: impl FnOnce(&mut Heap) -> R) -> R {
     })
 }
 
-/// Requests release of unused Mimalloc memory to the operating system.
-///
-/// Collects the calling thread's cached pages and remote frees, then requests
-/// release of unused shared arena backing without waiting for the purge delay.
-/// Live allocations remain valid.
-///
-/// After a burst, free its allocations and join its worker threads before this
-/// call. For workers that remain running, call this function on each owner
-/// thread to collect its cached pages. This function does not collect another
-/// running thread's cached pages.
-///
-/// Release is best effort. A concurrent purger can prevent this call from
-/// scanning shared arenas. Live allocations, huge-page granularity, and required
-/// metadata can retain memory. Virtual address reservations can remain.
-/// No exact release size is guaranteed.
-///
-/// This function affects only this linked Mimalloc instance, including
-/// allocations made through the dynamic backend when it selects Mimalloc.
-/// It does not select or change the allocation backend.
-/// If the calling thread has no Mimalloc heap, it collects only shared backing
-/// without creating a heap or registering a snapshot owner or source.
-///
-/// # Examples
-///
-/// ```
-/// # #![forbid(unsafe_code)]
-/// rallocator::rallocator!(backend = mimalloc);
-///
-/// let worker = std::thread::spawn(|| {
-///     let burst = vec![0_u8; 1024 * 1024];
-///     std::hint::black_box(&burst);
-///     drop(burst);
-/// });
-/// worker.join().unwrap();
-/// rallocator::collect_mimalloc();
-/// ```
-pub fn collect_mimalloc() {
+pub(super) fn collect_current() {
     STORAGE.with(|storage| {
         if storage.current.get().is_null() {
             Memory::collect(true);
@@ -1785,7 +1749,9 @@ mod tests {
             let pointer = std::ptr::with_exposed_provenance_mut::<u8>(address);
             // SAFETY: The producer transferred its live block only for deallocation.
             unsafe { deallocate(pointer) };
-            crate::collect_mimalloc();
+            // SAFETY: Collection uses the same linked backend that owns the block.
+            let allocator = unsafe { crate::Rallocator::new(crate::backend::Mimalloc) };
+            allocator.collect();
             STORAGE.with(|storage| !storage.current.get().is_null())
         })
         .join()
@@ -1820,6 +1786,9 @@ mod tests {
                 // SAFETY: The producer transfers both live aligned blocks exactly once.
                 unsafe { deallocate(pointer) };
             }
+            // SAFETY: Collection uses the same linked backend that owns the blocks.
+            let allocator = unsafe { crate::Rallocator::new(crate::backend::Mimalloc) };
+            allocator.collect();
             STORAGE.with(|storage| !storage.current.get().is_null())
         })
         .join()

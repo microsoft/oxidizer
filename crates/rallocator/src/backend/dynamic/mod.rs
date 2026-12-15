@@ -107,6 +107,12 @@ impl<D: Fixed> Dynamic<D> {
 // SAFETY: One process cache selects the backend for every operation of every
 // `Dynamic` handle, whatever its default.
 unsafe impl<D: Fixed> Operations for Dynamic<D> {
+    fn collect(&self) {
+        if SELECTED.load(Ordering::Relaxed) != 0 {
+            Self::backend().collect();
+        }
+    }
+
     #[inline]
     unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8 {
         // SAFETY: The caller supplies a valid nonzero layout.
@@ -141,6 +147,14 @@ unsafe impl<D: Fixed> Operations for Dynamic<D> {
 )]
 // SAFETY: Each choice forwards to one allocator, including retirement after a recorded resize.
 unsafe impl Operations for Choice {
+    fn collect(&self) {
+        match self {
+            Self::Snmalloc => Snmalloc.collect(),
+            Self::Mimalloc => Mimalloc.collect(),
+            Self::System => System.collect(),
+        }
+    }
+
     #[inline]
     unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8 {
         // SAFETY: All three allocators receive the caller's valid nonzero layout.

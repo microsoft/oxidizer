@@ -21,7 +21,7 @@
 //! Rust determines the metadata size, so its physical layout differs from C.
 //!
 //! The supported interfaces are Rust's global allocator and
-//! [`collect_mimalloc`](crate::collect_mimalloc). The separate C APIs for explicit
+//! [`Rallocator::collect`](crate::Rallocator::collect). The separate C APIs for explicit
 //! heaps, custom arenas, runtime configuration, and block visitation are not exposed.
 
 mod abandoned;
@@ -35,7 +35,6 @@ mod observation;
 mod pagemap;
 
 pub use allocator::Mimalloc;
-pub use heap::collect_mimalloc;
 
 #[cfg(test)]
 pub(super) fn has_current_owner() -> bool {

@@ -1,6 +1,6 @@
 # Mimalloc collection system validation
 
-`mimalloc_collect_validation` proves that `collect_mimalloc()` releases unused backing memory on Windows and Linux while live allocations remain valid.
+`mimalloc_collect_validation` proves that `Rallocator::collect()` releases unused Mimalloc backing memory on Windows and Linux while live allocations remain valid.
 Backing memory stores allocation data in RAM or swap.
 A simulated collection request or an allocator counter cannot prove that the operating system releases it.
 

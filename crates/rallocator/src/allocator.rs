@@ -23,6 +23,44 @@ pub struct Rallocator<B: Backend = System> {
 }
 
 impl<B: Backend> Rallocator<B> {
+    /// Requests release of unused memory from this handle's backend.
+    ///
+    /// Live allocations remain valid. Release is best effort and depends on
+    /// the backend:
+    ///
+    /// - Mimalloc collects the calling thread's cached pages and remote frees,
+    ///   then requests release of unused shared backing without the purge delay.
+    /// - Snmalloc flushes the calling thread's existing owner cache and remote returns.
+    /// - System does nothing because it has no portable collection operation.
+    ///
+    /// After a burst, free its allocations and join its workers before this call.
+    /// Running workers can call it to collect their own caches. It does not collect
+    /// another running thread's cache or create an unused native owner.
+    /// For a dynamic backend with no selection, this call does not read the environment
+    /// or select a backend.
+    ///
+    /// A concurrent Mimalloc purger can prevent shared collection. Live allocations,
+    /// huge-page granularity, and required metadata can retain memory.
+    /// Virtual address reservations can remain. No exact release size is guaranteed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #![forbid(unsafe_code)]
+    /// rallocator::rallocator!(backend = dynamic, default = mimalloc);
+    ///
+    /// let worker = std::thread::spawn(|| {
+    ///     let burst = vec![0_u8; 1024 * 1024];
+    ///     std::hint::black_box(&burst);
+    ///     drop(burst);
+    /// });
+    /// worker.join().unwrap();
+    /// GLOBAL.collect();
+    /// ```
+    pub fn collect(&self) {
+        self.backend.collect();
+    }
+
     /// Internal constructor for [`rallocator!`](crate::rallocator).
     ///
     /// # Safety
@@ -154,6 +192,8 @@ mod tests {
     // SAFETY: The fixture uses System blocks and keeps both buffers live through
     // preparation. Its phase checks enforce recording before retirement.
     unsafe impl Operations for Probe<'_> {
+        fn collect(&self) {}
+
         unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8 {
             if ZEROED {
                 // SAFETY: The caller supplies a valid allocation layout.

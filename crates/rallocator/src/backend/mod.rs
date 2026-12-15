@@ -15,7 +15,7 @@ pub(crate) mod snmalloc;
 mod system;
 
 pub use dynamic::Dynamic;
-pub use mimalloc::{Mimalloc, collect_mimalloc};
+pub use mimalloc::Mimalloc;
 pub use snmalloc::Snmalloc;
 pub use system::System;
 
@@ -43,6 +43,8 @@ pub(crate) mod sealed {
     /// Operations must support ownership transfer between threads where the
     /// backend's thread-safety guarantees allow it. Methods must not unwind.
     pub unsafe trait Operations {
+        fn collect(&self);
+
         /// # Safety
         /// The layout is valid and nonzero.
         unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8;

@@ -19,8 +19,8 @@ fn collection_preserves_live_allocations_and_allows_later_allocation() {
     let burst = vec![0x5a_u8; 16 * 1024];
     drop(burst);
 
-    rallocator::collect_mimalloc();
-    rallocator::collect_mimalloc();
+    GLOBAL.collect();
+    GLOBAL.collect();
     assert_eq!(live, expected);
 
     live.resize(8192, 0xa5);

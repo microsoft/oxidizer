@@ -21,6 +21,8 @@ impl crate::backend::Backend for System {}
 // Resize preparation allocates disjoint storage without releasing the original,
 // as required by the recorded resize protocol.
 unsafe impl Operations for System {
+    fn collect(&self) {}
+
     unsafe fn allocate<const ZEROED: bool>(&self, layout: Layout) -> *mut u8 {
         if ZEROED {
             // SAFETY: The caller supplies a valid nonzero allocation layout.

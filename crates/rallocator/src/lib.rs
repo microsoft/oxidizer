@@ -54,13 +54,15 @@
 //! | Unset or empty | The `default` allocator |
 //! | Any other value | The `default` allocator, after a warning on standard error |
 //!
-//! # Release unused Mimalloc memory
+//! # Release unused memory
 //!
 //! After freeing burst allocations and joining worker threads, call
-//! [`collect_mimalloc()`](crate::collect_mimalloc) to request release of unused backing memory.
+//! [`Rallocator::collect()`] on the installed allocator as `GLOBAL.collect()`.
+//! Mimalloc requests release of unused backing memory. Snmalloc flushes the calling thread's cache and remote returns.
+//! System does nothing because it has no portable collection operation.
 //! Running workers can call it to collect their own cached pages.
-//! The call leaves allocator selection and allocation defaults unchanged.
-//! A thread without a Mimalloc heap collects shared backing without creating a heap or snapshot owner.
+//! The call creates no unused native owner and does not choose an unused dynamic backend.
+//! See the method's documentation for best-effort release limits.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -77,8 +79,6 @@ mod recording;
 mod sync_fence;
 
 pub use allocator::Rallocator;
-#[doc(inline)]
-pub use backend::collect_mimalloc;
 
 /// Defines this crate's allocator as the executable's global allocator.
 ///

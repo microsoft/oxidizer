@@ -25,7 +25,7 @@ mod native {
     use std::ptr::NonNull;
     use std::sync::{Arc, Barrier};
 
-    use rallocator::{Rallocator, backend, collect_mimalloc};
+    use rallocator::{Rallocator, backend};
 
     #[global_allocator]
     static HARNESS: System = System;
@@ -114,7 +114,7 @@ mod native {
     }
 
     pub(super) fn run() {
-        collect_mimalloc();
+        ALLOCATOR.collect();
         let live = Allocation::new(Layout::from_size_align(64 * 1024, 16).expect("64 KiB with 16-byte alignment is a valid layout"));
         let burst_layout = Layout::from_size_align(1024 * 1024, 16).expect("1 MiB with 16-byte alignment is a valid layout");
         let barrier = Arc::new(Barrier::new(4));
@@ -133,7 +133,7 @@ mod native {
             .flat_map(|worker| worker.join().expect("the burst worker must finish without a failed assertion"))
             .collect();
         let before = backed_samples(&addresses);
-        std::thread::spawn(collect_mimalloc)
+        std::thread::spawn(|| ALLOCATOR.collect())
             .join()
             .expect("the heapless collector must finish without a failed assertion");
         let after = backed_samples(&addresses);
@@ -166,7 +166,7 @@ mod native {
             "caller-owned cache fixture lost backing before collection"
         );
         let before = backed_samples(&addresses);
-        collect_mimalloc();
+        ALLOCATOR.collect();
         let after = backed_samples(&addresses);
         assert!(after < before, "caller-owned backing: {before} before collection, {after} after");
         assert!(
@@ -186,15 +186,15 @@ mod native {
             "remote-free cache fixture lost backing before collection"
         );
         let before = backed_samples(&addresses);
-        collect_mimalloc();
+        ALLOCATOR.collect();
         let after = backed_samples(&addresses);
         assert!(after < before, "remotely freed backing: {before} before collection, {after} after");
         assert!(
             !has_backing(remote_cached),
             "remotely freed caller-owned page still has backing after collection"
         );
-        collect_mimalloc();
-        collect_mimalloc();
+        ALLOCATOR.collect();
+        ALLOCATOR.collect();
         live.assert_intact();
     }
 }
