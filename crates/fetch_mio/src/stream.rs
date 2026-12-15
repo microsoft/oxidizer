@@ -15,44 +15,67 @@ use hyper_util::client::legacy::connect::{Connected, Connection};
 use mio::net::TcpStream;
 use socket2::SockRef;
 
-/// Abstracts the endpoint operations needed by the readiness retry loop.
+/// Defines the endpoint I/O and readiness operations used by the stream core.
+///
+/// Production sockets and scripted test doubles share the same eager
+/// I/O/readiness retry loop through this abstraction (see
+/// `docs/implementation.md`, "Stream readiness loop, closure mapping, and
+/// buffer safety").
 ///
 /// # Safety
 ///
-/// Implementations must not assume that `buffer` contents are initialized. On
-/// every return path, `read` must preserve the initialized state of every
-/// previously initialized byte. On `Ok(length)`, `length` must not exceed the
-/// buffer length and the first `length` bytes must be initialized.
+/// Implementations must not assume that `buffer` is initialized on entry to
+/// `read`. On every return path, `read` must preserve the initialized state of
+/// all bytes that were initialized before the call. On `Ok(length)`, `length`
+/// must not exceed `buffer.len()`, and the first `length` bytes must be
+/// initialized.
 pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
+    /// Attempts a nonblocking read into uninitialized buffer storage.
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize>;
+    /// Attempts a nonblocking scalar write.
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize>;
+    /// Attempts a nonblocking vectored write.
     fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize>;
+    /// Shuts down the endpoint's write half.
     fn shutdown(&self) -> io::Result<()>;
+    /// Polls the endpoint for read readiness.
     fn poll_read_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+    /// Polls the endpoint for write readiness.
     fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 }
 
-/// A registered TCP stream that implements asynchronous Hyper I/O.
+/// A nonblocking TCP stream registered with an Arty Mio worker.
 ///
-/// The stream supports asynchronous reads and writes, vectored writes, and
-/// shutdown of the write side. An operation returns
-/// [`BrokenPipe`](io::ErrorKind::BrokenPipe) when it needs a registration that
-/// the driver has closed. Flush and a read with no remaining capacity can
-/// complete without consulting the registration, so they can succeed after
-/// the driver closes the registration.
+/// The stream implements [`Read`](hyper::rt::Read), [`Write`](hyper::rt::Write)
+/// (including vectored writes), and
+/// [`Connection`](hyper_util::client::legacy::connect::Connection). It remains
+/// bound to the registration selected by
+/// [`MioConnector`](crate::MioConnector) for its entire lifetime.
+///
+/// Partial reads and partial writes are normal. `poll_flush` completes
+/// immediately because the stream performs no user-space output buffering.
+/// `poll_shutdown` shuts down the TCP write half.
+///
+/// Read and write readiness are tracked independently and treated as hints.
+/// Any operation that must consult a registration closed by driver shutdown
+/// returns [`io::ErrorKind::BrokenPipe`] with
+/// [`RegistrationClosed`](arty_mio::RegistrationClosed) as its source. Flush and
+/// a read into a zero-capacity buffer do not consult the registration, so they
+/// can complete successfully after driver shutdown.
 pub struct MioStream {
-    /// Shared read, write, flush, and shutdown loop for the registered socket.
+    /// Drives the registered socket through the shared readiness-retry loop.
     core: StreamCore<RegisteredIo>,
 }
 
 impl MioStream {
+    /// Wraps a connected registration in the shared stream core.
     pub(crate) fn new(registration: Registered<TcpStream>) -> Self {
         Self {
             core: StreamCore::new(RegisteredIo { registration }),
         }
     }
 
-    /// Exposes the registered stream to socket-option tests.
+    /// Exposes the registered socket to socket-option verification tests.
     #[cfg(test)]
     pub(crate) fn tcp_stream(&self) -> &TcpStream {
         self.core
@@ -112,25 +135,38 @@ impl Connection for MioStream {
     }
 }
 
-/// Adapts one registered Mio stream to the private `StreamIo` contract.
+/// Adapts a registered TCP socket to the stream I/O contract.
+///
+/// Reads enter `mio::net::TcpStream::try_io` and `socket2::SockRef::recv` without
+/// zeroing unused capacity. This preserves Windows `AFD` readiness re-arming and
+/// the `ReadBufCursor` initialization contract (see `docs/implementation.md`,
+/// "Reading directly into `ReadBufCursor`").
 struct RegisteredIo {
-    /// Registration that owns the Mio TCP stream on its assigned Arty worker.
+    /// Worker-bound registration that owns the TCP socket.
     registration: Registered<TcpStream>,
 }
 
-/// Reusable readiness loop shared by production and scripted endpoint streams.
+/// Implements the eager-attempt, hint-based readiness loop.
+///
+/// Production streams and scripted tests share this state machine (see
+/// `docs/implementation.md`, "Stream readiness loop, closure mapping, and
+/// buffer safety").
 pub(crate) struct StreamCore<I> {
-    /// Endpoint operations that perform direct I/O and expose readiness.
+    /// Endpoint that performs nonblocking I/O and readiness polling.
     io: I,
 }
 
 impl<I> StreamCore<I> {
+    /// Wraps an endpoint in the readiness-retry state machine.
     pub(crate) fn new(io: I) -> Self {
         Self { io }
     }
 }
 
 impl<I: StreamIo> StreamCore<I> {
+    /// Attempts a read immediately, then waits and retries on `WouldBlock`.
+    ///
+    /// A zero-capacity destination completes without consulting the endpoint.
     pub(crate) fn poll_read(&mut self, cx: &mut Context<'_>, mut buf: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
         loop {
             if buf.remaining() == 0 {
@@ -162,10 +198,13 @@ impl<I: StreamIo> StreamCore<I> {
         }
     }
 
+    /// Attempts a scalar write immediately, then waits and retries on
+    /// `WouldBlock`.
     pub(crate) fn poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         self.poll_write_with(cx, |io| io.write(buf))
     }
 
+    /// Runs an injected write operation through the shared readiness loop.
     fn poll_write_with(&mut self, cx: &mut Context<'_>, mut write: impl FnMut(&mut I) -> io::Result<usize>) -> Poll<io::Result<usize>> {
         loop {
             match write(&mut self.io) {
@@ -182,15 +221,20 @@ impl<I: StreamIo> StreamCore<I> {
         }
     }
 
+    /// Completes a flush immediately because raw TCP writes have no user-space
+    /// buffer.
     pub(crate) const fn poll_flush() -> Poll<io::Result<()>> {
         // Raw TCP writes go directly to the socket. There is no user-space buffer to flush.
         Poll::Ready(Ok(()))
     }
 
+    /// Shuts down the endpoint's write half directly.
     fn poll_shutdown(&self) -> Poll<io::Result<()>> {
         Poll::Ready(self.io.shutdown())
     }
 
+    /// Attempts a vectored write immediately, then waits and retries on
+    /// `WouldBlock`.
     pub(crate) fn poll_write_vectored(&mut self, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
         self.poll_write_with(cx, |io| io.write_vectored(bufs))
     }
@@ -231,6 +275,11 @@ unsafe impl StreamIo for RegisteredIo {
     }
 }
 
+/// Maps a closed Mio registration to a broken-pipe I/O error.
+///
+/// The returned error retains `RegistrationClosed` in its source chain (see
+/// `docs/implementation.md`, "Stream readiness loop, closure mapping, and
+/// buffer safety").
 pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }
@@ -445,9 +494,9 @@ mod tests {
         core.poll_write_vectored(&mut Context::from_waker(waker), buffers)
     }
 
-    /// Extracts ready values from futures and stream polls in deterministic tests.
+    /// Extends scripted stream polls with deterministic ready-value extraction.
     trait PollReadyExt<T> {
-        /// Returns the ready value or fails the test after a pending poll.
+        /// Extracts a ready value and fails the test on `Pending`.
         fn unwrap_ready(self) -> T;
     }
 
@@ -460,24 +509,24 @@ mod tests {
         }
     }
 
-    /// Supplies deterministic I/O results to stream-core unit tests.
+    /// Scripts endpoint I/O and readiness for stream-core unit tests.
     ///
-    /// Counter observations occur after synchronous polls and drops, outside
-    /// the mutex-protected scripts and readiness state. Sequential consistency
-    /// is therefore conservative and sufficient for these atomic counters.
+    /// Tests observe these counters after synchronous polls and drops. The
+    /// counters do not publish the mutex-protected scripts or readiness state,
+    /// so sequential consistency is conservative and sufficient.
     #[derive(Clone)]
     struct ScriptedIo {
-        /// Holds the remaining scripted read results.
+        /// Remaining scripted read results.
         reads: Arc<Mutex<VecDeque<ReadStep>>>,
-        /// Holds the remaining scripted write results.
+        /// Remaining scripted write results.
         writes: Arc<Mutex<VecDeque<WriteStep>>>,
-        /// Counts read calls so tests can detect repeated polling.
+        /// Number of read calls made by the stream core.
         read_calls: Arc<AtomicUsize>,
-        /// Controls readiness notifications for reads.
+        /// Manual read-readiness notifications.
         readable: Signal,
-        /// Controls readiness notifications for writes.
+        /// Manual write-readiness notifications.
         writable: Signal,
-        /// Counts dropped clones to test cleanup behavior.
+        /// Number of endpoint clones dropped.
         drops: Arc<AtomicUsize>,
     }
 
@@ -559,49 +608,49 @@ mod tests {
         }
     }
 
-    /// Defines the next result returned by a scripted read.
+    /// Selects the next scripted read result.
     enum ReadStep {
-        /// Copies the supplied bytes into the destination.
+        /// Copies the supplied bytes.
         Data(Vec<u8>),
-        /// Reports that the stream reached end of file.
+        /// Reports end of file.
         Eof,
-        /// Reports that the read must wait for readiness.
+        /// Reports that the endpoint must wait for readiness.
         WouldBlock,
-        /// Completes the read with an I/O error.
+        /// Produces an I/O error.
         Error(io::ErrorKind),
     }
 
-    /// Defines the next result returned by a scripted write.
+    /// Selects the next scripted write result.
     enum WriteStep {
-        /// Reports the supplied number of written bytes.
+        /// Reports a byte count.
         Count(usize),
-        /// Reports that the write must wait for readiness.
+        /// Reports that the endpoint must wait for readiness.
         WouldBlock,
-        /// Completes the write with an I/O error.
+        /// Produces an I/O error.
         Error(io::ErrorKind),
     }
 
-    /// Provides a manually controlled readiness notification shared by test I/O.
+    /// Coordinates manually controlled readiness notifications for test I/O.
     ///
-    /// Readiness and error publication are coupled with waiter observation and
-    /// registration under the state mutex. This prevents a lost wake between
-    /// observing pending and installing the waiter. Waker callbacks and
-    /// displaced-waker drops run after unlocking so user code cannot re-enter
-    /// the mutex while the fixture holds it.
+    /// The state mutex couples readiness and error publication with waiter
+    /// registration and observation. This prevents a lost wake between a
+    /// pending result and waiter installation. The fixture releases the mutex
+    /// before calling wakers or dropping displaced wakers, which prevents
+    /// re-entrant test code from entering the lock.
     #[derive(Clone, Default)]
     struct Signal {
-        /// Stores readiness and the task that waits for it.
+        /// Mutex-protected readiness, error, and waiter state.
         state: Arc<Mutex<SignalState>>,
     }
 
-    /// Holds one test signal's readiness and registered waiter.
+    /// Stores one test signal's readiness, error, and registered waiter.
     #[derive(Default)]
     struct SignalState {
-        /// Stores whether the next readiness poll completes immediately.
+        /// Whether the next readiness poll completes immediately.
         ready: bool,
-        /// Stores an error returned by the next readiness poll.
+        /// Error returned by the next readiness poll.
         error: Option<io::ErrorKind>,
-        /// Stores the task to wake when the signal becomes ready.
+        /// Latest task to wake when the signal becomes ready.
         waker: Option<Waker>,
     }
 
@@ -652,13 +701,14 @@ mod tests {
         }
     }
 
-    /// Counts wake calls made by stream-core unit tests.
+    /// Counts wake calls in stream-core unit tests.
     ///
-    /// Observations happen synchronously or after an inline wake and do not
-    /// publish readiness state, so sequential consistency is sufficient.
+    /// Tests observe this counter synchronously or after an inline wake. It
+    /// does not publish readiness state, so sequential consistency is
+    /// sufficient.
     #[derive(Default)]
     struct WakeCounter {
-        /// Stores wake calls across shared references to the counter.
+        /// Wake-call count shared by test references.
         count: AtomicUsize,
     }
 

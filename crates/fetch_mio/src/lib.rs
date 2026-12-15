@@ -5,22 +5,33 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Arty Mio connector for the [`fetch_hyper`] transport.
+//! Provides an Arty Mio TCP connector and Hyper-compatible asynchronous stream
+//! for the [`fetch_hyper`] transport.
 //!
-//! [`MioConnector`] resolves HTTP and HTTPS endpoint addresses and opens
-//! nonblocking TCP streams through [`arty_mio`]. The result is a raw TCP stream.
-//! This crate does not create an already-secured HTTPS connection.
-//! [`MioStream`] implements the Hyper I/O contracts consumed by `fetch_hyper`.
+//! [`MioConnector`] validates `http` and `https` endpoint URIs, resolves
+//! host names off Arty's asynchronous workers, and opens nonblocking TCP streams
+//! through [`arty_mio`]. For host names, it interleaves resolved IPv4 and IPv6
+//! addresses and dials them with staggered parallel attempts. A connector
+//! returns the first successful connection.
 //!
-//! Construct and use one connector on each Arty worker that needs a connector.
-//! Cloning a connector preserves its retained Mio context, so a clone does not
-//! change the worker attachment or move existing registrations. Existing
-//! streams keep their original registration. The connector is cloneable for
-//! Hyper, but it does not implement `ThreadAware`, the trait for relocating a
-//! value after a runtime moves it to another thread.
+//! [`MioConnector`] returns a raw, unencrypted [`MioStream`] for both `http` and
+//! `https`. A layer above the connector, such as [`fetch_hyper`], performs TLS
+//! negotiation. [`MioConnectorOptions`] configures receive and send buffer
+//! sizes and `TCP_NODELAY` through [`SocketOptions`](fetch_options::SocketOptions).
+//! Every option is initially unset, so the operating system chooses the
+//! default.
 //!
-//! The connector can request receive and send buffer sizes and `TCP_NODELAY`.
-//! Unset options leave the choice to the operating system.
+//! Construct and invoke a connector on its intended Arty worker. New
+//! registrations prefer the calling worker's driver and fall back to the
+//! retained [`MioContext`](arty_mio::MioContext) attachment when that worker has
+//! no matching active driver. [`MioConnector`] implements `Clone` for Hyper's
+//! service model. Cloning preserves the retained context; it does not retarget
+//! the clone or move existing registrations. The connector intentionally does
+//! not implement `ThreadAware`, the trait for relocating values across threads.
+//! Once connected, a [`MioStream`] remains bound to its registration for its
+//! entire lifetime.
+//!
+//! # Examples
 //!
 //! ```
 //! use arty::task::Context;
@@ -38,9 +49,10 @@
 //! }
 //! ```
 //!
-//! To issue HTTP requests, pass this connector and
-//! `Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`],
-//! then build the transport with the selected TLS backend.
+//! Pass the connector and
+//! `Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`]
+//! to integrate it with a transport, then select the TLS backend on that
+//! transport.
 //!
 //! [`fetch_hyper`]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
 //! [`HyperTransportBuilder`]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
