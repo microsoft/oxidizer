@@ -416,7 +416,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "native registry enumeration and ownership are exercised natively")]
     fn native_discovery_finds_a_live_temporary_registry_for_the_current_user() {
         let owner = current_owner().unwrap();
-        let directory = temporary_directory(Path::new("/tmp"), &owner).unwrap();
+        let directory = fallback_directory(&owner).unwrap();
         assert!(
             registry_directories()
                 .unwrap()
@@ -451,8 +451,12 @@ mod tests {
                 assert_eq!(directory.path, runtime.path().join("seismograph"));
                 assert_eq!(reported, None);
             } else {
-                assert_eq!(reported, Some(directory.path));
+                assert_eq!(reported.as_ref(), Some(&directory.path));
             }
+            let (path, guard) = crate::io::DirectoryGuard::current(directory);
+            assert_eq!(guard.is_native_persistent(), use_runtime);
+            drop(guard);
+            assert_eq!(path.exists(), use_runtime);
         }
     }
 
