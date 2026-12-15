@@ -21,31 +21,27 @@ use tick::{Clock, FutureExt as TimeoutExt};
 use crate::pipeline::Pipeline;
 use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 
-/// Sends HTTP requests through a configurable transport.
+/// `HttpClient` sends HTTP requests through a configurable transport.
 ///
-/// Bundled transports are available for Tokio and Arty. The [`custom`](crate::custom) module
-/// supports other runtimes and transports.
+/// Bundled transports are available for both Tokio and Arty. The Arty integration runs directly
+/// on Arty without requiring Tokio. The [`custom`](crate::custom) module supports other runtimes
+/// and transports.
+#[cfg_attr(
+    any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
+    doc = "[`HttpClient::new_tokio`](Self::new_tokio) is a convenience constructor for examples and demos. It creates an instance-local memory pool and uses no-op telemetry. Production services should create dependencies with [`TokioDeps::new`](crate::tokio::TokioDeps::new), supplying an application-owned clock, memory provider, and telemetry sink, and pass them to [`HttpClient::builder_tokio`](Self::builder_tokio)."
+)]
+#[cfg_attr(
+    not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
+    doc = "`HttpClient::new_tokio` is a convenience constructor for examples and demos. It creates an instance-local memory pool and uses no-op telemetry. Production services should create dependencies with `TokioDeps::new`, supplying an application-owned clock, memory provider, and telemetry sink, and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+)]
 ///
-/// `HttpClient::new_tokio()` is for examples and demos. Production services should use
-/// `TokioDeps::new` with application-owned memory and telemetry, then pass those dependencies to
-/// `HttpClient::builder_tokio`.
 #[cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`](crate::HttpClient::new_arty) is also for examples and demos. The `From<&Context>` conversion creates instance-local memory and uses no-op telemetry."
+    doc = "[`HttpClient::new_arty`](Self::new_arty) is a convenience constructor for examples and demos. When passed an Arty task [`Context`](::arty::task::Context), its `From<&Context>` conversion creates an instance-local memory pool and uses no-op telemetry. Production services should supply application-owned memory and telemetry through [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass those dependencies to [`HttpClient::builder_arty`](Self::builder_arty)."
 )]
 #[cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` is also for examples and demos after enabling `arty` and `rustls` or `native-tls`. The `tls` feature aliases `rustls`."
-)]
-/// Production services should supply application-owned memory and telemetry to the Arty
-/// dependencies.
-#[cfg_attr(
-    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "Use [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and [`HttpClient::builder_arty`](crate::HttpClient::builder_arty)."
-)]
-#[cfg_attr(
-    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "Use `ArtyDeps::from_context` and `HttpClient::builder_arty` after enabling `arty` and `rustls` or `native-tls`. The `tls` feature aliases `rustls`."
+    doc = "`HttpClient::new_arty` is a convenience constructor for examples and demos. When passed an Arty task `&Context`, its `From<&Context>` conversion creates an instance-local memory pool and uses no-op telemetry. Production services should supply application-owned memory and telemetry through `ArtyDeps::from_context` and pass those dependencies to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
 )]
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport

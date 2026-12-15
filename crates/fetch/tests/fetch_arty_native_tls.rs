@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Native TLS behavior for the Arty runtime integration.
+//! Verifies explicit `native-tls` configuration for the `fetch` Arty runtime integration.
+//!
+//! The suite covers a custom trusted root certificate and a server name override over HTTPS/1.1.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -22,7 +24,10 @@ use observed::Sink;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
-/// Matches the DNS name encoded in the test certificate and supplied through the TLS override.
+/// Gives the test certificate and TLS override an arbitrary shared synthetic DNS name.
+///
+/// The name appears in the self-signed certificate's Subject Alternative Name and in the client's
+/// `server_name_override`, so TLS hostname verification works against the loopback IP endpoint.
 const SERVER_NAME: &str = "arty-native-tls.example.test";
 
 #[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and platform TLS initialization")]
@@ -45,25 +50,37 @@ async fn arty_transport_uses_explicit_native_tls(context: Context) {
     server.join();
 }
 
-/// Runs one HTTPS peer with a caller-trusted certificate for the Arty native-TLS test.
+/// Runs a one-shot HTTPS/1.1 loopback server with an ephemeral self-signed certificate.
+///
+/// The server exposes the certificate for caller trust and coordinates background thread cleanup
+/// on `Drop` without hiding an earlier test panic.
 struct LoopbackTlsServer {
     address: SocketAddr,
+    /// Provides the DER-encoded self-signed server certificate to the client as a trusted root.
     root: native_tls::Certificate,
+    /// Shares TLS worker and `Drop` cleanup state under the invariant guarded by [`LoopbackState`].
     state: Arc<Mutex<LoopbackState>>,
-    /// Present until the test checks the server's normal completion.
+    /// Keeps the background worker until `join` or `Drop` consumes it so it is joined at most once.
     thread: Option<JoinHandle<()>>,
 }
 
-/// Coordinates cleanup between the TLS worker and its test-owned guard.
+/// Shares cleanup state between `serve_one_tls` and [`LoopbackTlsServer::drop`] under a `Mutex`.
+///
+/// Holding the lock prevents the worker from storing a socket or starting a TLS handshake after
+/// `Drop` sets `stopped`. This ensures that `Drop` either shuts down an active socket or wakes
+/// `accept` cleanly.
 struct LoopbackState {
-    /// Prevents a peer accepted during cleanup from starting another TLS handshake.
+    /// Stops a worker that wakes from `accept` during cleanup from starting a TLS handshake.
     stopped: bool,
-    /// Lets fallback cleanup wake a worker blocked during the TLS handshake or request read.
+    /// Holds a clone of the accepted client socket so `Drop` can interrupt TLS or request I/O.
     connection: Option<TcpStream>,
 }
 
 impl LoopbackTlsServer {
-    /// Generates a loopback certificate and starts the one-shot HTTPS peer.
+    /// Generates an ephemeral RSA self-signed certificate for `SERVER_NAME`.
+    ///
+    /// The server configures HTTP/1.1 over TLS, binds a TCP listener on `127.0.0.1:0`, and starts
+    /// the one-shot worker thread.
     fn start() -> Self {
         let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
         let certificate = CertificateParams::new([SERVER_NAME.to_owned()]).unwrap().self_signed(&key).unwrap();
@@ -96,17 +113,17 @@ impl LoopbackTlsServer {
         }
     }
 
-    /// Returns the listener endpoint used by the HTTPS client.
+    /// Returns the bound loopback endpoint for the HTTPS client.
     fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// Returns the test certificate that the client must trust.
+    /// Returns the self-signed certificate that the client must trust as a root certificate.
     fn root(&self) -> &native_tls::Certificate {
         &self.root
     }
 
-    /// Checks that the HTTPS peer completed without panicking.
+    /// Waits for the TLS worker to finish and propagates any server panic.
     fn join(mut self) {
         let thread = self.thread.take();
         thread.unwrap().join().unwrap();
@@ -144,9 +161,17 @@ impl Drop for LoopbackTlsServer {
     }
 }
 
-/// Accepts one native-TLS connection and returns a fixed HTTP/1.1 response.
+/// Accepts one TCP connection and completes a TLS handshake using `configuration`.
+///
+/// The worker reads through the HTTP header terminator (`\r\n\r\n`), verifies the expected
+/// `GET /secure HTTP/1.1` request line, writes and flushes a fixed `200 OK` response, and exits.
+///
+/// The socket read timeout is a last-chance watchdog for unexpected cleanup delays, not a normal
+/// request deadline.
 fn serve_one_tls(listener: &TcpListener, state: &Mutex<LoopbackState>, configuration: rustls::ServerConfig) {
-    /// Clears the test socket clone when the worker exits or unwinds.
+    /// Clears the shared socket clone when `serve_one_tls` returns or unwinds.
+    ///
+    /// This keeps [`LoopbackTlsServer::drop`] from shutting down a stale socket clone.
     struct ClearConnection<'a> {
         state: &'a Mutex<LoopbackState>,
     }

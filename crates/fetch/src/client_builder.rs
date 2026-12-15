@@ -31,16 +31,24 @@ use crate::{BaseUri, RequestHandler};
 ///
 /// # Construction
 ///
-/// Use `HttpClient::builder_tokio` for the bundled Tokio transport.
+/// An `HttpClientBuilder` can be created in the following ways:
+#[cfg_attr(
+    any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
+    doc = "- **Bundled Tokio transport:** Use [`HttpClient::builder_tokio`](crate::HttpClient::builder_tokio)."
+)]
+#[cfg_attr(
+    not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
+    doc = "- **Bundled Tokio transport:** Use `HttpClient::builder_tokio` after enabling `tokio` and `rustls` or `native-tls`; `tls` aliases `rustls`."
+)]
 #[cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "Use [`HttpClient::builder_arty`](crate::HttpClient::builder_arty) for the bundled Arty transport."
+    doc = "- **Bundled Arty transport:** Use [`HttpClient::builder_arty`](crate::HttpClient::builder_arty)."
 )]
 #[cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "Use `HttpClient::builder_arty` for the bundled Arty transport after enabling `arty` and `rustls` or `native-tls`. The `tls` feature aliases `rustls`."
+    doc = "- **Bundled Arty transport:** Use `HttpClient::builder_arty` after enabling `arty` and `rustls` or `native-tls`; `tls` aliases `rustls`."
 )]
-/// Use [`custom::create_builder`][crate::custom::create_builder] for a custom transport.
+/// - **Custom transport:** Use [`custom::create_builder`](crate::custom::create_builder).
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct HttpClientBuilder {
@@ -77,24 +85,26 @@ impl HttpClientBuilder {
         self
     }
 
-    /// Allows insecure HTTP connections.
+    /// Allows unencrypted (plaintext) HTTP connections.
     ///
-    /// The client permits only HTTPS by default. This method disables the HTTPS-only scheme
-    /// filter. The bundled transports still reject schemes other than HTTP and HTTPS. A custom
-    /// transport must reject every scheme that it does not support.
+    /// By default, the client permits only HTTPS. Calling this method disables the HTTPS-only
+    /// scheme filter so both HTTP and HTTPS requests are permitted. Bundled Tokio and Arty
+    /// transports still reject any URI scheme other than HTTP and HTTPS. A custom transport must
+    /// reject every URI scheme it does not support.
     ///
     /// # Security
     ///
-    /// Do not send sensitive data over HTTP. HTTP connections are not encrypted.
+    /// Do not send sensitive data over HTTP because HTTP connections are unencrypted.
     pub fn insecure_allow_http(mut self) -> Self {
         self.options.transport.request_filter = RequestFilter::HttpAndHttps;
         self
     }
 
-    /// Sets the connection timeout duration.
+    /// Sets the connection timeout.
     ///
-    /// Passes this timeout to the transport. The bundled transports apply it to name resolution
-    /// and connection attempts. A custom transport must apply it. The default is 30 seconds.
+    /// This method passes the timeout to the transport. Bundled transports apply it to name
+    /// resolution and connection attempts. A custom transport must enforce the timeout. The
+    /// default timeout is 30 seconds.
     pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.options.transport.connect_timeout = timeout;
         self
@@ -433,12 +443,14 @@ impl HttpClientBuilder {
 
     /// Builds the configured [`HttpClient`](crate::HttpClient).
     ///
-    /// The returned client uses every setting on this builder.
+    /// The returned client applies every setting configured on this builder.
     ///
     /// # Panics
     ///
-    /// Panics if a transport factory cannot create its pipeline or a bundled transport's runtime,
-    /// I/O, or TLS initialization fails.
+    /// Panics if the transport factory fails to construct its request pipeline.
+    ///
+    /// Panics if a bundled transport fails to initialize its runtime context, network I/O, or TLS
+    /// configuration, such as verifier or backend setup.
     #[must_use]
     pub fn build(self) -> crate::HttpClient {
         let clock = self.transport.clock().clone();

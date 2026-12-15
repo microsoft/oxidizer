@@ -3,12 +3,11 @@
 
 //! Custom transport-handler entry points for [`HttpClient`].
 //!
-//! A transport handler is the final request-pipeline handler. It performs I/O. This module contains
-//! the types for a custom transport. The bundled Tokio and Arty transports and test fakes use the
-//! same types.
+//! A transport handler is the final request-pipeline handler and performs I/O. The bundled Tokio
+//! and Arty transports and test fakes use the same types as custom transports.
 //!
-//! [`create_builder`][crate::custom::create_builder] returns an [`HttpClientBuilder`]. Configure
-//! the pipeline before you call [`HttpClientBuilder::build`].
+//! [`create_builder`] returns an [`HttpClientBuilder`] for configuring the pipeline before calling
+//! [`HttpClientBuilder::build`].
 
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -97,7 +96,7 @@ pub struct CustomContext<Extras = ()> {
 
     /// TLS configuration declared on the client.
     ///
-    /// A custom HTTPS transport can use the certificate, `ALPN`, and backend preferences. The
+    /// A custom HTTPS transport can apply the certificate, ALPN, and backend preferences. The
     /// bundled Tokio and Arty transports use them to build their TLS connectors. An HTTP-only
     /// transport can ignore them.
     pub tls: TlsOptions,
@@ -188,11 +187,11 @@ where
 }
 
 impl HttpClient {
-    /// In-crate variant of [`create_builder`] for the bundled Tokio and Arty transports.
+    /// In-crate variant of [`create_builder`] shared by the bundled Tokio and Arty transports.
     ///
-    /// The factory returns an erased [`TransportHandler`]. This avoids another boxing step when a
-    /// transport can return several handler types. [`CustomContext`] always contains `tls`. A
-    /// factory can use or ignore it.
+    /// This accepts a factory that returns an already type-erased [`TransportHandler`] to avoid an
+    /// extra boxing step when a transport can construct multiple handler types. It always
+    /// populates [`CustomContext::tls`], which factories may use or ignore.
     pub(crate) fn builder_custom_internal<F, Extras>(
         runtime: impl Into<Cow<'static, str>>,
         transport: impl Into<Cow<'static, str>>,

@@ -1,11 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Sends a GET request on Arty.
+//! Sends an HTTP `GET` request on the Arty runtime.
 //!
-//! This demo uses convenience dependencies with instance-local memory and no-op telemetry.
-//! Production services can forward their resources through
-//! [`ArtyDeps::from_context`](fetch::arty::ArtyDeps::from_context).
+//! This example uses [`HttpClient::new_arty`](fetch::HttpClient::new_arty) with `&Context` as a
+//! convenience path for demos. It creates an instance-local memory pool and uses no-op telemetry.
+//! Production services should supply application-owned memory and telemetry through
+//! [`ArtyDeps::from_context`](fetch::arty::ArtyDeps::from_context) and
+//! [`HttpClient::builder_arty`](fetch::HttpClient::builder_arty).
+//!
+//! This example declares `required-features = ["arty", "rustls"]` in
+//! `crates/fetch/Cargo.toml`, so these intra-doc links are available whenever Cargo compiles or
+//! documents the example.
 
 use arty::task::Context;
 use fetch::HttpClient;

@@ -7,7 +7,7 @@ pub(crate) const DEFAULT_HTTP_CLIENT_NAME: &str = "http_client";
 #[cfg(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
 pub(crate) const TOKIO_RUNTIME_NAME: &str = "tokio";
 
-/// `fetch.runtime` value for the bundled Arty runtime.
+/// Value of the `fetch.runtime` telemetry attribute that identifies the bundled Arty runtime.
 #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) const ARTY_RUNTIME_NAME: &str = "arty";
 
