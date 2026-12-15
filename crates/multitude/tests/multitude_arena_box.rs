@@ -6,7 +6,10 @@
 
 #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
 #![allow(clippy::std_instead_of_core, reason = "tests use std")]
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "these tests require fixture setup and checked operations to succeed; unexpected failures fail the test"
+)]
 #![allow(clippy::collection_is_never_read, reason = "tests retain smart pointers to keep chunks alive")]
 
 mod common;
@@ -14,6 +17,24 @@ mod common;
 use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use multitude::{Arena, Box};
+
+trait AmbiguousIfClone<A> {
+    fn probe() {}
+}
+
+impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+impl<T: Clone> AmbiguousIfClone<u8> for T {}
+
+fn assert_not_clone<T: ?Sized>() {
+    _ = <T as AmbiguousIfClone<_>>::probe;
+}
+
+fn assert_unpin<T: Unpin>() {}
+
+struct Pinned {
+    _pin: core::marker::PhantomPinned,
+}
+
 #[test]
 fn alloc_box_runs_drop_immediately() {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -218,25 +239,29 @@ fn uninit_box_assume_init_runs_drop_once() {
     let counter = AtomicUsize::new(0);
     {
         let arena = Arena::new();
-        let mut b: Box<MaybeUninit<DropCount<'_>>> = arena.alloc_uninit_box::<DropCount<'_>>();
-        let _ = b.write(DropCount(&counter));
+        let mut value: Box<MaybeUninit<DropCount<'_>>> = arena.alloc_uninit_box::<DropCount<'_>>();
+        _ = value.write(DropCount(&counter));
         // SAFETY: just initialized.
-        let b: Box<DropCount<'_>> = unsafe { b.assume_init() };
+        let value: Box<DropCount<'_>> = unsafe { value.assume_init() };
         assert_eq!(counter.load(AtomicOrdering::SeqCst), 0);
-        drop(b);
+        drop(value);
         assert_eq!(counter.load(AtomicOrdering::SeqCst), 1);
     }
     assert_eq!(counter.load(AtomicOrdering::SeqCst), 1);
 }
 
 #[test]
-fn zeroed_box_produces_zero_bytes() {
+fn zeroed_scalar_box_produces_zero_bytes() {
     let arena = Arena::new();
     let b = arena.alloc_zeroed_box::<u32>();
     // SAFETY: zero is a valid bit pattern for u32.
     let v = unsafe { b.assume_init() };
     assert_eq!(*v, 0);
+}
 
+#[test]
+fn zeroed_array_box_produces_zero_bytes() {
+    let arena = Arena::new();
     let b = arena.alloc_zeroed_box::<[u8; 16]>();
     // SAFETY: all-zeros is a valid bit pattern for [u8; 16].
     let v = unsafe { b.assume_init() };
@@ -348,8 +373,10 @@ fn fused_iterator_forwarding() {
 
 #[test]
 fn unpin_impl() {
-    fn assert_unpin<T: Unpin>() {}
     assert_unpin::<Box<i32>>();
+    assert_unpin::<Box<Pinned>>();
+    assert_not_clone::<Box<u64>>();
+    assert_not_clone::<Box<str>>();
     // `ArenaBox<[u8]>` is gated on `dst`; under that feature the impl
     // applies via the `T: ?Sized` bound.
     #[cfg(feature = "dst")]
@@ -376,7 +403,8 @@ fn box_drop_panic_releases_refcount() {
     }
 
     DROPS.store(0, Ordering::SeqCst);
-    let arena = Arena::new();
+    let allocator = common::TrackingAllocator::new();
+    let arena = Arena::new_in(allocator.clone());
 
     let result = catch_unwind(AssertUnwindSafe(|| {
         let b = arena.alloc_box(PanickyDrop { _payload: 1 });
@@ -385,8 +413,11 @@ fn box_drop_panic_releases_refcount() {
     assert!(result.is_err(), "expected panic from PanickyDrop");
 
     // Subsequent alloc must succeed — the arena state is consistent.
-    let _b2 = arena.alloc_box(PanickyDrop { _payload: 2 });
+    let recovered = arena.alloc_box(PanickyDrop { _payload: 2 });
+    drop(recovered);
     drop(arena);
 
     assert!(DROPS.load(Ordering::SeqCst) >= 1, "at least the panicking drop should have run");
+    assert_eq!(allocator.live_chunks(), 0, "the panic path must release its chunk reference");
+    assert_eq!(allocator.live_bytes(), 0);
 }

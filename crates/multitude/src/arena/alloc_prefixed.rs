@@ -13,12 +13,10 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
 
-use super::Arena;
-use super::alloc_value::acquire_chunk_ref;
-use crate::AllocError;
-use crate::internal::chunk_ref::ChunkRef;
+use crate::arena::reserve::SmartReservation;
 use crate::internal::thin_dst::{self, Strong};
 use crate::internal::uninit::copy_bytes_nonoverlapping;
+use crate::{AllocError, Arena};
 
 /// Byte size of the inline element-count prefix.
 pub(in crate::arena) const PREFIX_BYTES: usize = mem::size_of::<usize>();
@@ -53,22 +51,23 @@ impl<A: Allocator + Clone> Arena<A> {
         let total = PREFIX_BYTES.checked_add(payload_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
         loop {
             if let Some((uninit, chunk_ptr)) = self.current().try_alloc_bytes_with_chunk(total) {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-                let (base, _) = uninit.into_raw_buffer();
-                let payload = write_prefixed_payload::<u8>(base, src);
-                let _ = chunk_ref.forget();
+                let reservation = SmartReservation::from_current(uninit, self, chunk_ptr);
+                let payload = reservation.init_with(|uninit| {
+                    let (base, _) = uninit.into_raw_buffer();
+                    write_prefixed_payload::<u8>(base, src)
+                });
                 return Ok(payload);
             }
             if self.is_oversized(total) {
-                return self.alloc_oversized_shared_with(total, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
                     let ticket = mutator
                         .try_alloc_bytes(total)
                         .expect("dedicated oversized chunk sized to fit prefixed byte payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
-                    let (base, _) = ticket.into_raw_buffer();
-                    let payload = write_prefixed_payload::<u8>(base, src);
-                    let _ = chunk_ref.forget();
-                    payload
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    reservation.init_with(|ticket| {
+                        let (base, _) = ticket.into_raw_buffer();
+                        write_prefixed_payload::<u8>(base, src)
+                    })
                 });
             }
             self.refill(total)?;
@@ -110,21 +109,17 @@ impl<A: Allocator + Clone> Arena<A> {
             // payload (at offset PREFIX_BYTES, a multiple of any align
             // ≤ usize's) ends up naturally aligned for `T` reads/writes.
             if let Some((uninit, chunk_ptr)) = self.current().try_alloc_with_chunk(total, elem_align) {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-                let payload = write_prefixed_payload::<T>(uninit.as_non_null(), src);
-                // Hand the +1 over to the caller's smart pointer.
-                let _ = chunk_ref.forget();
+                let reservation = SmartReservation::from_current(uninit, self, chunk_ptr);
+                let payload = reservation.init_with(|uninit| write_prefixed_payload::<T>(uninit.as_non_null(), src));
                 return Ok(payload);
             }
             if self.is_oversized(total) {
-                return self.alloc_oversized_shared_with(total, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
                     let (base, _chunk_unused) = mutator
                         .try_alloc_with_chunk(total, elem_align)
                         .expect("dedicated oversized chunk sized to fit prefixed payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
-                    let payload = write_prefixed_payload::<T>(base.as_non_null(), src);
-                    let _ = chunk_ref.forget();
-                    payload
+                    let reservation = SmartReservation::from_oversized(base, mutator);
+                    reservation.init_with(|base| write_prefixed_payload::<T>(base.as_non_null(), src))
                 });
             }
             self.refill(total)?;
@@ -138,30 +133,26 @@ impl<A: Allocator + Clone> Arena<A> {
     /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
     /// module docs.
     #[inline(always)]
-    pub(in crate::arena) fn impl_alloc_prefixed_shared_arc<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
-        const {
-            assert!(
-                mem::align_of::<T>() <= mem::align_of::<usize>(),
-                "impl_alloc_prefixed_shared_arc: T's align must not exceed usize's align",
-            );
-        }
+    pub(in crate::arena) fn alloc_strong_prefixed_copy<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
+        debug_assert!(
+            mem::align_of::<T>() <= mem::align_of::<usize>(),
+            "alloc_strong_prefixed_copy: T's align must not exceed usize's align",
+        );
         let len = src.len();
         // `src` is a live `&[T]`, so `size_of_val(src)` is a valid usize.
         let payload_bytes = mem::size_of_val(src);
         // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
-        if let Some((uninit, chunk_ptr)) = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) } {
-            let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-            let slice_ptr = uninit.init_copy_from_slice_ptr(src);
-            let _ = chunk_ref.forget();
+        if let Some(reservation) = unsafe { self.try_reserve_strong_prefixed_slice_with_size::<S, T>(len, payload_bytes) } {
+            let slice_ptr = reservation.init_with(|ticket| ticket.init_copy_from_slice_ptr(src));
             return Ok(slice_ptr.cast::<T>());
         }
-        self.alloc_prefixed_shared_arc_refill::<S, T>(src, len, payload_bytes)
+        self.alloc_strong_prefixed_copy_refill::<S, T>(src, len, payload_bytes)
     }
 
-    /// Refill path for [`Self::impl_alloc_prefixed_shared_arc`].
+    /// Refill path for [`Self::alloc_strong_prefixed_copy`].
     #[cold]
     #[inline(never)]
-    fn alloc_prefixed_shared_arc_refill<S: Strong, T: Copy>(
+    fn alloc_strong_prefixed_copy_refill<S: Strong, T: Copy>(
         &self,
         src: &[T],
         len: usize,
@@ -170,21 +161,18 @@ impl<A: Allocator + Clone> Arena<A> {
         let bytes_needed = worst_case_strong_slice_payload::<S, T>(len);
         loop {
             // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
-            let reserved = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) };
-            if let Some((uninit, chunk_ptr)) = reserved {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-                let slice_ptr = uninit.init_copy_from_slice_ptr(src);
-                let _ = chunk_ref.forget();
+            let reserved = unsafe { self.try_reserve_strong_prefixed_slice_with_size::<S, T>(len, payload_bytes) };
+            if let Some(reservation) = reserved {
+                let slice_ptr = reservation.init_with(|ticket| ticket.init_copy_from_slice_ptr(src));
                 return Ok(slice_ptr.cast::<T>());
             }
             if self.is_oversized(bytes_needed) {
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let (ticket, _chunk) = mutator
-                        .try_alloc_arc_slice::<S, T>(len)
-                        .expect("dedicated oversized chunk sized to fit prefixed Arc payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
-                    let slice_ptr = ticket.init_copy_from_slice_ptr(src);
-                    let _ = chunk_ref.forget();
+                        .try_alloc_strong_prefixed_slice::<S, T>(len)
+                        .expect("dedicated oversized chunk sized to fit strong-prefixed payload");
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    let slice_ptr = reservation.init_with(|ticket| ticket.init_copy_from_slice_ptr(src));
                     slice_ptr.cast::<T>()
                 });
             }

@@ -1567,8 +1567,9 @@ fn enum_tokens(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use syn::parse_str;
+
+    use super::*;
 
     fn expand(source: &str) -> String {
         let input: DeriveInput = syn::parse_str(source).unwrap();

@@ -49,6 +49,8 @@ fn touch_bump_pages(bump: &bumpalo::Bump) {
     }
 }
 
+/// Primes arena-bound allocation after setup so measured `alloc` calls do not
+/// include first-use work.
 pub fn warm_arena_local() -> Arena {
     let mut arena = Arena::builder().with_capacity(PREALLOC_BYTES).build();
     touch_arena_pages(&arena);
@@ -57,6 +59,8 @@ pub fn warm_arena_local() -> Arena {
     arena
 }
 
+/// Primes detached-owner allocation after setup so measured `alloc_arc` calls do
+/// not include first-use work.
 pub fn warm_arena_shared() -> Arena {
     let mut arena = Arena::builder().with_capacity(PREALLOC_BYTES).build();
     touch_arena_pages(&arena);

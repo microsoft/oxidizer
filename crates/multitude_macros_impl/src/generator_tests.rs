@@ -1,8 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::*;
 use syn::{File, parse_str, parse2 as parse_syn};
+
+use super::*;
 
 fn generated(source: &str) -> TokenStream2 {
     let input = parse_str::<DeriveInput>(source).unwrap();

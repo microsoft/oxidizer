@@ -11,12 +11,11 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::alloc_prefixed::worst_case_thin_slice_payload;
-use super::alloc_value::acquire_chunk_ref;
-use super::{Arena, ExpectAlloc};
-use crate::AllocError;
-use crate::r#box::Box;
+use crate::arena::ExpectAlloc;
+use crate::arena::alloc_prefixed::worst_case_thin_slice_payload;
+use crate::arena::reserve::SmartReservation;
 use crate::internal::uninit::Uninit;
+use crate::{AllocError, Arena, Box};
 
 impl<A: Allocator + Clone> Arena<A> {
     /// Copy `slice` into the arena and return a [`Box<[T], A>`](crate::Box).
@@ -294,21 +293,17 @@ impl<A: Allocator + Clone> Arena<A> {
         loop {
             // SAFETY: `payload_bytes == size_of::<T>() * len` per caller contract.
             let reserved = unsafe { self.try_reserve_shared_slice_with_size::<T>(len, payload_bytes) };
-            if let Some((uninit, chunk_ptr)) = reserved {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let base = init(uninit);
-                let _ = chunk_ref.forget();
+            if let Some(reservation) = reserved {
+                let base = reservation.init_with(init);
                 return Ok(base);
             }
             if self.is_oversized(bytes_needed) {
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let ticket = mutator
                         .try_alloc_uninit_slice_prefixed::<T>(len)
                         .expect("dedicated oversized chunk sized to fit slice");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    let base = init(ticket);
-                    let _ = chunk_ref.forget();
-                    base
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    reservation.init_with(init)
                 });
             }
             self.refill(bytes_needed)?;

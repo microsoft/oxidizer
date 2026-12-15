@@ -35,7 +35,8 @@ mod dst {
         let arena = Arena::new();
         let len = 5_usize;
         let layout = core::alloc::Layout::array::<u8>(len).unwrap();
-        // SAFETY: layout matches [u8; 5]; metadata is len; init writes len bytes.
+        // SAFETY: layout and metadata both use len; init writes the complete
+        // payload.
         let r = unsafe {
             arena.alloc_dst_arc::<[u8]>(layout, len, |fat: *mut [u8]| {
                 let p = fat.cast::<u8>();
@@ -53,11 +54,13 @@ mod dst {
     #[test]
     fn try_alloc_dst_arc_succeeds() {
         let arena = Arena::new();
-        let layout = core::alloc::Layout::array::<u8>(3).unwrap();
-        // SAFETY: layout matches [u8; 3]; init writes 3 bytes.
+        let len = 3;
+        let layout = core::alloc::Layout::array::<u8>(len).unwrap();
+        // SAFETY: layout and metadata both use len; init writes the complete
+        // payload.
         let r = unsafe {
             arena
-                .try_alloc_dst_arc::<[u8]>(layout, 3_usize, |fat: *mut [u8]| {
+                .try_alloc_dst_arc::<[u8]>(layout, len, |fat: *mut [u8]| {
                     let p = fat.cast::<u8>();
                     p.add(0).write(1);
                     p.add(1).write(2);
@@ -72,12 +75,14 @@ mod dst {
     fn alloc_dst_arc_outlives_arena() {
         let r = {
             let arena = Arena::new();
-            let layout = core::alloc::Layout::array::<u32>(4).unwrap();
-            // SAFETY: layout matches [u32; 4]; init writes 4 u32s.
+            let len = 4;
+            let layout = core::alloc::Layout::array::<u32>(len).unwrap();
+            // SAFETY: layout and metadata both use len; init writes the
+            // complete payload.
             unsafe {
-                arena.alloc_dst_arc::<[u32]>(layout, 4_usize, |fat: *mut [u32]| {
+                arena.alloc_dst_arc::<[u32]>(layout, len, |fat: *mut [u32]| {
                     let p = fat.cast::<u32>();
-                    for i in 0..4 {
+                    for i in 0..len {
                         p.add(i).write(11 * (i as u32 + 1));
                     }
                 })
@@ -89,10 +94,12 @@ mod dst {
     #[test]
     fn alloc_dst_arc_send_across_threads() {
         let arena = Arena::new();
-        let layout = core::alloc::Layout::array::<u32>(3).unwrap();
-        // SAFETY: layout matches [u32; 3]; init writes 3 u32s.
+        let len = 3;
+        let layout = core::alloc::Layout::array::<u32>(len).unwrap();
+        // SAFETY: layout and metadata both use len; init writes the complete
+        // payload.
         let r = unsafe {
-            arena.alloc_dst_arc::<[u32]>(layout, 3_usize, |fat: *mut [u32]| {
+            arena.alloc_dst_arc::<[u32]>(layout, len, |fat: *mut [u32]| {
                 let p = fat.cast::<u32>();
                 p.add(0).write(7);
                 p.add(1).write(8);
@@ -178,7 +185,8 @@ mod dst_box {
         let arena = Arena::new();
         let len = 10_usize;
         let layout = core::alloc::Layout::array::<u8>(len).unwrap();
-        // SAFETY: layout matches [u8; 10]; init writes len bytes.
+        // SAFETY: layout and metadata both use len; init writes the complete
+        // payload.
         let b = unsafe {
             arena.alloc_dst_box::<[u8]>(layout, len, |fat: *mut [u8]| {
                 let p = fat.cast::<u8>();
@@ -196,11 +204,13 @@ mod dst_box {
     #[test]
     fn try_alloc_dst_box_succeeds() {
         let arena = Arena::new();
-        let layout = core::alloc::Layout::array::<u32>(2).unwrap();
-        // SAFETY: layout matches [u32; 2]; init fully initializes.
+        let len = 2;
+        let layout = core::alloc::Layout::array::<u32>(len).unwrap();
+        // SAFETY: layout and metadata both use len; init writes the complete
+        // payload.
         let b = unsafe {
             arena
-                .try_alloc_dst_box::<[u32]>(layout, 2_usize, |fat: *mut [u32]| {
+                .try_alloc_dst_box::<[u32]>(layout, len, |fat: *mut [u32]| {
                     let p = fat.cast::<u32>();
                     p.add(0).write(11);
                     p.add(1).write(22);
@@ -222,17 +232,18 @@ mod dst_box {
 
         COUNT.store(0, Ordering::SeqCst);
         let arena = Arena::new();
-        let layout = core::alloc::Layout::array::<Tracked>(3).unwrap();
-        // SAFETY: layout matches [Tracked; 3]; init writes 3 elements.
+        let len = 3;
+        let layout = core::alloc::Layout::array::<Tracked>(len).unwrap();
+        // SAFETY: layout and metadata both use len; init writes every element.
         let b = unsafe {
-            arena.alloc_dst_box::<[Tracked]>(layout, 3_usize, |fat: *mut [Tracked]| {
+            arena.alloc_dst_box::<[Tracked]>(layout, len, |fat: *mut [Tracked]| {
                 let p = fat.cast::<Tracked>();
                 p.add(0).write(Tracked("a".to_string()));
                 p.add(1).write(Tracked("b".to_string()));
                 p.add(2).write(Tracked("c".to_string()));
             })
         };
-        assert_eq!(b.len(), 3);
+        assert_eq!(b.len(), len);
         assert_eq!(b[0].0, "a");
         assert_eq!(b[2].0, "c");
 

@@ -13,7 +13,10 @@
 
 #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
 #![allow(clippy::std_instead_of_core, reason = "tests use std for thread/sync primitives")]
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "these tests require fixture setup and checked operations to succeed; unexpected failures fail the test"
+)]
 #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
 #![allow(clippy::collection_is_never_read, reason = "tests retain smart pointers to keep chunks alive")]
 #![allow(clippy::manual_assert, reason = "explicit panic clarifies safety-net intent")]
@@ -28,6 +31,12 @@ mod common;
 fn allocator_accessor() {
     let arena = Arena::new();
     let _: &allocator_api2::alloc::Global = arena.allocator();
+}
+
+#[test]
+fn default_builder_is_unpin() {
+    fn assert_unpin<T: Unpin>() {}
+    assert_unpin::<multitude::ArenaBuilder<allocator_api2::alloc::Global>>();
 }
 
 #[test]
@@ -47,8 +56,61 @@ fn builder_max_normal_alloc_below_min_rejected() {
 fn failed_backing_allocation_returns_byte_budget_reservation() {
     let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(512).build();
 
-    let _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
+    _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
     assert_eq!(*arena.try_alloc(2_u8).expect("first failure must return the one-chunk budget"), 2);
+}
+
+#[test]
+fn backing_allocator_panic_returns_shared_reservations() {
+    for oversized in [false, true] {
+        let allocator = common::PanicOnceAllocator::new(0);
+        let arena = Arena::builder_in(allocator).byte_budget(16 * 1024).max_normal_alloc(4096).build();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if oversized {
+                _ = arena.try_alloc_arc([0_u8; 8 * 1024]).unwrap();
+            } else {
+                _ = arena.try_alloc_arc(0_u8).unwrap();
+            }
+        }));
+        assert!(result.is_err(), "the first backing allocation must panic");
+
+        if oversized {
+            _ = arena.try_alloc_arc([1_u8; 8 * 1024]).unwrap();
+        } else {
+            _ = arena.try_alloc_arc(1_u8).unwrap();
+        }
+    }
+}
+
+#[test]
+fn shared_panic_refund_coexists_with_detached_release() {
+    use std::sync::{Arc as StdArc, Barrier};
+
+    let allocator = common::PanicOnceAllocator::new(2);
+    let arena = Arena::builder_in(allocator).byte_budget(32 * 1024).max_normal_alloc(4096).build();
+    let retained = arena.try_alloc_arc([1_u8; 8 * 1024]).unwrap();
+    let detached = arena.try_alloc_arc([2_u8; 8 * 1024]).unwrap();
+    let barrier = StdArc::new(Barrier::new(2));
+
+    std::thread::scope(|scope| {
+        let worker_barrier = barrier.clone();
+        let worker = scope.spawn(move || {
+            worker_barrier.wait();
+            drop(detached);
+        });
+        barrier.wait();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            _ = arena.try_alloc_arc([3_u8; 8 * 1024]).unwrap();
+        }));
+        assert!(result.is_err(), "the coordinated backing allocation must panic");
+        worker.join().unwrap();
+    });
+
+    assert_eq!(retained[0], 1);
+    let recovered = arena.try_alloc_arc([4_u8; 8 * 1024]).unwrap();
+    assert_eq!(recovered[0], 4);
+    _ = arena.try_alloc_arc([5_u8; 32 * 1024]).unwrap_err();
 }
 
 #[test]
@@ -381,7 +443,7 @@ fn panic_in_normal_alloc_box_with_does_not_leak() {
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _b: multitude::Box<u64, _> = arena.alloc_box_with(|| panic!("synthetic panic"));
+            _ = arena.alloc_box_with::<u64, _>(|| panic!("synthetic panic"));
         }));
         assert!(result.is_err());
     }
@@ -397,12 +459,93 @@ fn panic_in_normal_alloc_arc_with_does_not_leak() {
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _a: multitude::Arc<u64, _> = arena.alloc_arc_with(|| panic!("synthetic panic"));
+            _ = arena.alloc_arc_with::<u64, _>(|| panic!("synthetic panic"));
         }));
         assert!(result.is_err());
     }
     assert_eq!(alloc.live_chunks(), 0);
     assert_eq!(alloc.live_bytes(), 0);
+}
+
+#[test]
+fn slice_callback_destructor_panic_drops_initialized_elements() {
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Element(StdArc<AtomicUsize>);
+    impl Drop for Element {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    struct PanickyProducer;
+    impl Drop for PanickyProducer {
+        fn drop(&mut self) {
+            panic!("planned producer drop panic");
+        }
+    }
+
+    let dropped = StdArc::new(AtomicUsize::new(0));
+    let arena = Arena::new();
+    let producer = PanickyProducer;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe({
+        let dropped = dropped.clone();
+        move || {
+            _ = arena.alloc_slice_fill_with_box(4, move |_| {
+                let _ = &producer;
+                Element(dropped.clone())
+            });
+        }
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(dropped.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn slice_iterator_destructor_panic_drops_initialized_elements() {
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Element(StdArc<AtomicUsize>);
+    impl Drop for Element {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    struct PanickyIterator {
+        next: std::ops::Range<usize>,
+        dropped: StdArc<AtomicUsize>,
+    }
+    impl Iterator for PanickyIterator {
+        type Item = Element;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.next.next().map(|_| Element(self.dropped.clone()))
+        }
+    }
+    impl ExactSizeIterator for PanickyIterator {
+        fn len(&self) -> usize {
+            self.next.len()
+        }
+    }
+    impl Drop for PanickyIterator {
+        fn drop(&mut self) {
+            panic!("planned iterator drop panic");
+        }
+    }
+
+    let dropped = StdArc::new(AtomicUsize::new(0));
+    let arena = Arena::new();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        _ = arena.alloc_slice_fill_iter_box(PanickyIterator {
+            next: 0..4,
+            dropped: dropped.clone(),
+        });
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(dropped.load(Ordering::Relaxed), 4);
 }
 
 // High-half addresses are rejected before pointer arithmetic.
@@ -1708,7 +1851,7 @@ mod allocator_impl {
         let arena = Arena::new();
         let allocator: &Arena = &arena;
         let layout = core::alloc::Layout::from_size_align(8, 128 * 1024).unwrap();
-        let _ = allocator.allocate(layout).unwrap_err();
+        _ = allocator.allocate(layout).unwrap_err();
     }
 
     #[test]
@@ -1723,7 +1866,7 @@ mod allocator_impl {
         let arena = Arena::new();
         let allocator: &Arena = &arena;
         let layout = core::alloc::Layout::from_size_align(8, 64 * 1024).unwrap();
-        let _ = allocator.allocate(layout).unwrap_err();
+        _ = allocator.allocate(layout).unwrap_err();
     }
 }
 
@@ -6778,7 +6921,7 @@ mod public_surface_behavior {
         let _stable = arena.alloc_arc(0_u32);
 
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let _: multitude::Arc<u64> = arena.alloc_arc_with(|| panic!("deliberate panic in alloc_arc_with"));
+            _ = arena.alloc_arc_with::<u64, _>(|| panic!("deliberate panic in alloc_arc_with"));
         }));
         assert!(result.is_err());
 
@@ -6794,7 +6937,7 @@ mod public_surface_behavior {
         let _stable = arena.alloc_box(0_u32);
 
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let _: multitude::Box<u64> = arena.alloc_box_with(|| panic!("deliberate panic in alloc_box_with"));
+            _ = arena.alloc_box_with::<u64, _>(|| panic!("deliberate panic in alloc_box_with"));
         }));
         assert!(result.is_err());
 

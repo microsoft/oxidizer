@@ -193,3 +193,34 @@ fn drain_and_splice_are_not_send_or_sync() {
     assert_not_send::<Splice<'static, 'static, core::iter::Empty<u64>, Global>>();
     assert_not_sync::<Splice<'static, 'static, core::iter::Empty<u64>, Global>>();
 }
+
+#[test]
+fn string_drains_are_not_send_or_sync() {
+    use allocator_api2::alloc::Global;
+    use multitude::strings::{Drain, String};
+
+    assert_not_send::<Drain<'static, 'static, Global>>();
+    assert_not_sync::<Drain<'static, 'static, Global>>();
+    assert_not_send::<String<'static, Global>>();
+    assert_not_sync::<String<'static, Global>>();
+
+    #[cfg(feature = "utf16")]
+    {
+        use multitude::strings::{Utf16Drain, Utf16String};
+
+        assert_not_send::<Utf16Drain<'static, 'static, Global>>();
+        assert_not_sync::<Utf16Drain<'static, 'static, Global>>();
+        assert_not_send::<Utf16String<'static, Global>>();
+        assert_not_sync::<Utf16String<'static, Global>>();
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn deserialize_in_seed_is_not_send_or_sync() {
+    use allocator_api2::alloc::Global;
+    use multitude::de::DeserializeInSeed;
+
+    assert_not_send::<DeserializeInSeed<'static, u64, Global>>();
+    assert_not_sync::<DeserializeInSeed<'static, u64, Global>>();
+}

@@ -46,7 +46,8 @@ mod bolero_lifecycle {
     /// hold.
     struct Tracker {
         dropped: Counter,
-        _payload: u64,
+        allocation_dropped: Counter,
+        payload: u64,
     }
 
     impl Tracker {
@@ -54,7 +55,8 @@ mod bolero_lifecycle {
             let _ = created.fetch_add(1, Ordering::Relaxed);
             Self {
                 dropped: dropped.clone(),
-                _payload: payload,
+                allocation_dropped: StdArc::new(AtomicUsize::new(0)),
+                payload,
             }
         }
     }
@@ -62,6 +64,7 @@ mod bolero_lifecycle {
     impl Drop for Tracker {
         fn drop(&mut self) {
             let _ = self.dropped.fetch_add(1, Ordering::Relaxed);
+            let _ = self.allocation_dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -278,8 +281,8 @@ mod bolero_lifecycle {
         let mut large_boxes: Vec<ArenaBox<LargeTracker>> = Vec::new();
         let mut large_arcs: Vec<Arc<LargeTracker>> = Vec::new();
 
-        let mut vec_arcs: Vec<Arc<[Tracker]>> = Vec::new();
-        let mut vec_boxes: Vec<ArenaBox<[Tracker]>> = Vec::new();
+        let mut vec_arcs: Vec<(Arc<[Tracker]>, Vec<u64>)> = Vec::new();
+        let mut vec_boxes: Vec<(ArenaBox<[Tracker]>, Vec<u64>)> = Vec::new();
         let mut built_str_boxes: Vec<multitude::Box<str>> = Vec::new();
 
         #[cfg(feature = "utf16")]
@@ -313,11 +316,51 @@ mod bolero_lifecycle {
                 Op::DropArc { idx } => {
                     if !arcs.is_empty() {
                         let i = (idx as usize) % arcs.len();
-                        drop(arcs.swap_remove(i));
+                        let removed = arcs.swap_remove(i);
+                        let allocation_dropped = removed.allocation_dropped.clone();
+                        let has_other_owner = arcs.iter().any(|other| Arc::ptr_eq(other, &removed));
+                        drop(removed);
+                        assert_eq!(
+                            allocation_dropped.load(Ordering::Relaxed),
+                            usize::from(!has_other_owner),
+                            "the Arc payload must drop at its final generated owner",
+                        );
                     }
                 }
                 Op::Reset => {
+                    assert!(
+                        arcs.iter().all(|arc| arc.allocation_dropped.load(Ordering::Relaxed) == 0),
+                        "reset must not destroy a live Arc payload",
+                    );
+                    for (handle, expected) in &vec_arcs {
+                        assert_eq!(
+                            handle.iter().map(|item| item.payload).collect::<Vec<_>>(),
+                            *expected,
+                            "reset must preserve a frozen Arc slice",
+                        );
+                    }
+                    for (handle, expected) in &vec_boxes {
+                        assert_eq!(
+                            handle.iter().map(|item| item.payload).collect::<Vec<_>>(),
+                            *expected,
+                            "reset must preserve a frozen Box slice",
+                        );
+                    }
                     arena.reset();
+                    for (handle, expected) in &vec_arcs {
+                        assert_eq!(
+                            handle.iter().map(|item| item.payload).collect::<Vec<_>>(),
+                            *expected,
+                            "frozen Arc contents must survive a reset",
+                        );
+                    }
+                    for (handle, expected) in &vec_boxes {
+                        assert_eq!(
+                            handle.iter().map(|item| item.payload).collect::<Vec<_>>(),
+                            *expected,
+                            "frozen Box contents must survive a reset",
+                        );
+                    }
                 }
                 Op::AllocStrBox { len } => {
                     let s = make_str(usize::from(len));
@@ -403,12 +446,15 @@ mod bolero_lifecycle {
                     for i in 0..n {
                         v.push(Tracker::new(&created, &dropped, payload.wrapping_add(i as u64)));
                     }
-                    vec_arcs.push(multitude::Arc::from(v));
+                    let expected = (0..n).map(|i| payload.wrapping_add(i as u64)).collect::<Vec<_>>();
+                    vec_arcs.push((multitude::Arc::from(v), expected));
                 }
                 Op::DropVecArc { idx } => {
                     if !vec_arcs.is_empty() {
                         let i = (idx as usize) % vec_arcs.len();
-                        drop(vec_arcs.swap_remove(i));
+                        let (handle, expected) = vec_arcs.swap_remove(i);
+                        assert_eq!(handle.iter().map(|item| item.payload).collect::<Vec<_>>(), expected);
+                        drop(handle);
                     }
                 }
 
@@ -418,12 +464,15 @@ mod bolero_lifecycle {
                     for i in 0..n {
                         v.push(Tracker::new(&created, &dropped, payload.wrapping_add(i as u64)));
                     }
-                    vec_boxes.push(v.into_boxed_slice());
+                    let expected = (0..n).map(|i| payload.wrapping_add(i as u64)).collect::<Vec<_>>();
+                    vec_boxes.push((v.into_boxed_slice(), expected));
                 }
                 Op::DropVecBox { idx } => {
                     if !vec_boxes.is_empty() {
                         let i = (idx as usize) % vec_boxes.len();
-                        drop(vec_boxes.swap_remove(i));
+                        let (handle, expected) = vec_boxes.swap_remove(i);
+                        assert_eq!(handle.iter().map(|item| item.payload).collect::<Vec<_>>(), expected);
+                        drop(handle);
                     }
                 }
 
@@ -497,7 +546,15 @@ mod bolero_lifecycle {
 
         drop(boxes);
         drop(str_boxes);
-        drop(arcs);
+        while let Some(handle) = arcs.pop() {
+            let allocation_dropped = handle.allocation_dropped.clone();
+            let has_other_owner = arcs.iter().any(|other| Arc::ptr_eq(other, &handle));
+            if has_other_owner {
+                assert_eq!(allocation_dropped.load(Ordering::Relaxed), 0);
+            }
+            drop(handle);
+            assert_eq!(allocation_dropped.load(Ordering::Relaxed), usize::from(!has_other_owner));
+        }
         drop(str_arcs);
 
         drop(zst_boxes);
@@ -506,8 +563,12 @@ mod bolero_lifecycle {
         drop(aligned_arcs);
         drop(large_boxes);
         drop(large_arcs);
-        drop(vec_arcs);
-        drop(vec_boxes);
+        for (handle, expected) in vec_arcs {
+            assert_eq!(handle.iter().map(|item| item.payload).collect::<Vec<_>>(), expected);
+        }
+        for (handle, expected) in vec_boxes {
+            assert_eq!(handle.iter().map(|item| item.payload).collect::<Vec<_>>(), expected);
+        }
         drop(built_str_boxes);
         #[cfg(feature = "utf16")]
         {
@@ -613,6 +674,303 @@ mod bolero_lifecycle {
                 interleaved.push(Op::Reset);
             }
             run_ops(&interleaved);
+        });
+    }
+}
+
+mod bolero_budget {
+    #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
+    #![allow(clippy::std_instead_of_alloc, reason = "test code uses std")]
+    #![allow(clippy::missing_panics_doc, reason = "test code")]
+    #![allow(clippy::unwrap_used, reason = "bounded test fixtures require successful retry")]
+    #![allow(clippy::cast_possible_truncation, reason = "generated indices are bounded")]
+    #![allow(clippy::single_match_else, reason = "the match keeps allocation and recovery branches together")]
+
+    use bolero::TypeGenerator;
+    use multitude::{Arc, Arena};
+
+    #[derive(Clone, Copy, Debug, TypeGenerator)]
+    enum BudgetOp {
+        Allocate(u8),
+        Drop(u8),
+        Reset,
+    }
+
+    #[test]
+    fn bounded_budget_exhaustion_and_recovery() {
+        bolero::check!().with_type::<Vec<BudgetOp>>().for_each(|ops: &Vec<BudgetOp>| {
+            let mut arena = Arena::builder().max_normal_alloc(4096).byte_budget(24 * 1024).build();
+            let mut owners: Vec<Arc<[u8; 8 * 1024]>> = Vec::new();
+
+            for op in ops.iter().take(32) {
+                match *op {
+                    BudgetOp::Allocate(marker) => match arena.try_alloc_arc([marker; 8 * 1024]) {
+                        Ok(owner) => owners.push(owner),
+                        Err(_) => {
+                            let index = usize::from(marker) % owners.len();
+                            drop(owners.swap_remove(index));
+                            let recovered = arena.try_alloc_arc([marker; 8 * 1024]).unwrap();
+                            assert_eq!(recovered[0], marker);
+                            owners.push(recovered);
+                        }
+                    },
+                    BudgetOp::Drop(index) => {
+                        if !owners.is_empty() {
+                            drop(owners.swap_remove(usize::from(index) % owners.len()));
+                        }
+                    }
+                    BudgetOp::Reset => arena.reset(),
+                }
+            }
+
+            for owner in owners {
+                assert_eq!(owner[0], owner[owner.len() - 1]);
+            }
+        });
+    }
+}
+
+mod bolero_allocator_resize {
+    #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
+    #![allow(clippy::std_instead_of_alloc, reason = "test code uses std")]
+    #![allow(clippy::missing_panics_doc, reason = "test code")]
+    #![allow(clippy::unwrap_used, reason = "bounded test fixtures require valid layouts")]
+    #![allow(clippy::cast_possible_truncation, reason = "generated sizes are bounded")]
+    #![allow(clippy::multiple_unsafe_ops_per_block, reason = "allocator checks group one operation's contract")]
+    #![allow(clippy::single_match_else, reason = "success and failure validate different ownership states")]
+
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+
+    use allocator_api2::alloc::Allocator;
+    use bolero::TypeGenerator;
+    use multitude::Arena;
+
+    #[derive(Clone, Copy, Debug, TypeGenerator)]
+    enum ResizeOp {
+        Allocate { size: u8, aligned: bool, fill: u8 },
+        Grow { index: u8, delta: u8, aligned: bool },
+        GrowZeroed { index: u8, delta: u8, aligned: bool },
+        Shrink { index: u8, amount: u8 },
+        Drop { index: u8 },
+    }
+
+    struct Block {
+        pointer: NonNull<u8>,
+        layout: Layout,
+        bytes: Vec<u8>,
+    }
+
+    #[test]
+    fn generated_interleaved_resizes_preserve_allocations() {
+        bolero::check!().with_type::<Vec<ResizeOp>>().for_each(|ops: &Vec<ResizeOp>| {
+            let arena = Arena::new();
+            let allocator = &arena;
+            let mut blocks: Vec<Block> = Vec::new();
+
+            for op in ops.iter().take(48) {
+                match *op {
+                    ResizeOp::Allocate { size, aligned, fill } => {
+                        let layout = Layout::from_size_align(usize::from(size) % 32 + 1, if aligned { 8 } else { 1 }).unwrap();
+                        let bytes = vec![fill; layout.size()];
+                        let pointer: NonNull<u8> = allocator.allocate(layout).unwrap().cast();
+                        // SAFETY: pointer came from allocator for layout and has
+                        // layout.size() writable bytes.
+                        unsafe { pointer.as_ptr().copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+                        blocks.push(Block { pointer, layout, bytes });
+                    }
+                    ResizeOp::Grow { index, delta, aligned } | ResizeOp::GrowZeroed { index, delta, aligned } => {
+                        if blocks.is_empty() {
+                            continue;
+                        }
+                        let block_index = usize::from(index) % blocks.len();
+                        let block = &mut blocks[block_index];
+                        let new = Layout::from_size_align(
+                            block.layout.size() + usize::from(delta) % 16 + 1,
+                            if aligned { 8 } else { block.layout.align() },
+                        )
+                        .unwrap();
+                        let zeroed = matches!(*op, ResizeOp::GrowZeroed { .. });
+                        let result = if zeroed {
+                            // SAFETY: block owns its current layout and new is
+                            // larger.
+                            unsafe { Allocator::grow_zeroed(&allocator, block.pointer, block.layout, new) }
+                        } else {
+                            // SAFETY: block owns its current layout and new is
+                            // larger.
+                            unsafe { Allocator::grow(&allocator, block.pointer, block.layout, new) }
+                        };
+                        match result {
+                            Ok(grown) => {
+                                let old_bytes = block.bytes.clone();
+                                let old_size = old_bytes.len();
+                                block.pointer = grown.cast();
+                                block.layout = new;
+                                block.bytes.resize(new.size(), 0);
+                                // SAFETY: grown exposes new.size() initialized
+                                // bytes on success.
+                                let actual = unsafe { core::slice::from_raw_parts(grown.as_ptr().cast::<u8>(), new.size()) };
+                                assert_eq!(&actual[..old_size], old_bytes);
+                                if zeroed {
+                                    assert!(actual[old_size..].iter().all(|&byte| byte == 0));
+                                } else {
+                                    // The allocator does not promise values in a
+                                    // nonzeroed extension. Initialize that part
+                                    // before the model observes it again.
+                                    // SAFETY: grown contains a writable extension
+                                    // after old_size.
+                                    unsafe {
+                                        grown.cast::<u8>().as_ptr().add(old_size).write_bytes(0xA5, new.size() - old_size);
+                                    }
+                                    block.bytes[old_size..].fill(0xA5);
+                                }
+                            }
+                            Err(_) => {
+                                // SAFETY: a failed allocator resize retains the
+                                // original allocation and layout.
+                                let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), block.layout.size()) };
+                                assert_eq!(actual, block.bytes);
+                            }
+                        }
+                    }
+                    ResizeOp::Shrink { index, amount } => {
+                        if blocks.is_empty() {
+                            continue;
+                        }
+                        let block_index = usize::from(index) % blocks.len();
+                        let block = &mut blocks[block_index];
+                        let new_size = block.layout.size().saturating_sub(usize::from(amount) % 16).max(1);
+                        let new = Layout::from_size_align(new_size, block.layout.align()).unwrap();
+                        // SAFETY: block owns the old layout and new is not
+                        // larger.
+                        let shrunk = unsafe { Allocator::shrink(&allocator, block.pointer, block.layout, new) };
+                        match shrunk {
+                            Ok(shrunk) => {
+                                block.pointer = shrunk.cast();
+                                block.layout = new;
+                                block.bytes.truncate(new.size());
+                                // SAFETY: shrink returns at least new.size()
+                                // preserved bytes.
+                                let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), new.size()) };
+                                assert_eq!(actual, block.bytes);
+                            }
+                            Err(_) => {
+                                // SAFETY: a failed shrink retains the original
+                                // allocation and initialized bytes.
+                                let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), block.layout.size()) };
+                                assert_eq!(actual, block.bytes);
+                            }
+                        }
+                    }
+                    ResizeOp::Drop { index } => {
+                        if !blocks.is_empty() {
+                            let block = blocks.swap_remove(usize::from(index) % blocks.len());
+                            // SAFETY: block retained the pointer and layout
+                            // from its last successful operation.
+                            unsafe { allocator.deallocate(block.pointer, block.layout) };
+                        }
+                    }
+                }
+            }
+
+            for block in blocks {
+                // SAFETY: the block's pointer and layout still describe its
+                // live allocation.
+                unsafe { allocator.deallocate(block.pointer, block.layout) };
+            }
+        });
+    }
+}
+
+mod bolero_vector_edits {
+    #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
+    #![allow(clippy::std_instead_of_alloc, reason = "test code uses std")]
+    #![allow(clippy::missing_panics_doc, reason = "test code")]
+    #![allow(clippy::cast_possible_truncation, reason = "generated indices are bounded")]
+    #![allow(clippy::range_plus_one, reason = "the explicit extra step makes attempted iteration clear")]
+
+    use bolero::TypeGenerator;
+    use multitude::Arena;
+
+    #[derive(Clone, Copy, Debug, TypeGenerator)]
+    enum EditOp {
+        Drain {
+            start: u8,
+            end: u8,
+            front: u8,
+            back: u8,
+        },
+        Splice {
+            start: u8,
+            end: u8,
+            front: u8,
+            back: u8,
+            replacement: u8,
+        },
+    }
+
+    #[test]
+    fn generated_drain_and_splice_match_std_vec() {
+        bolero::check!().with_type::<Vec<EditOp>>().for_each(|ops: &Vec<EditOp>| {
+            let arena = Arena::new();
+            let mut actual = arena.alloc_vec();
+            let mut expected: Vec<u32> = (0_u32..12).collect();
+            actual.extend(expected.iter().copied());
+
+            for op in ops.iter().take(24) {
+                let (start, end, front, back) = match *op {
+                    EditOp::Drain { start, end, front, back }
+                    | EditOp::Splice {
+                        start, end, front, back, ..
+                    } => {
+                        let start = usize::from(start) % (actual.len() + 1);
+                        let end = start + usize::from(end) % (actual.len() - start + 1);
+                        (start, end, front, back)
+                    }
+                };
+                match *op {
+                    EditOp::Drain { .. } => {
+                        let mut actual_drain = actual.drain(start..end);
+                        let mut expected_drain = expected.drain(start..end);
+                        let mut actual_removed = Vec::new();
+                        let mut expected_removed = Vec::new();
+                        for step in 0..(front as usize + back as usize + 1) {
+                            let take_back = step < back as usize;
+                            actual_removed.push(if take_back { actual_drain.next_back() } else { actual_drain.next() });
+                            expected_removed.push(if take_back {
+                                expected_drain.next_back()
+                            } else {
+                                expected_drain.next()
+                            });
+                        }
+                        assert_eq!(actual_removed, expected_removed);
+                    }
+                    EditOp::Splice { replacement, .. } => {
+                        let replacements: Vec<_> = (0..(replacement as usize % 12)).map(|index| 1000 + index as u32).collect();
+                        let mut actual_splice = actual.splice(start..end, replacements.iter().copied());
+                        let mut expected_splice = expected.splice(start..end, replacements.iter().copied());
+                        let mut actual_removed = Vec::new();
+                        let mut expected_removed = Vec::new();
+                        for step in 0..(front as usize + back as usize + 1) {
+                            let take_back = step < back as usize;
+                            actual_removed.push(if take_back {
+                                actual_splice.next_back()
+                            } else {
+                                actual_splice.next()
+                            });
+                            expected_removed.push(if take_back {
+                                expected_splice.next_back()
+                            } else {
+                                expected_splice.next()
+                            });
+                        }
+                        assert_eq!(actual_removed, expected_removed);
+                    }
+                }
+                assert_eq!(actual.as_slice(), expected);
+            }
+
+            assert_eq!(actual.as_slice(), expected);
         });
     }
 }

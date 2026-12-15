@@ -56,8 +56,8 @@ mod utf16_smoke {
     fn arc_into_arc_slice() {
         let arena = Arena::new();
         let a = arena.alloc_utf16_str_arc(utf16str!("abc"));
-        let bytes: multitude::Arc<[u16]> = a.into();
-        assert_eq!(&*bytes, &[u16::from(b'a'), u16::from(b'b'), u16::from(b'c')][..]);
+        let a: multitude::Arc<[u16]> = a.into();
+        assert_eq!(&*a, &[u16::from(b'a'), u16::from(b'b'), u16::from(b'c')][..]);
     }
 }
 
@@ -841,9 +841,9 @@ mod utf16_coverage {
         assert_eq!(a.cmp(&a2), core::cmp::Ordering::Equal);
         assert_eq!(a.partial_cmp(&a2), Some(core::cmp::Ordering::Equal));
 
-        let bytes: multitude::Arc<[u16]> = a.into();
+        let a: multitude::Arc<[u16]> = a.into();
         assert_eq!(
-            &*bytes,
+            &*a,
             &[u16::from(b'h'), u16::from(b'e'), u16::from(b'l'), u16::from(b'l'), u16::from(b'o')][..]
         );
     }

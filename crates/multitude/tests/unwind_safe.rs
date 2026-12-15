@@ -16,7 +16,7 @@ use multitude::strings::{Drain, String};
 #[cfg(feature = "utf16")]
 use multitude::strings::{Utf16Drain, Utf16String};
 use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
-use multitude::{Alloc, Arc, Arena, Box, Rc};
+use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, Rc};
 
 fn assert_unwind_safe<T: UnwindSafe>() {}
 fn assert_ref_unwind_safe<T: RefUnwindSafe>() {}
@@ -58,6 +58,8 @@ unsafe impl Allocator for InteriorMutableAllocator {
 fn unwind_safe_bounds_follow_ownership() {
     assert_unwind_safe::<Arena>();
     assert_ref_unwind_safe::<Arena>();
+    assert_unwind_safe::<ArenaBuilder<Global>>();
+    assert_ref_unwind_safe::<ArenaBuilder<Global>>();
 
     assert_unwind_safe::<Box<u64>>();
     assert_ref_unwind_safe::<Box<u64>>();
@@ -65,6 +67,8 @@ fn unwind_safe_bounds_follow_ownership() {
     assert_ref_unwind_safe::<Arc<u64>>();
     assert_unwind_safe::<Rc<u64>>();
     assert_ref_unwind_safe::<Rc<u64>>();
+    assert_unwind_safe::<Cow<'static, str>>();
+    assert_ref_unwind_safe::<Cow<'static, str>>();
     assert_unwind_safe::<Alloc<'static, u64>>();
     assert_ref_unwind_safe::<Alloc<'static, u64>>();
 
@@ -78,10 +82,14 @@ fn unwind_safe_bounds_follow_ownership() {
     assert_not_ref_unwind_safe::<Arc<Cell<u64>>>();
     assert_not_unwind_safe::<Rc<Cell<u64>>>();
     assert_not_ref_unwind_safe::<Rc<Cell<u64>>>();
+    assert_not_unwind_safe::<Cow<'static, Cell<u64>>>();
+    assert_not_ref_unwind_safe::<Cow<'static, Cell<u64>>>();
 
     // The allocator is shared by the arena and detached handles.
     assert_not_unwind_safe::<Arena<InteriorMutableAllocator>>();
     assert_not_ref_unwind_safe::<Arena<InteriorMutableAllocator>>();
+    assert_not_unwind_safe::<ArenaBuilder<InteriorMutableAllocator>>();
+    assert_not_ref_unwind_safe::<ArenaBuilder<InteriorMutableAllocator>>();
     assert_not_unwind_safe::<Box<u64, InteriorMutableAllocator>>();
     assert_not_ref_unwind_safe::<Box<u64, InteriorMutableAllocator>>();
 }
@@ -122,6 +130,33 @@ fn vector_and_iterator_unwind_safety_contracts_are_stable() {
     assert_not_ref_unwind_safe::<ArenaVec<'static, u64, InteriorMutableAllocator>>();
     assert_not_unwind_safe::<VecIntoIter<'static, u64, InteriorMutableAllocator>>();
     assert_not_ref_unwind_safe::<VecIntoIter<'static, u64, InteriorMutableAllocator>>();
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn deserialize_seed_unwind_safety_is_independent_of_output() {
+    use multitude::de::DeserializeInSeed;
+
+    assert_unwind_safe::<DeserializeInSeed<'static, Cell<u8>, Global>>();
+    assert_ref_unwind_safe::<DeserializeInSeed<'static, Cell<u8>, Global>>();
+}
+
+#[cfg(feature = "bytemuck")]
+#[test]
+fn bytemuck_view_is_unwind_safe() {
+    use multitude::bytemuck::BytemuckView;
+
+    assert_unwind_safe::<BytemuckView<'static, Global>>();
+    assert_ref_unwind_safe::<BytemuckView<'static, Global>>();
+}
+
+#[cfg(feature = "zerocopy")]
+#[test]
+fn zerocopy_view_is_unwind_safe() {
+    use multitude::zerocopy::ZerocopyView;
+
+    assert_unwind_safe::<ZerocopyView<'static, Global>>();
+    assert_ref_unwind_safe::<ZerocopyView<'static, Global>>();
 }
 
 #[test]

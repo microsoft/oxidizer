@@ -11,13 +11,11 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::alloc_prefixed::worst_case_strong_slice_payload;
-use super::alloc_value::acquire_chunk_ref;
-use super::{Arena, ExpectAlloc};
-use crate::AllocError;
-use crate::arc::Arc;
+use crate::arena::ExpectAlloc;
+use crate::arena::alloc_prefixed::worst_case_strong_slice_payload;
+use crate::arena::reserve::SmartReservation;
 use crate::internal::thin_dst::{AtomicStrong, LocalStrong, Strong};
-use crate::rc::Rc;
+use crate::{AllocError, Arc, Arena, Rc};
 
 impl<A: Allocator + Clone> Arena<A> {
     /// Copy `slice` into a chunk and return an [`Arc`].
@@ -419,56 +417,7 @@ impl<A: Allocator + Clone> Arena<A> {
     #[inline]
     fn alloc_slice_smart_copy_raw<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<u8>, AllocError> {
         check_slice_arc_layout::<T, _>(self)?;
-        let len = src.len();
-        // `src` is a live `&[T]`, so `size_of_val(src)` is a valid `usize`.
-        let payload_bytes = mem::size_of_val(src);
-        // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`,
-        // the exact byte count `try_reserve_arc_slice_with_size` requires.
-        if let Some((uninit, chunk_ptr)) = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) } {
-            let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-            let slice_ptr = uninit.init_copy_from_slice_ptr(src);
-            let _ = chunk_ref.forget();
-            return Ok(slice_ptr.cast::<u8>());
-        }
-        self.alloc_slice_smart_copy_refill::<S, T>(src, len, payload_bytes)
-    }
-
-    /// Refills or allocates oversized storage for a smart-slice copy.
-    ///
-    /// The helper uses the worst-case refill hint and retries normal
-    /// allocations until one succeeds. Oversized requests use a dedicated
-    /// chunk.
-    #[cold]
-    #[inline(never)]
-    fn alloc_slice_smart_copy_refill<S: Strong, T: Copy>(
-        &self,
-        src: &[T],
-        len: usize,
-        payload_bytes: usize,
-    ) -> Result<NonNull<u8>, AllocError> {
-        let bytes_needed = worst_case_strong_slice_payload::<S, T>(len);
-        loop {
-            // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
-            let reserved = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) };
-            if let Some((uninit, chunk_ptr)) = reserved {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let slice_ptr = uninit.init_copy_from_slice_ptr(src);
-                let _ = chunk_ref.forget();
-                return Ok(slice_ptr.cast::<u8>());
-            }
-            if self.is_oversized(bytes_needed) {
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
-                    let (ticket, _chunk) = mutator
-                        .try_alloc_arc_slice::<S, T>(len)
-                        .expect("dedicated oversized chunk sized to fit slice + strong prefix");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    let slice_ptr = ticket.init_copy_from_slice_ptr(src);
-                    let _ = chunk_ref.forget();
-                    slice_ptr.cast::<u8>()
-                });
-            }
-            self.refill(bytes_needed)?;
-        }
+        self.alloc_strong_prefixed_copy::<S, T>(src).map(NonNull::cast::<u8>)
     }
 
     /// Fills a smart slice and returns an owner selected by `S`.
@@ -492,10 +441,8 @@ impl<A: Allocator + Clone> Arena<A> {
     #[inline]
     fn alloc_slice_smart_with_raw<S: Strong, T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<NonNull<u8>, AllocError> {
         check_slice_arc_layout::<T, _>(self)?;
-        if let Some((uninit, chunk_ptr)) = self.try_reserve_arc_slice::<S, T>(len) {
-            let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-            let slice_ptr = uninit.init_with_ptr(f);
-            let _ = chunk_ref.forget();
+        if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<S, T>(len) {
+            let slice_ptr = reservation.init_with(|ticket| ticket.init_with_ptr(f));
             return Ok(slice_ptr.cast::<u8>());
         }
         self.alloc_slice_smart_with_refill::<S, T, F>(len, f)
@@ -511,20 +458,17 @@ impl<A: Allocator + Clone> Arena<A> {
     fn alloc_slice_smart_with_refill<S: Strong, T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<NonNull<u8>, AllocError> {
         let bytes_needed = worst_case_strong_slice_payload::<S, T>(len);
         loop {
-            if let Some((uninit, chunk_ptr)) = self.try_reserve_arc_slice::<S, T>(len) {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let slice_ptr = uninit.init_with_ptr(f);
-                let _ = chunk_ref.forget();
+            if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<S, T>(len) {
+                let slice_ptr = reservation.init_with(|ticket| ticket.init_with_ptr(f));
                 return Ok(slice_ptr.cast::<u8>());
             }
             if self.is_oversized(bytes_needed) {
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let (ticket, _chunk) = mutator
-                        .try_alloc_arc_slice::<S, T>(len)
+                        .try_alloc_strong_prefixed_slice::<S, T>(len)
                         .expect("dedicated oversized chunk sized to fit slice + strong prefix");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    let slice_ptr = ticket.init_with_ptr(f);
-                    let _ = chunk_ref.forget();
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    let slice_ptr = reservation.init_with(|ticket| ticket.init_with_ptr(f));
                     slice_ptr.cast::<u8>()
                 });
             }

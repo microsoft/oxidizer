@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use alloc::borrow::Cow;
+use alloc::boxed::Box as StdBox;
+use alloc::string::String as StdString;
+use core::any::type_name;
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
@@ -8,25 +12,19 @@ use core::hash::{Hash, Hasher};
 use core::ops::{Add, AddAssign, Bound, Deref, DerefMut, Index, IndexMut, Range, RangeBounds};
 use core::slice::SliceIndex;
 use core::str;
-
-use alloc::borrow::Cow;
-use alloc::boxed::Box as StdBox;
-use alloc::string::String as StdString;
-use core::any::type_name;
+#[cfg(any(test, feature = "std"))]
+use std::ffi::OsStr;
+#[cfg(any(test, feature = "std"))]
+use std::path::Path;
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::ser::{Serialize, Serializer};
 
 use crate::arena::ExpectAlloc;
 use crate::strings::string_common::impl_arena_string_common;
 use crate::vec::{FromIteratorIn, Vec};
 use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
-
-#[cfg(any(test, feature = "serde"))]
-use serde::ser::{Serialize, Serializer};
-#[cfg(any(test, feature = "std"))]
-use std::ffi::OsStr;
-#[cfg(any(test, feature = "std"))]
-use std::path::Path;
 
 /// A growable, mutable UTF-8 string that lives in an [`Arena`].
 ///
@@ -746,7 +744,9 @@ impl<'a, A: Allocator + Clone> String<'a, A> {
     /// form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// cases documented for [`Vec::into_boxed_slice`](crate::Vec::into_boxed_slice)
+    /// where it falls back to an **O(n)** byte move. A nonempty split-off
+    /// string tail requires that allocating path.
     ///
     /// # Panics
     ///
@@ -799,7 +799,9 @@ impl<'a, A: Allocator + Clone> String<'a, A> {
     /// trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// cases documented for [`Vec::into_arc_slice`](crate::Vec::into_arc_slice)
+    /// where it falls back to an **O(n)** byte move. A nonempty split-off
+    /// string tail requires that allocating path.
     ///
     /// # Panics
     ///
@@ -858,7 +860,9 @@ impl<'a, A: Allocator + Clone> String<'a, A> {
     /// trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// cases documented for [`Vec::into_rc_slice`](crate::Vec::into_rc_slice)
+    /// where it falls back to an **O(n)** byte move. A nonempty split-off
+    /// string tail requires that allocating path.
     ///
     /// # Panics
     ///

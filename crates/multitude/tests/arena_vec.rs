@@ -296,7 +296,7 @@ fn shrink_to_fit_at_max_normal_alloc_boundary_reclaims() {
     // buffer reserves the `Arc<[u8]>` freeze prefix, so the hint is
     // `cap + 16` (≈12B strong+len prefix + 4B alignment slack).
     let cap = mna - 16;
-    let mut v: Vec<'_, u8> = arena.alloc_vec_with_capacity(cap);
+    let mut v: multitude::vec::Vec<'_, u8> = arena.alloc_vec_with_capacity(cap);
     v.extend_from_slice([7_u8; 16]);
     assert_eq!(v.capacity(), cap);
     v.shrink_to_fit();
@@ -1305,7 +1305,7 @@ fn insert_at_idx_equal_len_appends() {
     // `insert` at the tail (idx == len) must skip the element shift and still
     // write the value.
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.push(1);
     v.push(2);
     v.push(3);
@@ -1316,7 +1316,7 @@ fn insert_at_idx_equal_len_appends() {
 #[test]
 fn insert_at_middle_shifts_correctly() {
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([1_u32, 2, 3, 4, 5]);
     v.insert(2, 99);
     assert_eq!(&*v, &[1, 2, 99, 3, 4, 5]);
@@ -1327,7 +1327,7 @@ fn remove_last_element_leaves_prefix() {
     // Removing the last element (idx == len - 1) leaves `tail == 0`, so no tail
     // shift occurs.
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([10_u32, 20, 30, 40]);
     let removed = v.remove(3);
     assert_eq!(removed, 40);
@@ -1337,7 +1337,7 @@ fn remove_last_element_leaves_prefix() {
 #[test]
 fn remove_first_element_shifts_tail_down() {
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([10_u32, 20, 30, 40]);
     let removed = v.remove(0);
     assert_eq!(removed, 10);
@@ -1347,7 +1347,7 @@ fn remove_first_element_shifts_tail_down() {
 #[test]
 fn remove_middle_element_shifts_tail_down() {
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([10_u32, 20, 30, 40, 50]);
     let removed = v.remove(2);
     assert_eq!(removed, 30);
@@ -1359,7 +1359,7 @@ fn into_iter_size_hint_matches_remaining() {
     // `DrainAll::size_hint` returns `tail - head`, shrinking as items are
     // consumed from either end.
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([1_u32, 2, 3, 4]);
     let mut it = v.into_iter();
     assert_eq!(it.size_hint(), (4, Some(4)));
@@ -1386,7 +1386,7 @@ fn into_iter_partial_drain_drops_remaining_exactly_once() {
     }
     let arena = Arena::new();
     let counter = Rc::new(Cell::new(0));
-    let mut v: Vec<'_, Counted> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, Counted> = arena.alloc_vec();
     for _ in 0..4 {
         v.push(Counted(Rc::clone(&counter)));
     }
@@ -1404,7 +1404,7 @@ fn into_iter_partial_drain_drops_remaining_exactly_once() {
 fn shrink_to_fit_with_room_to_shrink_reduces_capacity() {
     // `shrink_to_fit` only copies when `cap > len`.
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec_with_capacity(64);
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec_with_capacity(64);
     v.extend([1_u32, 2, 3, 4]);
     let cap_before = v.capacity();
     assert!(cap_before >= 64);
@@ -1418,21 +1418,21 @@ fn dedup_by_single_and_double_element_lengths() {
     // `dedup_by` is a no-op for `len < 2`; cover len 0, 1, 2 (a dup pair), and 3.
     let arena = Arena::new();
 
-    let mut empty: Vec<'_, u32> = arena.alloc_vec();
+    let mut empty: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     empty.dedup_by(|a, b| a == b);
     assert!(empty.is_empty());
 
-    let mut one: Vec<'_, u32> = arena.alloc_vec();
+    let mut one: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     one.push(7);
     one.dedup_by(|a, b| a == b);
     assert_eq!(&*one, &[7]);
 
-    let mut two_dup: Vec<'_, u32> = arena.alloc_vec();
+    let mut two_dup: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     two_dup.extend([5_u32, 5]);
     two_dup.dedup_by(|a, b| a == b);
     assert_eq!(&*two_dup, &[5], "len==2 dedup must collapse the pair");
 
-    let mut three: Vec<'_, u32> = arena.alloc_vec();
+    let mut three: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     three.extend([1_u32, 1, 2]);
     three.dedup_by(|a, b| a == b);
     assert_eq!(&*three, &[1, 2]);
@@ -1442,7 +1442,7 @@ fn dedup_by_single_and_double_element_lengths() {
 fn split_off_with_full_split_returns_empty_tail_and_keeps_head() {
     // `split_off(len)` yields an empty tail and leaves the head intact.
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([1_u32, 2, 3]);
     let tail = v.split_off(v.len()); // tail_len == 0
     assert!(tail.is_empty());
@@ -1452,7 +1452,7 @@ fn split_off_with_full_split_returns_empty_tail_and_keeps_head() {
 #[test]
 fn split_off_at_zero_returns_full_tail_and_empties_head() {
     let arena = Arena::new();
-    let mut v: Vec<'_, u32> = arena.alloc_vec();
+    let mut v: multitude::vec::Vec<'_, u32> = arena.alloc_vec();
     v.extend([10_u32, 20, 30]);
     let tail = v.split_off(0);
     assert_eq!(&*tail, &[10, 20, 30]);
@@ -1936,9 +1936,10 @@ mod zero_copy_freeze_retired {
         let mut v = arena.alloc_vec::<u64>();
         v.extend(0..8);
         let data_ptr = v.as_slice().as_ptr();
-        // Force a refill so the Vec's chunk is retired (no longer current):
-        // a large allocation that cannot fit beside the Vec's buffer.
-        let _filler = arena.alloc_slice_fill_with(60_000 / 8, |i| i as u64);
+        // This request must exceed the current chunk's remaining space while
+        // staying below the normal-allocation limit, so refill retires the
+        // chunk instead of using a one-shot oversized chunk.
+        let _filler = arena.alloc_slice_fill_with(1024, |_| 0_u8);
         let a: Arc<[u64]> = Arc::from(v);
         assert_eq!(a.as_ptr().cast::<u64>(), data_ptr, "retired-chunk freeze stays in place");
         assert_eq!(a.len(), 8);
@@ -1965,7 +1966,9 @@ mod zero_copy_freeze_retired {
             let arena = Arena::new();
             let mut v = arena.alloc_vec::<u32>();
             v.extend(0..16);
-            let _filler = arena.alloc_slice_fill_with(60_000, |_| 0u8);
+            // Exceed the current normal chunk's remaining space without
+            // selecting the one-shot oversized path.
+            let _filler = arena.alloc_slice_fill_with(1024, |_| 0u8);
             Arc::from(v)
         };
         assert_eq!(arc.len(), 16);

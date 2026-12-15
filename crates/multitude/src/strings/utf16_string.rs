@@ -14,6 +14,8 @@ use core::ops::{Add, AddAssign, Bound, Deref, DerefMut, Index, IndexMut, Range, 
 use core::slice::SliceIndex;
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::ser::{Serialize, Serializer};
 use widestring::Utf16Str;
 
 use crate::arena::ExpectAlloc;
@@ -21,9 +23,6 @@ use crate::strings::Utf16Str as ArenaUtf16Str;
 use crate::strings::string_common::impl_arena_string_common;
 use crate::vec::{FromIteratorIn, Vec};
 use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
-
-#[cfg(any(test, feature = "serde"))]
-use serde::ser::{Serialize, Serializer};
 
 /// A growable, mutable UTF-16 string that lives in an [`Arena`].
 ///
@@ -936,7 +935,9 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// is the trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// cases documented for [`Vec::into_boxed_slice`](crate::Vec::into_boxed_slice)
+    /// where it falls back to an **O(n)** code-unit move. A nonempty
+    /// split-off string tail requires that allocating path.
     ///
     /// # Panics
     ///
@@ -998,7 +999,9 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// Freeze into a shared `Arc<Utf16Str>`. [`Arc::from`](crate::Arc) is the trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// cases documented for [`Vec::into_arc_slice`](crate::Vec::into_arc_slice)
+    /// where it falls back to an **O(n)** code-unit move. A nonempty
+    /// split-off string tail requires that allocating path.
     ///
     /// # Panics
     ///
@@ -1067,7 +1070,9 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// cases documented for [`Vec::into_rc_slice`](crate::Vec::into_rc_slice)
+    /// where it falls back to an **O(n)** code-unit move. A nonempty
+    /// split-off string tail requires that allocating path.
     ///
     /// # Panics
     ///

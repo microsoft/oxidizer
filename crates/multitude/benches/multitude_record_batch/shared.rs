@@ -146,6 +146,9 @@ pub(crate) struct ArenaMetadata {
     annotations: BTreeMap<ArenaBox<str>, ArenaBox<str>>,
 }
 
+/// Models the same wire field names and shapes as `StandardRecord`.
+///
+/// Declaration order does not participate in the benchmark contract.
 #[derive(DeserializeIn)]
 pub(crate) struct ArenaRecord {
     pub(crate) id: u64,
@@ -273,6 +276,7 @@ pub(crate) fn warm_arena() -> Arena {
     arena
 }
 
+/// Warms the benchmark's decode, drop, and reset sequence before reuse.
 pub(crate) fn warm_cached_arena(input: &[u8]) -> Arena {
     let mut arena = warm_arena();
     arena_vec_baseline_hot_path(&mut arena, input);

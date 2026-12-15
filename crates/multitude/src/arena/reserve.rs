@@ -11,10 +11,51 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::Arena;
+use crate::Arena;
+use crate::arena::alloc_value::acquire_chunk_ref_from_mutator;
 use crate::internal::chunk::Chunk;
+use crate::internal::chunk_mutator::ChunkMutator;
+use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::thin_dst::Strong;
 use crate::internal::uninit::Uninit;
+
+/// Keeps a smart-pointer reservation and its chunk ownership together.
+///
+/// This wrapper prevents initialization from being invoked after its ticket
+/// loses the reference that keeps the hosting chunk alive. The guard releases
+/// the reference on unwind and transfers it to the smart pointer on success.
+pub(in crate::arena) struct SmartReservation<R, A: Allocator + Clone> {
+    ticket: R,
+    chunk_ref: ChunkRef<A>,
+}
+
+impl<R, A: Allocator + Clone> SmartReservation<R, A> {
+    /// Creates a reservation guarded by the live current chunk.
+    #[inline]
+    pub(in crate::arena) fn from_current(ticket: R, arena: &Arena<A>, chunk_ptr: NonNull<Chunk<A>>) -> Self {
+        let chunk_ref = arena.acquire_current_chunk_ref(chunk_ptr);
+        Self { ticket, chunk_ref }
+    }
+
+    /// Creates a reservation guarded by a dedicated oversized chunk.
+    #[inline]
+    pub(in crate::arena) fn from_oversized(ticket: R, mutator: &ChunkMutator<A>) -> Self {
+        Self {
+            ticket,
+            chunk_ref: acquire_chunk_ref_from_mutator(mutator),
+        }
+    }
+
+    /// Initializes the ticket and transfers the chunk reference on success.
+    #[inline]
+    pub(in crate::arena) fn init_with<T>(self, initialize: impl FnOnce(R) -> T) -> T {
+        let Self { ticket, chunk_ref } = self;
+        let result = initialize(ticket);
+        // Hand the reference retained by this reservation to the new owner.
+        _ = chunk_ref.forget();
+        result
+    }
+}
 
 impl<A: Allocator + Clone> Arena<A> {
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
@@ -91,17 +132,20 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Tries to reserve uninitialized storage for a smart-pointer value.
     ///
-    /// The caller must acquire a guarded chunk reference before invoking user
-    /// initialization or consuming the ticket. On success, initialization
-    /// transfers that reference to the smart-pointer owner; on unwind, the
-    /// guard releases it.
+    /// The returned reservation owns the guarded chunk reference through
+    /// initialization. On success, initialization transfers that reference to
+    /// the smart-pointer owner; on unwind, the guard releases it.
     #[inline(always)]
-    pub(in crate::arena) fn try_reserve_shared<T>(&self) -> Option<(Uninit<'_, T>, NonNull<Chunk<A>>)> {
+    pub(in crate::arena) fn try_reserve_shared<T>(&self) -> Option<SmartReservation<Uninit<'_, T>, A>> {
         let mutator = self.current();
         let ticket = mutator.try_alloc_uninit::<T>()?;
-        // SAFETY: a successful reservation proves the chunk exists. The caller
-        // acquires chunk ownership before the promoted borrow ends.
-        Some(unsafe { (ticket.rebind(), mutator.chunk_ptr_unchecked()) })
+        let chunk_ptr = mutator
+            .chunk_ptr()
+            .expect("a successful reservation proves the current mutator owns a chunk");
+        // SAFETY: the current chunk remains installed for this borrow, and the
+        // reservation acquired ownership through `from_current` before return.
+        let ticket = unsafe { ticket.rebind() };
+        Some(SmartReservation::from_current(ticket, self, chunk_ptr))
     }
 
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
@@ -119,78 +163,76 @@ impl<A: Allocator + Clone> Arena<A> {
     /// `payload_bytes` must equal `size_of::<T>() * len` (without
     /// overflow).
     #[inline(always)]
-    #[expect(
-        clippy::type_complexity,
-        reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
-    )]
     pub(in crate::arena) unsafe fn try_reserve_shared_slice_with_size<T>(
         &self,
         len: usize,
         payload_bytes: usize,
-    ) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
+    ) -> Option<SmartReservation<Uninit<'_, [T]>, A>> {
         let mutator = self.current();
         // SAFETY: required by this function's contract.
         let ticket = unsafe { mutator.try_alloc_uninit_slice_prefixed_with_size::<T>(len, payload_bytes) }?;
-        // SAFETY: the caller acquires chunk ownership before this borrow ends.
+        let chunk_ptr = mutator
+            .chunk_ptr()
+            .expect("a successful reservation proves the current mutator owns a chunk");
+        // SAFETY: the current chunk remains installed for this borrow, and
+        // `from_current` acquires ownership before returning.
         // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        Some(unsafe { (ticket.rebind(), mutator.chunk_ptr_unchecked()) })
+        Some(SmartReservation::from_current(unsafe { ticket.rebind() }, self, chunk_ptr))
     }
 
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    /// Try to reserve storage for one strong-prefixed `Arc<T>` value in
-    /// the current chunk. The returned ticket addresses the
-    /// payload (the strong count is already initialized to `1`).
+    /// Try to reserve storage for one strong-prefixed smart-pointer value in
+    /// the current chunk. The ticket addresses the payload; the selected
+    /// strong-count policy already initialized its prefix to `1`.
     #[inline(always)]
-    pub(in crate::arena) fn try_reserve_arc_value<S: Strong, T>(&self) -> Option<(Uninit<'_, T>, NonNull<Chunk<A>>)> {
-        let (ticket, chunk) = self.current().try_alloc_arc_value::<S, T>()?;
-        // SAFETY: the caller acquires chunk ownership before this borrow ends.
+    pub(in crate::arena) fn try_reserve_strong_prefixed_value<S: Strong, T>(&self) -> Option<SmartReservation<Uninit<'_, T>, A>> {
+        let (ticket, chunk_ptr) = self.current().try_alloc_strong_prefixed_value::<S, T>()?;
+        // SAFETY: the current chunk remains installed for this borrow, and
+        // `from_current` acquires ownership before returning.
         // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        Some(unsafe { (ticket.rebind(), chunk) })
+        Some(SmartReservation::from_current(unsafe { ticket.rebind() }, self, chunk_ptr))
     }
 
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    /// Slice form of [`Self::try_reserve_arc_value`]: reserves a strong
+    /// Slice form of [`Self::try_reserve_strong_prefixed_value`]: reserves a strong
     /// prefix, slice-length metadata, and `len` `T`s.
     #[inline(always)]
-    #[expect(
-        clippy::type_complexity,
-        reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
-    )]
-    pub(in crate::arena) fn try_reserve_arc_slice<S: Strong, T>(&self, len: usize) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
-        let (ticket, chunk) = self.current().try_alloc_arc_slice::<S, T>(len)?;
-        // SAFETY: the caller acquires chunk ownership before this borrow ends.
+    pub(in crate::arena) fn try_reserve_strong_prefixed_slice<S: Strong, T>(
+        &self,
+        len: usize,
+    ) -> Option<SmartReservation<Uninit<'_, [T]>, A>> {
+        let (ticket, chunk_ptr) = self.current().try_alloc_strong_prefixed_slice::<S, T>(len)?;
+        // SAFETY: the current chunk remains installed for this borrow, and
+        // `from_current` acquires ownership before returning.
         // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        Some(unsafe { (ticket.rebind(), chunk) })
+        Some(SmartReservation::from_current(unsafe { ticket.rebind() }, self, chunk_ptr))
     }
 
     // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    /// Like [`Self::try_reserve_arc_slice`] but takes the precomputed
+    /// Like [`Self::try_reserve_strong_prefixed_slice`] but takes the precomputed
     /// payload byte size (held by callers with a live `&[T]`).
     ///
     /// # Safety
     ///
     /// `payload_bytes` must equal `size_of::<T>() * len` (without overflow).
     #[inline(always)]
-    #[expect(
-        clippy::type_complexity,
-        reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
-    )]
-    pub(in crate::arena) unsafe fn try_reserve_arc_slice_with_size<S: Strong, T>(
+    pub(in crate::arena) unsafe fn try_reserve_strong_prefixed_slice_with_size<S: Strong, T>(
         &self,
         len: usize,
         payload_bytes: usize,
-    ) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
+    ) -> Option<SmartReservation<Uninit<'_, [T]>, A>> {
         // SAFETY: required by this function's contract.
-        let (ticket, chunk) = unsafe { self.current().try_alloc_arc_slice_with_size::<S, T>(len, payload_bytes) }?;
-        // SAFETY: the caller acquires chunk ownership before this borrow ends.
+        let (ticket, chunk_ptr) = unsafe { self.current().try_alloc_strong_prefixed_slice_with_size::<S, T>(len, payload_bytes) }?;
+        // SAFETY: the current chunk remains installed for this borrow, and
+        // `from_current` acquires ownership before returning.
         // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-        Some(unsafe { (ticket.rebind(), chunk) })
+        Some(SmartReservation::from_current(unsafe { ticket.rebind() }, self, chunk_ptr))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Arena;
+    use crate::Arena;
 
     #[test]
     fn one_refill_enables_local_reservations_without_retrying() {

@@ -8,6 +8,8 @@
 //! trait-object metadata when the caller supplies matching metadata.
 //! `Arc` and `Rc` run `T`'s destructor on the last
 //! strong owner via `drop_in_place::<T>`; `Box` does so in its own `Drop`.
+//! For slices, the allocation prefix stores the length immediately before the
+//! payload. Trait-object vtables remain in the handle.
 
 use core::alloc::Layout;
 use core::pin::Pin;
@@ -15,13 +17,10 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
 
-use super::alloc_value::acquire_chunk_ref;
-use super::{Arena, ExpectAlloc};
-use crate::arc::Arc;
-use crate::r#box::Box;
+use crate::arena::ExpectAlloc;
+use crate::arena::reserve::SmartReservation;
 use crate::internal::thin_dst::{AtomicStrong, LocalStrong, Strong, strong_prefix_bytes_for};
-use crate::rc::Rc;
-use crate::{AllocError, SmartPointerPointee};
+use crate::{AllocError, Arc, Arena, Box, Rc, SmartPointerPointee};
 
 impl<A: Allocator + Clone> Arena<A> {
     /// Initializes a DST in arena storage with shared ownership.
@@ -403,18 +402,18 @@ impl<A: Allocator + Clone> Arena<A> {
                     1,
                 ),
             ) {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                // SAFETY: `reservation` is fresh exclusive storage; metadata
-                // is written before `init` receives the fat payload pointer.
-                let payload_nn =
-                    unsafe { write_dst_prefix_and_init::<T>(reservation.as_non_null(), payload_offset, meta_bytes, metadata, init) };
-                let _ = chunk_ref.forget();
+                let reservation = SmartReservation::from_current(reservation, self, chunk_ptr);
+                // SAFETY: the wrapped reservation is fresh exclusive storage;
+                // metadata is written before `init` receives the fat payload pointer.
+                let payload_nn = reservation.init_with(|reservation| unsafe {
+                    write_dst_prefix_and_init::<T>(reservation.as_non_null(), payload_offset, meta_bytes, metadata, init)
+                });
                 // SAFETY: `payload_nn` references initialized `T`; the
                 // hosting chunk holds the new `Box`'s +1.
                 return Ok(unsafe { Box::from_raw_with_metadata(payload_nn, metadata) });
             }
             if self.is_oversized(refill_hint) {
-                return self.alloc_oversized_shared_with(refill_hint, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(refill_hint, |mutator, _chunk_ptr| {
                     let (reservation, _chunk) = mutator
                         .try_alloc_with_chunk(
                             total,
@@ -424,13 +423,13 @@ impl<A: Allocator + Clone> Arena<A> {
                             ),
                         )
                         .expect("dedicated oversized chunk sized to fit DST value + alignment slack");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    // SAFETY: `reservation` is fresh exclusive storage from the
-                    // dedicated oversized chunk; the DST metadata is written
-                    // before `init` receives the fat payload pointer.
-                    let payload_nn =
-                        unsafe { write_dst_prefix_and_init::<T>(reservation.as_non_null(), payload_offset, meta_bytes, metadata, init) };
-                    let _ = chunk_ref.forget();
+                    let reservation = SmartReservation::from_oversized(reservation, mutator);
+                    // SAFETY: the wrapped reservation is fresh exclusive
+                    // storage from the dedicated oversized chunk; metadata
+                    // is written before `init` receives the fat pointer.
+                    let payload_nn = reservation.init_with(|reservation| unsafe {
+                        write_dst_prefix_and_init::<T>(reservation.as_non_null(), payload_offset, meta_bytes, metadata, init)
+                    });
                     // SAFETY: `payload_nn` references the now-initialized `T`;
                     // the oversized chunk holds the new `Box`'s `+1` (forgotten
                     // above), so `Box::from_raw_with_metadata` adopts sole
@@ -494,27 +493,28 @@ impl<A: Allocator + Clone> Arena<A> {
         let refill_hint = worst_case_strong_dst::<S>(payload_bytes, value_align, meta_bytes);
 
         loop {
-            if let Some((value_ptr, chunk_ptr)) = self.current().try_alloc_arc_dst::<S>(payload_bytes, value_align, meta_bytes) {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                // SAFETY: `value_ptr` is fresh payload storage with a
-                // strong prefix; metadata is written before `init`.
-                let payload_nn = unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) };
-                let _ = chunk_ref.forget();
+            if let Some((value_ptr, chunk_ptr)) = self
+                .current()
+                .try_alloc_strong_prefixed_dst::<S>(payload_bytes, value_align, meta_bytes)
+            {
+                let reservation = SmartReservation::from_current(value_ptr, self, chunk_ptr);
+                // SAFETY: the wrapped value pointer is fresh payload storage
+                // with a strong prefix; metadata is written before `init`.
+                let payload_nn =
+                    reservation.init_with(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) });
                 return Ok(payload_nn);
             }
 
             if self.is_oversized(refill_hint) {
-                return self.alloc_oversized_shared_with(refill_hint, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(refill_hint, |mutator, _chunk_ptr| {
                     let (value_ptr, _chunk) = mutator
-                        .try_alloc_arc_dst::<S>(payload_bytes, value_align, meta_bytes)
+                        .try_alloc_strong_prefixed_dst::<S>(payload_bytes, value_align, meta_bytes)
                         .expect("dedicated oversized chunk sized to fit DST value + strong prefix");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    // SAFETY: `value_ptr` is fresh payload storage with a strong
-                    // prefix from the dedicated oversized chunk; the DST metadata
-                    // is written before `init` populates the value.
-                    let payload_nn = unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) };
-                    let _ = chunk_ref.forget();
-                    payload_nn
+                    let reservation = SmartReservation::from_oversized(value_ptr, mutator);
+                    // SAFETY: the wrapped value pointer is fresh payload
+                    // storage with a strong prefix from the dedicated chunk;
+                    // metadata is written before `init` populates the value.
+                    reservation.init_with(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) })
                 });
             }
             self.refill(refill_hint)?;

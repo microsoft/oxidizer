@@ -11,12 +11,11 @@ use core::panic::{RefUnwindSafe, UnwindSafe};
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
+use retired_local::RetiredLocalChunks;
 
-use crate::AllocError;
-
-use crate::arena_builder::{ArenaBuilder, MIN_MAX_NORMAL_ALLOC};
 #[cfg(any(test, feature = "stats"))]
-use crate::arena_stats::ArenaStats;
+use crate::ArenaStats;
+use crate::arena_builder::MIN_MAX_NORMAL_ALLOC;
 #[cfg(any(test, feature = "bytemuck"))]
 use crate::bytemuck::BytemuckView;
 use crate::internal::chunk::{Chunk, max_bump_extent};
@@ -27,7 +26,7 @@ use crate::internal::constants::{CHUNK_ALIGN, MAX_NORMAL_ALLOC, SizeClass};
 use crate::internal::current_chunk::CurrentChunk;
 #[cfg(any(test, feature = "zerocopy"))]
 use crate::zerocopy::ZerocopyView;
-use retired_local::RetiredLocalChunks;
+use crate::{AllocError, ArenaBuilder};
 
 /// Surplus of chunk strong refs the arena pre-credits to the
 /// chunk's atomic `ref_count` at install time. The arena tracks
@@ -799,19 +798,26 @@ impl<A: Allocator + Clone> Arena<A> {
     /// chunk by bumping the non-atomic `local_shared_count`. No atomic op:
     /// the surplus pre-credited at chunk install absorbs the handout.
     ///
-    /// `chunk_ptr` must be the chunk currently installed in `current`;
-    /// callers obtain it from `try_reserve_shared*` or `try_alloc_with_chunk`
-    /// which return the chunk pointer alongside the reservation. The arena's
-    /// `+1` plus the pre-credited surplus on that chunk make the adopt sound —
-    /// the chunk cannot be torn down while we hold any of the surplus.
+    /// `expected_chunk` must match the chunk currently installed in `current`.
+    /// The helper derives the adopted pointer from that live current owner
+    /// rather than using a detached raw pointer as its liveness proof. The
+    /// arena's `+1` plus the pre-credited surplus keep the chunk alive.
     #[expect(clippy::inline_always, reason = "hot-path entry; must inline fully for arena performance")]
     #[inline(always)]
-    pub(crate) fn acquire_current_chunk_ref(&self, chunk_ptr: NonNull<Chunk<A>>) -> ChunkRef<A> {
+    pub(crate) fn acquire_current_chunk_ref(&self, expected_chunk: NonNull<Chunk<A>>) -> ChunkRef<A> {
+        let chunk_ptr = self
+            .current()
+            .chunk_ptr()
+            .expect("current smart-pointer handouts require an installed chunk owner");
+        assert_eq!(
+            chunk_ptr, expected_chunk,
+            "reservation chunk must remain installed until its reference is acquired"
+        );
         // Wrap-protected: per-chunk handouts are bounded by the
         // chunk's u16-capped allocation count, well below `u32::MAX`.
         self.local_shared_count.set(self.local_shared_count.get().wrapping_add(1));
-        // SAFETY: we hold (and are handing out) one of the
-        // pre-credited surplus refs on `chunk_ptr`.
+        // SAFETY: `chunk_ptr` comes from the live current mutator above, which
+        // owns the chunk's base reference. We hand out one pre-credited surplus.
         unsafe { ChunkRef::<A>::adopt(chunk_ptr) }
     }
 

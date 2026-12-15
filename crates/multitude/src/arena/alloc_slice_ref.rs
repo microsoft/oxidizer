@@ -14,8 +14,8 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::{Arena, ExpectAlloc};
-use crate::{Alloc, AllocError};
+use crate::arena::ExpectAlloc;
+use crate::{Alloc, AllocError, Arena};
 
 /// Rejects element alignments that no arena chunk can satisfy.
 ///

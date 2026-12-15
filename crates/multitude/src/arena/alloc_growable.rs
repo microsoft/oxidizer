@@ -8,11 +8,10 @@
 
 use allocator_api2::alloc::Allocator;
 
-use super::Arena;
-use crate::AllocError;
 use crate::arena::ExpectAlloc;
 use crate::strings::{FromUtf16Error, String};
 use crate::vec::Vec;
+use crate::{AllocError, Arena};
 
 impl<A: Allocator + Clone> Arena<A> {
     /// Create an empty arena-backed [`String`](crate::strings::String).
@@ -96,7 +95,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let value = arena.alloc_string_from_utf8(b"hello")
+    /// let value = arena
+    ///     .alloc_string_from_utf8(b"hello")
     ///     .expect("valid UTF-8 example input");
     /// assert_eq!(&*value, "hello");
     /// ```
@@ -227,7 +227,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let value = arena.alloc_string_from_utf16([0x0041, 0x03A9])
+    /// let value = arena
+    ///     .alloc_string_from_utf16([0x0041, 0x03A9])
     ///     .expect("valid UTF-16 example input");
     /// assert_eq!(&*value, "AΩ");
     /// ```
@@ -304,7 +305,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let value = arena.alloc_string_from_utf16le([b'A', 0, b'B', 0])
+    /// let value = arena
+    ///     .alloc_string_from_utf16le([b'A', 0, b'B', 0])
     ///     .expect("valid little-endian UTF-16 example input");
     /// assert_eq!(&*value, "AB");
     /// ```
@@ -331,7 +333,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let value = arena.alloc_string_from_utf16be([0, b'A', 0, b'B'])
+    /// let value = arena
+    ///     .alloc_string_from_utf16be([0, b'A', 0, b'B'])
     ///     .expect("valid big-endian UTF-16 example input");
     /// assert_eq!(&*value, "AB");
     /// ```

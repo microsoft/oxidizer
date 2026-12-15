@@ -196,7 +196,6 @@ impl<T, A: Allocator + Clone> Box<T, A> {
     ///
     /// The value is neither moved nor reallocated. See [`coerce!`](crate::coerce!)
     /// for the supported trait-object targets.
-    ///
     #[cfg_attr(
         any(test, feature = "dst"),
         doc = "Custom trait objects must implement [`ptr_meta::Pointee`], normally via [`#[multitude::dst::pointee]`](crate::dst::pointee)."

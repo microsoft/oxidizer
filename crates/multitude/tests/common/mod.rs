@@ -97,6 +97,44 @@ unsafe impl Allocator for FailOnceAllocator {
     }
 }
 
+/// Allocator that panics on one selected successful reservation and forwards
+/// every other request to `Global`.
+#[derive(Clone)]
+pub(crate) struct PanicOnceAllocator {
+    remaining_before_panic: std::sync::Arc<core::sync::atomic::AtomicUsize>,
+}
+
+impl PanicOnceAllocator {
+    pub(crate) fn new(allocations_before_panic: usize) -> Self {
+        Self {
+            remaining_before_panic: std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(allocations_before_panic)),
+        }
+    }
+}
+
+// SAFETY: successful requests forward unchanged to Global; the selected
+// request panics before obtaining or retaining any backing allocation.
+unsafe impl Allocator for PanicOnceAllocator {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        use core::sync::atomic::Ordering;
+
+        let remaining = self
+            .remaining_before_panic
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                Some(if value == 0 { usize::MAX } else { value - 1 })
+            })
+            .unwrap_or_else(|remaining| remaining);
+        assert!(remaining != 0, "planned backing-allocation panic");
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        // SAFETY: successful allocations forward to Global, so the matching
+        // pointer and layout satisfy Global's deallocation contract.
+        unsafe { Global.deallocate(ptr, layout) };
+    }
+}
+
 /// Allocator that tracks live allocations and panics after completing its
 /// first deallocation.
 #[derive(Clone)]
@@ -131,6 +169,8 @@ unsafe impl Allocator for PanicOnceDeallocator {
         // SAFETY: forwarded — caller's contract.
         unsafe { Global.deallocate(ptr, layout) };
         self.live_allocations.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        // The relaxed swap only consumes the one-shot flag. It publishes no
+        // state that another thread must observe before accessing other data.
         assert!(
             !self.panic_next.swap(false, core::sync::atomic::Ordering::Relaxed),
             "planned deallocation panic"

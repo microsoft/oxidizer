@@ -8,6 +8,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use allocator_api2::alloc::Allocator;
 use multitude::de::{
     DeserializationLimits, DeserializationResource, DeserializeIn, DeserializeInSeed, Entry, JsonEachError, JsonError, Number, Value,
 };
@@ -67,7 +68,7 @@ impl Drop for ArrayDropSpy {
 
 impl<'de, A> DeserializeIn<'de, A> for ArrayDropSpy
 where
-    A: allocator_api2::alloc::Allocator + Clone,
+    A: Allocator + Clone,
 {
     fn deserialize_in<D>(_: &Arena<A>, deserializer: D) -> Result<Self, D::Error>
     where
@@ -165,7 +166,7 @@ where
 
 fn deserialize_adjusted<'de, A, D>(arena: &Arena<A>, deserializer: D) -> Result<u64, D::Error>
 where
-    A: allocator_api2::alloc::Allocator + Clone,
+    A: Allocator + Clone,
     D: Deserializer<'de>,
 {
     u64::deserialize_in(arena, deserializer).map(|value| value + 10)

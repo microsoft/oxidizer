@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::*;
+use crate::Arena;
+use crate::internal::constants::SizeClass;
 
 #[cfg(any(test, feature = "stats"))]
 #[test]

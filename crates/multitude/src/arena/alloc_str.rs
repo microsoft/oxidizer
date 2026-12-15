@@ -11,9 +11,9 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::{Arena, ExpectAlloc};
+use crate::arena::ExpectAlloc;
 use crate::internal::thin_dst::{AtomicStrong, LocalStrong, Strong};
-use crate::{Alloc, AllocError, Arc, Box, Rc};
+use crate::{Alloc, AllocError, Arc, Arena, Box, Rc};
 
 impl<A: Allocator + Clone> Arena<A> {
     /// Bump-allocate a copy of `s` and return an owning string handle.
@@ -183,10 +183,10 @@ impl<A: Allocator + Clone> Arena<A> {
     /// (length prefix + bytes); the smart pointer reinterprets it as `str`.
     #[inline]
     fn impl_alloc_str_smart<S: Strong>(&self, s: &str) -> Result<S::Ptr<str, A>, AllocError> {
-        let thin = self.impl_alloc_prefixed_shared_arc::<S, u8>(s.as_bytes())?;
-        // SAFETY: `impl_alloc_prefixed_shared_arc` returns a thin pointer to a
-        // `len`-prefixed UTF-8 byte payload whose chunk prefix holds a strong
-        // count of 1 and whose chunk it took a `+1` on, all within the chunk's
+        let thin = self.alloc_strong_prefixed_copy::<S, u8>(s.as_bytes())?;
+        // SAFETY: `alloc_strong_prefixed_copy` returns a thin pointer to a
+        // `len`-prefixed UTF-8 byte payload whose allocation prefix holds a
+        // strong count of 1 and whose hosting chunk it retained separately, all within the chunk's
         // first tile. `str` and `[u8]` share that storage layout, so adopting it
         // as `S::Ptr<str, A>` (which reads the byte length as the `str`
         // metadata) is sound — exactly `S::adopt`'s contract.

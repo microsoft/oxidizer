@@ -431,10 +431,10 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
 
     /// [`Self::try_alloc_smart_prefixed`] plus the owning chunk pointer.
     #[inline]
-    /// The `arc`-named entry points reserve uninitialized strong-prefixed
-    /// storage for any owner family; they do not construct or adopt a handle.
-    /// `S` selects the strong-count representation and `T` is the payload type.
-    pub(crate) fn try_alloc_arc_value<S: Strong, T>(&self) -> Option<(Uninit<'_, T>, NonNull<Chunk<A>>)> {
+    /// The `strong_prefixed` entry points reserve uninitialized storage for any
+    /// owner family; they do not construct or adopt a handle. `S` selects the
+    /// strong-count representation and `T` is the payload type.
+    pub(crate) fn try_alloc_strong_prefixed_value<S: Strong, T>(&self) -> Option<(Uninit<'_, T>, NonNull<Chunk<A>>)> {
         let value_ptr = self.try_alloc_smart_prefixed::<S>(mem::size_of::<T>(), mem::align_of::<T>(), 0)?;
         // SAFETY: a successful reservation proves the mutator owns a chunk.
         Some((Uninit::new(InChunk::from_raw(value_ptr).cast::<T>()), unsafe {
@@ -442,20 +442,20 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         }))
     }
 
-    /// Slice form of [`Self::try_alloc_arc_value`], including the strong
+    /// Slice form of [`Self::try_alloc_strong_prefixed_value`], including the strong
     /// prefix and slice-length metadata word.
     #[inline]
     #[expect(
         clippy::type_complexity,
         reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
     )]
-    pub(crate) fn try_alloc_arc_slice<S: Strong, T>(&self, len: usize) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
+    pub(crate) fn try_alloc_strong_prefixed_slice<S: Strong, T>(&self, len: usize) -> Option<(Uninit<'_, [T]>, NonNull<Chunk<A>>)> {
         let payload_bytes = mem::size_of::<T>().checked_mul(len)?;
         // SAFETY: `payload_bytes == size_of::<T>() * len` (just checked).
-        unsafe { self.try_alloc_arc_slice_with_size::<S, T>(len, payload_bytes) }
+        unsafe { self.try_alloc_strong_prefixed_slice_with_size::<S, T>(len, payload_bytes) }
     }
 
-    /// Like [`Self::try_alloc_arc_slice`] with a precomputed payload byte size.
+    /// Like [`Self::try_alloc_strong_prefixed_slice`] with a precomputed payload byte size.
     ///
     /// # Safety
     ///
@@ -465,7 +465,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         clippy::type_complexity,
         reason = "ticket + chunk-ptr tuple is the natural shape; type alias would obscure rather than clarify"
     )]
-    pub(crate) unsafe fn try_alloc_arc_slice_with_size<S: Strong, T>(
+    pub(crate) unsafe fn try_alloc_strong_prefixed_slice_with_size<S: Strong, T>(
         &self,
         len: usize,
         payload_bytes: usize,
@@ -525,11 +525,11 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         Some(Uninit::new(InChunk::from_raw(value_ptr).into_slice::<T>(len)))
     }
 
-    /// DST form of [`Self::try_alloc_arc_value`]. The caller writes metadata
+    /// DST form of [`Self::try_alloc_strong_prefixed_value`]. The caller writes metadata
     /// before the returned value pointer and initializes the payload.
     #[inline]
     #[cfg(any(test, feature = "dst"))]
-    pub(crate) fn try_alloc_arc_dst<S: Strong>(
+    pub(crate) fn try_alloc_strong_prefixed_dst<S: Strong>(
         &self,
         payload_bytes: usize,
         value_align: usize,
@@ -802,7 +802,7 @@ mod tests {
         for payload in [0_usize, 1, 7] {
             assert!(mutator.rewind());
             let before = mutator.bump.get().as_ptr().addr();
-            let (pointer, _) = mutator.try_alloc_arc_dst::<AtomicStrong>(payload, 1, 8).unwrap();
+            let (pointer, _) = mutator.try_alloc_strong_prefixed_dst::<AtomicStrong>(payload, 1, 8).unwrap();
             assert_eq!(pointer.as_ptr().addr(), before.div_ceil(4) * 4 + 12);
             assert_eq!(mutator.bump.get().as_ptr().addr(), pointer.as_ptr().addr() + payload.max(1));
         }
@@ -921,7 +921,7 @@ mod tests {
         for len in [0_usize, 1, 2, 7] {
             assert!(mutator.rewind());
             let before = mutator.bump.get().as_ptr().addr();
-            let (ticket, _) = mutator.try_alloc_arc_slice::<AtomicStrong, u16>(len).unwrap();
+            let (ticket, _) = mutator.try_alloc_strong_prefixed_slice::<AtomicStrong, u16>(len).unwrap();
             let payload = before.div_ceil(4) * 4 + (4 + mem::size_of::<usize>()).div_ceil(2) * 2;
             assert_eq!(mutator.bump.get().as_ptr().addr(), payload + (2 * len).max(1));
             // SAFETY: the Arc slice ticket wrote its length word before the payload.
@@ -977,7 +977,7 @@ mod tests {
         assert_eq!(mutator.bump.get(), before);
         assert!(mutator.try_alloc_bytes(mutator.free_bytes()).is_some());
         let before = mutator.bump.get();
-        assert!(mutator.try_alloc_arc_slice::<AtomicStrong, u16>(1).is_none());
+        assert!(mutator.try_alloc_strong_prefixed_slice::<AtomicStrong, u16>(1).is_none());
         assert!(mutator.try_alloc_uninit_slice::<u16>(1).is_none());
         assert!(mutator.try_alloc_uninit_slice_prefixed::<u16>(1).is_none());
         assert!(!marker.get());
@@ -1024,7 +1024,7 @@ mod tests {
         }
         let before = mutator.bump.get();
         assert!(mutator.try_alloc_smart_prefixed::<AtomicStrong>(usize::MAX, 1, 0).is_none());
-        assert!(mutator.try_alloc_arc_slice::<AtomicStrong, u128>(usize::MAX).is_none());
+        assert!(mutator.try_alloc_strong_prefixed_slice::<AtomicStrong, u128>(usize::MAX).is_none());
         assert!(mutator.try_alloc_uninit_slice::<u16>(usize::MAX).is_none());
         assert!(mutator.try_alloc_prefixed_slice_payload::<u16>(usize::MAX).is_none());
         assert_eq!(mutator.bump.get(), before);

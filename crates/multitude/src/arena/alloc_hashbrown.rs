@@ -14,7 +14,7 @@ use core::hash::Hash;
 use allocator_api2::alloc::Allocator;
 use hashbrown::{DefaultHashBuilder, HashMap, HashSet};
 
-use super::Arena;
+use crate::Arena;
 
 impl<A: Allocator + Clone> Arena<A> {
     /// Create an empty arena-backed [`hashbrown::HashMap`].
