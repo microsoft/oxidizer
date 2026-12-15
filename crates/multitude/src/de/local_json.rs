@@ -222,8 +222,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// let arena = LocalArena::new();
     /// let limits = DeserializationLimits::unlimited().with_max_sequence_len(2);
-    /// let value: LocalBox<[u64]> =
-    ///     arena.deserialize_json_with_limits("[24,25]", limits)?;
+    /// let value: LocalBox<[u64]> = arena.deserialize_json_with_limits("[24,25]", limits)?;
     /// assert_eq!(&*value, &[24, 25]);
     /// # Ok(())
     /// # }

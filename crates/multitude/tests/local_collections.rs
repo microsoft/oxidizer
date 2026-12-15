@@ -3,19 +3,15 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::std_instead_of_core, reason = "tests use host collection comparisons")]
-#![allow(
-    dead_code,
-    clippy::panic,
-    clippy::unused_self,
-    reason = "conflicting wrapper methods must remain unused and fail if macro resolution selects them"
-)]
 
 //! Public tests for the local collection family.
 
 use core::ops::Deref;
 
-use multitude::vec::LocalCollectIn as _;
-use multitude::{LocalArena, LocalCow, LocalFromIn as _, LocalIntoIn as _};
+use multitude::strings::Utf16Str;
+use multitude::vec::{LocalCollectIn as _, LocalVec};
+use multitude::{LocalArena, LocalBox, LocalCow, LocalFromIn as _, LocalIntoIn as _, LocalRc};
+use widestring::{Utf16Str as WideUtf16Str, utf16str};
 
 /// Wraps an arena while exposing conflicting inherent allocation methods.
 struct ConflictingArenaWrapper<T> {
@@ -30,6 +26,12 @@ impl<T> Deref for ConflictingArenaWrapper<T> {
     }
 }
 
+#[expect(
+    dead_code,
+    clippy::panic,
+    clippy::unused_self,
+    reason = "these conflicting methods are intentional negative controls for macro method resolution"
+)]
 impl<T> ConflictingArenaWrapper<T> {
     /// Detects accidental use of an inherent allocation method on the wrapper.
     fn alloc_vec<U>(&self) -> std::vec::Vec<U> {
@@ -61,10 +63,11 @@ impl<T> ConflictingArenaWrapper<T> {
 fn local_vec_grows_drains_splices_and_consumes_into_iter() {
     let arena = LocalArena::builder().with_capacity(512).build();
     let mut values = arena.alloc_vec::<u64>();
-    let start = values.as_ptr().addr();
-    values.extend(0..128);
-    assert_eq!(values.as_slice(), (0..128).collect::<std::vec::Vec<_>>());
-    assert!(values.as_ptr().addr() >= start);
+    values.extend(0..4);
+    let capacity = values.capacity();
+    values.extend(4..(capacity * 2 + 2) as u64);
+    assert!(values.capacity() > capacity);
+    assert_eq!(values.as_slice(), (0..(capacity * 2 + 2) as u64).collect::<std::vec::Vec<_>>());
 
     let drained: std::vec::Vec<_> = values.drain(2..5).collect();
     assert_eq!(drained, [2, 3, 4]);
@@ -81,13 +84,19 @@ fn local_vec_freezes_after_growth_and_after_chunk_retirement() {
     let arena = LocalArena::builder().with_capacity(512).max_normal_alloc(4096).build();
     let mut current = arena.alloc_vec::<u32>();
     current.extend(0..24);
+    let current_pointer = current.as_ptr();
     let boxed = current.into_boxed_slice();
+    assert_eq!(boxed.as_ptr().cast::<u32>(), current_pointer);
     assert_eq!(&*boxed, &(0..24).collect::<std::vec::Vec<_>>());
 
     let mut retired = arena.alloc_vec::<u32>();
     retired.extend([5, 8, 13]);
+    // This filler exceeds the current chunk's usable remainder while staying
+    // below the configured normal-allocation cutover, forcing normal retirement.
     drop(arena.alloc_box([0_u8; 480]));
+    let retired_pointer = retired.as_ptr();
     let shared = retired.into_rc_slice();
+    assert_eq!(shared.as_ptr().cast::<u32>(), retired_pointer);
     assert_eq!(&*shared, &[5, 8, 13]);
     let clone = shared.clone();
     assert_eq!(multitude::LocalRc::strong_count(&shared), 2);
@@ -95,7 +104,7 @@ fn local_vec_freezes_after_growth_and_after_chunk_retirement() {
 }
 
 #[test]
-fn local_string_utf16_drain_and_macros_work() {
+fn local_utf8_string_drains_and_formats() {
     let arena = LocalArena::new();
     let mut text = arena.alloc_string();
     text.push_str("héllo");
@@ -105,9 +114,14 @@ fn local_string_utf16_drain_and_macros_work() {
 
     let formatted = multitude::strings::format!(in &arena, "value={}", 7);
     assert_eq!(formatted.as_str(), "value=7");
+    assert_eq!(format!("{formatted}"), "value=7");
     let frozen = formatted.into_rc_str();
     assert_eq!(&*frozen, "value=7");
+}
 
+#[test]
+fn local_utf16_string_drains_and_formats() {
+    let arena = LocalArena::new();
     let mut wide = arena.alloc_utf16_string();
     wide.push_str(widestring::utf16str!("A𝄞B"));
     let removed: widestring::Utf16String = wide.drain(1..3).collect();
@@ -121,63 +135,56 @@ fn local_string_utf16_drain_and_macros_work() {
 fn local_utf16_smart_pointers_match_widestring_and_retag_without_copying() {
     use core::borrow::{Borrow, BorrowMut};
 
-    use multitude::{LocalBox, LocalRc};
-    use widestring::{Utf16Str, utf16str};
-
     let arena = LocalArena::new();
-    let expected: &Utf16Str = utf16str!("hello");
+    let expected: &WideUtf16Str = utf16str!("hello");
 
     let mut boxed = arena.alloc_utf16_str_box(expected);
-    assert!(<LocalBox<multitude::strings::Utf16Str> as PartialEq<Utf16Str>>::eq(
-        &boxed, expected
-    ));
-    assert!(<LocalBox<multitude::strings::Utf16Str> as PartialEq<&Utf16Str>>::eq(
-        &boxed, &expected
-    ));
-    let borrowed: &Utf16Str = boxed.as_ref();
+    assert!(<LocalBox<Utf16Str> as PartialEq<WideUtf16Str>>::eq(&boxed, expected));
+    assert!(<LocalBox<Utf16Str> as PartialEq<&WideUtf16Str>>::eq(&boxed, &expected));
+    let borrowed: &WideUtf16Str = boxed.as_ref();
     assert_eq!(borrowed, expected);
-    let borrowed: &Utf16Str = Borrow::borrow(&boxed);
+    let borrowed: &WideUtf16Str = Borrow::borrow(&boxed);
     assert_eq!(borrowed, expected);
-    let exclusive: &mut Utf16Str = BorrowMut::borrow_mut(&mut boxed);
+    let exclusive: &mut WideUtf16Str = BorrowMut::borrow_mut(&mut boxed);
     assert_eq!(exclusive, expected);
     let boxed_ptr = boxed.as_slice().as_ptr();
-    let boxed_units: LocalBox<[u16]> = boxed.into();
-    assert_eq!(boxed_units.as_ptr().cast::<u16>(), boxed_ptr);
-    assert_eq!(&*boxed_units, expected.as_slice());
+    let boxed: LocalBox<[u16]> = boxed.into();
+    assert_eq!(boxed.as_ptr().cast::<u16>(), boxed_ptr);
+    assert_eq!(&*boxed, expected.as_slice());
 
     let shared = arena.alloc_utf16_str_rc(expected);
-    assert!(<LocalRc<multitude::strings::Utf16Str> as PartialEq<Utf16Str>>::eq(
-        &shared, expected
-    ));
-    let borrowed: &Utf16Str = shared.as_ref();
+    assert!(<LocalRc<Utf16Str> as PartialEq<WideUtf16Str>>::eq(&shared, expected));
+    let borrowed: &WideUtf16Str = shared.as_ref();
     assert_eq!(borrowed, expected);
     let shared_ptr = shared.as_slice().as_ptr();
-    let shared_units: LocalRc<[u16]> = shared.into();
-    assert_eq!(shared_units.as_ptr().cast::<u16>(), shared_ptr);
-    assert_eq!(&*shared_units, expected.as_slice());
+    let shared: LocalRc<[u16]> = shared.into();
+    assert_eq!(shared.as_ptr().cast::<u16>(), shared_ptr);
+    assert_eq!(&*shared, expected.as_slice());
 }
 
 #[test]
 fn local_cow_and_conversion_traits_use_the_supplied_arena() {
     let arena = LocalArena::new();
     let mut cow: LocalCow<'_, str> = LocalCow::Borrowed("borrowed");
+    assert_eq!(format!("{cow}"), "borrowed");
     cow.to_mut(&arena).make_ascii_uppercase();
     assert_eq!(&*cow, "BORROWED");
+    assert_eq!(format!("{cow}"), "BORROWED");
 
-    let values = multitude::vec::LocalVec::from_in([1_u8, 2, 3], &arena);
+    let values = LocalVec::from_in([1_u8, 2, 3], &arena);
     assert_eq!(values.as_slice(), &[1, 2, 3]);
-    let values: multitude::vec::LocalVec<u8> = [4_u8, 5].into_in(&arena);
+    let values: LocalVec<u8> = [4_u8, 5].into_in(&arena);
     assert_eq!(values.as_slice(), &[4, 5]);
-    let collected: multitude::vec::LocalVec<u16> = (0..4_u16).collect_in(&arena);
+    let collected: LocalVec<u16> = (0..4_u16).collect_in(&arena);
     assert_eq!(collected.as_slice(), &[0, 1, 2, 3]);
-    let iterated: multitude::vec::LocalVec<u16> = multitude::vec::LocalVec::from_iter_in(4..6_u16, &arena);
+    let iterated: LocalVec<u16> = LocalVec::from_iter_in(4..6_u16, &arena);
     assert_eq!(iterated.as_slice(), &[4, 5]);
 }
 
 #[test]
 fn local_vec_and_format_macros_cover_list_repeat_and_empty_forms() {
     let arena = LocalArena::new();
-    let empty: multitude::vec::LocalVec<u8> = multitude::vec::vec![in &arena];
+    let empty: LocalVec<u8> = multitude::vec::vec![in &arena];
     let values = multitude::vec::vec![in &arena; 3_u8, 4_u8];
     let repeated = multitude::vec::vec![in &arena; 9_u8; 3];
     assert!(empty.is_empty());
@@ -216,14 +223,14 @@ fn macros_dereference_wrappers_before_resolving_arena_allocation_methods() {
 
     let local_arena = LocalArena::new();
     let local_arena_ref = &local_arena;
-    let local_empty: multitude::vec::LocalVec<u8> = multitude::vec::vec![in &local_arena_ref];
+    let local_empty: LocalVec<u8> = multitude::vec::vec![in &local_arena_ref];
     let local_list = multitude::vec::vec![in &local_arena; 9_u8, 10];
     let local_repeated_direct = multitude::vec::vec![in &local_arena_ref; 8_u8; 2];
     let local_text_direct = multitude::strings::format!(in &local_arena, "direct={}", 7);
     let local_wide_direct = multitude::strings::format_utf16!(in &local_arena_ref, "direct-wide={}", 8);
     let local_wrapper = ConflictingArenaWrapper { arena: LocalArena::new() };
     let local_repeated = multitude::vec::vec![in &local_wrapper; 11_u8; 2];
-    let local_wrapped_empty: multitude::vec::LocalVec<u8> = multitude::vec::vec![in &local_wrapper];
+    let local_wrapped_empty: LocalVec<u8> = multitude::vec::vec![in &local_wrapper];
     let local_wrapped_list = multitude::vec::vec![in &local_wrapper; 12_u8, 13];
     let local_text = multitude::strings::format!(in &local_wrapper, "local={}", 14);
     let local_wide = multitude::strings::format_utf16!(in &local_wrapper, "wide={}", 15);

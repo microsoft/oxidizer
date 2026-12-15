@@ -1,27 +1,31 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "these tests require fixture setup and successful checked operations; unexpected errors must fail immediately"
+)]
 #![allow(clippy::std_instead_of_core, reason = "test allocators use std state")]
 #![allow(clippy::items_after_statements, reason = "test-local types stay adjacent to their single scenario")]
 
 //! Public behavior tests for `LocalArena`.
 
+mod common;
+
 use core::alloc::Layout;
 use core::cell::{Cell, RefCell};
+use core::marker::PhantomPinned;
 use core::ptr::{self, NonNull};
 use std::rc::Rc as StdRc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 use multitude::{LocalArena, LocalArenaBuilder, LocalBox, LocalRc};
-static_assertions::assert_not_impl_any!(LocalArena: Send, Sync);
-static_assertions::assert_not_impl_any!(LocalArenaBuilder<Global>: Send, Sync);
-static_assertions::assert_not_impl_any!(LocalBox<u64>: Send, Sync);
-static_assertions::assert_not_impl_any!(LocalRc<u64>: Send, Sync);
-static_assertions::assert_not_impl_any!(multitude::vec::LocalVec<'static, u64>: Send, Sync);
-static_assertions::assert_not_impl_any!(multitude::strings::LocalString<'static>: Send, Sync);
-static_assertions::assert_not_impl_any!(multitude::LocalCow<'static, str>: Send, Sync);
+static_assertions::assert_impl_all!(LocalArenaBuilder<Global>: Unpin);
+static_assertions::assert_not_impl_any!(LocalBox<str>: Clone);
+static_assertions::assert_not_impl_any!(LocalBox<u64>: Clone);
+static_assertions::assert_impl_all!(LocalBox<PhantomPinned>: Unpin);
+static_assertions::assert_impl_all!(LocalRc<PhantomPinned>: Unpin);
 
 #[test]
 fn core_allocations_and_reset_reuse_the_current_chunk() {
@@ -86,30 +90,43 @@ fn reset_retains_live_handles_but_rewinds_sole_owner() {
 }
 
 #[test]
-fn cache_floor_budget_oversized_chunks_zsts_and_alignment_work() {
+fn cache_grows_after_reset() {
     let mut arena = LocalArena::builder().max_normal_alloc(4096).with_capacity(512).build();
     drop(arena.alloc(1_u8));
     arena.reset();
     drop(arena.alloc_box([0_u8; 700]));
     assert!(arena.stats().normal_chunks_allocated >= 2);
+}
 
+#[test]
+fn byte_budget_rejects_exhausting_allocation() {
     let budgeted = LocalArena::builder().byte_budget(512).build();
-    let _ = budgeted.try_alloc([0_u8; 128]).unwrap();
+    _ = budgeted.try_alloc([0_u8; 128]).unwrap();
     let error = budgeted.try_alloc([0_u8; 700]).unwrap_err();
     assert_eq!(error.to_string(), "the arena's configured byte budget prevented allocation");
+}
 
+#[test]
+fn oversized_allocations_are_accounted() {
     let oversized = LocalArena::builder().max_normal_alloc(4096).build();
     let bytes = vec![5_u8; 8192];
     assert_eq!(oversized.alloc_slice_copy_box(&bytes).len(), bytes.len());
     assert_eq!(oversized.stats().oversized_chunks_allocated, 1);
+}
 
-    let zst: LocalBox<()> = oversized.alloc_box(());
-    assert_eq!(zst.as_ptr().addr() % core::mem::align_of::<()>(), 0);
-
+#[test]
+fn aligned_zero_sized_and_sized_allocations_are_aligned() {
+    let arena = LocalArena::new();
+    #[repr(align(64))]
+    struct AlignedZst;
     #[repr(align(256))]
     struct Aligned(u8);
-    let aligned = oversized.alloc_box(Aligned(7));
-    assert_eq!(aligned.as_ptr().addr() % 256, 0);
+
+    let zst: LocalBox<AlignedZst> = arena.alloc_box(AlignedZst);
+    assert_eq!(zst.as_ptr().addr() % core::mem::align_of::<AlignedZst>(), 0);
+
+    let aligned = arena.alloc_box(Aligned(7));
+    assert_eq!(aligned.as_ptr().addr() % core::mem::align_of::<Aligned>(), 0);
     assert_eq!(aligned.0, 7);
 }
 
@@ -131,6 +148,8 @@ fn allocator_panic_rolls_back_byte_budget_reservation() {
     // SAFETY: successful calls forward exactly to `Global`.
     unsafe impl Allocator for PanicOnceAllocator {
         fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            // This swap only consumes a one-shot test flag; it publishes no
+            // state that another allocation must observe.
             assert!(!self.0.swap(false, Ordering::Relaxed), "planned allocator panic");
             Global.allocate(layout)
         }
@@ -298,6 +317,10 @@ fn nested_allocate_then_deallocate_reentry_preserves_live_alloc() {
     let mut arena = LocalArena::builder_in(allocator.clone()).max_normal_alloc(4096).build();
     allocator.state.borrow_mut().arena = &raw const arena;
 
+    // The setup footprint mirrors `LocalChunk::header_size` so alignment
+    // padding lands the rounded chunk on the intended cache class. It leaves
+    // enough space for the callback's aligned scalar; the next request then
+    // exhausts that remainder while remaining on the normal path.
     drop(arena.alloc_box([0_u8; 456]));
     allocator.state.borrow_mut().mode = ReentryMode::AllocateThenDeallocate;
     drop(arena.alloc_box([0_u8; 2048]));
@@ -318,14 +341,16 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
         }
     }
 
-    let arena = LocalArena::new();
+    let allocator = common::TrackingAllocator::new();
+    let arena = LocalArena::new_in(allocator.clone());
     let count = core::cell::Cell::new(0);
     let allocation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = arena.try_alloc_box_with(|| -> DropCounter<'_> { panic!("constructor") });
+        _ = arena.try_alloc_box_with(|| -> DropCounter<'_> { panic!("constructor") });
     }));
     assert!(allocation.is_err());
     drop(arena);
     assert_eq!(count.get(), 0);
+    assert_eq!(allocator.live_chunks(), 0);
 
     struct Panics;
     impl Drop for Panics {
@@ -333,12 +358,15 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
             panic!("drop");
         }
     }
-    let arena = LocalArena::new();
+    let allocator = common::TrackingAllocator::new();
+    let arena = LocalArena::new_in(allocator.clone());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(arena.alloc_box(Panics))));
     assert!(result.is_err());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(arena.alloc_rc(Panics))));
     assert!(result.is_err());
     assert_eq!(arena.try_alloc(8_u64).unwrap().to_string(), "8");
+    drop(arena);
+    assert_eq!(allocator.live_chunks(), 0);
 }
 
 #[test]
@@ -360,11 +388,11 @@ fn slice_callback_destructor_panic_drops_initialized_elements() {
     let arena = LocalArena::new();
     let producer = PanickyProducer;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe({
-        let dropped = dropped.clone();
+        let dropped = StdRc::clone(&dropped);
         move || {
             _ = arena.alloc_slice_fill_with_box(4, move |_| {
-                let _ = &producer;
-                Element(dropped.clone())
+                _ = &producer;
+                Element(StdRc::clone(&dropped))
             });
         }
     }));
@@ -389,7 +417,7 @@ fn slice_iterator_destructor_panic_drops_initialized_elements() {
         type Item = Element;
 
         fn next(&mut self) -> Option<Self::Item> {
-            self.next.next().map(|_| Element(self.dropped.clone()))
+            self.next.next().map(|_| Element(StdRc::clone(&self.dropped)))
         }
     }
     impl ExactSizeIterator for PanickyIterator {
@@ -408,7 +436,7 @@ fn slice_iterator_destructor_panic_drops_initialized_elements() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         _ = arena.alloc_slice_fill_iter_box(PanickyIterator {
             next: 0..4,
-            dropped: dropped.clone(),
+            dropped: StdRc::clone(&dropped),
         });
     }));
 

@@ -16,7 +16,7 @@ use multitude::strings::{Drain, String};
 #[cfg(feature = "utf16")]
 use multitude::strings::{Utf16Drain, Utf16String};
 use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
-use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, Rc};
+use multitude::{Alloc, Arc, Arena, ArenaBuilder, Box, Cow, LocalArena, LocalArenaBuilder, LocalBox, LocalCow, LocalRc, Rc};
 
 fn assert_unwind_safe<T: UnwindSafe>() {}
 fn assert_ref_unwind_safe<T: RefUnwindSafe>() {}
@@ -96,6 +96,26 @@ fn unwind_safe_bounds_follow_ownership() {
     assert_not_ref_unwind_safe!(ArenaBuilder<InteriorMutableAllocator>);
     assert_not_unwind_safe!(Box<u64, InteriorMutableAllocator>);
     assert_not_ref_unwind_safe!(Box<u64, InteriorMutableAllocator>);
+
+    assert_unwind_safe::<LocalArena>();
+    assert_ref_unwind_safe::<LocalArena>();
+    assert_unwind_safe::<LocalArenaBuilder<Global>>();
+    assert_ref_unwind_safe::<LocalArenaBuilder<Global>>();
+    assert_unwind_safe::<LocalBox<u64>>();
+    assert_ref_unwind_safe::<LocalBox<u64>>();
+    assert_unwind_safe::<LocalRc<u64>>();
+    assert_ref_unwind_safe::<LocalRc<u64>>();
+    assert_unwind_safe::<LocalCow<'static, str>>();
+    assert_ref_unwind_safe::<LocalCow<'static, str>>();
+
+    assert_unwind_safe::<LocalBox<Cell<u64>>>();
+    assert_not_ref_unwind_safe!(LocalBox<Cell<u64>>);
+    assert_not_unwind_safe!(LocalRc<Cell<u64>>);
+    assert_not_ref_unwind_safe!(LocalRc<Cell<u64>>);
+    assert_not_unwind_safe!(LocalCow<'static, Cell<u64>>);
+    assert_not_ref_unwind_safe!(LocalCow<'static, Cell<u64>>);
+    assert_not_unwind_safe!(LocalArena<InteriorMutableAllocator>);
+    assert_not_ref_unwind_safe!(LocalArena<InteriorMutableAllocator>);
 }
 
 #[test]
@@ -139,28 +159,34 @@ fn vector_and_iterator_unwind_safety_contracts_are_stable() {
 #[cfg(feature = "serde")]
 #[test]
 fn deserialize_seed_unwind_safety_is_independent_of_output() {
-    use multitude::de::DeserializeInSeed;
+    use multitude::de::{DeserializeInSeed, LocalDeserializeInSeed};
 
     assert_unwind_safe::<DeserializeInSeed<'static, Cell<u8>, Global>>();
     assert_ref_unwind_safe::<DeserializeInSeed<'static, Cell<u8>, Global>>();
+    assert_unwind_safe::<LocalDeserializeInSeed<'static, Cell<u8>, Global>>();
+    assert_ref_unwind_safe::<LocalDeserializeInSeed<'static, Cell<u8>, Global>>();
 }
 
 #[cfg(feature = "bytemuck")]
 #[test]
 fn bytemuck_view_is_unwind_safe() {
-    use multitude::bytemuck::BytemuckView;
+    use multitude::bytemuck::{BytemuckView, LocalBytemuckView};
 
     assert_unwind_safe::<BytemuckView<'static, Global>>();
     assert_ref_unwind_safe::<BytemuckView<'static, Global>>();
+    assert_unwind_safe::<LocalBytemuckView<'static, Global>>();
+    assert_ref_unwind_safe::<LocalBytemuckView<'static, Global>>();
 }
 
 #[cfg(feature = "zerocopy")]
 #[test]
 fn zerocopy_view_is_unwind_safe() {
-    use multitude::zerocopy::ZerocopyView;
+    use multitude::zerocopy::{LocalZerocopyView, ZerocopyView};
 
     assert_unwind_safe::<ZerocopyView<'static, Global>>();
     assert_ref_unwind_safe::<ZerocopyView<'static, Global>>();
+    assert_unwind_safe::<LocalZerocopyView<'static, Global>>();
+    assert_ref_unwind_safe::<LocalZerocopyView<'static, Global>>();
 }
 
 #[test]

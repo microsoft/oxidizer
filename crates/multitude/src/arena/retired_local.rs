@@ -38,6 +38,10 @@ pub(crate) struct RetiredLocalChunks<A: Allocator + Clone, C: ?Sized + ChunkOps<
     _marker: PhantomData<(A, ChunkMutator<A, C>)>,
 }
 
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "ChunkLink<Chunk<A>> holds raw pointers to thread-safe Chunk<A> nodes owned exclusively by this arena"
+)]
 // SAFETY: this is the atomic `Chunk<A>` specialization. When
 // `ChunkMutator<A>` is `Send`, so is this list — every node
 // logically holds the same `+1` a mutator does and is single-owner; moving

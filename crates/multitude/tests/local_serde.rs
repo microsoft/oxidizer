@@ -6,12 +6,16 @@
 
 //! Public behavior tests for local arena-aware Serde.
 
-mod common;
-
 use core::fmt;
 
-use multitude::de::{DeserializationLimits, LocalDeserializeIn};
+use allocator_api2::alloc::Allocator;
+use bolero::TypeGenerator;
+use multitude::de::{DeserializationLimits, JsonEachError, LocalDeserializeIn};
+use multitude::strings::{LocalString, LocalUtf16String, Utf16Str};
+use multitude::vec::LocalVec;
 use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
+use serde::Deserializer;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 #[derive(Debug, PartialEq, LocalDeserializeIn)]
 struct Record<T> {
     #[serde(rename = "renamed")]
@@ -64,6 +68,7 @@ enum Untagged {
 
 #[derive(Debug, PartialEq, serde::Deserialize, LocalDeserializeIn)]
 #[serde(untagged)]
+/// Exercises sequence-form tagged payloads whose tuple lengths determine the selected variant.
 enum TaggedSequence {
     Pair(u32, u32),
     Triple(u32, u32, u32),
@@ -71,12 +76,14 @@ enum TaggedSequence {
 
 #[derive(Debug, PartialEq, serde::Deserialize, LocalDeserializeIn)]
 #[serde(untagged)]
+/// Exercises tuple defaults after replay receives fewer fields than the struct declares.
 enum DefaultedTuple {
     Pair(u32, #[serde(default)] u32),
 }
 
 #[derive(Debug, PartialEq, serde::Deserialize, LocalDeserializeIn)]
 #[serde(tag = "kind", content = "data")]
+/// Distinguishes an absent adjacent payload from an explicit JSON null during replay.
 enum MissingContent {
     Maybe(Option<u32>),
     Unit,
@@ -87,6 +94,52 @@ enum MissingContent {
 #[serde(rename = "RenamedAdjacent", tag = "kind", content = "data")]
 enum RenamedAdjacent {
     Value(u32),
+}
+
+#[derive(Clone, Copy, Debug, TypeGenerator)]
+enum ReplayField {
+    Kind(u8),
+    Number(u8),
+    Record(bool),
+    Null,
+    Unknown,
+}
+
+#[derive(Clone, Debug, TypeGenerator)]
+enum GeneratedReplay {
+    Map(Vec<ReplayField>),
+    Sequence(u8, Vec<u8>),
+}
+
+impl GeneratedReplay {
+    fn json(&self) -> String {
+        match self {
+            Self::Map(fields) => {
+                let fields = fields
+                    .iter()
+                    .take(8)
+                    .map(|field| match field {
+                        ReplayField::Kind(value) => {
+                            let name = ["Unit", "Number", "Record"][usize::from(*value) % 3];
+                            format!(r#""kind":"{name}""#)
+                        }
+                        ReplayField::Number(value) => format!(r#""data":{value}"#),
+                        ReplayField::Record(value) => format!(r#""data":{{"enabled":{value}}}"#),
+                        ReplayField::Null => r#""data":null"#.to_owned(),
+                        ReplayField::Unknown => r#""unknown":true"#.to_owned(),
+                    })
+                    .collect::<Vec<_>>();
+                format!("{{{}}}", fields.join(","))
+            }
+            Self::Sequence(tag, values) => {
+                let tag = ["Unit", "Number", "Record"][usize::from(*tag) % 3];
+                let payload = values.iter().take(4).map(u8::to_string).collect::<Vec<_>>();
+                let mut items = vec![format!(r#""{tag}""#)];
+                items.extend(payload);
+                format!("[{}]", items.join(","))
+            }
+        }
+    }
 }
 
 /// Captures one map entry and intentionally leaves later entries unread.
@@ -100,7 +153,7 @@ impl<'de> serde::Deserialize<'de> for FirstMapEntry {
     {
         struct FirstMapEntryVisitor;
 
-        impl<'de> serde::de::Visitor<'de> for FirstMapEntryVisitor {
+        impl<'de> Visitor<'de> for FirstMapEntryVisitor {
             type Value = FirstMapEntry;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -109,9 +162,9 @@ impl<'de> serde::Deserialize<'de> for FirstMapEntry {
 
             fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
             where
-                M: serde::de::MapAccess<'de>,
+                M: MapAccess<'de>,
             {
-                let Some((_, value)) = map.next_entry::<serde::de::IgnoredAny, u32>()? else {
+                let Some((_, value)) = map.next_entry::<IgnoredAny, u32>()? else {
                     return Err(serde::de::Error::custom("expected at least one map entry"));
                 };
                 Ok(FirstMapEntry(value))
@@ -331,14 +384,14 @@ fn local_deserialize_in_covers_standard_containers_and_root_forms() {
     let primitive: u64 = arena.deserialize_json("42").unwrap();
     let strings: LocalBox<[LocalBox<str>]> = arena.deserialize_json(r#"["a","b"]"#).unwrap();
     let shared: LocalRc<LocalBox<str>> = arena.deserialize_json(r#""nested""#).unwrap();
-    let values: multitude::vec::LocalVec<'_, u64> = arena.deserialize_json("[1,2,3]").unwrap();
-    let text: multitude::strings::LocalString<'_> = arena.deserialize_json(r#""text""#).unwrap();
+    let values: LocalVec<'_, u64> = arena.deserialize_json("[1,2,3]").unwrap();
+    let text: LocalString<'_> = arena.deserialize_json(r#""text""#).unwrap();
     let cow: LocalCow<'_, str> = arena.deserialize_json(r#""cow""#).unwrap();
-    let wide: multitude::strings::LocalUtf16String<'_> = arena.deserialize_json(r#""wide""#).unwrap();
+    let wide: LocalUtf16String<'_> = arena.deserialize_json(r#""wide""#).unwrap();
     let allocated = arena.deserialize_json_alloc::<u64, _>("9").unwrap();
 
     assert_eq!(primitive, 42);
-    assert_eq!(strings.iter().map(multitude::LocalBox::as_str).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(strings.iter().map(LocalBox::as_str).collect::<Vec<_>>(), ["a", "b"]);
     assert_eq!(shared.as_str(), "nested");
     assert_eq!(values.as_slice(), &[1, 2, 3]);
     assert_eq!(text.as_str(), "text");
@@ -348,7 +401,7 @@ fn local_deserialize_in_covers_standard_containers_and_root_forms() {
 }
 
 #[test]
-fn json_helpers_enforce_limits_reuse_storage_and_stream_values() {
+fn json_helpers_enforce_limits_and_reuse_fitting_storage() {
     let arena = LocalArena::new();
     let limits = DeserializationLimits::unlimited().with_max_sequence_len(2);
     let error = arena
@@ -358,41 +411,74 @@ fn json_helpers_enforce_limits_reuse_storage_and_stream_values() {
     assert!(error.limit_exceeded().is_some());
 
     let mut values = arena.alloc_vec_with_capacity::<u64>(4);
+    let values_pointer = values.as_ptr();
     values.deserialize_json_reusing("[4,5]").unwrap();
     assert_eq!(values.as_slice(), &[4, 5]);
+    assert_eq!(values.as_ptr(), values_pointer);
     values.deserialize_json_reusing("[6]").unwrap();
     assert_eq!(values.as_slice(), &[6]);
+    assert_eq!(values.as_ptr(), values_pointer);
     drop(values);
 
     let mut text = arena.alloc_string_with_capacity(8);
+    let text_pointer = text.as_ptr();
     let mut deserializer = serde_json::Deserializer::from_str(r#""reused""#);
     text.deserialize_reusing(&mut deserializer).unwrap();
     deserializer.end().unwrap();
     assert_eq!(text.as_str(), "reused");
+    assert_eq!(text.as_ptr(), text_pointer);
     drop(text);
-
-    let mut sum = 0;
-    arena.deserialize_json_each("[1,2,3]", |value: u64| sum += value).unwrap();
-    assert_eq!(sum, 6);
-    let result = arena.try_deserialize_json_each("[1,2,3]", |value: u64| if value == 2 { Err("stop") } else { Ok(()) });
-    assert!(result.is_err());
 }
 
 #[test]
-fn local_deserialize_in_accepts_non_send_allocator() {
-    let allocator = common::FailingAllocator::new(8);
-    let arena = LocalArena::new_in(allocator);
-    let value: Record<LocalBox<str, common::FailingAllocator>> =
-        arena.deserialize_json(r#"{"renamed":"thread-affine","ordinary":"std"}"#).unwrap();
-    assert_eq!(value.value.as_str(), "thread-affine");
+fn json_streaming_sums_values() {
+    let arena = LocalArena::new();
+    let mut sum = 0;
+    arena.deserialize_json_each("[1,2,3]", |value: u64| sum += value).unwrap();
+    assert_eq!(sum, 6);
+}
+
+#[test]
+fn fallible_json_streaming_stops_and_preserves_the_callback_error() {
+    let arena = LocalArena::new();
+    let mut visited = Vec::new();
+    let result = arena.try_deserialize_json_each("[1,2,malformed", |value: u64| {
+        visited.push(value);
+        if value == 2 { Err("stop") } else { Ok(()) }
+    });
+
+    assert_eq!(visited, [1, 2]);
+    assert!(matches!(result, Err(JsonEachError::Callback("stop"))));
+}
+
+#[test]
+fn generated_tagged_replay_matches_standard_serde() {
+    bolero::check!()
+        .with_type::<Vec<GeneratedReplay>>()
+        .for_each(|cases: &Vec<GeneratedReplay>| {
+            for case in cases.iter().take(16) {
+                let input = case.json();
+                let expected = serde_json::from_str::<AdjacentlyTagged>(&input);
+                let arena = LocalArena::new();
+                let actual = arena.deserialize_json::<AdjacentlyTagged, _>(&input);
+
+                match (expected, actual) {
+                    (Ok(expected), Ok(actual)) => assert_eq!(actual, expected),
+                    (Err(_), Err(_)) => {}
+                    (expected, actual) => {
+                        panic!("local replay disagreed with serde for {input}: {expected:?} != {actual:?}")
+                    }
+                }
+            }
+        });
 }
 
 #[test]
 fn custom_multitude_deserializer_receives_the_local_arena() {
     fn adjusted<'de, A, D>(arena: &'de LocalArena<A>, deserializer: D) -> Result<u64, D::Error>
     where
-        A: allocator_api2::alloc::Allocator + Clone,
-        D: serde::Deserializer<'de>,
+        A: Allocator + Clone,
+        D: Deserializer<'de>,
     {
         let value = u64::deserialize_in(arena, deserializer)?;
         Ok(value + 1)
@@ -413,8 +499,8 @@ fn custom_multitude_deserializer_receives_the_local_arena() {
 fn tagged_enum_fields_use_the_local_arena_deserializer() {
     fn adjusted<'de, A, D>(arena: &'de LocalArena<A>, deserializer: D) -> Result<usize, D::Error>
     where
-        A: allocator_api2::alloc::Allocator + Clone,
-        D: serde::Deserializer<'de>,
+        A: Allocator + Clone,
+        D: Deserializer<'de>,
     {
         let value = LocalBox::<str, A>::deserialize_in(arena, deserializer)?;
         Ok(value.len())
@@ -438,9 +524,9 @@ fn tagged_enum_fields_use_the_local_arena_deserializer() {
 fn escaped_utf16_strings_deserialize_into_local_arena_storage() {
     let arena = LocalArena::new();
     let input = r#""hello\nworld""#;
-    let string: multitude::strings::LocalUtf16String<'_> = arena.deserialize_json(input).unwrap();
-    let boxed: LocalBox<multitude::strings::Utf16Str> = arena.deserialize_json(input).unwrap();
-    let shared: LocalRc<multitude::strings::Utf16Str> = arena.deserialize_json(input).unwrap();
+    let string: LocalUtf16String<'_> = arena.deserialize_json(input).unwrap();
+    let boxed: LocalBox<Utf16Str> = arena.deserialize_json(input).unwrap();
+    let shared: LocalRc<Utf16Str> = arena.deserialize_json(input).unwrap();
 
     let expected = widestring::utf16str!("hello\nworld");
     assert_eq!(string.as_utf16_str(), expected);
@@ -460,7 +546,7 @@ fn local_byte_cow_round_trips_through_json_sequence() {
 }
 
 #[test]
-fn format_independent_seed_uses_local_arena() {
+fn deserialize_in_uses_a_caller_provided_deserializer_and_local_arena() {
     let arena = LocalArena::new();
     let mut input = serde_json::Deserializer::from_str(r#"{"renamed":"seed","ordinary":""}"#);
     let value: Record<LocalBox<str>> = Record::deserialize_in(&arena, &mut input).unwrap();

@@ -95,7 +95,7 @@ impl<A: Allocator + Clone> LocalChunk<A> {
         // SAFETY: allocation is fresh and aligned for every header field. The
         // unsized payload remains uninitialized for the bump allocator.
         unsafe {
-            ptr::write(&raw mut (*fat).allocator, provider.allocator_handle().clone());
+            ptr::write(&raw mut (*fat).allocator, Rc::clone(provider.allocator_handle()));
             ptr::write(&raw mut (*fat).provider, provider.weak_handle());
             ptr::write(&raw mut (*fat).capacity, encode_capacity(payload_size, one_shot));
             ptr::write(&raw mut (*fat).ref_count, Cell::new(1));

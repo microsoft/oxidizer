@@ -193,6 +193,7 @@ struct LocalEndpoint {
 }
 
 #[derive(LocalDeserializeIn)]
+/// Matches the `ArenaRecord` wire schema for the paired wide-record benchmark.
 struct LocalRecord {
     generation: u32,
     shard: u16,
@@ -363,6 +364,8 @@ pub(crate) fn box_unescaped_state() -> RecordBatchState {
     }
 }
 
+/// Runs the local decode, drop, and reset sequence once so the reusable fixture
+/// measures steady-state work rather than its first owner-allocation path.
 pub(crate) fn local_unescaped_state() -> LocalRecordBatchState {
     let input = workload_json(false);
     let mut arena = LocalArena::builder().with_capacity(ARENA_CAPACITY).build();

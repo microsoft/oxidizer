@@ -73,6 +73,8 @@ pub(crate) struct ArenaOutput<T> {
     value: Option<T>,
 }
 
+/// Retains the local decoded value so construction-only paths time decoding
+/// without measuring the value or arena teardown.
 pub(crate) struct LocalOutput<T> {
     arena: LocalArena,
     value: Option<T>,
@@ -130,7 +132,7 @@ pub(crate) fn typed_arena_hot_path(output: &mut ArenaOutput<ArenaRecord>) {
 #[inline(never)]
 pub(crate) fn typed_local_hot_path(output: &mut LocalOutput<LocalRecord>) {
     output.value = Some(output.arena.deserialize_json(black_box(INPUT)).unwrap());
-    let _ = black_box(output.value.as_ref());
+    _ = black_box(output.value.as_ref());
 }
 
 #[inline(never)]
@@ -183,7 +185,7 @@ pub(crate) fn typed_local_lifecycle(arena: &mut LocalArena) {
         value.metadata.active,
         value.metadata.description.len(),
     );
-    let _ = black_box(summary);
+    _ = black_box(summary);
     drop(value);
     arena.reset();
 }
@@ -238,7 +240,7 @@ pub(crate) fn batch_local_lifecycle(arena: &mut LocalArena) {
     let values: std::vec::Vec<LocalRecord> = (0..BATCH_RECORDS)
         .map(|_| arena.deserialize_json(black_box(INPUT)).unwrap())
         .collect();
-    let _ = black_box(&values);
+    _ = black_box(&values);
     drop(values);
     arena.reset();
 }
