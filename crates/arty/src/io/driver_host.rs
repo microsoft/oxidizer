@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::error::Error as StdError;
 use std::task::Waker;
 use std::time::Duration;
 
@@ -12,18 +13,6 @@ use super::handle::{fail_runtime, runtime_error};
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::worker::asynchronous::LocalWorker;
-
-/// Describes whether a context lookup consumed the options provider.
-///
-/// A matching worker-local host owns resolution. A miss returns the unused
-/// provider so the caller can dispatch it to the worker selected by the thread
-/// coordinate supplied to the lookup.
-pub(crate) enum ContextLookup<C, F> {
-    /// The matching host attempted resolution and owns the final outcome.
-    Resolved(Result<C, Error>),
-    /// No host matched, so the caller can dispatch the unused provider.
-    NoMatchingHost(F),
-}
 
 /// Adapter between a task worker's lifecycle and `arty_io_host`.
 ///
@@ -72,17 +61,12 @@ impl RuntimeDriverHost {
     pub(crate) fn try_context_current<C, F>(runtime: &IoRuntime, thread: &Thread, options_provider: F) -> ContextLookup<C, F>
     where
         C: IoContext,
-        F: FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>>,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
     {
         let mut options_provider = Some(options_provider);
         match Self::with_current(runtime, thread, |host| {
             let options_provider = options_provider.take().expect("a matching host consumes the options provider once");
-            let context = host.host.context_with::<C, _>(options_provider).map_err(|error| match error {
-                ContextError::Options(error) => Error::new(error),
-                ContextError::Unavailable => Error::io_context_unavailable(),
-                ContextError::Driver(error) => fail_runtime(&host.dispatcher, error),
-            })?;
-            runtime_error(&host.dispatcher).map_or(Ok(context), Err)
+            host.resolve_context::<C, _>(options_provider)
         }) {
             Some(result) => ContextLookup::Resolved(result),
             None => ContextLookup::NoMatchingHost(options_provider.expect("a non-matching host leaves the options provider available")),
@@ -93,17 +77,24 @@ impl RuntimeDriverHost {
     pub(crate) fn context_current_assigned<C, F>(runtime: &IoRuntime, thread: &Thread, options_provider: F) -> Result<C, Error>
     where
         C: IoContext,
-        F: FnOnce() -> Result<C::ContextOptions, Box<dyn std::error::Error + Send + Sync>>,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
     {
-        Self::with_current(runtime, thread, |host| {
-            let context = host.host.context_with::<C, _>(options_provider).map_err(|error| match error {
-                ContextError::Options(error) => Error::new(error),
-                ContextError::Unavailable => Error::io_context_unavailable(),
-                ContextError::Driver(error) => fail_runtime(&host.dispatcher, error),
-            })?;
-            runtime_error(&host.dispatcher).map_or(Ok(context), Err)
-        })
-        .expect("the dispatcher invokes I/O access on the worker identified by the Io thread coordinate")
+        Self::with_current(runtime, thread, |host| host.resolve_context::<C, _>(options_provider))
+            .expect("the dispatcher runs I/O access on the worker assigned to the supplied thread coordinate")
+    }
+
+    /// Applies the shared result and runtime-failure policy to a local lookup.
+    fn resolve_context<C, F>(&self, options_provider: F) -> Result<C, Error>
+    where
+        C: IoContext,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
+    {
+        let context = self.host.context_with::<C, _>(options_provider).map_err(|error| match error {
+            ContextError::Options(error) => Error::new(error),
+            ContextError::Unavailable => Error::io_context_unavailable(),
+            ContextError::Driver(error) => fail_runtime(&self.dispatcher, error),
+        })?;
+        runtime_error(&self.dispatcher).map_or(Ok(context), Err)
     }
 
     fn with_current<R>(runtime: &IoRuntime, thread: &Thread, f: impl FnOnce(&Self) -> R) -> Option<R> {
@@ -121,13 +112,24 @@ impl RuntimeDriverHost {
     }
 }
 
+/// Describes whether a context lookup consumed the options provider.
+///
+/// A matching worker-local host owns resolution. A miss returns the unused
+/// provider so the caller can dispatch it to the worker selected by the thread
+/// coordinate supplied to the lookup.
+pub(crate) enum ContextLookup<C, F> {
+    /// The matching host attempted resolution and owns the final outcome.
+    Resolved(Result<C, Error>),
+    /// No host matched, so the caller can dispatch the unused provider.
+    NoMatchingHost(F),
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public I/O access cannot manually install hosts or inspect their primary-driver bookkeeping.
 mod tests {
+    use std::cell::Cell;
     use std::error::Error as _;
-    use std::sync::Arc as StdArc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arty_executor::Executor;
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions};
@@ -262,21 +264,20 @@ mod tests {
     #[test]
     fn non_matching_host_returns_unused_provider() {
         let (runtime, thread, _host) = host();
-        let provider_calls = StdArc::new(AtomicUsize::new(0));
-        let lookup_provider_calls = StdArc::clone(&provider_calls);
+        let provider_calls = Cell::new(0);
 
         let ContextLookup::NoMatchingHost(provider) =
-            RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &ThreadBuilder::default().build(thread.id()), move || {
-                lookup_provider_calls.fetch_add(1, Ordering::SeqCst);
+            RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &ThreadBuilder::default().build(thread.id()), || {
+                provider_calls.set(provider_calls.get() + 1);
                 Ok(false)
             })
         else {
             panic!("a different thread coordinate must not consume the provider");
         };
 
-        assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(provider_calls.get(), 0);
         assert!(!provider().unwrap());
-        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider_calls.get(), 1);
     }
 
     #[test]

@@ -132,6 +132,7 @@ impl<R: Send + 'static> TaskCompletion<R> for Sender<R> {
         }
         self.shutdown.begin(cause);
         let error = JoinError::shutdown(self.shutdown.error());
+        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "Sender::drop publishes the same shutdown error when this explicit publication is absent.")]
         self.publish(Err(error));
     }
 }

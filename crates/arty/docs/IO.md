@@ -12,20 +12,30 @@ remain private to the builder. The builder supplies an options provider that
 returns either the context options or a boxed error implementing
 `Error + Send + Sync`.
 
-Each context type can initialize only once in a runtime. The first request
-runs its options provider. Successful initialization fixes the options used by
-every worker, and each worker creates its local driver when it first requests
-that context. Later requests for a ready context reuse it without running
-their options providers.
+Each context type has at most one initialization attempt in a runtime. The
+request that starts that attempt runs its options provider. Successful
+initialization fixes the options used by every worker, and each worker creates
+its local driver when it first requests that context. Later requests for a
+ready context reuse it without running their options providers.
 
-If the first options provider returns an error, `Io::context` keeps that error
+The first context type whose shared context is successfully published as ready
+receives the primary driver role and may wait for I/O. Starting initialization
+does not reserve the role. Publication happens before Arty creates a
+worker-local driver. Later context types receive secondary roles and must not
+wait. Each worker runs its secondary drivers before its primary driver.
+
+If the options provider returns an error, `Io::context` keeps that error
 as the source of the returned `Error`. This failure is non-fatal for the
 runtime. It means that the I/O driver is unavailable, for example because
 required hardware or device drivers are missing. Arty makes that context type
 unavailable for the lifetime of the same runtime and does not retry
-initialization. Concurrent waiters and later callers receive `"I/O context is
-unavailable because initialization failed"` without running their options
-providers. The runtime remains operational for other tasks and other I/O
+initialization. While the runtime remains healthy, concurrent waiters and
+later callers receive an unavailable-context error without running their
+options providers. Driver creation failures wake blocked
+context-initialization waiters and take precedence over unavailability when
+observed. Later calls can encounter
+runtime failure or shutdown before they reach the context lookup. The runtime
+remains available after the provider error for other tasks and other I/O
 context types, and the unavailable type never claims the primary driver role.
 
 If the options provider or context constructor panics, Arty also will not try
@@ -40,10 +50,6 @@ already ready on the same worker. It can also observe an unavailable
 context type without stopping the runtime. A nested context request that needs
 to initialize another driver returns an error and requests runtime shutdown,
 which prevents deadlocks and recursive worker initialization.
-
-The first successfully initialized context type receives the primary driver
-role and may wait for I/O. Later context types receive secondary roles and must
-not wait. Each worker runs its secondary drivers before its primary driver.
 
 A cloned `Context` or `Io` inherits the source handle's current worker
 assignment when it is created. `ThreadAware` relocation updates that assignment

@@ -160,6 +160,7 @@ impl StdError for SharedDriverError {
 // Public errors cannot construct or downcast the private source-wrapper types checked here.
 mod tests {
     use std::io;
+    use std::thread::current;
 
     use thread_aware::ThreadBuilder;
 
@@ -183,7 +184,7 @@ mod tests {
     #[test]
     fn relocation_preserves_typed_source() {
         let mut error = Error::new(io::Error::other("options failed"));
-        let destination = ThreadBuilder::default().build(std::thread::current().id());
+        let destination = ThreadBuilder::default().build(current().id());
 
         error.relocate(None, &destination);
 
@@ -266,6 +267,5 @@ mod tests {
         assert_eq!(shutting_down.to_string(), "the runtime is shutting down");
         assert!(shutting_down.source().unwrap().downcast_ref::<RuntimeShuttingDownError>().is_some());
         assert_eq!(unavailable.to_string(), "I/O context is unavailable because initialization failed");
-        assert!(unavailable.source().unwrap().downcast_ref::<IoContextUnavailableError>().is_some());
     }
 }

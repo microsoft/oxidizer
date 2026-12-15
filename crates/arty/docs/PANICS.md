@@ -8,6 +8,10 @@ With `panic = "unwind"`, Arty can catch panics from these user operations:
   example, a custom pool can call `BlockingTask::run` inside
   `Pool::execute_blocking`.
 
+An `Io::context` request from a thread outside Arty uses another boundary: the
+assigned worker catches the panic, the external caller receives an I/O error,
+and the worker and runtime stop without using the task-panic hook.
+
 Arty reports these panics through `JoinError` when possible. By default, an
 async task panic shuts down the runtime. To keep the runtime running, register
 `TaskPanic::ignore()` with `RuntimeBuilder::on`.
@@ -30,9 +34,10 @@ runtime. Its join handle still returns the original panic payload.
 
 An I/O options provider or context constructor can panic while an Arty worker
 initializes a context. The panic prevents Arty from trying to initialize that
-context type again and leaves the primary driver role unclaimed. A later
-request fails without running another options provider. This state does not
-suppress the panic or promise that the runtime remains available.
+context type again, and that context type does not claim the primary driver
+role. A later request fails without running another options provider. This
+state does not suppress the panic or promise that the runtime remains
+available.
 
 When `Io::context` runs directly on the assigned Arty worker, the panic
 propagates. If it escapes an async task, normal `TaskPanic` handling applies.

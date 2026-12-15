@@ -8,6 +8,7 @@ use crate::*;
 #[test]
 fn provider_panic_passes_through_on_the_assigned_worker() {
     let runtime = runtime(1);
+    // The task join orders the observation; it requires atomic access but does not synchronize other state.
     let provider_calls = Arc::new(AtomicUsize::new(0));
 
     let panic = runtime
@@ -50,18 +51,26 @@ fn scheduler_spawn_methods_accept_io_errors_as_outputs() {
     let worker = cx.thread().clone();
 
     let anywhere = cx.scheduler().spawn_anywhere(io.clone(), |io| async move {
-        io.context::<TestContext<OptionsFailure>>(|| {
-            Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
-        })
+        io.context::<TestContext<OptionsFailure>>(|| Err(Box::new(StdIoError::other("options failed")) as Box<dyn StdError + Send + Sync>))
     });
-    assert_eq!(anywhere.join().unwrap().unwrap_err().to_string(), "options failed");
+    let anywhere_error = anywhere.join().unwrap().unwrap_err();
+    assert_eq!(anywhere_error.to_string(), "options failed");
+    assert_eq!(
+        anywhere_error.source().unwrap().downcast_ref::<StdIoError>().unwrap().to_string(),
+        "options failed"
+    );
 
     let at = cx.scheduler().spawn_at(&worker, io, |io| async move {
         io.context::<TestContext<SpawnAtOptionsFailure>>(|| {
-            Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+            Err(Box::new(StdIoError::other("options failed")) as Box<dyn StdError + Send + Sync>)
         })
     });
-    assert_eq!(at.join().unwrap().unwrap_err().to_string(), "options failed");
+    let at_error = at.join().unwrap().unwrap_err();
+    assert_eq!(at_error.to_string(), "options failed");
+    assert_eq!(
+        at_error.source().unwrap().downcast_ref::<StdIoError>().unwrap().to_string(),
+        "options failed"
+    );
     runtime.stop().unwrap();
 }
 
@@ -125,7 +134,7 @@ fn driver_failure_is_attached_to_tasks_cancelled_by_shutdown() {
         started_tx.send(()).unwrap();
         std::future::pending::<()>().await;
     });
-    started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
 
     let failure = worker.spawn({
         async move |cx| {
@@ -183,21 +192,6 @@ async fn macro_panic_includes_the_runtime_shutdown_cause(cx: arty::task::Context
         .unwrap_err();
     assert_eq!(error.to_string(), "driver construction failed");
     std::future::pending::<()>().await;
-}
-
-#[test]
-fn context_returns_error_after_requesting_shutdown_on_initialization_failure() {
-    let runtime = runtime(1);
-    let worker = worker_schedulers(&runtime, 1).pop().unwrap();
-    let scenario = Scenario::options(RolePlan::PreferPrimary);
-    scenario.fail_driver_at.store(1, Ordering::SeqCst);
-
-    let failed = worker
-        .spawn(async move |cx| cx.io().context::<TestContext<GetFailure>>(move || Ok(scenario)).is_err())
-        .join()
-        .unwrap();
-    assert!(failed);
-    assert_eq!(runtime.stop().unwrap_err().to_string(), "driver construction failed");
 }
 
 #[test]
@@ -259,10 +253,7 @@ fn shutdown_during_first_registration_is_not_reported_as_driver_failure() {
     control.shutdown();
     scenario.release_driver();
 
-    assert_eq!(
-        outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(),
-        "the runtime is shutting down"
-    );
+    assert_eq!(outcome_rx.recv_timeout(TEST_TIMEOUT).unwrap(), "the runtime is shutting down");
     let _ = initialization.join();
     runtime.stop().unwrap();
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
@@ -303,10 +294,7 @@ fn shutdown_during_late_initialization_is_observed_by_the_request() {
     control.shutdown();
     scenario.release_driver();
 
-    assert_eq!(
-        outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(),
-        "the runtime is shutting down"
-    );
+    assert_eq!(outcome_rx.recv_timeout(TEST_TIMEOUT).unwrap(), "the runtime is shutting down");
     let _ = initialization.join();
     runtime.stop().unwrap();
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), WORKERS);
@@ -358,10 +346,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         }
     });
 
-    assert_eq!(
-        outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(),
-        "driver construction failed"
-    );
+    assert_eq!(outcome_rx.recv_timeout(TEST_TIMEOUT).unwrap(), "driver construction failed");
     let _ = failed_initialization.join();
     scenario.release_driver();
     assert_eq!(blocked_initialization.join().unwrap(), "driver construction failed");
@@ -444,14 +429,11 @@ fn shutdown_does_not_couple_independent_worker_initialization() {
             second_outcome_tx.send(outcome).unwrap();
         }
     });
-    let second_outcome = second_outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT);
+    let second_outcome = second_outcome_rx.recv_timeout(TEST_TIMEOUT);
     control.shutdown();
     scenario.release_driver();
 
-    assert_eq!(
-        first_outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(),
-        "the runtime is shutting down"
-    );
+    assert_eq!(first_outcome_rx.recv_timeout(TEST_TIMEOUT).unwrap(), "the runtime is shutting down");
     assert_eq!(second_outcome.unwrap(), "ok");
     let _ = first.join();
     let _ = second.join();

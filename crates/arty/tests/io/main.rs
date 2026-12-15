@@ -10,7 +10,8 @@
 mod support;
 
 use std::collections::HashSet;
-use std::error::Error as _;
+use std::error::Error as StdError;
+use std::io::{Error as StdIoError, ErrorKind};
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
@@ -26,7 +27,7 @@ use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
 use arty::task::{JoinError, JoinHandle, Scheduler};
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use testing_aids::is_mutation_testing;
+use testing_aids::{TEST_TIMEOUT, is_mutation_testing};
 use tick::SimpleClock;
 
 const WORKERS: usize = 2;
@@ -72,7 +73,6 @@ macro_rules! markers {
 markers!(
     CacheContext,
     ConstructionFailure,
-    GetFailure,
     LateConstructionFailure,
     InconsistentPrimary,
     RacePrimaryA,
@@ -236,21 +236,30 @@ impl Scenario {
         if is_mutation_testing() {
             gate = self
                 .driver_gate_changed
-                .wait_while(gate, |gate| !gate.entered && !gate.registration_exited)
+                .wait_while(gate, |gate| gate.progress == GateProgress::Waiting)
                 .unwrap();
-            assert!(!gate.registration_exited, "registration task ended before entering the driver gate");
+            let progress = gate.progress;
+            drop(gate);
+            assert_ne!(
+                progress,
+                GateProgress::ExitedBeforeEntry,
+                "registration task ended before entering the driver gate"
+            );
             return;
         }
         let (gate, timeout) = self
             .driver_gate_changed
-            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.entered && !gate.registration_exited)
+            .wait_timeout_while(gate, TEST_TIMEOUT, |gate| gate.progress == GateProgress::Waiting)
             .unwrap();
-        let entered = gate.entered;
-        let registration_exited = gate.registration_exited;
+        let progress = gate.progress;
         drop(gate);
-        assert!(!registration_exited, "registration task ended before entering the driver gate");
+        assert_ne!(
+            progress,
+            GateProgress::ExitedBeforeEntry,
+            "registration task ended before entering the driver gate"
+        );
         assert!(!timeout.timed_out(), "driver initialization did not reach its gate");
-        assert!(entered);
+        assert_eq!(progress, GateProgress::Entered);
     }
 
     fn release_driver(&self) {
@@ -267,7 +276,7 @@ impl Scenario {
 
     fn block_at_gate(&self) {
         let mut gate = self.driver_gate.lock().unwrap();
-        gate.entered = true;
+        gate.progress = GateProgress::Entered;
         self.driver_gate_changed.notify_all();
         if is_mutation_testing() {
             gate = self.driver_gate_changed.wait_while(gate, |gate| !gate.released).unwrap();
@@ -276,7 +285,7 @@ impl Scenario {
         }
         let (gate, timeout) = self
             .driver_gate_changed
-            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.released)
+            .wait_timeout_while(gate, TEST_TIMEOUT, |gate| !gate.released)
             .unwrap();
         let released = gate.released;
         drop(gate);
@@ -316,6 +325,15 @@ impl Deref for ScenarioOptions {
     }
 }
 
+impl ScenarioOptions {
+    /// Tracks task exit while callers hold the guard across driver registration.
+    fn observe_registration_exit(&self) -> RegistrationExit {
+        RegistrationExit {
+            scenario: Arc::clone(&self.0),
+        }
+    }
+}
+
 impl ThreadAware for ScenarioOptions {
     fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
         self.option_relocations.fetch_add(1, Ordering::SeqCst);
@@ -324,13 +342,23 @@ impl ThreadAware for ScenarioOptions {
     }
 }
 
+/// Records the mutually exclusive progress of a driver gate.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum GateProgress {
+    /// The driver has not entered the gate and its registration remains active.
+    #[default]
+    Waiting,
+    /// The driver entered the gate.
+    Entered,
+    /// The registration task exited before the driver entered the gate.
+    ExitedBeforeEntry,
+}
+
 /// A synchronization gate that pauses one driver construction attempt deterministically.
 #[derive(Default)]
 struct DriverGate {
-    entered: bool,
+    progress: GateProgress,
     released: bool,
-    /// Reports task exit before driver initialization reaches this gate.
-    registration_exited: bool,
 }
 
 /// Wakes driver-gate waits when a registering task exits before gate entry.
@@ -340,16 +368,12 @@ struct RegistrationExit {
 
 impl Drop for RegistrationExit {
     fn drop(&mut self) {
-        self.scenario.driver_gate.lock().unwrap().registration_exited = true;
-        self.scenario.driver_gate_changed.notify_all();
-    }
-}
-
-impl ScenarioOptions {
-    fn observe_registration_exit(&self) -> RegistrationExit {
-        RegistrationExit {
-            scenario: Arc::clone(&self.0),
+        let mut gate = self.scenario.driver_gate.lock().unwrap();
+        if gate.progress == GateProgress::Waiting {
+            gate.progress = GateProgress::ExitedBeforeEntry;
         }
+        drop(gate);
+        self.scenario.driver_gate_changed.notify_all();
     }
 }
 
@@ -528,11 +552,7 @@ impl<M: Marker> Driver for TestDriver<M> {
                 self.wake.wait_for_notification();
                 true
             } else {
-                let wait = if block_until_woken {
-                    testing_aids::TEST_TIMEOUT
-                } else {
-                    cycle.max_wait()
-                };
+                let wait = if block_until_woken { TEST_TIMEOUT } else { cycle.max_wait() };
                 self.wake.wait(wait)
             };
             if !was_notified {
@@ -588,7 +608,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
         return;
     }
     let clock = SimpleClock::new_system();
-    let deadline = clock.instant() + testing_aids::TEST_TIMEOUT;
+    let deadline = clock.instant() + TEST_TIMEOUT;
     while !condition() {
         assert!(clock.instant() < deadline, "condition did not become true before the test timeout");
         thread::yield_now();

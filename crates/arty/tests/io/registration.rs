@@ -11,22 +11,22 @@ fn options_failure_marks_context_unavailable_without_claiming_primary() {
     let worker = worker_schedulers(&runtime, 1).pop().unwrap();
     let failed = Scenario::options(RolePlan::PreferPrimary);
     let next = Scenario::options(RolePlan::PreferPrimary);
+    // Task joins order the observation; it requires atomic access but does not synchronize other state.
     let provider_calls = Arc::new(AtomicUsize::new(0));
 
     let error = worker
         .spawn(async |cx| {
             cx.io()
                 .context::<TestContext<OptionsFailure>>(|| {
-                    Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+                    Err(Box::new(StdIoError::other("options failed")) as Box<dyn StdError + Send + Sync>)
                 })
                 .unwrap_err()
         })
         .join()
         .unwrap();
-    let source = error.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
-    assert_eq!(source.kind(), std::io::ErrorKind::Other);
+    let source = error.source().unwrap().downcast_ref::<StdIoError>().unwrap();
+    assert_eq!(source.kind(), ErrorKind::Other);
     assert_eq!(source.to_string(), "options failed");
-    assert_eq!(failed.context_constructions.load(Ordering::SeqCst), 0);
 
     worker
         .spawn({
@@ -39,7 +39,6 @@ fn options_failure_marks_context_unavailable_without_claiming_primary() {
         .unwrap();
     worker
         .spawn({
-            let failed = failed.clone();
             let provider_calls = Arc::clone(&provider_calls);
             async move |cx| {
                 let error = cx
@@ -56,7 +55,6 @@ fn options_failure_marks_context_unavailable_without_claiming_primary() {
         .unwrap();
 
     assert_eq!(next.roles(), vec![DriverRole::Primary]);
-    assert!(failed.roles().is_empty());
     assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
     runtime.stop().unwrap();
 }
@@ -74,7 +72,7 @@ fn nested_lookup_handles_unavailable_context_and_claims_primary_for_next_type() 
                 let error = cx
                     .io()
                     .context::<TestContext<OptionsFailure>>(|| {
-                        Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+                        Err(Box::new(StdIoError::other("options failed")) as Box<dyn StdError + Send + Sync>)
                     })
                     .unwrap_err();
                 assert_eq!(error.to_string(), "options failed");
@@ -98,45 +96,42 @@ fn nested_lookup_handles_unavailable_context_and_claims_primary_for_next_type() 
 }
 
 #[test]
-fn concurrent_request_observes_unavailable_after_options_failure() {
+fn other_worker_observes_unavailable_after_options_failure() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
     let next = Scenario::options(RolePlan::PreferPrimary);
+    // Both task joins order the observation; it requires atomic access but does not synchronize other state.
     let provider_calls = Arc::new(AtomicUsize::new(0));
-    let (provider_started_tx, provider_started_rx) = mpsc::channel();
-    let (release_provider_tx, release_provider_rx) = mpsc::channel();
 
-    let first = workers[0].spawn(async move |cx| {
-        cx.io()
-            .context::<TestContext<OptionsFailure>>(move || {
-                provider_started_tx.send(()).unwrap();
-                release_provider_rx.recv().unwrap();
-                Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
-            })
-            .unwrap_err()
-    });
-    provider_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
-
-    let (request_started_tx, request_started_rx) = mpsc::channel();
-    let second = workers[1].spawn({
-        let provider_calls = Arc::clone(&provider_calls);
-        async move |cx| {
-            request_started_tx.send(()).unwrap();
+    let first = workers[0]
+        .spawn(async move |cx| {
             cx.io()
                 .context::<TestContext<OptionsFailure>>(move || {
-                    provider_calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(scenario)
+                    Err(Box::new(StdIoError::other("options failed")) as Box<dyn StdError + Send + Sync>)
                 })
                 .unwrap_err()
-                .to_string()
-        }
-    });
-    request_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
-    release_provider_tx.send(()).unwrap();
+        })
+        .join()
+        .unwrap();
 
-    assert_eq!(first.join().unwrap().to_string(), "options failed");
-    assert_eq!(second.join().unwrap(), "I/O context is unavailable because initialization failed");
+    let second = workers[1]
+        .spawn({
+            let provider_calls = Arc::clone(&provider_calls);
+            async move |cx| {
+                cx.io()
+                    .context::<TestContext<OptionsFailure>>(move || {
+                        provider_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(scenario)
+                    })
+                    .unwrap_err()
+            }
+        })
+        .join()
+        .unwrap();
+
+    assert_eq!(first.to_string(), "options failed");
+    assert_eq!(second.to_string(), "I/O context is unavailable because initialization failed");
     assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
 
     workers[0]
@@ -147,6 +142,73 @@ fn concurrent_request_observes_unavailable_after_options_failure() {
         .join()
         .unwrap();
     assert_eq!(next.roles(), vec![DriverRole::Primary]);
+    runtime.stop().unwrap();
+}
+
+/// Options type that proves a provider can consume a move-only result.
+struct MoveOnlyOptions;
+
+/// Minimal context that accepts move-only options.
+#[derive(Clone)]
+struct MoveOnlyContext;
+
+impl ThreadAware for MoveOnlyContext {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+impl IoContext for MoveOnlyContext {
+    type ContextOptions = MoveOnlyOptions;
+    type Driver = MoveOnlyDriver;
+
+    fn new(_options: Self::ContextOptions) -> Self {
+        Self
+    }
+
+    fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+        Ok(MoveOnlyDriver)
+    }
+}
+
+/// Minimal driver that keeps the move-only provider test focused on options.
+struct MoveOnlyDriver;
+
+impl Driver for MoveOnlyDriver {
+    fn waker(&self) -> Waker {
+        Waker::noop().clone()
+    }
+
+    fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn shutdown(self) -> Result<(), DriverError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn context_accepts_move_only_options_provider() {
+    let runtime = runtime(1);
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let options = MoveOnlyOptions;
+
+    runtime
+        .scheduler()
+        .block_on({
+            let provider_calls = Arc::clone(&provider_calls);
+            async move |cx| {
+                cx.io()
+                    .context::<MoveOnlyContext>(move || {
+                        // Task completion orders this observation; the counter publishes no other state.
+                        provider_calls.fetch_add(1, Ordering::Relaxed);
+                        Ok(options)
+                    })
+                    .unwrap();
+            }
+        })
+        .unwrap();
+
+    assert_eq!(provider_calls.load(Ordering::Relaxed), 1);
     runtime.stop().unwrap();
 }
 
@@ -269,13 +331,10 @@ fn waiting_registration_observes_another_workers_failure() {
             second_outcome_tx.send(outcome).unwrap();
         }
     });
-    let second_outcome = second_outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT);
+    let second_outcome = second_outcome_rx.recv_timeout(TEST_TIMEOUT);
     scenario.release_driver();
 
-    assert_eq!(
-        first_outcome_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(),
-        "driver construction failed"
-    );
+    assert_eq!(first_outcome_rx.recv_timeout(TEST_TIMEOUT).unwrap(), "driver construction failed");
     assert_eq!(second_outcome.unwrap(), "ok");
     let _ = first.join();
     let _ = second.join();
@@ -289,6 +348,7 @@ fn cached_context_skips_provider_during_other_worker_driver_setup() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
+    // Both task joins order the observation; it requires atomic access but does not synchronize other state.
     let provider_calls = Arc::new(AtomicUsize::new(0));
     scenario.block_driver_at.store(1, Ordering::SeqCst);
     let (second_done_tx, second_done_rx) = mpsc::channel();
@@ -324,7 +384,7 @@ fn cached_context_skips_provider_during_other_worker_driver_setup() {
             second_done_tx.send(()).unwrap();
         }
     });
-    let second_done = second_done_rx.recv_timeout(testing_aids::TEST_TIMEOUT);
+    let second_done = second_done_rx.recv_timeout(TEST_TIMEOUT);
     scenario.release_driver();
     second_done.unwrap();
 

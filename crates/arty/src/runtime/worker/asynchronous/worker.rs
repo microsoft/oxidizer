@@ -573,6 +573,71 @@ enum CycleAction {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // These checks directly drive worker cycles, inject commands, and inspect private task state.
 mod tests {
+    #[cfg(not(miri))]
+    #[derive(Clone)]
+    struct ProbeContext {
+        runtime_id: seismograph::recorder::runtime::RuntimeId,
+        observed: Arc<std::sync::Mutex<Vec<Vec<seismograph::recorder::event::EventKind>>>>,
+    }
+
+    #[cfg(not(miri))]
+    impl ThreadAware for ProbeContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    #[cfg(not(miri))]
+    impl IoContext for ProbeContext {
+        type ContextOptions = Self;
+        type Driver = Self;
+
+        fn new(options: Self) -> Self {
+            options
+        }
+
+        fn driver(&mut self, options: DriverOptions) -> Result<Self, DriverError> {
+            if options.role() != DriverRole::Primary {
+                return Err(DriverError::from_message("monitoring probe requires primary driver role"));
+            }
+            Ok(self.clone())
+        }
+    }
+
+    #[cfg(not(miri))]
+    impl Driver for ProbeContext {
+        fn waker(&self) -> Waker {
+            Waker::noop().clone()
+        }
+
+        fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
+            self.observed.lock().unwrap().push(self.park_events());
+            Ok(())
+        }
+
+        fn shutdown(self) -> Result<(), DriverError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(not(miri))]
+    impl ProbeContext {
+        fn park_events(&self) -> Vec<seismograph::recorder::event::EventKind> {
+            let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+            seismograph::snapshot::decode(bytes.as_bytes())
+                .unwrap()
+                .events
+                .events
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event.kind,
+                        seismograph::recorder::event::EventKind::WorkerParked | seismograph::recorder::event::EventKind::WorkerUnparked
+                    ) && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
+                })
+                .map(|event| event.kind)
+                .collect()
+        }
+    }
+
     #[test]
     fn task_context_relocation_preserves_the_original_clock_storage_for_the_return_trip() {
         use std::sync::Arc as StdArc;
@@ -938,7 +1003,7 @@ mod tests {
     use std::thread;
 
     use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
-    use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
+    use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
     #[cfg(not(miri))]
     use events_once::BoxedSender;
     use events_once::{Event, IntoValueError};
@@ -1669,56 +1734,6 @@ mod tests {
         use seismograph::recorder::event::EventKind;
         use seismograph::recorder::{Configuration, Policy};
         use seismograph_runtime::Runtime;
-
-        #[derive(Clone)]
-        struct ProbeContext {
-            runtime_id: seismograph::recorder::runtime::RuntimeId,
-            observed: Arc<std::sync::Mutex<Vec<Vec<EventKind>>>>,
-        }
-
-        impl ThreadAware for ProbeContext {
-            fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-        }
-
-        impl IoContext for ProbeContext {
-            type ContextOptions = Self;
-            type Driver = Self;
-
-            fn new(options: Self) -> Self {
-                options
-            }
-
-            fn driver(&mut self, _options: DriverOptions) -> Result<Self, DriverError> {
-                Ok(self.clone())
-            }
-        }
-
-        impl Driver for ProbeContext {
-            fn waker(&self) -> Waker {
-                Waker::noop().clone()
-            }
-
-            fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
-                let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-                let events = seismograph::snapshot::decode(bytes.as_bytes())
-                    .unwrap()
-                    .events
-                    .events
-                    .into_iter()
-                    .filter(|event| {
-                        matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerUnparked)
-                            && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
-                    })
-                    .map(|event| event.kind)
-                    .collect();
-                self.observed.lock().unwrap().push(events);
-                Ok(())
-            }
-
-            fn shutdown(self) -> Result<(), DriverError> {
-                Ok(())
-            }
-        }
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));

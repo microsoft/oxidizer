@@ -65,7 +65,7 @@ impl Driver for ExampleDriver {
 }
 
 #[arty::main(workers = 2)]
-async fn main(cx: Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     let tasks: Vec<_> = cx
         .control()
         .workers()

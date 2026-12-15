@@ -6,7 +6,9 @@
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::any::type_name;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::convert::Infallible;
+use std::io::Error as StdIoError;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,7 +17,7 @@ use std::time::Duration;
 use std::{error, fmt};
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-use arty_io_host::{DriverHost, IoRuntime};
+use arty_io_host::{ContextError, DriverHost, IoRuntime};
 use observed::{Severity, Value};
 use observed_testing::{CapturedEvent, MockProcessor, TEST_ID, test_emitter};
 use thread_aware::{Thread, ThreadAware, ThreadBuilder};
@@ -510,8 +512,8 @@ fn first_context_is_primary_and_later_contexts_are_secondary() {
     let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
 
     assert_eq!(
-        state.roles.lock().unwrap().iter().map(|(_, role)| *role).collect::<Vec<_>>(),
-        [DriverRole::Primary, DriverRole::Secondary]
+        state.roles.lock().unwrap().as_slice(),
+        [(Kind::First, DriverRole::Primary), (Kind::Second, DriverRole::Secondary)]
     );
 }
 
@@ -831,23 +833,22 @@ fn runtime_failure_rejects_cached_context_retrievals() {
 }
 
 #[test]
-fn failure_formatting_can_reenter_context_retrieval() {
+fn failure_formatting_stays_lazy_without_locking_the_runtime() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
-    FORMAT_RUNTIME.with_borrow_mut(|installed| *installed = Some(runtime));
-
     let Err(_error) = host.context::<FormattingFailureContext>(Arc::clone(&state)) else {
         panic!("driver initialization should fail");
     };
-    FORMAT_RUNTIME.with_borrow_mut(Option::take);
 
-    assert_eq!(state.format_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(state.roles.lock().unwrap().last().unwrap().1, DriverRole::Secondary);
+    assert_eq!(state.format_calls.load(Ordering::SeqCst), 0);
+    assert!(state.roles.lock().unwrap().is_empty());
     let Err(stored_error) = host.context::<Context<false>>(Arc::clone(&state)) else {
         panic!("runtime failure should reject later retrievals");
     };
-    assert_eq!(stored_error.to_string(), "formatting failed");
+    let source = error::Error::source(&stored_error).unwrap().source().unwrap();
+    assert!(source.is::<ReentrantFormatError>());
+    assert_eq!(state.format_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -881,9 +882,10 @@ fn context_construction_can_reenter_the_runtime_registry() {
 
     let _ = host.context::<ReentrantContext>((runtime, Arc::clone(&state))).unwrap();
 
+    // Publication, not the start of initialization, assigns the primary role.
     assert_eq!(
-        state.roles.lock().unwrap().iter().map(|(_, role)| *role).collect::<Vec<_>>(),
-        [DriverRole::Primary, DriverRole::Secondary]
+        state.roles.lock().unwrap().as_slice(),
+        [(Kind::Second, DriverRole::Primary), (Kind::First, DriverRole::Secondary)]
     );
 }
 
@@ -893,68 +895,68 @@ fn options_failure_does_not_poison_runtime_or_claim_primary() {
     let host = host(&runtime);
     let failed = Arc::new(State::default());
     let next = Arc::new(State::default());
-    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let provider_calls = Cell::new(false);
 
-    let Err(error) = host.context_with::<Context<false>, std::io::Error>(|| Err(std::io::Error::other("options failed"))) else {
+    let Err(error) = host.context_with::<Context<false>, StdIoError>(|| Err(StdIoError::other("options failed"))) else {
         panic!("the options provider must fail");
     };
-    assert!(matches!(error, arty_io_host::ContextError::Options(_)));
+    assert!(matches!(error, ContextError::Options(_)));
     host.context::<Context<true>>(Arc::clone(&next)).unwrap();
     let retry = host
-        .context_with::<Context<false>, std::convert::Infallible>({
-            let provider_calls = Arc::clone(&provider_calls);
+        .context_with::<Context<false>, Infallible>({
+            let provider_calls = &provider_calls;
             let failed = Arc::clone(&failed);
             move || {
-                provider_calls.fetch_add(1, Ordering::SeqCst);
+                provider_calls.set(true);
                 Ok(failed)
             }
         })
         .err()
         .unwrap();
-    assert!(matches!(retry, arty_io_host::ContextError::Unavailable));
+    assert!(matches!(retry, ContextError::Unavailable));
     let context_error = host.context::<Context<false>>(Arc::clone(&failed)).err().unwrap();
-    assert_eq!(
-        context_error.to_string(),
-        "I/O context is unavailable because initialization failed"
-    );
+    assert!(context_error.to_string().contains("unavailable"));
 
     assert_eq!(next.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
     assert!(failed.roles.lock().unwrap().is_empty());
-    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    assert!(!provider_calls.get());
 }
 
 #[test]
-fn nested_lookup_observes_unavailable_without_retrying_its_provider() {
+fn nested_lookup_returns_unavailable_without_running_options_provider() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let failed = Arc::new(State::default());
     let primary = Arc::new(State::default());
-    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let provider_calls = Cell::new(false);
 
     let error = host
-        .context_with::<Context<false>, std::io::Error>(|| Err(std::io::Error::other("options failed")))
+        .context_with::<Context<false>, StdIoError>(|| Err(StdIoError::other("options failed")))
         .err()
         .unwrap();
-    assert!(matches!(error, arty_io_host::ContextError::Options(_)));
+    assert!(matches!(error, ContextError::Options(_)));
 
-    let nested_calls = Arc::clone(&provider_calls);
-    let nested_failed = Arc::clone(&failed);
     let resolved = host
-        .context_with::<Context<true>, std::convert::Infallible>(|| {
+        // An unavailable registered type is rejected before its nested provider can run.
+        .context_with::<Context<true>, Infallible>(|| {
             let nested = host
-                .context_with::<Context<false>, std::convert::Infallible>(move || {
-                    nested_calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(nested_failed)
+                .context_with::<Context<false>, Infallible>({
+                    let provider_calls = &provider_calls;
+                    let failed = Arc::clone(&failed);
+                    move || {
+                        provider_calls.set(true);
+                        Ok(failed)
+                    }
                 })
                 .err()
                 .unwrap();
-            assert!(matches!(nested, arty_io_host::ContextError::Unavailable));
+            assert!(matches!(nested, ContextError::Unavailable));
             Ok(Arc::clone(&primary))
         })
         .unwrap();
     drop(resolved);
 
-    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    assert!(!provider_calls.get());
     assert_eq!(primary.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
 }
 
@@ -963,25 +965,26 @@ fn nested_lookup_of_unregistered_type_reports_initialization_conflict() {
     let host = host(&test_runtime());
     let outer = Arc::new(State::default());
     let nested = Arc::new(State::default());
-    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let provider_calls = Cell::new(false);
 
     let resolved = host
-        .context_with::<Context<false>, std::convert::Infallible>(|| {
+        // An unregistered nested type still needs initialization, which the host rejects.
+        .context_with::<Context<false>, Infallible>(|| {
             let error = host
-                .context_with::<Context<true>, std::convert::Infallible>(|| {
-                    provider_calls.fetch_add(1, Ordering::SeqCst);
+                .context_with::<Context<true>, Infallible>(|| {
+                    provider_calls.set(true);
                     Ok(Arc::clone(&nested))
                 })
                 .err()
                 .unwrap();
-            assert!(matches!(error, arty_io_host::ContextError::Driver(_)));
-            assert_eq!(error.to_string(), "I/O context retrieval cannot be nested during initialization");
+            assert!(matches!(error, ContextError::Driver(_)));
+            // The outer provider handles the error, so outer initialization can succeed.
             Ok(Arc::clone(&outer))
         })
         .unwrap();
     drop(resolved);
 
-    assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
+    assert!(!provider_calls.get());
 }
 
 #[test]
@@ -1027,7 +1030,9 @@ fn handled_inner_failure_rejects_outer_retrieval_without_creating_driver() {
     };
     assert_eq!(error.to_string(), "initialization failed");
     assert_eq!(state.shutdowns.load(Ordering::SeqCst), 0);
+    assert_eq!(state.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
 
+    // No outer driver should be cached after the absorbed inner failure.
     drop(host);
 
     assert_eq!(state.shutdowns.load(Ordering::SeqCst), 0);

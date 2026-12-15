@@ -57,8 +57,12 @@ fn a_cycle_failure_on_an_attached_thread_finishes_its_tasks_before_run_returns()
     let worker = registry.attach_worker().unwrap();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
     let install = worker.context().scheduler().spawn(async move |cx| {
-        let options = scenario.clone();
-        cx.io().context::<TestContext<PrimaryCycleFailure>>(move || Ok(options)).unwrap();
+        cx.io()
+            .context::<TestContext<PrimaryCycleFailure>>({
+                let scenario = scenario.clone();
+                move || Ok(scenario)
+            })
+            .unwrap();
         // The next normal cycle of the driver that this task installed fails.
         scenario.fail_normal_cycle.store(true, Ordering::SeqCst);
     });
@@ -102,8 +106,12 @@ fn a_cycle_failure_drops_the_tasks_of_its_worker_inside_the_worker_run_hooks() {
     let (dropped, dropped_inside_hook) = mpsc::channel();
     let probe = SendsHookStateOnDrop(dropped);
     let _install = worker.context().scheduler().spawn(async move |cx| {
-        let options = scenario.clone();
-        cx.io().context::<TestContext<PrimaryCycleFailure>>(move || Ok(options)).unwrap();
+        cx.io()
+            .context::<TestContext<PrimaryCycleFailure>>({
+                let scenario = scenario.clone();
+                move || Ok(scenario)
+            })
+            .unwrap();
         scenario.fail_normal_cycle.store(true, Ordering::SeqCst);
     });
     let _pending = worker.context().scheduler().spawn(async move |_| {
@@ -314,9 +322,9 @@ fn controlled_timer_fires_while_a_primary_driver_is_initialized() {
         completed.send(()).unwrap();
     });
 
-    registration.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    registration.recv_timeout(TEST_TIMEOUT).unwrap();
     control.advance(Duration::from_secs(1));
-    completion.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    completion.recv_timeout(TEST_TIMEOUT).unwrap();
     task.join().unwrap();
     runtime.stop().unwrap();
 }
@@ -382,10 +390,10 @@ fn task_cancellation_runs_before_driver_shutdown() {
             std::future::pending::<()>().await;
         }
     });
-    started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
     drop(task);
 
     runtime.stop().unwrap();
-    assert!(dropped_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap());
+    assert!(dropped_rx.recv_timeout(TEST_TIMEOUT).unwrap());
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
 }

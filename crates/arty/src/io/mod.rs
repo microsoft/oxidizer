@@ -85,7 +85,8 @@
 //! The builder keeps the [`Io`] and its other dependencies, then supplies an
 //! options provider when it creates the endpoint.
 //!
-//! Each context type can initialize only once in a runtime. If its options
+//! Each context type has at most one initialization attempt in a runtime. The
+//! request that starts that attempt supplies its options provider. If the
 //! provider returns an error, Arty keeps that error as the source of the
 //! resulting [`Error`](crate::runtime::Error). The error is non-fatal for the
 //! runtime: that I/O driver is unavailable, and the context type stays
@@ -104,14 +105,16 @@
 //!
 //! # Driver roles
 //!
-//! The driver for the first context type registered in the runtime is
-//! [`Primary`](arty_io_core::DriverRole::Primary). It can wait for I/O.
-//! Drivers for later context types are
+//! The first context type whose shared context is successfully published as
+//! ready receives the [`Primary`](arty_io_core::DriverRole::Primary) role. It
+//! can wait for I/O. Starting initialization does not reserve the role.
+//! Publication happens before Arty creates a worker-local driver. Drivers for
+//! later context types are
 //! [`Secondary`](arty_io_core::DriverRole::Secondary). They must not wait for I/O.
 //! [`Io::context`] creates each context type once per runtime. A successful
-//! first request determines its options, and Arty reuses the context without
-//! running later options providers. Each worker creates its driver when it first
-//! requests that context.
+//! request that starts initialization determines its options, and Arty reuses
+//! the context without running later options providers. Each worker creates
+//! its driver when it first requests that context.
 //!
 //! The [I/O guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/IO.md)
 //! describes cross-thread access, failures, and shutdown.

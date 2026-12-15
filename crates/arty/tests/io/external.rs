@@ -62,7 +62,7 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     };
 
     assert_ne!(external.0, worker);
-    assert_eq!(factory_thread_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(), worker);
+    assert_eq!(factory_thread_rx.recv_timeout(TEST_TIMEOUT).unwrap(), worker);
     assert_eq!(external.1, worker);
     assert_eq!(external.2, worker);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
@@ -96,16 +96,17 @@ fn options_error_from_non_worker_thread_marks_context_unavailable_but_keeps_runt
     let runtime = runtime(1);
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
+    // The thread join orders the observation; it requires atomic access but does not synchronize other state.
     let provider_calls = Arc::new(AtomicUsize::new(0));
-    let primary = scenario.clone();
 
     let (error, unavailable, context) = thread::spawn({
         let provider_calls = Arc::clone(&provider_calls);
+        let scenario = scenario.clone();
         move || {
             let error = cx
                 .io()
                 .context::<TestContext<OptionsFailure>>(|| {
-                    Err(Box::new(std::io::Error::other("external options failed")) as Box<dyn std::error::Error + Send + Sync>)
+                    Err(Box::new(StdIoError::other("external options failed")) as Box<dyn StdError + Send + Sync>)
                 })
                 .unwrap_err();
             let unavailable = cx
@@ -115,14 +116,14 @@ fn options_error_from_non_worker_thread_marks_context_unavailable_but_keeps_runt
                     Ok(Scenario::options(RolePlan::Secondary))
                 })
                 .unwrap_err();
-            let context = cx.io().context::<TestContext<CacheContext>>(move || Ok(primary)).unwrap();
+            let context = cx.io().context::<TestContext<CacheContext>>(move || Ok(scenario)).unwrap();
             (error, unavailable, context)
         }
     })
     .join()
     .unwrap();
 
-    let source = error.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
+    let source = error.source().unwrap().downcast_ref::<StdIoError>().unwrap();
     assert_eq!(source.to_string(), "external options failed");
     assert_eq!(unavailable.to_string(), "I/O context is unavailable because initialization failed");
     assert_eq!(provider_calls.load(Ordering::SeqCst), 0);
@@ -158,7 +159,7 @@ fn thread_local_io_lookup_survives_scheduler_slot_teardown() {
     .join()
     .unwrap();
 
-    assert_eq!(observed.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(), worker);
+    assert_eq!(observed.recv_timeout(TEST_TIMEOUT).unwrap(), worker);
     runtime.stop().unwrap();
 }
 
@@ -223,8 +224,8 @@ fn external_io_access_precedes_an_earlier_queued_spawn() {
     let _driver = cx
         .io()
         .context::<TestContext<CacheContext>>({
-            let options = notification_observer.clone();
-            move || Ok(options)
+            let notification_observer = notification_observer.clone();
+            move || Ok(notification_observer)
         })
         .unwrap();
     let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
@@ -234,7 +235,7 @@ fn external_io_access_precedes_an_earlier_queued_spawn() {
         release_blocker_rx.recv().unwrap();
         async {}
     });
-    blocker_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
 
     let external_scenario = Scenario::options(RolePlan::PreferPrimary);
     let spawn_observed_context = Arc::new(AtomicBool::new(false));
@@ -252,7 +253,13 @@ fn external_io_access_precedes_an_earlier_queued_spawn() {
     let wakes_before_access = notification_observer.driver_wakes.load(Ordering::SeqCst);
     let external = thread::spawn({
         let io = cx.io().clone();
-        move || io.context::<TestContext<SystemBeforeSpawn>>(move || Ok(external_scenario)).unwrap()
+        move || {
+            io.context::<TestContext<SystemBeforeSpawn>>({
+                let scenario = external_scenario;
+                move || Ok(scenario)
+            })
+            .unwrap()
+        }
     });
     wait_until(|| notification_observer.driver_wakes.load(Ordering::SeqCst) > wakes_before_access);
     release_blocker_tx.send(()).unwrap();
@@ -271,8 +278,8 @@ fn external_access_from_a_running_futures_executor_uses_the_bound_worker() {
     let scenario = Scenario::options(RolePlan::PreferPrimary);
 
     let context = futures::executor::block_on({
-        let options = scenario.clone();
-        async { cx.io().context::<TestContext<NestedExecutorAccess>>(move || Ok(options)) }
+        let scenario = scenario.clone();
+        async { cx.io().context::<TestContext<NestedExecutorAccess>>(move || Ok(scenario)) }
     })
     .unwrap();
     assert_eq!(context.thread.as_ref().unwrap().id(), cx.thread().id());
@@ -325,7 +332,7 @@ fn external_access_racing_shutdown_returns_shutdown() {
         release_blocker_rx.recv().unwrap();
         async {}
     });
-    blocker_started_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+    blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
 
     let scenario = Scenario::options(RolePlan::PreferPrimary);
     let external = thread::spawn(move || {

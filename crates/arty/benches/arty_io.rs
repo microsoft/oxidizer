@@ -11,6 +11,7 @@ use std::convert::Infallible;
 use std::hint::black_box;
 use std::io;
 use std::task::Waker;
+use std::thread::current;
 use std::time::Instant;
 
 use arty::runtime::{Runtime, ThreadPool};
@@ -103,7 +104,7 @@ impl Driver for TestDriver {
 /// Creates a host on the benchmark caller's thread coordinate.
 fn driver_host() -> (IoRuntime, DriverHost) {
     let runtime = IoRuntime::new(Sink::noop());
-    let thread = ThreadBuilder::default().build(std::thread::current().id());
+    let thread = ThreadBuilder::default().build(current().id());
     let host = runtime
         .clone()
         .driver_host(thread, Waker::noop().clone())
@@ -116,20 +117,24 @@ fn unavailable_options() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
     Err(Box::new(io::Error::other("unavailable")))
 }
 
+/// Measures fresh host acquisition while excluding prepared fixture teardown.
+///
+/// The `second_worker` case uses two hosts on the same OS thread.
 fn benchmark_create(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("arty_io/create");
 
     group.bench_function("primary", |bencher| {
-        bencher.iter_batched(
+        bencher.iter_batched_ref(
             driver_host,
             |(_runtime, host)| {
-                _ = black_box(host.context_with::<PrimaryContext, Infallible>(|| Ok(())));
+                // Borrow the fixture so host shutdown remains outside the timing.
+                black_box(host.context_with::<PrimaryContext, Infallible>(|| Ok(())))
             },
             BatchSize::SmallInput,
         );
     });
     group.bench_function("secondary", |bencher| {
-        bencher.iter_batched(
+        bencher.iter_batched_ref(
             || {
                 let fixture = driver_host();
                 fixture
@@ -139,19 +144,20 @@ fn benchmark_create(criterion: &mut Criterion) {
                 fixture
             },
             |(_runtime, host)| {
-                _ = black_box(host.context_with::<SecondaryContext, Infallible>(|| Ok(())));
+                // Borrow the fixture so host shutdown remains outside the timing.
+                black_box(host.context_with::<SecondaryContext, Infallible>(|| Ok(())))
             },
             BatchSize::SmallInput,
         );
     });
     group.bench_function("second_worker", |bencher| {
-        bencher.iter_batched(
+        bencher.iter_batched_ref(
             || {
                 let (runtime, first_host) = driver_host();
                 first_host
                     .context_with::<PrimaryContext, Infallible>(|| Ok(()))
                     .expect("first worker setup succeeds");
-                let thread = ThreadBuilder::default().build(std::thread::current().id());
+                let thread = ThreadBuilder::default().build(current().id());
                 let second_host = runtime
                     .clone()
                     .driver_host(thread, Waker::noop().clone())
@@ -159,16 +165,18 @@ fn benchmark_create(criterion: &mut Criterion) {
                 (runtime, first_host, second_host)
             },
             |(_runtime, _first_host, second_host)| {
-                _ = black_box(second_host.context_with::<PrimaryContext, Infallible>(|| Ok(())));
+                // Borrow the fixture so host shutdown remains outside the timing.
+                black_box(second_host.context_with::<PrimaryContext, Infallible>(|| Ok(())))
             },
             BatchSize::SmallInput,
         );
     });
     group.bench_function("options_error", |bencher| {
-        bencher.iter_batched(
+        bencher.iter_batched_ref(
             driver_host,
             |(_runtime, host)| {
-                _ = black_box(host.context_with::<UnavailableContext, _>(|| Err(io::Error::other("unavailable"))));
+                // Borrow the fixture so host shutdown remains outside the timing.
+                black_box(host.context_with::<UnavailableContext, _>(|| Err(io::Error::other("unavailable"))))
             },
             BatchSize::SmallInput,
         );
@@ -177,7 +185,9 @@ fn benchmark_create(criterion: &mut Criterion) {
     group.finish();
 }
 
+/// Measures worker-local access to warm caches inside one runtime entry.
 fn benchmark_acquire_worker(criterion: &mut Criterion) {
+    // One worker is enough for the local acquisition workload and omits unrelated worker activity.
     let runtime = Runtime::builder()
         .thread_pool(ThreadPool::new().async_workers(1))
         .build()
@@ -249,7 +259,9 @@ fn benchmark_acquire_worker(criterion: &mut Criterion) {
     runtime.stop().expect("benchmark runtime stops cleanly");
 }
 
+/// Measures warm external access, including its synchronous dispatch round trip.
 fn benchmark_acquire_external(criterion: &mut Criterion) {
+    // One worker is enough for the external acquisition workload and omits unrelated worker activity.
     let runtime = Runtime::builder()
         .thread_pool(ThreadPool::new().async_workers(1))
         .build()
