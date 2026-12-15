@@ -803,7 +803,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         // layout (the `usize` prefix holds the byte length either way). The
         // chunk `+1` transfers from `bytes` (kept from dropping) to the new
         // `LocalBox<str>`; `thin_ptr` keeps chunk-wide provenance.
-        Ok(unsafe { LocalBox::<str, A>::from_raw(bytes.thin_ptr()) })
+        Ok(unsafe { LocalBox::<str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(bytes.thin_ptr())) })
     }
 
     /// Freeze into a non-atomic [`LocalRc<str, A>`](crate::LocalRc). [`LocalRc::from`] is the
@@ -856,7 +856,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         // by the freeze reads back as the non-atomic `u32` 1 that `LocalRc<str>`
         // expects, and the chunk `+1` transfers from `bytes` (kept from
         // dropping) to the new `LocalRc<str>`; `thin_ptr` keeps chunk-wide provenance.
-        Ok(unsafe { LocalRc::<str, A>::from_raw(bytes.thin_ptr()) })
+        Ok(unsafe { LocalRc::<str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(bytes.thin_ptr())) })
     }
 
     /// Consume the string into an arena-lifetime mutable reference.

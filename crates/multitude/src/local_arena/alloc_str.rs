@@ -132,7 +132,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // first tile. `str` and `[u8]` share that storage layout, so adopting it
         // as `LocalRc<str, A>` (which reads the byte length as the `str`
         // metadata) is sound — exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(thin.cast::<u8>()) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
     }
 
     /// Fallible variant of [`Self::alloc_str_box`].
@@ -164,7 +164,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // written into the metadata prefix and a fresh chunk `+1` adopted.
             // `str` and `[u8]` share that length-prefixed layout, so
             // `LocalBox::from_raw` reconstructs an owning `LocalBox<str>`.
-            unsafe { LocalBox::from_raw(ptr) })
+            unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr)) })
     }
 
     /// Adopting wrapper over [`Self::alloc_str_raw`]: copies `s` into a fresh

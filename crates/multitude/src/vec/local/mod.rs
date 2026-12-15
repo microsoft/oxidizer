@@ -176,7 +176,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
             if self.arena.is_oversized(refill_hint) {
                 let (new_ptr, new_cap_actual) = self.arena.alloc_oversized_local_with(refill_hint, |mutator| {
                     let ticket = if const { buffer_freezable::<T>() } {
-                        mutator.try_alloc_freezable_slice::<crate::internal::thin_dst::LocalStrong, T>(new_cap)
+                        mutator.try_alloc_freezable_slice::<T>(new_cap)
                     } else {
                         mutator.try_alloc_uninit_slice::<T>(new_cap)
                     };
@@ -191,7 +191,9 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
                 // SAFETY: chunk hosting `new_ptr` is retained in
                 // `retired_local` for the lifetime of `&LocalArena` (and
                 // hence for `'a`); the reservation is fresh and
-                // non-overlapping with the old buffer.
+                // non-overlapping with the old buffer. When freezable, the
+                // `LocalChunk` family selected `LocalStrong` for this prefix,
+                // matching the eventual `LocalBox` / `LocalRc` owner.
                 unsafe { self.buf.replace_buffer_raw(new_ptr, new_cap_actual) };
                 // The previous oversized chunk is left in `retired_local`
                 // until arena reset/drop. It is NOT released here: a

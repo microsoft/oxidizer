@@ -58,7 +58,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         // the reserved metadata word and returns a thin payload pointer that
         // already owns one fresh chunk `+1` — exactly the length metadata and
         // ownership `LocalBox::from_raw` requires to reconstruct an owning `LocalBox<[T]>`.
-        Ok(unsafe { LocalBox::from_raw(self.freeze_in_place_ptr()) })
+        Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(self.freeze_in_place_ptr())) })
     }
 
     /// Try the zero-copy in-place freeze into an [`LocalRc<[T], A>`](crate::LocalRc).
@@ -75,7 +75,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         // was initialized to 1 at reservation; its bit pattern reads back as the
         // non-atomic `u32` 1 that `LocalRc::from_raw` expects, reconstructing a
         // singly-owned `LocalRc<[T]>` with the correct length metadata.
-        Ok(unsafe { LocalRc::from_raw(self.freeze_in_place_ptr()) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(self.freeze_in_place_ptr())) })
     }
 
     /// Zero-copy freeze core. Acquires one chunk refcount for the new

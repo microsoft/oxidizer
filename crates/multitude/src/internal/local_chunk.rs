@@ -7,10 +7,9 @@
     unsafe_op_in_unsafe_fn,
     reason = "raw chunk operations document their safety contract at item level"
 )]
-#![allow(
-    clippy::cast_ptr_alignment,
+#![expect(
     clippy::undocumented_unsafe_blocks,
-    reason = "raw chunk allocation and header projection document safety at their item boundaries"
+    reason = "item contracts require live, uniquely owned, or exclusively linked local chunks for each raw access"
 )]
 
 use alloc::rc::{Rc, Weak};
@@ -21,16 +20,24 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk_alloc::{alloc_chunk_raw, chunk_alloc_size, chunk_layout};
-use super::constants::{CHUNK_ALIGN, MAX_CHUNK_BYTES, refcount_overflow_abort};
-use super::local_chunk_provider::LocalChunkProvider;
 use crate::AllocError;
+use crate::internal::chunk::ChunkAcquisition;
+use crate::internal::chunk_alloc::{alloc_chunk_raw, chunk_alloc_size, chunk_layout, decode_capacity, encode_capacity, is_one_shot};
+use crate::internal::chunk_ops::{ChunkLink, ChunkOps};
+use crate::internal::constants::{CHUNK_ALIGN, MAX_CHUNK_BYTES, refcount_overflow_abort};
+use crate::internal::local_chunk_provider::LocalChunkProvider;
+use crate::internal::thin_dst::LocalStrong;
 
-/// A bump chunk whose ownership and cache links stay on one thread.
+/// A bump chunk whose ownership and intrusive links stay on one thread.
 #[repr(C)]
 pub(crate) struct LocalChunk<A: Allocator + Clone> {
+    /// Keeps the backing allocator alive until this chunk is deallocated.
     allocator: Rc<A>,
+    /// Weak cache-return handle that does not keep the provider alive.
     provider: Weak<LocalChunkProvider<A>>,
+    /// Packed payload byte count plus the one-shot acquisition flag.
+    ///
+    /// Use [`capacity`](Self::capacity) for the decoded payload length.
     capacity: usize,
     ref_count: Cell<usize>,
     next: Cell<*mut u8>,
@@ -40,19 +47,16 @@ pub(crate) struct LocalChunk<A: Allocator + Clone> {
 
 impl<A: Allocator + Clone> LocalChunk<A> {
     /// Fixed header size; the payload begins immediately after it.
-    #[inline]
     pub(crate) const fn header_size() -> usize {
         mem::offset_of!(Self, wasted_at_retire) + mem::size_of::<Cell<u32>>()
     }
 
-    #[inline]
     const fn value_align() -> usize {
         let a = mem::align_of::<Rc<A>>();
         let b = mem::align_of::<usize>();
         if a >= b { a } else { b }
     }
 
-    #[inline]
     const fn struct_align() -> usize {
         if CHUNK_ALIGN >= Self::value_align() {
             CHUNK_ALIGN
@@ -62,14 +66,26 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     }
 
     /// Allocates and initializes a chunk with its mutator reference.
-    pub(crate) fn allocate(
-        allocator: Rc<A>,
-        provider: Weak<LocalChunkProvider<A>>,
-        payload_size: usize,
-        cacheable: bool,
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "alloc_chunk_raw aligns the base for every field in the LocalChunk header"
+    )]
+    pub(in crate::internal) fn allocate(
+        provider: &LocalChunkProvider<A>,
+        acquisition: ChunkAcquisition,
     ) -> Result<NonNull<Self>, AllocError> {
+        let (payload_size, one_shot) = match acquisition {
+            ChunkAcquisition::Normal(class) => (
+                class
+                    .bytes()
+                    .checked_sub(Self::header_size())
+                    .expect("size classes exceed the fixed local chunk header"),
+                false,
+            ),
+            ChunkAcquisition::OneShot { payload_size } => (payload_size, true),
+        };
         let (raw, _) = alloc_chunk_raw(
-            allocator.as_ref(),
+            provider.allocator(),
             Self::header_size(),
             payload_size,
             Self::value_align(),
@@ -79,9 +95,9 @@ impl<A: Allocator + Clone> LocalChunk<A> {
         // SAFETY: allocation is fresh and aligned for every header field. The
         // unsized payload remains uninitialized for the bump allocator.
         unsafe {
-            ptr::write(&raw mut (*fat).allocator, allocator);
-            ptr::write(&raw mut (*fat).provider, provider);
-            ptr::write(&raw mut (*fat).capacity, Self::encode_capacity(payload_size, cacheable));
+            ptr::write(&raw mut (*fat).allocator, provider.allocator_handle().clone());
+            ptr::write(&raw mut (*fat).provider, provider.weak_handle());
+            ptr::write(&raw mut (*fat).capacity, encode_capacity(payload_size, one_shot));
             ptr::write(&raw mut (*fat).ref_count, Cell::new(1));
             ptr::write(&raw mut (*fat).next, Cell::new(ptr::null_mut()));
             ptr::write(&raw mut (*fat).wasted_at_retire, Cell::new(0));
@@ -90,21 +106,20 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     }
 
     /// Returns the rounded backing allocation footprint.
-    #[inline]
     pub(crate) fn footprint(payload: usize) -> Result<usize, AllocError> {
         chunk_alloc_size(Self::header_size(), payload, Self::value_align())
     }
 
     /// Recovers the header while preserving the value pointer's provenance.
-    #[inline]
     ///
     /// # Safety
     ///
-    /// `value` must point into the first 64 KiB tile of a live `Self` chunk.
+    /// `value` must point into the first `CHUNK_ALIGN` bytes of a live `Self`
+    /// chunk whose allocation base is aligned to `CHUNK_ALIGN`.
     pub(crate) unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
         value.map_addr(|addr: NonZero<usize>| {
-            // SAFETY: masking a nonzero payload address down to its 64 KiB
-            // base cannot produce zero for an allocated chunk.
+            // SAFETY: masking a nonzero address within the first CHUNK_ALIGN
+            // bytes down to that boundary recovers the nonnull chunk base.
             unsafe { NonZero::new_unchecked(addr.get() & !(CHUNK_ALIGN - 1)) }
         })
     }
@@ -113,12 +128,16 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     ///
     /// # Safety
     ///
-    /// `header` must carry provenance for a live `LocalChunk`.
-    #[inline]
-    #[expect(clippy::cast_ptr_alignment, reason = "the 64 KiB chunk base is aligned for the capacity field")]
+    /// `header` must identify the initialized allocation base of exactly
+    /// `LocalChunk<A>`, with that allocation's original live provenance.
+    /// The capacity field is read at its fixed offset from this base.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "the CHUNK_ALIGN allocation base aligns the capacity field at its fixed header offset"
+    )]
     pub(crate) unsafe fn header_to_fat(header: *mut u8) -> *mut Self {
         let capacity_offset = mem::offset_of!(Self, capacity);
-        let capacity = Self::decode_capacity(ptr::read(header.add(capacity_offset).cast::<usize>()));
+        let capacity = decode_capacity(ptr::read(header.add(capacity_offset).cast::<usize>()));
         ptr::slice_from_raw_parts_mut(header, capacity) as *mut Self
     }
 
@@ -127,7 +146,6 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     /// # Safety
     ///
     /// `chunk` must be live.
-    #[inline]
     pub(crate) unsafe fn payload_ptr(chunk: NonNull<Self>) -> NonNull<u8> {
         let data: *mut [UnsafeCell<u8>] = &raw mut (*chunk.as_ptr()).data;
         // SAFETY: a slice tail is represented by a non-null pointer, including
@@ -135,35 +153,17 @@ impl<A: Allocator + Clone> LocalChunk<A> {
         unsafe { NonNull::new_unchecked(data.cast::<u8>()) }
     }
 
-    #[inline]
+    /// Returns the decoded payload byte count.
     pub(crate) fn capacity(&self) -> usize {
-        Self::decode_capacity(self.capacity)
+        decode_capacity(self.capacity)
     }
 
-    /// Returns whether this chunk entered through a normal cacheable class.
-    #[inline]
-    pub(crate) fn is_cacheable(&self) -> bool {
-        self.capacity & Self::one_shot_flag() == 0
-    }
-
-    /// Marks oversized capacity values without expanding the chunk header.
-    const fn one_shot_flag() -> usize {
-        1_usize << (usize::BITS - 1)
-    }
-
-    /// Stores the acquisition class in the unused high capacity bit.
-    const fn encode_capacity(payload: usize, cacheable: bool) -> usize {
-        debug_assert!(payload < Self::one_shot_flag());
-        payload | if cacheable { 0 } else { Self::one_shot_flag() }
-    }
-
-    /// Returns the payload capacity without its acquisition-class marker.
-    const fn decode_capacity(capacity: usize) -> usize {
-        capacity & !Self::one_shot_flag()
+    /// Reports whether the provider acquired this chunk through the one-shot route.
+    pub(crate) fn is_one_shot(&self) -> bool {
+        is_one_shot(self.capacity)
     }
 
     /// Adds one chunk reference, aborting rather than wrapping on overflow.
-    #[inline]
     pub(crate) fn inc_ref(&self) {
         #[cfg_attr(coverage_nightly, coverage(off))]
         #[inline(never)]
@@ -182,7 +182,6 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     /// # Safety
     ///
     /// The caller must own the reference being released.
-    #[inline]
     pub(crate) unsafe fn dec_ref(chunk: NonNull<Self>) -> bool {
         // SAFETY: the caller keeps the chunk live while releasing its owned
         // reference.
@@ -199,14 +198,12 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     /// # Safety
     ///
     /// `chunk` must have been popped exclusively from the provider cache.
-    #[inline]
     pub(crate) unsafe fn reinit_for_acquire(chunk: NonNull<Self>) {
         // SAFETY: the caller owns the cached chunk exclusively.
         unsafe { chunk.as_ref() }.ref_count.set(1);
     }
 
     /// Returns whether the mutator's reference is the sole reference.
-    #[inline]
     pub(crate) fn is_sole_owner(&self) -> bool {
         self.ref_count.get() == 1
     }
@@ -215,8 +212,8 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     ///
     /// # Safety
     ///
-    /// The caller must hold exclusive access to the live chunk.
-    #[inline]
+    /// The chunk must be live and the caller must have exclusive access to its
+    /// intrusive link.
     pub(crate) unsafe fn next(chunk: NonNull<Self>) -> *mut u8 {
         // SAFETY: forwarded from the caller.
         unsafe { chunk.as_ref() }.next.get()
@@ -226,8 +223,8 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     ///
     /// # Safety
     ///
-    /// The caller must hold exclusive access to the live chunk.
-    #[inline]
+    /// The chunk must be live and the caller must have exclusive access to its
+    /// intrusive link.
     pub(crate) unsafe fn set_next(chunk: NonNull<Self>, next: *mut u8) {
         // SAFETY: forwarded from the caller.
         unsafe { chunk.as_ref() }.next.set(next);
@@ -284,70 +281,59 @@ impl<A: Allocator + Clone> LocalChunk<A> {
 
     /// Reads the recorded wasted tail.
     #[cfg(any(test, feature = "stats"))]
-    #[inline]
     pub(crate) fn wasted_at_retire(&self) -> u32 {
         self.wasted_at_retire.get()
     }
 }
 
-impl<A: Allocator + Clone> super::chunk_ops::ChunkOps<A> for LocalChunk<A> {
-    #[inline]
+// SAFETY: header recovery uses the aligned local chunk base and preserves
+// provenance; payload and link operations stay within the exact `LocalChunk`
+// allocation. The `Cell` reference count is confined to the same thread, and a
+// decrement that returns true is the sole final-owner transition.
+unsafe impl<A: Allocator + Clone> ChunkOps<A> for LocalChunk<A> {
+    type FreezablePrefix = LocalStrong;
+
     unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
         // SAFETY: forwarded from the caller.
         unsafe { Self::header_from_value_ptr(value) }
     }
 
-    #[inline]
     unsafe fn header_to_fat(header: *mut u8) -> *mut Self {
         unsafe { Self::header_to_fat(header) }
     }
 
-    #[inline]
     unsafe fn payload_ptr(chunk: NonNull<Self>) -> NonNull<u8> {
         unsafe { Self::payload_ptr(chunk) }
     }
 
-    #[inline]
     unsafe fn capacity(chunk: NonNull<Self>) -> usize {
         // SAFETY: trait callers keep `chunk` live for the duration of the call.
         unsafe { chunk.as_ref() }.capacity()
     }
 
-    #[inline]
     unsafe fn dec_ref(chunk: NonNull<Self>) -> bool {
         unsafe { Self::dec_ref(chunk) }
     }
 
-    #[inline]
     unsafe fn teardown_and_release(chunk: NonNull<Self>) {
         unsafe { Self::teardown_and_release(chunk) };
     }
 
-    #[inline]
-    unsafe fn refund_refs_and_release_one(chunk: NonNull<Self>, refund: usize) -> bool {
-        debug_assert!(refund == 0, "local chunks do not pre-credit references");
-        unsafe { Self::dec_ref(chunk) }
+    unsafe fn next(chunk: NonNull<Self>) -> ChunkLink<Self> {
+        unsafe { ChunkLink::from_header(Self::next(chunk)) }
     }
 
-    #[inline]
-    unsafe fn next(chunk: NonNull<Self>) -> *mut u8 {
-        unsafe { Self::next(chunk) }
-    }
-
-    #[inline]
-    unsafe fn set_next(chunk: NonNull<Self>, next: *mut u8) {
-        unsafe { Self::set_next(chunk, next) };
+    unsafe fn set_next(chunk: NonNull<Self>, next: ChunkLink<Self>) {
+        unsafe { Self::set_next(chunk, next.as_ptr()) };
     }
 
     #[cfg(any(test, feature = "stats"))]
-    #[inline]
     unsafe fn record_retire(chunk: NonNull<Self>, wasted: u32) {
         unsafe { Self::record_retire(chunk, wasted) };
     }
 }
 
 /// Maximum payload for a normal-size local chunk.
-#[inline]
 pub(crate) const fn max_bump_extent<A: Allocator + Clone>() -> usize {
     MAX_CHUNK_BYTES - LocalChunk::<A>::header_size()
 }

@@ -16,6 +16,7 @@ use allocator_api2::alloc::{Allocator, Global};
 
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::local_chunk::LocalChunk;
+use crate::internal::thin_dst::LocalPayload;
 use crate::thin_smart_ptr_common::impl_thin_smart_ptr_common;
 use crate::vec::LocalVec;
 use crate::{Coercion, HandleMetadata, SmartPointerPointee};
@@ -102,7 +103,7 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     /// # Safety
     ///
     /// - `thin` must reference the payload of a fully-initialized `T`
-    ///   whose storage was bump-allocated from a [`Chunk<A>`], with any
+    ///   whose storage was bump-allocated from a `LocalChunk<A>`, with any
     ///   allocation-resident metadata initialized. Handle-resident metadata
     ///   must instead be supplied through [`Self::from_raw_with_metadata`].
     /// - The caller must have just acquired a +1 refcount on that
@@ -112,7 +113,8 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     ///   chunk's allocation so the header-from-mask helper recovers
     ///   the chunk address correctly.
     #[inline]
-    pub(crate) unsafe fn from_raw(thin: NonNull<u8>) -> Self {
+    pub(crate) unsafe fn from_raw(thin: LocalPayload<A>) -> Self {
+        let thin = thin.into_raw();
         Self {
             ptr: thin,
             metadata: T::metadata_from_allocation(thin),
@@ -127,7 +129,8 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     /// `thin` and `metadata` must describe the same initialized `T`, and the
     /// allocation must carry the chunk reference required by [`Self::from_raw`].
     #[inline]
-    pub(crate) unsafe fn from_raw_with_metadata(thin: NonNull<u8>, metadata: T::Metadata) -> Self {
+    pub(crate) unsafe fn from_raw_with_metadata(thin: LocalPayload<A>, metadata: T::Metadata) -> Self {
+        let thin = thin.into_raw();
         Self {
             ptr: thin,
             metadata: T::store_metadata(metadata),
@@ -194,7 +197,7 @@ impl<T, A: Allocator + Clone> LocalBox<T, A> {
         // SAFETY: the compiler-checked coercion produced `metadata` for the
         // initialized `T` at `payload`; ownership of the chunk reference moved
         // from `this` to the returned handle.
-        unsafe { LocalBox::from_raw_with_metadata(payload, metadata) }
+        unsafe { LocalBox::from_raw_with_metadata(LocalPayload::new(payload), metadata) }
     }
 }
 
@@ -215,8 +218,8 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // during unwinding (the in-chunk slot leaks, per documented panic
         // semantics).
         //
-        // SAFETY: `ptr` is hosted in a 64K-aligned `Chunk` we hold a +1
-        // strong reference on; `ChunkRef::from_value_ptr` adopts that +1 and
+        // SAFETY: `ptr` is hosted in a CHUNK_ALIGN-aligned `LocalChunk` whose
+        // +1 reference this owner holds; `ChunkRef::from_value_ptr` adopts it and
         // releases it on drop. `T::drop` then runs in place (elided when
         // `needs_drop::<T>()` is false).
         unsafe {
@@ -269,7 +272,7 @@ impl<T, A: Allocator + Clone> LocalBox<MaybeUninit<T>, A> {
         // the same chunk layout (no prefix), so the thin pointer (whose chunk
         // `+1` is transferred via `mem::forget(self)`) reconstructs a valid
         // `LocalBox<T>`.
-        unsafe { LocalBox::from_raw(thin) }
+        unsafe { LocalBox::from_raw(LocalPayload::new(thin)) }
     }
 
     /// Convert an initialized pinned `LocalBox<MaybeUninit<T>, A>` into `Pin<LocalBox<T, A>>`.
@@ -341,7 +344,7 @@ impl<T, A: Allocator + Clone> LocalBox<[MaybeUninit<T>], A> {
         // (slice length as `usize`), so the length stored there already matches
         // the new fat pointer's metadata, and the thin pointer (whose chunk `+1`
         // is transferred via `mem::forget(self)`) reconstructs a valid `LocalBox<[T]>`.
-        unsafe { LocalBox::from_raw(thin) }
+        unsafe { LocalBox::from_raw(LocalPayload::new(thin)) }
     }
 
     /// Pinned-slice variant of [`Self::assume_init_pin`]. The slice's

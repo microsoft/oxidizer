@@ -230,7 +230,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         })?;
         // SAFETY: `ptr` points to `len` initialized `T`s in a shared
         // chunk with a fresh +1; `LocalBox::from_raw` adopts that +1.
-        Ok(unsafe { LocalBox::from_raw(ptr.cast::<u8>()) })
+        Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
     /// LocalBox: with-closure fill path. Uses an `InitGuard`-equivalent loop
@@ -257,7 +257,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // SAFETY: `reserve_slice_box` returned a payload pointer to `len`
         // now-initialized `T`s in a shared chunk carrying a fresh `+1`;
         // `LocalBox::from_raw` adopts that `+1` and reconstructs an owning `LocalBox<[T]>`.
-        Ok(unsafe { LocalBox::from_raw(ptr.cast::<u8>()) })
+        Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
     /// LocalBox: iter-fill path (delegates to `_with`).

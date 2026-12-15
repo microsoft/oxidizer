@@ -138,7 +138,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
         // #[gamma::skip(expr.decrement, reason = "The provider's rounding and added alignment allowance keep one byte less sufficient for this aligned reservation; the API does not constrain the exact oversized chunk footprint")]
         let (new_ptr, new_cap_actual) = self.arena.alloc_oversized_local_with(refill_hint, |mutator| {
             let ticket = if const { buffer_freezable::<T>() } {
-                mutator.try_alloc_freezable_slice::<AtomicStrong, T>(new_cap)
+                mutator.try_alloc_freezable_slice::<T>(new_cap)
             } else {
                 mutator.try_alloc_uninit_slice::<T>(new_cap)
             };

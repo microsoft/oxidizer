@@ -12,8 +12,8 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk::Chunk;
-use super::chunk_ops::ChunkOps;
+use crate::internal::chunk::Chunk;
+use crate::internal::chunk_ops::ChunkOps;
 
 /// Owns a strong reference on a chunk selected by `C`; releases it on drop.
 pub(crate) struct ChunkRef<A: Allocator + Clone, C: ?Sized + ChunkOps<A> = Chunk<A>> {
@@ -44,7 +44,7 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkRef<A, C> {
     ///
     /// - `value` must point inside the payload of a live chunk whose type is
     ///   exactly `C`, and lie within the first `CHUNK_ALIGN` bytes of that
-    ///   chunk's 64 KiB-aligned allocation.
+    ///   chunk's `CHUNK_ALIGN`-aligned allocation.
     /// - Caller must own a strong reference on that exact `C` chunk whose
     ///   ownership is transferred to this `ChunkRef`.
     #[inline]

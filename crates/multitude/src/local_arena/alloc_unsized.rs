@@ -291,7 +291,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 let _ = chunk_ref.forget();
                 // SAFETY: `payload_nn` references initialized `T`; the
                 // hosting chunk holds the new `LocalBox`'s +1.
-                return Ok(unsafe { LocalBox::from_raw_with_metadata(payload_nn, metadata) });
+                return Ok(unsafe { LocalBox::from_raw_with_metadata(crate::internal::thin_dst::LocalPayload::new(payload_nn), metadata) });
             }
             if self.is_oversized(refill_hint) {
                 let init = init.take().expect("init taken twice");
@@ -316,7 +316,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                     // the oversized chunk holds the new `LocalBox`'s `+1` (forgotten
                     // above), so `LocalBox::from_raw_with_metadata` adopts sole
                     // ownership.
-                    unsafe { LocalBox::from_raw_with_metadata(payload_nn, metadata) }
+                    unsafe { LocalBox::from_raw_with_metadata(crate::internal::thin_dst::LocalPayload::new(payload_nn), metadata) }
                 });
             }
             self.refill(refill_hint)?;
@@ -345,7 +345,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // fully-initialized `T` with a `LocalStrong` count of 1, and whose
         // hosting chunk it took a `+1` on. The supplied metadata describes that
         // value.
-        Ok(unsafe { LocalRc::from_raw_with_metadata(thin, metadata) })
+        Ok(unsafe { LocalRc::from_raw_with_metadata(crate::internal::thin_dst::LocalPayload::new(thin), metadata) })
     }
 
     /// Raw DST smart allocation returning the thin payload pointer (before

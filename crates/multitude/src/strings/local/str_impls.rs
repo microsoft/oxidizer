@@ -54,7 +54,7 @@ impl<A: Allocator + Clone> From<LocalRc<str, A>> for LocalRc<[u8], A> {
         // length) and the non-atomic strong-count prefix; `ManuallyDrop`
         // transfers the chunk `+1` to the new `LocalRc<[u8]>` and `thin_ptr` keeps
         // chunk-wide provenance.
-        unsafe { Self::from_raw(thin) }
+        unsafe { Self::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) }
     }
 }
 
@@ -98,7 +98,7 @@ impl<A: Allocator + Clone> From<LocalBox<str, A>> for LocalBox<[u8], A> {
         // length); `LocalBox` carries no strong count. `ManuallyDrop` transfers the
         // chunk `+1` to the new `LocalBox<[u8]>` and `thin_ptr` keeps chunk-wide
         // provenance.
-        unsafe { Self::from_raw(thin) }
+        unsafe { Self::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) }
     }
 }
 

@@ -11,7 +11,10 @@ use allocator_api2::alloc::Allocator;
 
 use crate::AllocError;
 
-/// Records one-shot acquisition in the unused high bit of a chunk capacity.
+/// Records one-shot acquisition in the capacity word's reserved high bit.
+///
+/// The bit follows the provider's allocation route even when a rounded
+/// one-shot footprint happens to equal a normal cache size class.
 const ONE_SHOT_CAPACITY_BIT: usize = 1 << (usize::BITS - 1);
 
 /// Encodes a payload capacity and its acquisition route in one chunk-header word.

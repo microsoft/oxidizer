@@ -5,7 +5,7 @@
 
 #![allow(
     clippy::undocumented_unsafe_blocks,
-    reason = "cache-link accesses run under the provider's single-thread ownership invariant"
+    reason = "each cache-link access has a release, pop, or detached-cache contract requiring live zero-reference chunks and exclusive link ownership"
 )]
 
 use alloc::rc::{Rc, Weak};
@@ -15,49 +15,21 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk_provider::ChunkProviderConfig;
-use super::constants::{MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, SizeClass};
-use super::local_chunk::LocalChunk;
 use crate::AllocError;
-
-/// Rolls back a charged byte reservation if chunk allocation does not return.
-struct ReservationGuard<'a, A: Allocator + Clone> {
-    provider: &'a LocalChunkProvider<A>,
-    bytes: usize,
-    armed: bool,
-}
-
-impl<'a, A: Allocator + Clone> ReservationGuard<'a, A> {
-    /// Charges the provider while retaining rollback ownership for unwind.
-    fn new(provider: &'a LocalChunkProvider<A>, bytes: usize) -> Result<Self, AllocError> {
-        provider.reserve_bytes(bytes)?;
-        Ok(Self {
-            provider,
-            bytes,
-            armed: true,
-        })
-    }
-
-    /// Keeps the reservation after the backing allocation succeeds.
-    fn disarm(mut self) {
-        self.armed = false;
-    }
-}
-
-impl<A: Allocator + Clone> Drop for ReservationGuard<'_, A> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.provider.release_reservation(self.bytes);
-        }
-    }
-}
+use crate::internal::chunk::ChunkAcquisition;
+use crate::internal::chunk_alloc::ReservationGuard;
+use crate::internal::chunk_provider::ChunkProviderConfig;
+use crate::internal::constants::{MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, SizeClass};
+use crate::internal::local_chunk::LocalChunk;
 
 /// Allocates, budgets, and caches chunks for one local arena.
 pub(crate) struct LocalChunkProvider<A: Allocator + Clone> {
     allocator: Rc<A>,
     config: ChunkProviderConfig,
     weak_self: Weak<Self>,
+    /// Budget charge, including pending reservations and cached chunks.
     bytes_outstanding: Cell<usize>,
+    /// Backing bytes successfully allocated and not yet returned.
     #[cfg(any(test, feature = "stats"))]
     allocated_bytes: Cell<usize>,
     cache: Cell<*mut u8>,
@@ -124,14 +96,22 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
         })
     }
 
-    #[inline]
     pub(crate) fn allocator(&self) -> &A {
         self.allocator.as_ref()
     }
 
-    #[inline]
     pub(crate) fn config(&self) -> ChunkProviderConfig {
         self.config
+    }
+
+    /// Returns the strong allocator handle used by newly allocated chunks.
+    pub(in crate::internal) fn allocator_handle(&self) -> &Rc<A> {
+        &self.allocator
+    }
+
+    /// Returns the weak provider handle used to return a detached chunk.
+    pub(in crate::internal) fn weak_handle(&self) -> Weak<Self> {
+        Weak::clone(&self.weak_self)
     }
 
     /// Acquires a normal chunk satisfying `min_payload`.
@@ -169,8 +149,9 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             .map(|value| value & !mask)
             .ok_or(AllocError::CAPACITY_OVERFLOW)?;
         let footprint = LocalChunk::<A>::footprint(payload)?;
-        let reservation = ReservationGuard::new(self, footprint)?;
-        let chunk = LocalChunk::allocate(Rc::clone(&self.allocator), Weak::clone(&self.weak_self), payload, false)?;
+        self.reserve_bytes(footprint)?;
+        let mut reservation = ReservationGuard::new(|| self.release_reservation(footprint));
+        let chunk = LocalChunk::allocate(self, ChunkAcquisition::OneShot { payload_size: payload })?;
         reservation.disarm();
         #[cfg(any(test, feature = "stats"))]
         {
@@ -198,7 +179,9 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
     ///
     /// # Safety
     ///
-    /// `chunk` must be uniquely owned at refcount zero.
+    /// `chunk` must be uniquely owned at refcount zero and must originate from
+    /// this provider. The call transfers it to this provider's cache or
+    /// backing allocator.
     pub(crate) unsafe fn release(&self, chunk: NonNull<LocalChunk<A>>) {
         let total = LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity())
             .expect("a released local chunk retains its valid allocation layout");
@@ -209,7 +192,7 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
                 self.wasted_tail_bytes.set(self.wasted_tail_bytes.get() - wasted);
             }
         }
-        if !unsafe { chunk.as_ref() }.is_cacheable() || !cacheable(total) || total < SizeClass::new(self.cache_class.get()).bytes() {
+        if unsafe { chunk.as_ref() }.is_one_shot() || !cacheable(total) || total < SizeClass::new(self.cache_class.get()).bytes() {
             // SAFETY: the chunk is uniquely owned at zero references.
             unsafe { LocalChunk::destroy(chunk) };
             self.release_bytes(total);
@@ -295,9 +278,9 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
 
     fn allocate_fresh(&self, class: SizeClass) -> Result<NonNull<LocalChunk<A>>, AllocError> {
         let total = class.bytes();
-        let payload = total - LocalChunk::<A>::header_size();
-        let reservation = ReservationGuard::new(self, total)?;
-        let chunk = LocalChunk::allocate(Rc::clone(&self.allocator), Weak::clone(&self.weak_self), payload, true)?;
+        self.reserve_bytes(total)?;
+        let mut reservation = ReservationGuard::new(|| self.release_reservation(total));
+        let chunk = LocalChunk::allocate(self, ChunkAcquisition::Normal(class))?;
         reservation.disarm();
         #[cfg(any(test, feature = "stats"))]
         {
@@ -313,38 +296,20 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
         self.cache_class.set(class.raw());
         loop {
             let mut destroyed = false;
-            let mut current = self.cache.replace(ptr::null_mut());
             let mut survivors = ptr::null_mut();
-            while !current.is_null() {
-                // SAFETY: the detached list exclusively owns every linked chunk.
-                let chunk = unsafe {
-                    let fat = LocalChunk::<A>::header_to_fat(current);
-                    NonNull::new_unchecked(fat)
-                };
-                // SAFETY: the chunk link is exclusively owned during the walk.
-                let next = unsafe { LocalChunk::next(chunk) };
-                let total = LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity())
-                    .expect("cached local chunk retains a valid allocation layout");
-                #[cfg(any(test, feature = "stats"))]
-                self.record_cache_remove(total);
-                self.cache.set(next);
+            while let Some((chunk, total)) = self.take_cache_head() {
                 let minimum = SizeClass::new(self.cache_class.get()).bytes();
                 if total >= minimum {
                     // The private survivor list keeps accepted entries from
                     // being revisited while the public head is exposed to
                     // reentrant allocator callbacks.
                     unsafe { LocalChunk::set_next(chunk, survivors) };
-                    survivors = current;
-                    current = next;
+                    survivors = chunk.cast::<u8>().as_ptr();
                 } else {
                     // SAFETY: the evicted zero-reference chunk is uniquely owned.
                     unsafe { LocalChunk::destroy(chunk) };
                     self.release_bytes(total);
                     destroyed = true;
-                    // Destruction calls the backing allocator and can re-enter
-                    // this provider. Resume from the cache head rather than a
-                    // link saved across that callback.
-                    current = self.cache.get();
                 }
             }
 
@@ -362,6 +327,8 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
                 survivors = next;
             }
 
+            // A deallocation callback can raise the floor while survivors are
+            // detached. Restoring them does not recheck that new floor.
             if !destroyed {
                 break;
             }
@@ -370,24 +337,8 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
 
     fn pop(&self, class: SizeClass) -> Option<NonNull<LocalChunk<A>>> {
         let requested_minimum = class.bytes();
-        let mut head = self.cache.get();
         loop {
-            if head.is_null() {
-                return None;
-            }
-            // SAFETY: the cache owns every linked zero-reference chunk.
-            let chunk = unsafe {
-                let fat = LocalChunk::<A>::header_to_fat(head);
-                NonNull::new_unchecked(fat)
-            };
-            // SAFETY: the cache is single-threaded and exclusively owns the
-            // link during this pop.
-            let next = unsafe { LocalChunk::next(chunk) };
-            self.cache.set(next);
-            let total = LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity())
-                .expect("cached local chunk retains a valid allocation layout");
-            #[cfg(any(test, feature = "stats"))]
-            self.record_cache_remove(total);
+            let (chunk, total) = self.take_cache_head()?;
             let minimum = requested_minimum.max(SizeClass::new(self.cache_class.get()).bytes());
             if total >= minimum {
                 return Some(chunk);
@@ -395,9 +346,32 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             // SAFETY: the below-floor entry is exclusively owned after pop.
             unsafe { LocalChunk::destroy(chunk) };
             self.release_bytes(total);
-            // Destruction can re-enter and mutate the intrusive cache.
-            head = self.cache.get();
         }
+    }
+
+    /// Transfers exclusive ownership of the public cache head to the caller.
+    ///
+    /// No callback runs here. The public head advances before the caller can
+    /// perform destruction, so reentrant cache mutations cannot revisit this
+    /// node.
+    fn take_cache_head(&self) -> Option<(NonNull<LocalChunk<A>>, usize)> {
+        let head = self.cache.get();
+        if head.is_null() {
+            return None;
+        }
+        // SAFETY: the public cache owns every linked zero-reference chunk.
+        let chunk = unsafe {
+            let fat = LocalChunk::<A>::header_to_fat(head);
+            NonNull::new_unchecked(fat)
+        };
+        // SAFETY: this provider has exclusive single-thread access to the link.
+        let next = unsafe { LocalChunk::next(chunk) };
+        self.cache.set(next);
+        let total =
+            LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity()).expect("cached local chunk retains a valid allocation layout");
+        #[cfg(any(test, feature = "stats"))]
+        self.record_cache_remove(total);
+        Some((chunk, total))
     }
 
     /// Pushes a zero-reference chunk onto the local LIFO cache.
@@ -420,10 +394,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
 
     fn reserve_bytes(&self, bytes: usize) -> Result<(), AllocError> {
         let Some(next) = self.bytes_outstanding.get().checked_add(bytes) else {
-            return Err(AllocError::ALLOCATOR_FAILED);
+            return Err(AllocError::BUDGET_EXCEEDED);
         };
         if next > self.config.byte_budget() {
-            return Err(AllocError::ALLOCATOR_FAILED);
+            return Err(AllocError::BUDGET_EXCEEDED);
         }
         self.bytes_outstanding.set(next);
         Ok(())
@@ -456,22 +430,50 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
     }
 
     fn drain_all(&self) {
-        let mut current = self.cache.replace(ptr::null_mut());
-        while !current.is_null() {
-            // SAFETY: provider drop owns every linked zero-reference chunk.
+        let mut guard = LocalCacheDrainGuard {
+            provider: self,
+            next: self.cache.replace(ptr::null_mut()),
+        };
+        guard.drain();
+        guard.next = ptr::null_mut();
+    }
+}
+
+/// Keeps the untouched local cache tail reachable while destruction unwinds.
+struct LocalCacheDrainGuard<'a, A: Allocator + Clone> {
+    provider: &'a LocalChunkProvider<A>,
+    /// Next cached chunk that this guard still owns.
+    next: *mut u8,
+}
+
+impl<A: Allocator + Clone> LocalCacheDrainGuard<'_, A> {
+    /// Releases every remaining cache entry, without retrying an interrupted one.
+    fn drain(&mut self) {
+        while !self.next.is_null() {
+            // SAFETY: the detached cache transfers exclusive ownership of each
+            // linked zero-reference chunk to this guard.
             let chunk = unsafe {
-                let fat = LocalChunk::<A>::header_to_fat(current);
+                let fat = LocalChunk::<A>::header_to_fat(self.next);
                 NonNull::new_unchecked(fat)
             };
-            // SAFETY: provider drop has exclusive ownership of the list.
-            current = unsafe { LocalChunk::next(chunk) };
+            // Advance before the callback: the current deallocation must not
+            // be retried if it unwinds, while the untouched tail remains owned.
+            self.next = unsafe { LocalChunk::next(chunk) };
             let total = LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity())
                 .expect("cached local chunk retains a valid allocation layout");
             #[cfg(any(test, feature = "stats"))]
-            self.record_cache_remove(total);
-            // SAFETY: provider drop exclusively owns the zero-reference chunk.
+            self.provider.record_cache_remove(total);
+            // SAFETY: the guard exclusively owns this zero-reference chunk.
             unsafe { LocalChunk::destroy(chunk) };
-            self.release_bytes(total);
+            self.provider.release_bytes(total);
+        }
+    }
+}
+
+impl<A: Allocator + Clone> Drop for LocalCacheDrainGuard<'_, A> {
+    fn drop(&mut self) {
+        if !self.next.is_null() {
+            self.drain();
         }
     }
 }
@@ -482,7 +484,6 @@ impl<A: Allocator + Clone> Drop for LocalChunkProvider<A> {
     }
 }
 
-#[inline]
 fn cacheable(total: usize) -> bool {
     (MIN_CHUNK_BYTES..=MAX_CHUNK_BYTES).contains(&total) && total.is_power_of_two()
 }
@@ -491,6 +492,7 @@ fn cacheable(total: usize) -> bool {
 mod tests {
     use core::alloc::Layout;
     use core::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use allocator_api2::alloc::{AllocError, Global};
 
@@ -505,6 +507,29 @@ mod tests {
         provider: *const LocalChunkProvider<ReentrantAllocator>,
         armed: bool,
         acquired: Option<NonNull<LocalChunk<ReentrantAllocator>>>,
+    }
+
+    #[derive(Clone)]
+    struct PanicOnceDeallocator {
+        panic_next: Rc<Cell<bool>>,
+        live_allocations: Rc<Cell<usize>>,
+    }
+
+    // SAFETY: allocation and deallocation forward to Global with unchanged
+    // layouts. The planned panic occurs only after deallocation completes.
+    unsafe impl Allocator for PanicOnceDeallocator {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+            let allocation = Global.allocate(layout)?;
+            self.live_allocations.set(self.live_allocations.get() + 1);
+            Ok(allocation)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: successful calls originate from Global with this layout.
+            unsafe { Global.deallocate(ptr, layout) };
+            self.live_allocations.set(self.live_allocations.get() - 1);
+            assert!(!self.panic_next.replace(false), "planned deallocation panic");
+        }
     }
 
     // SAFETY: allocations and deallocations use `Global`. The callback only
@@ -577,6 +602,58 @@ mod tests {
             assert!(LocalChunk::dec_ref(acquired));
             provider.release(acquired);
         }
+    }
+
+    #[test]
+    fn exact_cache_boundary_one_shot_is_freed_before_reacquisition() {
+        let provider = LocalChunkProvider::new(Global, ChunkProviderConfig::new(8192, 4096));
+        let raw_payload = 8192 - LocalChunk::<Global>::header_size();
+        let min_payload = raw_payload - (mem::align_of::<usize>() - 1);
+        let rounded_payload = min_payload.next_multiple_of(mem::align_of::<usize>());
+        assert_eq!(LocalChunk::<Global>::footprint(rounded_payload).unwrap(), 8192);
+
+        let first = provider.acquire_oversized(min_payload).unwrap();
+        assert_eq!(provider.bytes_allocated(), 8192);
+        // SAFETY: the test owns the freshly acquired reference.
+        unsafe {
+            assert!(LocalChunk::dec_ref(first));
+            provider.release(first);
+        }
+        assert_eq!(provider.bytes_allocated(), 0);
+
+        let second = provider.acquire_oversized(min_payload).unwrap();
+        assert_eq!(provider.bytes_allocated(), 8192);
+        // SAFETY: the test owns the freshly acquired reference.
+        unsafe {
+            assert!(LocalChunk::dec_ref(second));
+            provider.release(second);
+        }
+        assert_eq!(provider.bytes_allocated(), 0);
+    }
+
+    #[test]
+    fn provider_drop_releases_untouched_cache_tail_after_panic() {
+        let panic_next = Rc::new(Cell::new(true));
+        let live_allocations = Rc::new(Cell::new(0));
+        let allocator = PanicOnceDeallocator {
+            panic_next,
+            live_allocations: Rc::clone(&live_allocations),
+        };
+        let provider = LocalChunkProvider::new(allocator, ChunkProviderConfig::default());
+        for _ in 0..3 {
+            let chunk = provider.allocate_fresh(SizeClass::ZERO).unwrap();
+            // SAFETY: the test owns each fresh reference and returns it to the
+            // provider cache before triggering provider cleanup.
+            unsafe {
+                assert!(LocalChunk::dec_ref(chunk));
+                provider.release(chunk);
+            }
+        }
+        assert_eq!(live_allocations.get(), 3);
+
+        let result = catch_unwind(AssertUnwindSafe(|| drop(provider)));
+        assert!(result.is_err());
+        assert_eq!(live_allocations.get(), 0);
     }
 
     #[test]

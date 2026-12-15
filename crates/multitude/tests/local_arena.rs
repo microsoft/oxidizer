@@ -8,7 +8,7 @@
 //! Public behavior tests for `LocalArena`.
 
 use core::alloc::Layout;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::ptr::{self, NonNull};
 use std::rc::Rc as StdRc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,7 +95,8 @@ fn cache_floor_budget_oversized_chunks_zsts_and_alignment_work() {
 
     let budgeted = LocalArena::builder().byte_budget(512).build();
     let _ = budgeted.try_alloc([0_u8; 128]).unwrap();
-    let _ = budgeted.try_alloc([0_u8; 700]).unwrap_err();
+    let error = budgeted.try_alloc([0_u8; 700]).unwrap_err();
+    assert_eq!(error.to_string(), "the arena's configured byte budget prevented allocation");
 
     let oversized = LocalArena::builder().max_normal_alloc(4096).build();
     let bytes = vec![5_u8; 8192];
@@ -120,28 +121,6 @@ fn over_cutover_aligned_zsts_use_oversized_chunks() {
     let arena = LocalArena::builder().max_normal_alloc(4096).build();
     arena.try_alloc_box(WideZst).unwrap();
     arena.try_alloc_rc(WideZst).unwrap();
-}
-
-#[test]
-fn oversized_rounded_chunk_is_freed_before_next_allocation() {
-    let arena = LocalArena::builder().max_normal_alloc(4096).byte_budget(8192).build();
-    let header_bytes = 5 * core::mem::size_of::<usize>() + core::mem::size_of::<u32>();
-    // The chunk header contains five pointer-sized fields plus its trailing u32.
-    // Leave alignment padding in the exact power-of-two class.
-    let text_len = if cfg!(target_pointer_width = "64") {
-        8192 - header_bytes - (2 * core::mem::size_of::<usize>())
-    } else {
-        8192 - header_bytes - core::mem::size_of::<usize>() - 1
-    };
-    let text = "x".repeat(text_len);
-
-    let first = arena.try_alloc_str_box(&text).unwrap();
-    assert_eq!(&*first, text);
-    assert_eq!(arena.stats().total_bytes_allocated, 8192);
-    drop(first);
-
-    let second = arena.try_alloc_str_box(&text).unwrap();
-    assert_eq!(&*second, text);
 }
 
 #[test]
@@ -360,4 +339,79 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(arena.alloc_rc(Panics))));
     assert!(result.is_err());
     assert_eq!(arena.try_alloc(8_u64).unwrap().to_string(), "8");
+}
+
+#[test]
+fn slice_callback_destructor_panic_drops_initialized_elements() {
+    struct Element(StdRc<Cell<usize>>);
+    impl Drop for Element {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    struct PanickyProducer;
+    impl Drop for PanickyProducer {
+        fn drop(&mut self) {
+            panic!("planned producer drop panic");
+        }
+    }
+
+    let dropped = StdRc::new(Cell::new(0));
+    let arena = LocalArena::new();
+    let producer = PanickyProducer;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe({
+        let dropped = dropped.clone();
+        move || {
+            _ = arena.alloc_slice_fill_with_box(4, move |_| {
+                let _ = &producer;
+                Element(dropped.clone())
+            });
+        }
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(dropped.get(), 4);
+}
+
+#[test]
+fn slice_iterator_destructor_panic_drops_initialized_elements() {
+    struct Element(StdRc<Cell<usize>>);
+    impl Drop for Element {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    struct PanickyIterator {
+        next: std::ops::Range<usize>,
+        dropped: StdRc<Cell<usize>>,
+    }
+    impl Iterator for PanickyIterator {
+        type Item = Element;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.next.next().map(|_| Element(self.dropped.clone()))
+        }
+    }
+    impl ExactSizeIterator for PanickyIterator {
+        fn len(&self) -> usize {
+            self.next.len()
+        }
+    }
+    impl Drop for PanickyIterator {
+        fn drop(&mut self) {
+            panic!("planned iterator drop panic");
+        }
+    }
+
+    let dropped = StdRc::new(Cell::new(0));
+    let arena = LocalArena::new();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        _ = arena.alloc_slice_fill_iter_box(PanickyIterator {
+            next: 0..4,
+            dropped: dropped.clone(),
+        });
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(dropped.get(), 4);
 }

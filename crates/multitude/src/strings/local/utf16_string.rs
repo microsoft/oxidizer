@@ -975,7 +975,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         // length-prefixed `[u16]` chunk layout. The chunk `+1` transfers from
         // `units` (kept from dropping) to the new `LocalBox<Utf16Str>`; `thin_ptr`
         // keeps chunk-wide provenance and the payload is `u16`-aligned.
-        Ok(unsafe { LocalBox::<crate::strings::Utf16Str, A>::from_raw(units.thin_ptr()) })
+        Ok(unsafe { LocalBox::<crate::strings::Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(units.thin_ptr())) })
     }
 
     /// Freeze into a non-atomic `LocalRc<Utf16Str>`. [`LocalRc::from`](crate::LocalRc) is the
@@ -1039,7 +1039,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         // that `LocalRc<Utf16Str>` expects, and the chunk `+1` transfers from `units`
         // (kept from dropping) to the new `LocalRc<Utf16Str>`; `thin_ptr` keeps
         // chunk-wide provenance and the payload is `u16`-aligned.
-        Ok(unsafe { LocalRc::<crate::strings::Utf16Str, A>::from_raw(units.thin_ptr()) })
+        Ok(unsafe { LocalRc::<crate::strings::Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(units.thin_ptr())) })
     }
 
     /// Remove and drain the characters in the `u16` index range.

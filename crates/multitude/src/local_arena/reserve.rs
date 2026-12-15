@@ -70,7 +70,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     pub(crate) fn try_reserve_freezable_slice<T>(&self, len: usize) -> Option<Uninit<'_, [T]>> {
         let ticket = self
             .current()
-            .try_alloc_freezable_slice_local::<crate::internal::thin_dst::LocalStrong, T>(len, &self.current_has_reference)?;
+            .try_alloc_freezable_slice_local::<T>(len, &self.current_has_reference)?;
         // SAFETY: reference handouts retain the chunk for this borrow.
         Some(unsafe { ticket.rebind() })
     }

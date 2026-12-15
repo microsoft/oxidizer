@@ -627,7 +627,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // eagerly in its own `Drop` and adopts that +1 via
         // `LocalBox::from_raw`.
         self.impl_alloc_smart_with::<T, F>(f)
-            .map(|ptr| unsafe { LocalBox::from_raw(ptr.cast::<u8>()) })
+            .map(|ptr| unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
     /// Shared fast-path body for the `alloc_rc` family,
@@ -643,7 +643,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // freshly-written `T` whose chunk prefix holds a strong count of 1 and
         // whose hosting chunk it took a `+1` on; the pointer lies in the chunk's
         // first tile. That is exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(thin) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
     }
 
     /// Raw scalar smart allocation returning the thin payload pointer (before

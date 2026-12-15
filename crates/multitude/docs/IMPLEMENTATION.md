@@ -13,6 +13,9 @@ header recovery, payload access, reference changes, cache links, and teardown.
 type remains part of every pointer path, so a handle cannot adopt a chunk from
 the other family.
 
+`ChunkOps` selects the freezable prefix for its chunk family. Its intrusive
+retired-list link also retains the chunk family in the pointer type.
+
 ## Local chunk ownership
 
 `LocalChunk` stores its chunk reference count in `Cell<usize>`. The local
@@ -44,6 +47,10 @@ atomic alignment requirement. The value metadata and chunk-header recovery
 remain common, but construction always selects a local or atomic chunk family.
 This separation prevents a mismatched local handle and atomic chunk from being
 combined through a raw-pointer conversion.
+
+Local smart-owner constructors adopt a family-tagged thin payload. This keeps
+the local chunk family attached to the pointer until the constructor transfers
+the payload and its chunk reference into the handle.
 
 ## Reentrant refill
 

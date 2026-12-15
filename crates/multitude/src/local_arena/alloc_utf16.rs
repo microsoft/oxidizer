@@ -148,7 +148,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // of 1 and whose chunk it took a `+1` on, all within the chunk's first
         // tile. `Utf16Str` and `[u16]` share that storage layout, so adopting it
         // as `LocalRc<Utf16Str, A>` is sound — exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(thin.cast::<u8>()) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
     }
 
     /// Copy `s` into the arena and return a `LocalBox<Utf16Str>`.
@@ -193,7 +193,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // count written into the metadata prefix and a fresh chunk `+1`
             // adopted. `Utf16Str` and `[u16]` share that length-prefixed layout,
             // so `LocalBox::from_raw` reconstructs an owning `LocalBox<Utf16Str>`.
-            unsafe { LocalBox::<Utf16Str, A>::from_raw(ptr.cast::<u8>()) })
+            unsafe { LocalBox::<Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
     /// Transcode `s` from UTF-8 to UTF-16 and return an `LocalRc<Utf16Str>`.
@@ -310,7 +310,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // metadata prefix and adopts a fresh chunk `+1`. `Utf16Str` and
             // `[u16]` share that length-prefixed layout, so `LocalBox::from_raw`
             // reconstructs an owning `LocalBox<Utf16Str>`.
-            unsafe { LocalBox::<Utf16Str, A>::from_raw(ptr.cast::<u8>()) })
+            unsafe { LocalBox::<Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
     /// Create a new, empty growable [`LocalUtf16String`](crate::strings::LocalUtf16String) backed by this arena.
@@ -441,7 +441,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // count of 1 and whose chunk it took a `+1` on, all within the chunk's
         // first tile. `Utf16Str` shares the `[u16]` storage layout, so adopting
         // it as `LocalRc<Utf16Str, A>` is sound — exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(thin.cast::<u8>()) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
     }
 
     /// Raw UTF-8→UTF-16 transcode returning the thin `u16` payload pointer

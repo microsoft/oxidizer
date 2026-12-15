@@ -29,8 +29,10 @@ use allocator_api2::alloc::Allocator;
 
 use crate::AllocError;
 use crate::internal::chunk_alloc::{chunk_alloc_size, decode_capacity, encode_capacity, is_one_shot};
+use crate::internal::chunk_ops::{ChunkLink, ChunkOps};
 use crate::internal::chunk_provider::ChunkProvider;
 use crate::internal::constants::{CHUNK_ALIGN, SizeClass, refcount_overflow_abort};
+use crate::internal::thin_dst::AtomicStrong;
 use crate::sync_fence::fence;
 
 #[cfg(test)]
@@ -145,7 +147,8 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// # Safety
     ///
-    /// `value` must point into the first 64 KiB tile of a live `Self` chunk.
+    /// `value` must point into the first `CHUNK_ALIGN` bytes of a live `Self`
+    /// chunk whose allocation base is aligned to `CHUNK_ALIGN`.
     pub(crate) unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
         let offset_within_chunk = (value.as_ptr() as usize) & (CHUNK_ALIGN - 1);
         // SAFETY: the smart-pointer invariant guarantees `value` lies
@@ -302,24 +305,6 @@ impl<A: Allocator + Clone> Chunk<A> {
         self.ref_count.store(count, Ordering::Relaxed);
     }
 
-    /// Releases one strong ref and routes zero-ref chunks through
-    /// [`teardown_and_release`](Self::teardown_and_release).
-    ///
-    /// # Safety
-    ///
-    /// Caller must hold exactly one strong reference to `chunk` that
-    /// is being released by this call; after the call returns the
-    /// caller must not dereference `chunk` again.
-    pub(in crate::internal) unsafe fn release_one_ref(chunk: NonNull<Self>) {
-        // SAFETY: caller holds a +1 we are releasing. `dec_ref`
-        // observes the previous refcount; if it returns true the
-        // caller holds the unique remaining reference and we route
-        // through `teardown_and_release`.
-        if Self::dec_ref(chunk) {
-            Self::teardown_and_release(chunk);
-        }
-    }
-
     /// Atomically reserves `n` additional strong references. Aborts on
     /// overflow.
     ///
@@ -472,63 +457,54 @@ impl<A: Allocator + Clone> Chunk<A> {
     }
 }
 
-impl<A: Allocator + Clone> super::chunk_ops::ChunkOps<A> for Chunk<A> {
-    #[inline]
+// SAFETY: the header layout, CHUNK_ALIGN recovery, pointer range, and atomic
+// reference transitions satisfy `ChunkOps`. A successful decrement that reaches
+// zero runs an Acquire fence, pairing with all preceding Release decrements and
+// giving its caller exclusive reclamation rights.
+unsafe impl<A: Allocator + Clone> ChunkOps<A> for Chunk<A> {
+    type FreezablePrefix = AtomicStrong;
+
     unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
         // SAFETY: forwarded from the caller.
         unsafe { Self::header_from_value_ptr(value) }
     }
 
-    #[inline]
     unsafe fn header_to_fat(header: *mut u8) -> *mut Self {
         // SAFETY: forwarded from the caller.
         unsafe { Self::header_to_fat(header) }
     }
 
-    #[inline]
     unsafe fn payload_ptr(chunk: NonNull<Self>) -> NonNull<u8> {
         // SAFETY: forwarded from the caller.
         unsafe { Self::payload_ptr(chunk) }
     }
 
-    #[inline]
     unsafe fn capacity(chunk: NonNull<Self>) -> usize {
         // SAFETY: trait callers keep `chunk` live for the duration of the call.
         unsafe { chunk.as_ref() }.capacity()
     }
 
-    #[inline]
     unsafe fn dec_ref(chunk: NonNull<Self>) -> bool {
         // SAFETY: forwarded from the caller.
         unsafe { Self::dec_ref(chunk) }
     }
 
-    #[inline]
     unsafe fn teardown_and_release(chunk: NonNull<Self>) {
         // SAFETY: forwarded from the caller.
         unsafe { Self::teardown_and_release(chunk) };
     }
 
-    #[inline]
-    unsafe fn refund_refs_and_release_one(chunk: NonNull<Self>, refund: usize) -> bool {
+    unsafe fn next(chunk: NonNull<Self>) -> ChunkLink<Self> {
         // SAFETY: forwarded from the caller.
-        unsafe { Self::refund_refs_and_release_one(chunk, refund) }
+        unsafe { ChunkLink::from_header(Self::next(chunk)) }
     }
 
-    #[inline]
-    unsafe fn next(chunk: NonNull<Self>) -> *mut u8 {
+    unsafe fn set_next(chunk: NonNull<Self>, next: ChunkLink<Self>) {
         // SAFETY: forwarded from the caller.
-        unsafe { Self::next(chunk) }
-    }
-
-    #[inline]
-    unsafe fn set_next(chunk: NonNull<Self>, next: *mut u8) {
-        // SAFETY: forwarded from the caller.
-        unsafe { Self::set_next(chunk, next) };
+        unsafe { Self::set_next(chunk, next.as_ptr()) };
     }
 
     #[cfg(any(test, feature = "stats"))]
-    #[inline]
     unsafe fn record_retire(chunk: NonNull<Self>, wasted: u32) {
         // SAFETY: forwarded from the caller.
         unsafe { Self::record_retire(chunk, wasted) };

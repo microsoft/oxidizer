@@ -21,9 +21,9 @@ use core::cell::UnsafeCell;
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk::Chunk;
-use super::chunk_mutator::ChunkMutator;
-use super::chunk_ops::ChunkOps;
+use crate::internal::chunk::Chunk;
+use crate::internal::chunk_mutator::ChunkMutator;
+use crate::internal::chunk_ops::ChunkOps;
 
 /// Interior-mutable single-slot holder for a [`ChunkMutator`]. See
 /// module docs for the soundness contract.

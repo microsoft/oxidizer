@@ -332,7 +332,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // fully-initialized `[T]` whose chunk prefix holds a strong count of 1
         // and whose hosting chunk it took a `+1` on; the pointer lies in the
         // chunk's first tile. That is exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(thin) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
     }
 
     /// Raw copy path returning the thin payload pointer (before adoption into a
@@ -398,7 +398,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // fully-initialized `[T]` whose chunk prefix holds a strong count of 1
         // and whose hosting chunk it took a `+1` on; the pointer lies in the
         // chunk's first tile. That is exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(thin) })
+        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
     }
 
     /// Raw closure-fill path returning the thin payload pointer (before

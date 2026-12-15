@@ -14,7 +14,7 @@ use allocator_api2::alloc::{Allocator, Global};
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::constants::refcount_overflow_abort;
 use crate::internal::local_chunk::LocalChunk;
-use crate::internal::thin_dst;
+use crate::internal::thin_dst::{self, LocalPayload};
 use crate::thin_smart_ptr_common::impl_thin_smart_ptr_common;
 use crate::vec::LocalVec;
 use crate::{Coercion, HandleMetadata, SmartPointerPointee};
@@ -159,7 +159,7 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     /// # Safety
     ///
     /// - `thin` must reference the payload of a fully-initialized `T` whose
-    ///   storage was bump-allocated from a [`Chunk<A>`](crate::internal::chunk::Chunk)
+    ///   storage was bump-allocated from a `LocalChunk<A>`
     ///   via the [`LocalStrong`](crate::internal::thin_dst::LocalStrong) allocator
     ///   path: a non-atomic `u32` strong count and any allocation-resident
     ///   metadata must already be initialized in the chunk prefix.
@@ -169,7 +169,8 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     ///   new `LocalRc` family, and the strong count must account for this handle.
     /// - `thin` must lie within the first `CHUNK_ALIGN` bytes of the chunk.
     #[inline]
-    pub(crate) unsafe fn from_raw(thin: NonNull<u8>) -> Self {
+    pub(crate) unsafe fn from_raw(thin: LocalPayload<A>) -> Self {
+        let thin = thin.into_raw();
         Self {
             ptr: thin,
             metadata: T::metadata_from_allocation(thin),
@@ -185,7 +186,8 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     /// allocation must carry the strong-count and chunk references required by
     /// [`Self::from_raw`].
     #[inline]
-    pub(crate) unsafe fn from_raw_with_metadata(thin: NonNull<u8>, metadata: T::Metadata) -> Self {
+    pub(crate) unsafe fn from_raw_with_metadata(thin: LocalPayload<A>, metadata: T::Metadata) -> Self {
+        let thin = thin.into_raw();
         Self {
             ptr: thin,
             metadata: T::store_metadata(metadata),
@@ -288,7 +290,7 @@ impl<T, A: Allocator + Clone> LocalRc<T, A> {
         // SAFETY: the coercion produced the vtable for the initialized value at
         // `payload`; the consumed handle's strong and chunk references transfer to
         // the returned handle.
-        unsafe { LocalRc::from_raw_with_metadata(payload, metadata) }
+        unsafe { LocalRc::from_raw_with_metadata(LocalPayload::new(payload), metadata) }
     }
 
     /// Converts this pinned owner into a pinned trait-object owner.
@@ -342,7 +344,7 @@ impl<T, A: Allocator + Clone> LocalRc<MaybeUninit<T>, A> {
         // initialized, valid `T`. `MaybeUninit<T>` and `T` share the same
         // strong-prefix chunk layout, so the thin pointer (whose chunk `+1` is
         // transferred via `mem::forget(self)`) reconstructs a valid `LocalRc<T>`.
-        unsafe { LocalRc::from_raw(thin) }
+        unsafe { LocalRc::from_raw(LocalPayload::new(thin)) }
     }
 }
 
@@ -376,7 +378,7 @@ impl<T, A: Allocator + Clone> LocalRc<[MaybeUninit<T>], A> {
         // `T`. `[MaybeUninit<T>]` and `[T]` share the same strong-prefix chunk
         // layout and length metadata, so the thin pointer (whose chunk `+1` is
         // transferred via `mem::forget(self)`) reconstructs a valid `LocalRc<[T]>`.
-        unsafe { LocalRc::from_raw(thin) }
+        unsafe { LocalRc::from_raw(LocalPayload::new(thin)) }
     }
 }
 
@@ -451,8 +453,9 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // chunk's +1 *before* `T::drop` so a panicking destructor still releases
         // the chunk via `ChunkRef`'s `Drop`.
         //
-        // SAFETY: `ptr` is hosted in a 64K-aligned `Chunk` holding exactly one
-        // outstanding +1 for this whole allocation; `from_value_ptr` adopts it.
+        // SAFETY: `ptr` is hosted in a CHUNK_ALIGN-aligned `LocalChunk` holding
+        // exactly one outstanding +1 for this allocation; `from_value_ptr`
+        // adopts it.
         // The value is a valid `T` and is dropped exactly once (on the strong →
         // 0 transition).
         unsafe {

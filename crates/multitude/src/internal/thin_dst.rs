@@ -19,12 +19,42 @@
 //! immediately before it and are read with [`ptr::read_unaligned`];
 //! trait-object vtable pointers are stored in each handle instead.
 
+use core::marker::PhantomData;
 use core::mem;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::AtomicU32;
 
 use allocator_api2::alloc::Allocator;
 use ptr_meta::{DynMetadata, Pointee};
+
+/// A thin payload pointer known to originate from a `LocalChunk<A>`.
+///
+/// Local owner adoption accepts this wrapper instead of a bare payload so the
+/// chunk family and allocator type cannot be discarded at that boundary.
+pub(crate) struct LocalPayload<A: Allocator + Clone> {
+    pointer: NonNull<u8>,
+    allocator: PhantomData<A>,
+}
+
+impl<A: Allocator + Clone> LocalPayload<A> {
+    /// Tags a thin local-chunk payload for adoption.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must lie in the payload of a live `LocalChunk<A>`, and the
+    /// caller must own the references required by the adopting local owner.
+    pub(crate) const unsafe fn new(pointer: NonNull<u8>) -> Self {
+        Self {
+            pointer,
+            allocator: PhantomData,
+        }
+    }
+
+    /// Returns the tagged thin payload.
+    pub(crate) const fn into_raw(self) -> NonNull<u8> {
+        self.pointer
+    }
+}
 
 /// Selects where pointee metadata is stored.
 ///
@@ -296,9 +326,11 @@ pub(crate) const fn arc_block_align(value_align: usize) -> usize {
 ///
 /// # Safety
 ///
-/// Implementations must make `block_align` and `write_one` agree: a base
-/// aligned to `block_align(value_align)` must support the exact strong-count
-/// write performed by `write_one`.
+/// `block_align(value_align)` must return a valid power-of-two alignment that
+/// is at least `value_align` and supports the exact strong-count write made by
+/// `write_one`. `write_one` must initialize only the first `STRONG_BYTES` bytes
+/// of a reservation with the representation expected by the matching owner,
+/// without modifying allocation metadata or payload.
 pub(crate) unsafe trait StrongPrefix {
     /// Reservation block alignment given the value's alignment.
     fn block_align(value_align: usize) -> usize;

@@ -72,7 +72,7 @@ impl<A: Allocator + Clone> From<LocalBox<Utf16Str, A>> for LocalBox<[u16], A> {
         let me = ManuallyDrop::new(s);
         // SAFETY: `Utf16Str` and `[u16]` have identical layout and metadata.
         // `ManuallyDrop` transfers the owned chunk reference to the result.
-        unsafe { Self::from_raw(me.thin_ptr()) }
+        unsafe { Self::from_raw(crate::internal::thin_dst::LocalPayload::new(me.thin_ptr())) }
     }
 }
 
@@ -83,6 +83,6 @@ impl<A: Allocator + Clone> From<LocalRc<Utf16Str, A>> for LocalRc<[u16], A> {
         let me = ManuallyDrop::new(s);
         // SAFETY: `Utf16Str` and `[u16]` have identical layout and metadata, and
         // `ManuallyDrop` transfers the non-atomic strong reference.
-        unsafe { Self::from_raw(me.thin_ptr()) }
+        unsafe { Self::from_raw(crate::internal::thin_dst::LocalPayload::new(me.thin_ptr())) }
     }
 }
