@@ -3,7 +3,7 @@
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::Arena;
+use crate::{Arena, LocalArena};
 
 /// Build a collection from an iterator, allocating into a user-supplied arena.
 ///
@@ -29,4 +29,10 @@ pub trait FromIteratorIn<'a, T, A: Allocator + Clone = Global>: Sized {
     /// assert_eq!(values.as_slice(), &[2, 4]);
     /// ```
     fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, arena: &'a Arena<A>) -> Self;
+}
+
+/// Builds a collection from an iterator backed by a local arena.
+pub trait LocalFromIteratorIn<'a, T, A: Allocator + Clone = Global>: Sized {
+    /// Builds the collection from `iter`, allocating into `arena`.
+    fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, arena: &'a LocalArena<A>) -> Self;
 }

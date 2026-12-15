@@ -1036,7 +1036,7 @@ pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A
     // successful initialization.
     unsafe {
         chunk_ptr.as_ref().inc_ref();
-        ChunkRef::<A>::adopt(chunk_ptr)
+        ChunkRef::<A, Chunk<A>>::adopt(chunk_ptr)
     }
 }
 

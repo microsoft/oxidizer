@@ -3,6 +3,11 @@
 
 #![expect(clippy::inline_always, reason = "hot bump-allocator helpers must inline into their callers")]
 
+//! Multithreaded counterpart to [`local_arena`](crate::local_arena).
+//!
+//! Keep both arena families aligned with the parity checklist in
+//! `docs/IMPLEMENTATION.md`.
+
 use alloc::sync::Arc as StdArc;
 use core::any::type_name;
 use core::cell::Cell;
@@ -836,8 +841,10 @@ impl<A: Allocator + Clone> Arena<A> {
     /// arena reserved (so it lies within the first `CHUNK_ALIGN` bytes of a
     /// live chunk this arena keeps pinned for the buffer's lifetime).
     #[inline]
-    pub(crate) unsafe fn freeze_acquire_chunk_ref(&self, value_ptr: NonNull<u8>) -> ChunkRef<A> {
-        let header = Chunk::<A>::header_from_value_ptr(value_ptr);
+    pub(crate) unsafe fn freeze_acquire_chunk_ref(&self, value_ptr: NonNull<u8>) -> ChunkRef<A, Chunk<A>> {
+        // SAFETY: `value_ptr` came from a freezable buffer in this arena's
+        // first chunk tile, as required by this function's contract.
+        let header = unsafe { Chunk::<A>::header_from_value_ptr(value_ptr) };
         // SAFETY: `header` carries full chunk-allocation provenance (caller
         // contract: `value_ptr` lies in a live chunk this arena pinned).
         let chunk = unsafe { NonNull::new_unchecked(Chunk::<A>::header_to_fat(header.as_ptr())) };
@@ -978,6 +985,6 @@ mod alloc_unsized;
 mod alloc_utf16;
 pub(crate) mod alloc_value;
 mod reserve;
-mod retired_local;
+pub(crate) mod retired_local;
 #[cfg(test)]
 mod state_tests;

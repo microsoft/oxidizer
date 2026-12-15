@@ -63,7 +63,11 @@ mod buffer_boundary_tests {
         let _ = arena.alloc(0_u8);
         let current = arena.current();
         let mut head = ArenaBuf::<u64>::new();
-        head.replace_buffer(current.try_alloc_freezable_slice::<u64>(8).unwrap());
+        head.replace_buffer(
+            current
+                .try_alloc_freezable_slice::<crate::internal::thin_dst::AtomicStrong, u64>(8)
+                .unwrap(),
+        );
         head.extend_copy(&[1, 2, 3, 4, 5]);
         let original = head.ptr;
         assert!(head.has_freeze_prefix());

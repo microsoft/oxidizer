@@ -1,15 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Intrusive singly-linked list of retired chunks held alive for `&Arena`.
+//! Intrusive singly-linked list of retired `Chunk` or `LocalChunk` values.
 //!
-//! The arena retains rotated chunks while arena-lifetime allocations still
+//! An arena retains rotated chunks while arena-lifetime allocations still
 //! borrow their storage. Each list entry owns the retiring [`ChunkMutator`]'s
 //! strong reference; escaped smart pointers may own additional references.
 //!
-//! The list uses [`Chunk::next`] for intrusive linkage. [`Arena::refill`]
-//! pushes entries, while reset, drop, and oversized vector growth drain or
-//! splice them.
+//! The list uses the selected chunk type's `next` operations for intrusive
+//! linkage. Arena refill paths push entries, while reset, drop, and oversized
+//! vector growth drain or splice them.
 //!
 //! Clearing the list releases its strong references one at a time. Reentrant
 //! pushes performed by teardown callbacks join the new head and remain visible
@@ -23,6 +23,7 @@ use allocator_api2::alloc::Allocator;
 
 use crate::internal::chunk::Chunk;
 use crate::internal::chunk_mutator::ChunkMutator;
+use crate::internal::chunk_ops::ChunkOps;
 
 /// LIFO list of retired chunks linked through each chunk's own
 /// [`next`](Chunk::next) field.
@@ -31,11 +32,11 @@ use crate::internal::chunk_mutator::ChunkMutator;
 /// metadata-less form keeps the head field 8 bytes and matches the encoding
 /// the cache freelist uses elsewhere in the chunk provider; the fat pointer
 /// is rebuilt via `header_to_fat` when chunks are popped.
-pub(in crate::arena) struct RetiredLocalChunks<A: Allocator + Clone> {
+pub(crate) struct RetiredLocalChunks<A: Allocator + Clone, C: ?Sized + ChunkOps<A> = Chunk<A>> {
     head: Cell<*mut u8>,
-    /// `Chunk<A>` is only referenced via raw pointers from this list; this
-    /// marker propagates `A`'s `Send` / auto-traits to the list type.
-    _marker: PhantomData<ChunkMutator<A>>,
+    /// The selected chunk type is only referenced through raw pointers. This
+    /// marker propagates its `ChunkMutator` auto-traits to the list.
+    _marker: PhantomData<(A, ChunkMutator<A, C>)>,
 }
 
 // SAFETY: when `ChunkMutator<A>` is `Send`, so is this list — every node
@@ -44,9 +45,9 @@ pub(in crate::arena) struct RetiredLocalChunks<A: Allocator + Clone> {
 // from `Cell`, matching the bound `Arena` needs.
 unsafe impl<A: Allocator + Clone + Send + Sync> Send for RetiredLocalChunks<A> {}
 
-impl<A: Allocator + Clone> RetiredLocalChunks<A> {
+impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> RetiredLocalChunks<A, C> {
     #[inline]
-    pub(in crate::arena) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             head: Cell::new(ptr::null_mut()),
             _marker: PhantomData,
@@ -54,7 +55,7 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     }
 
     #[inline]
-    pub(in crate::arena) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.head.get().is_null()
     }
 
@@ -64,7 +65,7 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     /// The mutator's `+1` becomes the list's; its `Drop` is bypassed (via
     /// [`ChunkMutator::forget_into_chunk`]) so the chunk stays pinned for the
     /// `&Arena` borrow (its `Alloc` handles already run their own destructors).
-    pub(in crate::arena) fn push(&self, mutator: ChunkMutator<A>) {
+    pub(crate) fn push(&self, mutator: ChunkMutator<A, C>) {
         let Some(chunk) = mutator.forget_into_chunk() else {
             return;
         };
@@ -72,7 +73,7 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
         // and the owning thread has exclusive access to its `next` link.
         unsafe {
             let prev_head = self.head.replace(chunk.cast::<u8>().as_ptr());
-            Chunk::set_next(chunk, prev_head);
+            C::set_next(chunk, prev_head);
         }
     }
 
@@ -83,7 +84,7 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     /// installed as the list head before release so an unwind cannot make
     /// remaining nodes unreachable. Teardown callbacks can push reentrant
     /// entries onto that head.
-    pub(in crate::arena) fn clear(&self) {
+    pub(crate) fn clear(&self) {
         let mut guard = RetiredLocalDrainGuard { list: self, armed: true };
         self.drain();
         // #[gamma::skip(stmt.delete_assign, reason = "drain leaves the list empty, so the guard's repeated drain cannot affect observable state")]
@@ -105,10 +106,10 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
             // next head is published, and the list's reference prevents
             // cache reuse until this link is cleared.
             unsafe {
-                let fat = Chunk::<A>::header_to_fat(current);
+                let fat = C::header_to_fat(current);
                 let chunk = NonNull::new_unchecked(fat);
-                let next = Chunk::next(chunk);
-                Chunk::set_next(chunk, ptr::null_mut());
+                let next = C::next(chunk);
+                C::set_next(chunk, ptr::null_mut());
                 self.head.set(next);
                 Self::release_retired_chunk(chunk);
             }
@@ -122,26 +123,26 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     /// Caller must have just removed `chunk` from this list and must not
     /// retain any further references to it.
     #[inline]
-    unsafe fn release_retired_chunk(chunk: NonNull<Chunk<A>>) {
+    unsafe fn release_retired_chunk(chunk: NonNull<C>) {
         // SAFETY: caller hands over the list's `+1`. Release the `+1`; if it
         // was the last reference, route through teardown to recycle.
         unsafe {
-            if Chunk::dec_ref(chunk) {
-                Chunk::teardown_and_release(chunk);
+            if C::dec_ref(chunk) {
+                C::teardown_and_release(chunk);
             }
         }
     }
 }
 
 /// Resumes retired-chunk cleanup if the main drain unwinds from a node drop.
-struct RetiredLocalDrainGuard<'a, A: Allocator + Clone> {
+struct RetiredLocalDrainGuard<'a, A: Allocator + Clone, C: ?Sized + ChunkOps<A>> {
     /// List whose nodes remain linked when cleanup unwinds.
-    list: &'a RetiredLocalChunks<A>,
+    list: &'a RetiredLocalChunks<A, C>,
     /// Whether this guard must resume the interrupted drain.
     armed: bool,
 }
 
-impl<A: Allocator + Clone> Drop for RetiredLocalDrainGuard<'_, A> {
+impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> Drop for RetiredLocalDrainGuard<'_, A, C> {
     fn drop(&mut self) {
         // #[gamma::skip(cond.always_true, reason = "a normally disarmed guard has an empty list, so draining it is observationally equivalent")]
         if self.armed {
@@ -150,7 +151,7 @@ impl<A: Allocator + Clone> Drop for RetiredLocalDrainGuard<'_, A> {
     }
 }
 
-impl<A: Allocator + Clone> Drop for RetiredLocalChunks<A> {
+impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> Drop for RetiredLocalChunks<A, C> {
     fn drop(&mut self) {
         self.clear();
     }

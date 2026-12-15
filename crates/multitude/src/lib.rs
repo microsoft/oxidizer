@@ -15,6 +15,63 @@
 //! storage in bulk. Escape-capable handles can retain and reclaim individual
 //! chunks independently.
 //!
+//! # Arena families
+//!
+//! [`Arena`] is the multithreaded family. It can hold atomic [`Arc`] owners and
+//! can move between threads when its backing allocator supports that move.
+//! [`LocalArena`] is the single-threaded family for thread-affine workloads.
+//! The named `Local*` arena, builder, collection, and handle types are neither
+//! `Send` nor `Sync`, even when their contained values implement those traits.
+//!
+//! | Capability | `Arena` family | `LocalArena` family |
+//! |---|---|---|
+//! | Arena | [`Arena`] | [`LocalArena`] |
+//! | Unique escaping owner | [`Box<T>`](Box) | [`LocalBox<T>`](LocalBox) |
+//! | Non-atomic shared owner | [`Rc<T>`](Rc) | [`LocalRc<T>`](LocalRc) |
+//! | Atomic shared owner | [`Arc<T>`](Arc) | not provided |
+//! | Growable UTF-8 text | [`strings::String`] | [`strings::LocalString`] |
+//! | Growable vector | [`vec::Vec`] | [`vec::LocalVec`] |
+//! | UTF-16 text (`utf16` feature) | `strings::Utf16String` | `strings::LocalUtf16String` |
+//! | Borrowed or owned value | [`Cow`] | [`LocalCow`] |
+//! | Arena-aware Serde derive (`serde` feature) | `de::DeserializeIn` | `de::LocalDeserializeIn` |
+//!
+//! Import arena-aware conversion and collection traits explicitly. For
+//! example, use `use multitude::IntoIn as _;` or
+//! `use multitude::LocalIntoIn as _;`, and import `CollectIn` or
+//! `LocalCollectIn` from [`vec`] in the same way. The shared and local
+//! counterparts both define `.into_in()` and `.collect_in()`. Glob-importing
+//! both families in one scope, such as with `use multitude::*;` or
+//! `use multitude::vec::*;`, makes those method calls ambiguous (`E0034`).
+//!
+//! The families share [`Alloc<T>`](Alloc) because that handle borrows the arena
+//! and carries no chunk synchronization state of its own. It inherits `Send` and
+//! `Sync` from `T`; `LocalArena::alloc` can therefore return a thread-mobile
+//! handle even though the named `Local*` types cannot move between threads.
+//! `LocalArena` never permits an `Arc`: moving or sharing an atomic owner would
+//! not make a single-thread chunk provider or its non-atomic chunk counters
+//! thread-safe.
+//! The `bytes` and `bytesbuf` integrations are also exclusive to `Arena`.
+//!
+//! Convenience constructors such as [`Arena::new`] and [`LocalArena::new`] use
+//! defaults. Production services that supply application-owned resources should
+//! use [`Arena::builder`] or [`LocalArena::builder`] and configure the backing
+//! allocator and storage policy there.
+//!
+//! # Local example
+//!
+//! ```
+//! use multitude::LocalArena;
+//!
+//! let arena = LocalArena::new();
+//! let value = arena.alloc_rc(std::rc::Rc::new(42));
+//! let clone = value.clone();
+//! assert_eq!(**clone, 42);
+//! ```
+//!
+//! See the complete [`local_arena`](https://github.com/microsoft/oxidizer/blob/main/crates/multitude/examples/local_arena.rs)
+//! and [`local_serde`](https://github.com/microsoft/oxidizer/blob/main/crates/multitude/examples/local_serde.rs)
+//! examples for thread-affine allocation and derived deserialization.
+//!
 //! # Key properties
 //!
 //! 1. **Flexibility.** Four allocation styles coexist in the same arena: the
@@ -488,6 +545,8 @@ extern crate alloc;
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+#[doc(hidden)]
+pub mod __private;
 mod alloc_handle;
 mod allocator_impl;
 mod arc;
@@ -507,6 +566,12 @@ pub mod dst;
 mod error;
 mod from_in;
 mod internal;
+mod local_allocator_impl;
+mod local_arena;
+mod local_arena_builder;
+mod local_box;
+mod local_cow;
+mod local_rc;
 mod rc;
 pub mod strings;
 mod sync_fence;
@@ -527,6 +592,10 @@ mod bytes;
 #[cfg(any(test, feature = "bytesbuf"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytesbuf")))]
 mod bytesbuf;
+#[cfg(any(test, feature = "bytemuck"))]
+mod local_bytemuck;
+#[cfg(any(test, feature = "zerocopy"))]
+mod local_zerocopy;
 #[cfg(any(test, feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "zerocopy")))]
 pub mod zerocopy;
@@ -542,7 +611,12 @@ pub use self::r#box::Box;
 pub use self::coerce::Coercion;
 pub use self::cow::Cow;
 pub use self::error::AllocError;
-pub use self::from_in::{FromIn, IntoIn};
+pub use self::from_in::{FromIn, IntoIn, LocalFromIn, LocalIntoIn};
 #[doc(hidden)]
 pub use self::internal::thin_dst::{HandleMetadata, MetadataPolicy, SmartPointerPointee};
+pub use self::local_arena::LocalArena;
+pub use self::local_arena_builder::LocalArenaBuilder;
+pub use self::local_box::LocalBox;
+pub use self::local_cow::LocalCow;
+pub use self::local_rc::LocalRc;
 pub use self::rc::Rc;

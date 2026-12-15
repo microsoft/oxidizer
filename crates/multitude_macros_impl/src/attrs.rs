@@ -120,6 +120,34 @@ pub(crate) struct ContainerAttrs {
     pub(crate) enum_representation: EnumRepresentation,
 }
 
+impl ContainerAttrs {
+    /// Reports whether the container selects a non-external enum representation.
+    pub(crate) fn is_tagged_enum(&self) -> bool {
+        !matches!(&self.enum_representation, EnumRepresentation::External)
+    }
+
+    /// Returns the discriminator field for tagged enum representations.
+    pub(crate) fn tag(&self) -> Option<&str> {
+        match &self.enum_representation {
+            EnumRepresentation::Internal { tag } | EnumRepresentation::Adjacent { tag, .. } => Some(tag),
+            EnumRepresentation::External | EnumRepresentation::Untagged => None,
+        }
+    }
+
+    /// Returns the payload field for adjacently tagged enum representations.
+    pub(crate) fn content(&self) -> Option<&str> {
+        match &self.enum_representation {
+            EnumRepresentation::Adjacent { content, .. } => Some(content),
+            EnumRepresentation::External | EnumRepresentation::Internal { .. } | EnumRepresentation::Untagged => None,
+        }
+    }
+
+    /// Reports whether the container selects an untagged enum representation.
+    pub(crate) fn is_untagged(&self) -> bool {
+        matches!(&self.enum_representation, EnumRepresentation::Untagged)
+    }
+}
+
 /// Validates the mutually exclusive Serde enum representation selected by container attributes.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum EnumRepresentation {

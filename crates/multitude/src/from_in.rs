@@ -30,7 +30,35 @@
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::Arena;
+use crate::{Arena, LocalArena};
+
+/// Local-arena counterpart to [`From`] for single-threaded storage.
+pub trait LocalFromIn<'a, T, A: Allocator + Clone = Global>: Sized {
+    /// Builds `Self` from `value`, allocating into `arena`.
+    fn from_in(value: T, arena: &'a LocalArena<A>) -> Self;
+}
+
+/// Local-arena counterpart to [`Into`].
+///
+/// Import this trait explicitly, for example as
+/// `use multitude::LocalIntoIn as _;`. [`IntoIn`] defines the same
+/// `.into_in()` method for the shared arena family. Glob-importing both
+/// families into one scope, such as with `use multitude::*;`, makes
+/// `.into_in()` calls ambiguous (`E0034`).
+pub trait LocalIntoIn<'a, C, A: Allocator + Clone = Global>: Sized {
+    /// Converts `self` into `C`, allocating into `arena`.
+    fn into_in(self, arena: &'a LocalArena<A>) -> C;
+}
+
+impl<'a, T, C, A: Allocator + Clone> LocalIntoIn<'a, C, A> for T
+where
+    C: LocalFromIn<'a, T, A>,
+{
+    #[inline]
+    fn into_in(self, arena: &'a LocalArena<A>) -> C {
+        C::from_in(self, arena)
+    }
+}
 
 /// Arena-aware counterpart to [`From`].
 ///
@@ -59,6 +87,12 @@ pub trait FromIn<'a, T, A: Allocator + Clone = Global>: Sized {
 /// also implement `IntoIn` directly when the corresponding [`FromIn`] impl is
 /// blocked by the orphan rule (e.g. converting a local type into a foreign
 /// one), since the blanket only applies when `C: FromIn<Self>`.
+///
+/// Import this trait explicitly, for example as
+/// `use multitude::IntoIn as _;`. [`LocalIntoIn`] defines the same
+/// `.into_in()` method for the local arena family. Glob-importing both
+/// families into one scope, such as with `use multitude::*;`, makes
+/// `.into_in()` calls ambiguous (`E0034`).
 ///
 /// ```
 /// use multitude::strings::String;

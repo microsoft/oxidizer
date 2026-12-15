@@ -142,7 +142,11 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// Recovers a thin chunk-header pointer from an in-payload pointer.
     ///
     /// Uses [`NonNull::byte_sub`] to preserve provenance.
-    pub(crate) fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
+    ///
+    /// # Safety
+    ///
+    /// `value` must point into the first 64 KiB tile of a live `Self` chunk.
+    pub(crate) unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
         let offset_within_chunk = (value.as_ptr() as usize) & (CHUNK_ALIGN - 1);
         // SAFETY: the smart-pointer invariant guarantees `value` lies
         // within the first `CHUNK_ALIGN` bytes of its chunk, so
@@ -465,6 +469,69 @@ impl<A: Allocator + Clone> Chunk<A> {
         if let Some(provider) = chunk_ref.provider.upgrade() {
             provider.record_wasted_tail(u64::from(wasted));
         }
+    }
+}
+
+impl<A: Allocator + Clone> super::chunk_ops::ChunkOps<A> for Chunk<A> {
+    #[inline]
+    unsafe fn header_from_value_ptr(value: NonNull<u8>) -> NonNull<u8> {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::header_from_value_ptr(value) }
+    }
+
+    #[inline]
+    unsafe fn header_to_fat(header: *mut u8) -> *mut Self {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::header_to_fat(header) }
+    }
+
+    #[inline]
+    unsafe fn payload_ptr(chunk: NonNull<Self>) -> NonNull<u8> {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::payload_ptr(chunk) }
+    }
+
+    #[inline]
+    unsafe fn capacity(chunk: NonNull<Self>) -> usize {
+        // SAFETY: trait callers keep `chunk` live for the duration of the call.
+        unsafe { chunk.as_ref() }.capacity()
+    }
+
+    #[inline]
+    unsafe fn dec_ref(chunk: NonNull<Self>) -> bool {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::dec_ref(chunk) }
+    }
+
+    #[inline]
+    unsafe fn teardown_and_release(chunk: NonNull<Self>) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::teardown_and_release(chunk) };
+    }
+
+    #[inline]
+    unsafe fn refund_refs_and_release_one(chunk: NonNull<Self>, refund: usize) -> bool {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::refund_refs_and_release_one(chunk, refund) }
+    }
+
+    #[inline]
+    unsafe fn next(chunk: NonNull<Self>) -> *mut u8 {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::next(chunk) }
+    }
+
+    #[inline]
+    unsafe fn set_next(chunk: NonNull<Self>, next: *mut u8) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::set_next(chunk, next) };
+    }
+
+    #[cfg(any(test, feature = "stats"))]
+    #[inline]
+    unsafe fn record_retire(chunk: NonNull<Self>, wasted: u32) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::record_retire(chunk, wasted) };
     }
 }
 
