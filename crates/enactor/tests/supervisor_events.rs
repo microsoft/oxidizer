@@ -200,7 +200,7 @@ async fn panic_in_on_start_sends_only_ended(cx: TaskContext) {
         ..Child::default()
     });
 
-    assert_eq!(child.exit().await, ActorExit::Panicked);
+    assert_eq!(within_turns(child.exit()).await, ActorExit::Panicked);
     // `Started` would arrive first, so the first report shows that it was not sent.
     assert_eq!(next(&reports, 1).await, [ended(ActorExit::Panicked)]);
 }

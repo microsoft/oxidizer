@@ -15,6 +15,8 @@ use enactor::{Actor, ActorRef, ActorSystem, Context};
 use futures::poll;
 use performables::sync::channel;
 
+use crate::support::within_turns;
+
 /// Upper bound for completion waits that are expected to succeed.
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -264,8 +266,7 @@ async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
         .stream(futures::stream::iter([LifecycleMessage::Stop]))
         .spawn(LifecycleActor { dropped: Some(dropped) });
 
-    spawned
-        .wait_for_completion(cx.clock(), completion_timeout())
+    within_turns(spawned.wait_for_completion(cx.clock(), completion_timeout()))
         .await
         .expect("self-stopping actor completes");
 

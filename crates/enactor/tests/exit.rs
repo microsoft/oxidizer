@@ -114,7 +114,7 @@ async fn context_stop_reports_stopped(cx: TaskContext) {
 
     spawned.actor().tell(Command::Stop).await.unwrap();
 
-    assert_eq!(spawned.exit().await, ActorExit::Stopped);
+    assert_eq!(within_turns(spawned.exit()).await, ActorExit::Stopped);
 }
 
 #[arty::test]
@@ -180,7 +180,7 @@ async fn context_drain_after_stop_still_stops(cx: TaskContext) {
 
     spawned.actor().tell(Command::StopThenDrain).await.unwrap();
 
-    assert_eq!(spawned.exit().await, ActorExit::Stopped);
+    assert_eq!(within_turns(spawned.exit()).await, ActorExit::Stopped);
 }
 
 #[test]
@@ -245,7 +245,8 @@ fn thread_of_another_runtime_reports_aborted() {
         .scheduler()
         .block_on(async move |cx| {
             let spawned = ActorSystem::new(&cx).builder().thread(foreign).spawn_with((), |()| ExitActor);
-            spawned.exit().await
+            // Arty rejects the spawn here, so the exit needs no work on the other runtime.
+            within_turns(spawned.exit()).await
         })
         .unwrap();
 

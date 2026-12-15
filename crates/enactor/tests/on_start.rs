@@ -93,7 +93,7 @@ async fn stop_in_on_start_ends_the_actor_before_a_queued_message(cx: TaskContext
     let spawned = ActorSystem::new(&cx).builder().spawn(actor);
     spawned.try_tell(1).unwrap();
 
-    assert_eq!(spawned.exit().await, ActorExit::Stopped);
+    assert_eq!(within_turns(spawned.exit()).await, ActorExit::Stopped);
     assert_eq!(received(&events), [Event::Started, Event::ShutDown]);
 }
 
@@ -115,6 +115,6 @@ async fn panic_in_on_start_skips_on_shutdown(cx: TaskContext) {
     let spawned = ActorSystem::new(&cx).builder().spawn(actor);
     spawned.try_tell(1).unwrap();
 
-    assert_eq!(spawned.exit().await, ActorExit::Panicked);
+    assert_eq!(within_turns(spawned.exit()).await, ActorExit::Panicked);
     assert_eq!(received(&events), [Event::Started]);
 }

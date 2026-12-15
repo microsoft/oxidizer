@@ -10,6 +10,7 @@ use enactor::{Actor, ActorSystem, Context};
 use performables::sync::channel;
 
 use crate::lifecycle::{Ack, LifecycleMessage, completion_timeout};
+use crate::support::within_turns;
 
 struct OwnedShutdown {
     entered: Option<channel::OneshotSender<()>>,
@@ -70,7 +71,7 @@ async fn completion_waits_for_owned_shutdown_after_stop_drain_and_context_stop(c
             Shutdown::Drain => actor.drain().await.unwrap(),
             Shutdown::SelfStop => actor.tell(LifecycleMessage::Stop).await.unwrap(),
         }
-        observed.await.unwrap();
+        within_turns(observed).await.unwrap();
         assert!(actor.is_closed());
         actor.wait_for_completion(cx.clock(), Duration::ZERO).await.unwrap_err();
 

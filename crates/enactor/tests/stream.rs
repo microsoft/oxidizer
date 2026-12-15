@@ -9,7 +9,7 @@ use enactor::{Actor, ActorRef, ActorSystem, Context};
 use futures::stream;
 use performables::sync::channel;
 
-use crate::support::yield_now;
+use crate::support::{within_turns, yield_now};
 
 #[derive(Debug)]
 struct SinkActor {
@@ -42,7 +42,7 @@ async fn stream_merges_channel_and_stream(cx: TaskContext) {
     // One channel message plus three stream items reach the same handler.
     let mut received = Vec::new();
     for _ in 0..4 {
-        received.push(rx.recv_async().await.expect("item should arrive"));
+        received.push(within_turns(rx.recv_async()).await.expect("item should arrive"));
     }
     received.sort_unstable();
     assert_eq!(received, [1, 10, 20, 30]);
@@ -63,7 +63,7 @@ async fn stream_delivers_all_stream_items(cx: TaskContext) {
     // With no channel traffic, every stream item still reaches the handler.
     let mut received = Vec::new();
     for _ in 0..5 {
-        received.push(rx.recv_async().await.expect("stream item should arrive"));
+        received.push(within_turns(rx.recv_async()).await.expect("stream item should arrive"));
     }
     received.sort_unstable();
     assert_eq!(received, [0, 1, 2, 3, 4]);
