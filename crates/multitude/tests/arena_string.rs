@@ -18,10 +18,83 @@
 mod common;
 
 use core::cmp::Ordering;
+use core::ops::Bound;
 
 use multitude::strings::String;
 use multitude::vec::CollectIn;
 use multitude::{Arena, FromIn};
+
+fn panic_message(f: impl FnOnce()) -> std::string::String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");
+
+    payload
+        .downcast_ref::<std::string::String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|&message| message.into()))
+        .expect("panic payload must be a string")
+}
+
+#[test]
+fn from_utf16_errors_compare_equal() {
+    let arena = Arena::new();
+    let odd = arena.alloc_string_from_utf16le([0]).unwrap_err();
+    let unpaired = arena.alloc_string_from_utf16le([0, 0xd8]).unwrap_err();
+
+    assert_eq!(odd, unpaired);
+    assert_eq!(unpaired, odd);
+}
+
+#[test]
+fn from_utf16_odd_byte_length_display_is_specific() {
+    let arena = Arena::new();
+    let error = arena.alloc_string_from_utf16le([0]).unwrap_err();
+
+    assert_eq!(error.to_string(), "invalid UTF-16: odd byte length");
+}
+
+#[test]
+fn from_utf16_unpaired_surrogate_display_is_specific() {
+    let arena = Arena::new();
+    let error = arena.alloc_string_from_utf16le([0, 0xd8]).unwrap_err();
+
+    assert_eq!(error.to_string(), "invalid UTF-16: unpaired surrogate");
+}
+
+#[test]
+fn replace_range_reports_overflowing_start_bound() {
+    let arena = Arena::new();
+    let mut value = arena.alloc_string();
+
+    let message = panic_message(|| {
+        value.replace_range((Bound::Excluded(usize::MAX), Bound::Unbounded), "");
+    });
+
+    assert_eq!(message, "replace_range: start bound overflows usize");
+}
+
+#[test]
+fn extend_from_within_reports_overflowing_start_bound() {
+    let arena = Arena::new();
+    let mut value = arena.alloc_string();
+
+    let message = panic_message(|| {
+        value.extend_from_within((Bound::Excluded(usize::MAX), Bound::Unbounded));
+    });
+
+    assert_eq!(message, "extend_from_within: start bound overflows usize");
+}
+
+#[test]
+fn drain_reports_overflowing_start_bound() {
+    let arena = Arena::new();
+    let mut value = arena.alloc_string();
+
+    let message = panic_message(|| {
+        _ = value.drain((Bound::Excluded(usize::MAX), Bound::Unbounded));
+    });
+
+    assert_eq!(message, "drain: start bound overflows usize");
+}
 
 #[test]
 fn clear_and_reuse() {

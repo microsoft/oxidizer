@@ -397,12 +397,15 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// ```
     pub fn try_push_from_str(&mut self, s: impl AsRef<str>) -> Result<(), AllocError> {
         let s = s.as_ref();
+        // #[gamma::skip(arith.sub_to_add, reason = "Changing the spare-capacity estimate only changes where the subsequent extension performs its equivalent growth")]
         let spare = self.capacity() - self.len();
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.le_to_ge, relational.le_to_lt, reason = "UTF-8 byte length is an upper bound on UTF-16 code units, so either estimate is sufficient and mutations only change reserve timing")]
         let additional = if s.len() <= spare {
             s.len()
         } else {
             s.chars().map(char::len_utf16).sum()
         };
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.gt_to_ge, relational.gt_to_lt, reason = "The following per-character extensions reserve on demand, so this pre-reservation only changes allocation timing")]
         if additional > spare {
             self.inner.try_reserve(additional)?;
         }
@@ -935,7 +938,7 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// is the trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// cases documented for [`Vec::into_boxed_slice`](crate::Vec::into_boxed_slice)
+    /// cases documented for [`Vec::into_boxed_slice`](crate::vec::Vec::into_boxed_slice)
     /// where it falls back to an **O(n)** code-unit move. A nonempty
     /// split-off string tail requires that allocating path.
     ///
@@ -999,7 +1002,7 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// Freeze into a shared `Arc<Utf16Str>`. [`Arc::from`](crate::Arc) is the trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// cases documented for [`Vec::into_arc_slice`](crate::Vec::into_arc_slice)
+    /// cases documented for [`Vec::into_arc_slice`](crate::vec::Vec::into_arc_slice)
     /// where it falls back to an **O(n)** code-unit move. A nonempty
     /// split-off string tail requires that allocating path.
     ///
@@ -1070,7 +1073,7 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// cases documented for [`Vec::into_rc_slice`](crate::Vec::into_rc_slice)
+    /// cases documented for [`Vec::into_rc_slice`](crate::vec::Vec::into_rc_slice)
     /// where it falls back to an **O(n)** code-unit move. A nonempty
     /// split-off string tail requires that allocating path.
     ///

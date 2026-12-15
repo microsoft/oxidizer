@@ -946,6 +946,34 @@ fn expect_alloc<T>(r: Result<T, AllocError>) -> T {
 }
 
 #[cfg(test)]
+mod reset_fast_path_tests {
+    use super::Arena;
+
+    #[test]
+    fn reset_clears_fast_path_reference_marker() {
+        let mut arena = Arena::new();
+        let pointer = {
+            let value = arena.alloc(7_u8);
+            (&raw const *value).addr()
+        };
+        assert!(arena.current_has_reference.get());
+        assert!(arena.retired_local.is_empty());
+        _ = {
+            let value = arena.alloc(9_u8);
+            (&raw const *value).addr()
+        };
+        assert!(arena.current_has_reference.get());
+
+        arena.reset();
+
+        assert!(!arena.current_has_reference.get());
+        assert!(arena.retired_local.is_empty());
+        let reused = arena.alloc(11_u8);
+        assert_eq!((&raw const *reused).addr(), pointer);
+    }
+}
+
+#[cfg(test)]
 mod align_guard_tests;
 mod alloc_growable;
 #[cfg(any(test, feature = "hashbrown"))]

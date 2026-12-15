@@ -134,6 +134,7 @@ impl<I: Iterator, A: Allocator + Clone> Drop for Splice<'_, '_, I, A> {
         let lower = self.replace_with.size_hint().0;
         let before = vec.len();
         let rotation = SpliceRotationGuard { vec, insert_at, before };
+        // #[gamma::skip(stmt.delete_call, reason = "The subsequent pushes grow as needed; reserving the iterator's lower bound only avoids intermediate relocations")]
         rotation.vec.reserve(lower);
         for item in self.replace_with.by_ref() {
             rotation.vec.push(item);

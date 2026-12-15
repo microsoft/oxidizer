@@ -30,10 +30,10 @@ use zerocopy::FromZeros;
 
 use crate::{Alloc, AllocError, Arc, Arena, Box, Rc};
 
-/// Zero-cost view over an [`Arena`](crate::Arena) for safe zero-initialized allocation.
+/// Zero-cost view over an [`Arena`] for safe zero-initialized allocation.
 ///
 /// Exposes safe zero-initialized allocation methods for types implementing
-/// the marker trait. Obtained via [`Arena`](crate::Arena)'s ecosystem-specific accessor.
+/// the marker trait. Obtained via [`Arena`]'s ecosystem-specific accessor.
 ///
 /// ```
 /// # #[cfg(feature = "zerocopy")]

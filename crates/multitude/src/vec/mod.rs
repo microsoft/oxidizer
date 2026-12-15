@@ -4,9 +4,10 @@
 //! Arena-backed growable vectors and the [`vec!`](macro@vec) macro.
 //!
 //! [`Vec`] provides the familiar growable-array operations while obtaining its
-//! storage from an [`Arena`]. Create one with [`Arena::alloc_vec`], collect an
-//! iterator with [`CollectIn`], or use [`vec!`](macro@vec). The vector borrows
-//! its arena, so it cannot outlive the arena or overlap a mutable arena reset.
+//! storage from an [`Arena`](crate::Arena). Create one with
+//! [`Arena::alloc_vec`](crate::Arena::alloc_vec), collect an iterator with
+//! [`CollectIn`], or use [`vec!`](macro@vec). The vector borrows its arena, so
+//! it cannot outlive the arena or overlap a mutable arena reset.
 //!
 //! Growth first attempts to extend the most recent bump allocation in place.
 //! Otherwise it reserves a larger arena region and moves live elements there;

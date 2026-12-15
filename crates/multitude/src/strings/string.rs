@@ -744,7 +744,7 @@ impl<'a, A: Allocator + Clone> String<'a, A> {
     /// form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// cases documented for [`Vec::into_boxed_slice`](crate::Vec::into_boxed_slice)
+    /// cases documented for [`Vec::into_boxed_slice`](crate::vec::Vec::into_boxed_slice)
     /// where it falls back to an **O(n)** byte move. A nonempty split-off
     /// string tail requires that allocating path.
     ///
@@ -799,7 +799,7 @@ impl<'a, A: Allocator + Clone> String<'a, A> {
     /// trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// cases documented for [`Vec::into_arc_slice`](crate::Vec::into_arc_slice)
+    /// cases documented for [`Vec::into_arc_slice`](crate::vec::Vec::into_arc_slice)
     /// where it falls back to an **O(n)** byte move. A nonempty split-off
     /// string tail requires that allocating path.
     ///
@@ -860,7 +860,7 @@ impl<'a, A: Allocator + Clone> String<'a, A> {
     /// trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// cases documented for [`Vec::into_rc_slice`](crate::Vec::into_rc_slice)
+    /// cases documented for [`Vec::into_rc_slice`](crate::vec::Vec::into_rc_slice)
     /// where it falls back to an **O(n)** byte move. A nonempty split-off
     /// string tail requires that allocating path.
     ///
@@ -953,6 +953,7 @@ const fn utf8_seq_len(b0: u8) -> usize {
 pub(in crate::strings) fn next_utf8_char<I: Iterator<Item = u8>>(bytes: &mut I) -> Option<char> {
     let b0 = bytes.next()?;
     let len = utf8_seq_len(b0);
+    // #[gamma::skip(literal.int_increment, reason = "All continuation slots are overwritten from the valid UTF-8 stream, and no unused suffix is read")]
     let mut buf = [b0, 0, 0, 0];
     for slot in buf.iter_mut().take(len).skip(1) {
         *slot = bytes.next().expect("valid UTF-8 contains every continuation byte");
@@ -965,6 +966,7 @@ pub(in crate::strings) fn next_utf8_char<I: Iterator<Item = u8>>(bytes: &mut I) 
 /// Decodes the last complete character from a valid UTF-8 byte stream.
 pub(in crate::strings) fn next_back_utf8_char<I: DoubleEndedIterator<Item = u8>>(bytes: &mut I) -> Option<char> {
     let last = bytes.next_back()?;
+    // #[gamma::skip(literal.int_increment, reason = "The backward scan overwrites every slot that contributes to the decoded character")]
     let mut buf = [0_u8; 4];
     buf[3] = last;
     let mut n = 1;

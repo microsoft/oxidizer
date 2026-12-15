@@ -14,6 +14,16 @@
 
 mod common;
 
+fn panic_message(f: impl FnOnce()) -> std::string::String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");
+
+    payload
+        .downcast_ref::<std::string::String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|&message| message.into()))
+        .expect("panic payload must be a string")
+}
+
 mod utf16_smoke {
 
     use multitude::Arena;
@@ -62,6 +72,8 @@ mod utf16_smoke {
 }
 
 mod utf16_string_builder {
+
+    use core::ops::Bound;
 
     use multitude::{Arena, FromIn as _};
     use widestring::utf16str;
@@ -231,6 +243,30 @@ mod utf16_string_builder {
         out.try_push_from_str(&owned).unwrap();
         out.try_push_from_str("!").unwrap();
         assert_eq!(out.as_utf16_str(), utf16str!("hello, 💖!"));
+    }
+
+    #[test]
+    fn extend_from_within_reports_overflowing_start_bound() {
+        let arena = Arena::new();
+        let mut value = arena.alloc_utf16_string();
+
+        let message = crate::panic_message(|| {
+            value.extend_from_within((Bound::Excluded(usize::MAX), Bound::Unbounded));
+        });
+
+        assert_eq!(message, "extend_from_within: start bound overflows usize");
+    }
+
+    #[test]
+    fn drain_reports_overflowing_start_bound() {
+        let arena = Arena::new();
+        let mut value = arena.alloc_utf16_string();
+
+        let message = crate::panic_message(|| {
+            _ = value.drain((Bound::Excluded(usize::MAX), Bound::Unbounded));
+        });
+
+        assert_eq!(message, "drain: start bound overflows usize");
     }
 
     #[test]

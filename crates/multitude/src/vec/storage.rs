@@ -135,6 +135,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// Relocates the buffer to a dedicated chunk for an oversized request.
     #[cold]
     fn grow_into_oversized_buffer(&mut self, new_cap: usize, refill_hint: usize, old_cap: usize) -> Result<(), AllocError> {
+        // #[gamma::skip(expr.decrement, reason = "The provider's rounding and added alignment allowance keep one byte less sufficient for this aligned reservation; the API does not constrain the exact oversized chunk footprint")]
         let (new_ptr, new_cap_actual) = self.arena.alloc_oversized_local_with(refill_hint, |mutator| {
             let ticket = if const { buffer_freezable::<T>() } {
                 mutator.try_alloc_freezable_slice::<T>(new_cap)

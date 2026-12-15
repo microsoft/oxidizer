@@ -234,6 +234,17 @@ fn try_alloc_string_with_capacity_zero_works() {
     assert_eq!(s.len(), 0);
 }
 
+#[cfg(feature = "utf16")]
+#[test]
+fn empty_utf16_lossy_strings_do_not_allocate() {
+    let arena = Arena::builder().byte_budget(0).build();
+    let little = arena.try_alloc_string_from_utf16le_lossy([]).unwrap();
+    let big = arena.try_alloc_string_from_utf16be_lossy([]).unwrap();
+
+    assert!(little.is_empty());
+    assert!(big.is_empty());
+}
+
 #[test]
 fn try_alloc_vec_with_capacity_succeeds() {
     let arena = Arena::new();
@@ -3377,6 +3388,136 @@ mod allocator_impl_paths {
             // Allocator API requires the caller to release the +1 chunk
             // refcount the grow path took; otherwise the chunk leaks.
             alloc.deallocate(grown.cast::<u8>(), new);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_oversized_block_retains_its_chunk() {
+        let tracker = crate::common::TrackingAllocator::new();
+        let arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build();
+        let alloc = &arena;
+        let layout = Layout::from_size_align(5000, 1).unwrap();
+        let allocation = alloc.allocate(layout).unwrap();
+        assert_eq!(tracker.live_chunks(), 1);
+
+        // SAFETY: `allocation` addresses 5000 writable bytes.
+        unsafe {
+            allocation.cast::<u8>().as_ptr().write(0xA5);
+            assert_eq!(allocation.cast::<u8>().as_ptr().read(), 0xA5);
+            alloc.deallocate(allocation.cast::<u8>(), layout);
+        }
+        drop(arena);
+        assert_eq!(tracker.live_chunks(), 0);
+    }
+
+    #[test]
+    fn arena_as_allocator_grows_one_byte_in_place() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let byte = Layout::from_size_align(1, 1).unwrap();
+        let first = alloc.allocate(byte).unwrap();
+        let original = alloc.allocate(byte).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses one writable byte.
+        unsafe { original.as_ptr().write(0xC7) };
+        let larger = Layout::from_size_align(8, 1).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `byte`; `larger` is larger.
+        let grown = unsafe { alloc.grow(original, byte, larger) }.unwrap();
+        assert_eq!(grown.cast::<u8>(), original);
+        // SAFETY: `grown` contains the original initialized byte.
+        assert_eq!(unsafe { grown.cast::<u8>().as_ptr().read() }, 0xC7);
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(grown.cast(), larger);
+            alloc.deallocate(first.cast(), byte);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_grow_realigns_the_destination() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let byte = Layout::from_size_align(1, 1).unwrap();
+        let first = alloc.allocate(byte).unwrap();
+        let original = alloc.allocate(byte).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses one writable byte.
+        unsafe { original.as_ptr().write(0xD3) };
+        let alignment = [2, 4, 8, 16]
+            .into_iter()
+            .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+            .unwrap();
+        let larger = Layout::from_size_align(16, alignment).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `byte`; `larger` is larger.
+        let grown = unsafe { alloc.grow(original, byte, larger) }.unwrap();
+        assert_eq!(grown.cast::<u8>().as_ptr().addr() % alignment, 0);
+        // SAFETY: Grow preserves the original byte in the realigned block.
+        assert_eq!(unsafe { grown.cast::<u8>().as_ptr().read() }, 0xD3);
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(grown.cast(), larger);
+            alloc.deallocate(first.cast(), byte);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_grow_zeroed_realigns_the_destination() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let byte = Layout::from_size_align(1, 1).unwrap();
+        let first = alloc.allocate(byte).unwrap();
+        let original = alloc.allocate(byte).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses one writable byte.
+        unsafe { original.as_ptr().write(0xE1) };
+        let alignment = [2, 4, 8, 16]
+            .into_iter()
+            .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+            .unwrap();
+        let larger = Layout::from_size_align(16, alignment).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `byte`; `larger` is larger.
+        let grown = unsafe { alloc.grow_zeroed(original, byte, larger) }.unwrap();
+        assert_eq!(grown.cast::<u8>().as_ptr().addr() % alignment, 0);
+        // SAFETY: The prefix and zeroed tail are both initialized by grow_zeroed.
+        let bytes = unsafe { grown.as_ref() };
+        assert_eq!(bytes[0], 0xE1);
+        assert!(bytes[1..].iter().all(|byte| *byte == 0));
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(grown.cast(), larger);
+            alloc.deallocate(first.cast(), byte);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_shrink_realigns_and_copies() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let blocker_layout = Layout::from_size_align(1, 1).unwrap();
+        let old_layout = Layout::from_size_align(8, 1).unwrap();
+        let blocker = alloc.allocate(blocker_layout).unwrap();
+        let original = alloc.allocate(old_layout).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses 8 writable bytes.
+        unsafe { original.as_ptr().copy_from_nonoverlapping([1, 2, 3, 4].as_ptr(), 4) };
+        let alignment = [2, 4, 8, 16]
+            .into_iter()
+            .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+            .unwrap();
+        let smaller = Layout::from_size_align(4, alignment).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `old_layout`; `smaller` fits.
+        let shrunk = unsafe { alloc.shrink(original, old_layout, smaller) }.unwrap();
+        assert_eq!(shrunk.cast::<u8>().as_ptr().addr() % alignment, 0);
+        // SAFETY: Shrink copies the retained prefix to its realigned result.
+        assert_eq!(unsafe { shrunk.as_ref() }, &[1, 2, 3, 4]);
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(shrunk.cast(), smaller);
+            alloc.deallocate(blocker.cast(), blocker_layout);
         }
     }
 }

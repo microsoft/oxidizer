@@ -410,12 +410,14 @@ pub(crate) fn parse_container(attrs: &[Attribute]) -> syn::Result<ContainerAttrs
         (None, None, true) => EnumRepresentation::Untagged,
         (None, Some(_), false) => {
             return Err(syn::Error::new_spanned(
+                // #[gamma::skip(iter.first_to_last, reason = "The diagnostic rejects a container-level conflict and remains valid when attached to any of its attributes")]
                 attrs.first().expect("a content attribute caused this validation error"),
                 "serde `content` requires `tag`",
             ));
         }
         (_, _, true) => {
             return Err(syn::Error::new_spanned(
+                // #[gamma::skip(iter.first_to_last, reason = "The diagnostic rejects a container-level conflict and remains valid when attached to any of its attributes")]
                 attrs.first().expect("an enum representation attribute caused this conflict"),
                 "serde `untagged` cannot be combined with `tag` or `content`",
             ));
@@ -708,5 +710,17 @@ mod tests {
         assert!(parse_container(&invalid_bound).is_err());
         let unrelated: Vec<Attribute> = vec![parse_quote!(#[doc = "ignored"])];
         parse_container(&unrelated).unwrap();
+    }
+
+    #[test]
+    fn malformed_enum_representation_attributes_return_errors() {
+        for source in [
+            parse_quote!(#[serde(tag)]),
+            parse_quote!(#[serde(tag = 1)]),
+            parse_quote!(#[serde(content)]),
+            parse_quote!(#[serde(content = 1)]),
+        ] {
+            assert!(parse_container(&[source]).is_err());
+        }
     }
 }

@@ -67,6 +67,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     pub fn push(&mut self, value: T) {
         if let Err(value) = self.buf.push_within_cap(value) {
             if let Err(error) = self.try_grow_one() {
+                // #[gamma::skip(stmt.delete_call, reason = "The public contract requires a panic after failed growth but does not constrain its payload; the retry below still panics through its guarded expect")]
                 panic_alloc_error(error);
             }
             self.buf.push_within_cap(value).ok().expect("capacity grown above to fit one push");

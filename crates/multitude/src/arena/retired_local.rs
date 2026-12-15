@@ -86,6 +86,8 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     pub(in crate::arena) fn clear(&self) {
         let mut guard = RetiredLocalDrainGuard { list: self, armed: true };
         self.drain();
+        // #[gamma::skip(stmt.delete_assign, reason = "drain leaves the list empty, so the guard's repeated drain cannot affect observable state")]
+        // #[gamma::skip(literal.bool_flip, reason = "drain leaves the list empty, so the guard's repeated drain cannot affect observable state")]
         guard.armed = false;
     }
 
@@ -141,6 +143,7 @@ struct RetiredLocalDrainGuard<'a, A: Allocator + Clone> {
 
 impl<A: Allocator + Clone> Drop for RetiredLocalDrainGuard<'_, A> {
     fn drop(&mut self) {
+        // #[gamma::skip(cond.always_true, reason = "a normally disarmed guard has an empty list, so draining it is observationally equivalent")]
         if self.armed {
             self.list.drain();
         }

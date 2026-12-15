@@ -148,7 +148,7 @@ where
 impl<A: Allocator + Clone> Arena<A> {
     /// Deserialize JSON into an arena-aware value.
     ///
-    /// Owning arena-aware fields such as [`Box<str>`] copy strings into the arena.
+    /// Owning arena-aware fields such as [`Box<str>`](crate::Box) copy strings into the arena.
     /// [`crate::Cow<'de, str>`] fields borrow unescaped strings directly from
     /// `input` and copy strings that require decoding. The return type selects
     /// root ownership.

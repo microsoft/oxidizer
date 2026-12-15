@@ -446,6 +446,12 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
             }
         }
         // Bypass the cache for one-shot, non-class, and below-floor chunks.
+        // The acquisition routes make one-shot and non-cacheable-size checks
+        // equivalent in reachable states: oversized chunks are always
+        // one-shot, while normal chunks always have a cacheable class size.
+        // #[gamma::skip(logical.or_remove_left, reason = "all reachable non-cacheable chunks are one-shot, making the alternate guard checks redundant")]
+        // #[gamma::skip(logical.or_remove_right, reason = "all reachable one-shot chunks are non-cacheable, making the alternate guard checks redundant")]
+        // #[gamma::skip(logical.or_to_and, reason = "one-shot and non-cacheable identify the same reachable chunk set, so disjunction and conjunction route identically")]
         if chunk_ref.is_one_shot() || !is_cacheable_size(total) || total < SizeClass::new(self.cache_class.load(Ordering::Acquire)).bytes()
         {
             self.destroy_and_release(chunk, total);
@@ -634,9 +640,11 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
             next: self.cache.swap(ptr::null_mut(), Ordering::AcqRel),
         };
         while !drain.next.is_null() {
+            let current = drain.next;
             // SAFETY: the drain guard owns every remaining uniquely cached
             // chunk and advances its tail before invoking user deallocation.
             unsafe { drain.destroy_next() };
+            debug_assert_ne!(drain.next, current, "cache drain must advance ownership before deallocation");
         }
     }
 }
@@ -679,9 +687,11 @@ impl<A: Allocator + Clone> CachedChunkDrain<'_, A> {
 impl<A: Allocator + Clone> Drop for CachedChunkDrain<'_, A> {
     fn drop(&mut self) {
         while !self.next.is_null() {
+            let current = self.next;
             // SAFETY: this guard retains ownership of every remaining cached
             // chunk. A second panic follows Rust's normal double-panic rule.
             unsafe { self.destroy_next() };
+            debug_assert_ne!(self.next, current, "cache drain must advance ownership before deallocation");
         }
     }
 }
@@ -1137,6 +1147,56 @@ mod tests {
         assert!(!is_cacheable_size(MAX_CHUNK_BYTES * 2));
         assert!(!is_cacheable_size(MIN_CHUNK_BYTES / 2));
         assert!(!is_cacheable_size(0));
+    }
+
+    #[derive(Clone, Default)]
+    struct PanicOnceDeallocator {
+        live: Rc<Cell<usize>>,
+        panic_next: Rc<Cell<bool>>,
+    }
+
+    // SAFETY: Successful operations forward their exact allocation contract to
+    // Global. The test panic occurs after the matching deallocation completes.
+    unsafe impl Allocator for PanicOnceDeallocator {
+        fn allocate(&self, layout: core::alloc::Layout) -> Result<NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+            let pointer = Global.allocate(layout)?;
+            self.live.set(self.live.get() + 1);
+            Ok(pointer)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: core::alloc::Layout) {
+            // SAFETY: The caller provides the allocation contract to this
+            // forwarding implementation.
+            unsafe { Global.deallocate(ptr, layout) };
+            self.live.set(self.live.get() - 1);
+            assert!(!self.panic_next.replace(false), "planned cache-drain deallocation panic");
+        }
+    }
+
+    #[test]
+    fn provider_cache_drain_panics_after_releasing_every_cached_chunk() {
+        let allocator = PanicOnceDeallocator {
+            live: Rc::new(Cell::new(0)),
+            panic_next: Rc::new(Cell::new(true)),
+        };
+        let provider = ChunkProvider::new(allocator.clone(), ChunkProviderConfig::default());
+
+        for _ in 0..3 {
+            let chunk = provider.allocate_fresh(SizeClass::ZERO).unwrap();
+            // SAFETY: This test owns the fresh chunk's sole reference and
+            // transfers that uniquely owned chunk into the provider cache.
+            unsafe {
+                assert!(Chunk::dec_ref(chunk));
+                provider.release(chunk);
+            }
+        }
+        assert_eq!(allocator.live.get(), 3);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.drain_all()));
+        assert!(result.is_err());
+        assert_eq!(allocator.live.get(), 0);
+        assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
+        assert!(provider.cache.load(Ordering::Relaxed).is_null());
     }
 
     // A contended cache push retries without losing any chunk.

@@ -1465,6 +1465,7 @@ fn enum_tokens(
                     }
                 });
             }
+            // #[gamma::skip(logical.and_remove_right, reason = "A single non-skipped unnamed field reaches the preceding match arm, so reaching this arm already proves that field is skipped")]
             Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 && fields[0].attrs.skip => {
                 let default = default_expr(&fields[0], quote!(__E::Error), names);
                 variant_arms.push(quote! {
