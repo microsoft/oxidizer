@@ -77,17 +77,33 @@ Treat each tracing event that reaches the bridge as trusted input. Do not
 put secrets or personal data into these events. To export such data, emit
 an observed event and classify the sensitive fields.
 
+## Known upstream bug
+
+A bug in `tracing-core` can cause a deadlock when a
+[scoped][__link7] subscriber of this bridge holds
+the last [`Sink`][__link8] clone and is dropped. This requires a
+processor destructor that emits a tracing event, as OpenTelemetry SDK
+providers do with the default `internal-logs` feature of
+`opentelemetry_sdk`. A thread then waits forever, other threads can block in
+`tracing`, and the process can fail to exit. See tracing issues
+[\#3269][__link9] and
+[\#3644][__link10].
+
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_tracing">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbdK2LcemUQUcbHgk-1KVaJXAbGHn_QM8rt_sbaB4y617oc-dhZIKCaG9ic2VydmVkZjAuMzIuMIJwb2JzZXJ2ZWRfdHJhY2luZ2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1P-elmnx_q8bd1fZD0DUvvob-9iF5GDVo5YbLFyG9mU7eAVhZIOCaG9ic2VydmVkZjAuMzIuMIJwb2JzZXJ2ZWRfdHJhY2luZ2UwLjEuMIJndHJhY2luZ2YwLjEuNDQ
  [__link0]: https://docs.rs/observed_tracing/0.1.0/observed_tracing/?search=EnrichedTracingBridge
  [__link1]: https://docs.rs/observed/0.32.0/observed/?search=interop::DynEvent
+ [__link10]: https://github.com/tokio-rs/tracing/issues/3644
  [__link2]: https://docs.rs/observed/0.32.0/observed/?search=interop::emit_dyn_event
  [__link3]: https://docs.rs/observed_tracing/0.1.0/observed_tracing/?search=EnrichedTracingBridge::build_subscriber
  [__link4]: https://docs.rs/observed/0.32.0/observed/?search=Sink::is_interested
  [__link5]: https://docs.rs/observed_tracing/0.1.0/observed_tracing/?search=EnrichedTracingBridge::build
  [__link6]: `tracing_subscriber::registry()`
+ [__link7]: https://docs.rs/tracing/0.1.44/tracing/?search=subscriber::set_default
+ [__link8]: https://docs.rs/observed/0.32.0/observed/?search=Sink
+ [__link9]: https://github.com/tokio-rs/tracing/issues/3269

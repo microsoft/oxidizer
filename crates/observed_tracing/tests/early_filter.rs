@@ -102,12 +102,7 @@ impl EventProcessor for RecordingLogProcessor {
     }
 
     fn process(&self, event: &EventView<'_>) {
-        // Replay sends buffered events to every processor, including destinations
-        // that reject them. Use their real interest query at the recording boundary.
-        let description = event.description();
-        if self.is_interested(&description) {
-            self.events.lock().unwrap().push(description);
-        }
+        self.events.lock().unwrap().push(event.description());
     }
 
     fn flush(&self) -> Result<(), FlushError> {

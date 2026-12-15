@@ -73,6 +73,18 @@
 //! Treat each tracing event that reaches the bridge as trusted input. Do not
 //! put secrets or personal data into these events. To export such data, emit
 //! an observed event and classify the sensitive fields.
+//!
+//! # Known upstream bug
+//!
+//! A bug in `tracing-core` can cause a deadlock when a
+//! [scoped](tracing::subscriber::set_default) subscriber of this bridge holds
+//! the last [`Sink`](observed::Sink) clone and is dropped. This requires a
+//! processor destructor that emits a tracing event, as OpenTelemetry SDK
+//! providers do with the default `internal-logs` feature of
+//! `opentelemetry_sdk`. A thread then waits forever, other threads can block in
+//! `tracing`, and the process can fail to exit. See tracing issues
+//! [#3269](https://github.com/tokio-rs/tracing/issues/3269) and
+//! [#3644](https://github.com/tokio-rs/tracing/issues/3644).
 
 #[cfg(test)]
 testing_aids::init_tracing!();

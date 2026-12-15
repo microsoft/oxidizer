@@ -88,23 +88,25 @@ impl EventProcessor for DelayedEventProcessor {
             return;
         }
 
-        if self.shared.capacity == 0 {
-            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-
         // Capture eagerly before taking the buffer lock so we
         // hold the lock for the minimum window.
-        let captured = CapturedEvent::capture(event, &self.shared.engine);
+        let captured = (self.shared.capacity > 0).then(|| CapturedEvent::capture(event, &self.shared.engine));
         let mut buf = lock_or_recover(&self.shared.buffer);
 
         // Re-check under the lock — initialization may have completed
         // between the `get()` above and acquiring the buffer mutex.
         if let Some(inner) = self.shared.inner.get() {
             drop(buf);
-            forward(inner, &captured.as_view());
+            // Forward the live event, as the fast path does, so each destination applies its own redaction.
+            forward(inner, event);
             return;
         }
+
+        // Without a buffer, count the drop under the lock, so the report of `initialize` includes it.
+        let Some(captured) = captured else {
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
 
         if buf.len() >= self.shared.capacity {
             buf.pop_front();
@@ -173,18 +175,13 @@ impl DelayedInitSender {
     /// buffer through them, and switches the fast path to direct forwarding.
     ///
     /// Consumes `self` — this can only be called once.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the inner processors were not successfully installed (this
-    /// should not happen since the sender is consumed, enforcing single use).
     pub fn initialize<I>(self, processors: I) -> InitializeReport
     where
         I: IntoIterator<Item = Arc<dyn EventProcessor>>,
     {
         let processors: Box<[Arc<dyn EventProcessor>]> = processors.into_iter().collect();
         // set processors right away to avoid blocking incoming telemetry
-        let _ = self.shared.inner.set(processors);
+        let inner = self.shared.inner.get_or_init(|| processors);
 
         // take the whole buffer to minimize lock hold time; new events will go to processors directly
         let buf = {
@@ -194,7 +191,7 @@ impl DelayedInitSender {
 
         let mut replayed = 0usize;
         for event in &buf {
-            forward(self.shared.inner.get().expect("inner processors not set"), &event.as_view());
+            forward(inner, &event.as_view());
             replayed += 1;
         }
 
@@ -249,10 +246,14 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use data_privacy::DataClass;
+    use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
     use observed::{Severity, Sink, SinkId, Value, emit, event};
     use observed_testing::{ExpectedEvent, MockProcessor};
 
     use super::*;
+
+    const SECRET: DataClass = DataClass::new("test", "secret");
 
     #[event("delayed.poison-recovery")]
     #[info("buffered event")]
@@ -282,30 +283,42 @@ mod tests {
     struct InitializingEvent {
         #[unredacted]
         value: InitializingValue,
+        #[data_class(SECRET)]
+        user: &'static str,
     }
 
     #[test]
-    fn initialization_during_capture_delivers_the_event_once() {
+    fn initialization_during_capture_delivers_the_live_event_once() {
         let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
         let sink = Sink::builder(SinkId::new("delayed-init-during-capture"))
             .processors(vec![Arc::into_std_arc(Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc))])
             .clock(tick::SimpleClock::new_frozen())
             .build();
-        let mock = MockProcessor::new();
+        // The destination writes its own marker, which shows that it redacted the event itself.
+        let mock = MockProcessor::with_redaction_engine(
+            RedactionEngine::builder()
+                .add_class_redactor(SECRET, SimpleRedactor::with_mode(SimpleRedactorMode::Insert("destination".into())))
+                .build(),
+        );
 
+        // Capturing `value` initializes the processor, so `process` finds the inner processors only after capture.
         emit!(
             sink,
             InitializingEvent {
                 value: InitializingValue {
                     init: Arc::new(Mutex::new(Some(init))),
                     mock: mock.clone(),
-                }
+                },
+                user: "alice",
             }
         );
 
+        // Like the fast path, this path forwards the live event, so the destination redacts it.
         assert_eq!(
             mock.events(),
-            [ExpectedEvent::new("delayed.init-during-capture", Severity::Info).dimension("value", 42i64)]
+            [ExpectedEvent::new("delayed.init-during-capture", Severity::Info)
+                .dimension("value", 42i64)
+                .dimension("user", "destination")]
         );
     }
 

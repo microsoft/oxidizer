@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use observed::Value;
 use observed::interop::DynEvent;
-use observed::metadata::{EventDescription, FieldDescriptor, LogFieldEntry, MetricDescription, MetricFieldEntry};
+use observed::metadata::{EventDescription, FieldDescriptor};
 use observed::processing::{EventView, FieldValueFn, FieldVisitorFn};
 
 /// A snapshot of an emitted event together with its enrichment context.
@@ -38,16 +38,9 @@ pub(super) struct CapturedEvent {
 }
 
 struct CapturedAttribute {
-    name: &'static str,
-    log_key: Option<&'static str>,
-    metric: Option<CapturedMetricRouting>,
+    descriptor: FieldDescriptor,
     /// Already-redacted value.
     value: Value,
-}
-
-struct CapturedMetricRouting {
-    key: &'static str,
-    instrument: Option<MetricDescription>,
 }
 
 impl CapturedEvent {
@@ -88,24 +81,7 @@ impl CapturedAttribute {
         // are redacted now; the resulting value is stored as plain data.
         let value = getter(engine);
 
-        Self {
-            name: desc.field_name(),
-            log_key: desc.log().map(LogFieldEntry::key),
-            metric: desc.metric().map(|m| CapturedMetricRouting {
-                key: m.key(),
-                instrument: m.instrument_description().copied(),
-            }),
-            value,
-        }
-    }
-
-    fn descriptor(&self) -> FieldDescriptor {
-        let log = self.log_key.map(LogFieldEntry::new);
-        let metric = self.metric.as_ref().map(|m| match m.instrument {
-            Some(desc) => MetricFieldEntry::instrument(m.key, desc),
-            None => MetricFieldEntry::dimension(m.key),
-        });
-        FieldDescriptor::new(self.name, log, metric)
+        Self { descriptor: *desc, value }
     }
 }
 
@@ -136,11 +112,10 @@ impl DynEvent for CapturedEvent {
 
     fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
         for attr in &self.attributes {
-            let desc = attr.descriptor();
             let value = &attr.value;
             // Values were redacted at capture time — emit as plain unredacted.
             let getter = move |_redactor: &dyn data_privacy::Redactor| -> Value { value.clone() };
-            visitor(&desc, &getter)?;
+            visitor(&attr.descriptor, &getter)?;
         }
         ControlFlow::Continue(())
     }

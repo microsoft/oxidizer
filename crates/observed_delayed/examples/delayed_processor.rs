@@ -14,7 +14,7 @@
 //! - Inside the runtime task, load configuration from `app_config.json`
 //!   with `serde_json`.
 //! - Build the real rolling-file processors using the resolved log
-//!   directory and pass them to `DelayedEventProcessor::initialize` — the
+//!   directory and pass them to `DelayedInitSender::initialize` — the
 //!   buffered events are replayed into the file destinations and the fast
 //!   path switches to direct forwarding.
 //!
