@@ -17,7 +17,7 @@ use performables::sync::once::OnceLock;
 
 use crate::capture::CapturedEvent;
 
-/// Default buffer capacity for [`DelayedEventProcessor::new`], as a number of events.
+/// Suggested buffer capacity to pass to [`DelayedEventProcessor::new`], as a number of events.
 pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
 struct SharedState {
@@ -33,6 +33,9 @@ struct SharedState {
 /// Before initialization, it buffers events in memory; after the paired
 /// [`DelayedInitSender`] calls [`initialize`](DelayedInitSender::initialize)
 /// it forwards directly.
+///
+/// Before initialization, [`flush`](EventProcessor::flush) returns an error
+/// while events are buffered, because they have no destination yet.
 ///
 /// Created via [`DelayedEventProcessor::new`].
 pub struct DelayedEventProcessor {
@@ -119,10 +122,21 @@ impl EventProcessor for DelayedEventProcessor {
     }
 
     fn flush(&self) -> Result<(), FlushError> {
-        // Pre-init there is nothing downstream to flush — buffered events
-        // stay buffered until `initialize` is called.
-        let Some(inner) = self.shared.inner.get() else {
-            return Ok(());
+        let inner = {
+            // `initialize` holds this lock from before it publishes the processors
+            // until its replay ends, so here the replay has either finished or not started.
+            let buffer = lock_or_recover(&self.shared.buffer);
+            match self.shared.inner.get() {
+                Some(inner) => inner,
+                None if buffer.is_empty() => return Ok(()),
+                // Buffered events have no destination until `initialize` runs.
+                None => {
+                    return Err(FlushError::new(
+                        "delayed",
+                        format!("buffered events waiting for initialization: {}", buffer.len()),
+                    ));
+                }
+            }
         };
 
         // Flush every inner processor, then report all failures at once: the
@@ -158,6 +172,9 @@ impl std::fmt::Debug for DelayedEventProcessor {
 /// by calling [`initialize`](Self::initialize), which drains the buffer
 /// and switches the processor to direct forwarding.
 ///
+/// If the sender is dropped before `initialize` runs, the processor discards
+/// its buffered events, counts them as dropped, and stops accepting events.
+///
 /// Created via [`DelayedEventProcessor::new`].
 #[derive(thread_aware::ThreadAware)]
 pub struct DelayedInitSender {
@@ -177,22 +194,25 @@ impl DelayedInitSender {
     /// buffer through them, and switches the fast path to direct forwarding.
     ///
     /// Consumes `self` — this can only be called once.
+    ///
+    /// Events from other threads reach the inner processors while the replay
+    /// runs, so they can arrive before older buffered events. A flush during
+    /// the replay waits until the replay ends. If an inner processor flushes
+    /// the same sink during the replay, that flush waits for itself forever.
     pub fn initialize<I>(self, processors: I) -> InitializeReport
     where
         I: IntoIterator<Item = Arc<dyn EventProcessor>>,
     {
         let processors: Box<[Arc<dyn EventProcessor>]> = processors.into_iter().collect();
+
+        // Lock before publishing and hold the lock until the replay ends, so any
+        // flush that sees the inner processors waits for the buffered events.
+        let mut buffer = lock_or_recover(&self.shared.buffer);
         // set processors right away to avoid blocking incoming telemetry
         let inner = self.shared.inner.get_or_init(|| processors);
 
-        // take the whole buffer to minimize lock hold time; new events will go to processors directly
-        let buf = {
-            let mut guard = lock_or_recover(&self.shared.buffer);
-            std::mem::take(&mut *guard)
-        };
-
         let mut replayed = 0usize;
-        for event in &buf {
+        for event in buffer.drain(..) {
             forward(inner, &event.as_view());
             replayed += 1;
         }
@@ -200,6 +220,18 @@ impl DelayedInitSender {
         InitializeReport {
             replayed,
             dropped: self.shared.dropped.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Drop for DelayedInitSender {
+    fn drop(&mut self) {
+        // Without `initialize`, nothing will drain the buffer. An empty processor
+        // list stops buffering, and `is_interested` then rejects every event.
+        let mut buffer = lock_or_recover(&self.shared.buffer);
+        if self.shared.inner.set(Box::default()).is_ok() {
+            self.shared.dropped.fetch_add(buffer.len() as u64, Ordering::Relaxed);
+            buffer.clear();
         }
     }
 }
@@ -220,7 +252,8 @@ impl std::fmt::Debug for DelayedInitSender {
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct InitializeReport {
-    /// Number of buffered events drained through the inner processors.
+    /// Number of buffered events that the replay offered to the inner
+    /// processors, including events that no inner processor accepted.
     pub replayed: usize,
     /// Cumulative number of events dropped due to buffer overflow.
     pub dropped: u64,

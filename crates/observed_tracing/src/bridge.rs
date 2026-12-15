@@ -19,7 +19,7 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, registry};
 
 /// A filter predicate for the tracing bridge.
-pub type TracingFilterFn = Box<dyn Fn(&Metadata<'_>) -> bool + Send + Sync>;
+type TracingFilterFn = Box<dyn Fn(&Metadata<'_>) -> bool + Send + Sync>;
 
 const MESSAGE_FIELD_NAME: &str = "message";
 
@@ -176,7 +176,7 @@ impl EnrichedTracingBridge {
 /// The builder combines this conversion layer with metadata admission.
 /// Prefer [`EnrichedTracingBridge::build_subscriber`] for a complete consumer
 /// stack, or [`EnrichedTracingBridge::build`] for independent layered consumers.
-pub struct EnrichedTracingBridgeLayer {
+struct EnrichedTracingBridgeLayer {
     sink: Sink,
 }
 
@@ -253,7 +253,6 @@ impl DynEvent for TracingDynEvent {
     }
 
     fn body(&self) -> Option<Cow<'static, str>> {
-        // FIXME: avoid allocations
         self.body.as_ref().map(|s| Cow::Owned(s.clone()))
     }
 
@@ -314,7 +313,7 @@ fn tracing_level_to_severity(level: Level) -> Severity {
     }
 }
 
-/// Visitor that collects tracing fields into `(String, Value)` pairs,
+/// Visitor that collects tracing fields into `(&'static str, Value)` pairs,
 /// extracting the `message` field separately as the log body.
 struct TracingFieldVisitor {
     message: Option<String>,

@@ -50,6 +50,3 @@ mutants-job.log
 # Local Seismograph captures
 *.seismograph
 
-# Logs written by examples, such as observed_delayed's delayed_processor
-test-logs/
-

@@ -1,4 +1,4 @@
 {
-    "log_directory": "test-logs/delayed-example",
+    "log_directory": "logs",
     "file_log_level": "Trace"
 }

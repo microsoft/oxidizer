@@ -27,6 +27,10 @@ The processor buffers events in memory until the sender’s
 the buffer through the supplied inner processors and forwards every
 subsequent event directly.
 
+While the replay runs, events from other threads already reach the inner
+processors, so they can arrive before older buffered events. Replayed events
+keep their original timestamps.
+
 Classified field values are redacted at capture time using the
 [`data_privacy::RedactionEngine`][__link2] passed to
 [`DelayedEventProcessor::new`][__link3]; on replay they are emitted as plain
@@ -60,7 +64,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Build the real processors from log and metric destinations.
     let processors = processor_builder()
         .resource(resource)
-        .log(rolling_file_logs(&log_file).level(log_level))
         .log(
             stdout_logs()
                 .level(log_level)
@@ -70,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .build()?;
 
     // Use the init_sender to initialize the delayed processor with the real processors;
-    // This will flush the buffered events and forward subsequent events to the real processors.
+    // This replays the buffered events and forwards subsequent events to the real processors.
     let report = init_sender.initialize(processors);
 
     assert_eq!(report.replayed, 1);
@@ -89,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_delayed">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb0ZQqUqYnCK0bOe9jQ23RgYYbPSSNJ-LPyFQbMtgQY3E-TKhhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjSCcG9ic2VydmVkX2RlbGF5ZWRlMC4xLjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbAMn8dt7nJZoba3FOullqBp0bbzBeVHwhOWcberGijZPe8vthZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjSCcG9ic2VydmVkX2RlbGF5ZWRlMC4xLjA
  [__link0]: https://docs.rs/observed_delayed/0.1.0/observed_delayed/?search=DelayedEventProcessor::new
  [__link1]: https://docs.rs/observed_delayed/0.1.0/observed_delayed/?search=DelayedInitSender::initialize
  [__link2]: https://docs.rs/data_privacy/0.13.4/data_privacy/?search=RedactionEngine

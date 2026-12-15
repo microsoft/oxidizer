@@ -89,6 +89,6 @@
 #[cfg(test)]
 testing_aids::init_tracing!();
 
-pub use bridge::{EnrichedTracingBridge, EnrichedTracingBridgeLayer, TracingFilterFn};
+pub use bridge::EnrichedTracingBridge;
 
 mod bridge;

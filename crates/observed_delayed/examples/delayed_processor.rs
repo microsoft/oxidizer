@@ -10,11 +10,10 @@
 //!   an immediate stdout destination.
 //! - Emit "Application starting" — it lands on stdout *and* into the
 //!   delayed processor's buffer.
-//! - Start the Arty runtime.
-//! - Inside the runtime task, load configuration from `app_config.json`
-//!   with `serde_json`.
-//! - Build the real rolling-file processors using the resolved log
-//!   directory and pass them to `DelayedInitSender::initialize` — the
+//! - Load configuration from `app_config.json` with `serde_json`.
+//! - Build the real rolling-file processors in the configured log
+//!   directory, inside a temporary directory, and pass them to
+//!   `DelayedInitSender::initialize` — the
 //!   buffered events are replayed into the file destinations and the fast
 //!   path switches to direct forwarding.
 //!
@@ -25,7 +24,6 @@
 
 use std::path::PathBuf;
 
-use arty::runtime::Runtime;
 use data_privacy::{DataClass, Redactor};
 use enterprise_data_taxonomy::EnterpriseDataTaxonomy;
 use log::LevelFilter;
@@ -41,6 +39,8 @@ use serde::Deserialize;
 mod enterprise_data_taxonomy;
 
 fn main() -> Result<(), ohno::AppError> {
+    // The log files go to a temporary directory, which is removed on exit.
+    let temp_dir = tempfile::tempdir()?;
     let redaction = build_redaction();
 
     // The delayed processor buffers events until `initialize` is called.
@@ -64,71 +64,73 @@ fn main() -> Result<(), ohno::AppError> {
 
     let config_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/app_config.json");
     println!("Loading configuration from {}", config_path.display());
+    let config: AppConfig = serde_json::from_str(&std::fs::read_to_string(config_path)?)?;
 
-    let runtime = Runtime::new()?;
-
-    let result = runtime.scheduler().block_on(move |_| async move {
-        let config: AppConfig = serde_json::from_str(&std::fs::read_to_string(config_path)?)?;
-
-        emit!(
-            sink,
-            ConfigLoaded {
-                log_directory: config.log_directory.clone(),
-            }
-        );
-
-        std::fs::create_dir_all(&config.log_directory)?;
-
-        let app_log = format!("{}/app.log", config.log_directory);
-        let rolling_log = format!("{}/app-rolling.log", config.log_directory);
-
-        // Build the real file processors. Each processor owns its OTel
-        // provider; dropping the last clone shuts the provider down.
-        let file_processors = observed_otel::processor_builder()
-            .redaction(build_redaction())
-            .log(rolling_file_logs(&app_log).level(config.file_log_level))
-            .log(
-                rolling_file_logs(&rolling_log)
-                    .level(LevelFilter::Info)
-                    .max_file_size(5_000)
-                    .retention(Retention::MaxFiles(3))
-                    .compression(false)
-                    .format_config(LogFormatConfig {
-                        include_target: false,
-                        include_library: false,
-                        include_event_name: true,
-                        format_body: true,
-                    }),
-            )
-            .build()
-            .map_err(ohno::AppError::new)?;
-
-        // Promote: buffered events are replayed through `file_processors`
-        // and every subsequent emission reaches them directly.
-        let report = delayed_init.initialize(file_processors);
-        println!(
-            "\nDelayed processor initialized:\n  file:    {app_log}\n  rolling: {rolling_log}\n  replayed: {}, dropped: {}\n",
-            report.replayed, report.dropped
-        );
-
-        for i in 1..=20 {
-            emit!(sink, WorkerTick { iteration: i });
+    emit!(
+        sink,
+        ConfigLoaded {
+            log_directory: config.log_directory.clone(),
         }
+    );
 
-        emit!(sink, AppStopping);
+    let log_directory = temp_dir.path().join(&config.log_directory);
+    std::fs::create_dir_all(&log_directory)?;
 
-        // `sink.flush()` walks every processor — including the delayed
-        // one, which forwards to its installed file processors.
-        sink.flush().expect("flush sink");
+    let app_log = log_directory.join("app.log");
+    let rolling_log = log_directory.join("app-rolling.log");
 
-        println!("Done. Check {}/", config.log_directory);
+    // Build the real file processors. Each processor owns its OTel
+    // provider; dropping the last clone shuts the provider down.
+    let file_processors = observed_otel::processor_builder()
+        .redaction(build_redaction())
+        .log(rolling_file_logs(&app_log).level(config.file_log_level))
+        .log(
+            rolling_file_logs(&rolling_log)
+                .level(LevelFilter::Info)
+                .max_file_size(5_000)
+                .retention(Retention::MaxFiles(3))
+                .compression(false)
+                .format_config(LogFormatConfig {
+                    include_target: false,
+                    include_library: false,
+                    include_event_name: true,
+                    format_body: true,
+                }),
+        )
+        .build()
+        .map_err(ohno::AppError::new)?;
 
-        Ok(())
-    });
-    let stopped = runtime.stop();
-    let result = result?;
-    stopped?;
-    result
+    // Promote: buffered events are replayed through `file_processors`
+    // and every subsequent emission reaches them directly.
+    let report = delayed_init.initialize(file_processors);
+    println!(
+        "\nDelayed processor initialized:\n  file:    {}\n  rolling: {}\n  replayed: {}, dropped: {}\n",
+        app_log.display(),
+        rolling_log.display(),
+        report.replayed,
+        report.dropped
+    );
+
+    for i in 1..=20 {
+        emit!(sink, WorkerTick { iteration: i });
+    }
+
+    emit!(sink, AppStopping);
+
+    // `sink.flush()` walks every processor — including the delayed
+    // one, which forwards to its installed file processors.
+    sink.flush().expect("flush sink");
+
+    // Dropping the sink shuts the file providers down, which closes their files.
+    drop(sink);
+
+    println!("Done. Log files:");
+    for entry in std::fs::read_dir(&log_directory)? {
+        let entry = entry?;
+        println!("  {} ({} bytes)", entry.file_name().display(), entry.metadata()?.len());
+    }
+
+    Ok(())
 }
 
 static APP: SinkId = SinkId::new("delayed_example");

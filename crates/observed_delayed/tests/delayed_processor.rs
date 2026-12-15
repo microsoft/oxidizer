@@ -5,12 +5,14 @@
 //! and `OTel` pipeline integration.
 
 use std::error::Error;
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
 use data_privacy::{DataClass, RedactionEngine};
 use observed::enrichment::EnrichFnExt;
 use observed::metadata::{EventDescription, InstrumentKind};
-use observed::processing::EventProcessor;
+use observed::processing::{EventProcessor, EventView};
 use observed::{Enrichment, FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
 use observed_delayed::DelayedEventProcessor;
 use observed_destination_memory::{memory_logs, memory_metrics};
@@ -103,6 +105,50 @@ fn find_metric<'a>(metrics: &'a [ResourceMetrics], name: &str) -> &'a openteleme
         .flat_map(ScopeMetrics::metrics)
         .find(|m| m.name() == name)
         .unwrap_or_else(|| panic!("expected metric {name}"))
+}
+
+/// An inner processor that pauses on its first event until the test releases
+/// it, and records how many events it had processed at each flush.
+struct PausingProcessor {
+    events: MockProcessor,
+    paused: SyncSender<()>,
+    release: Mutex<Option<Receiver<()>>>,
+    flushed_after: Mutex<Vec<usize>>,
+}
+
+impl PausingProcessor {
+    /// Returns the processor, a receiver that signals the pause, and a sender that ends it.
+    fn new() -> (Arc<Self>, Receiver<()>, Sender<()>) {
+        let (paused, paused_rx) = mpsc::sync_channel(0);
+        let (release_tx, release) = mpsc::channel();
+        let processor = Arc::new(Self {
+            events: MockProcessor::new(),
+            paused,
+            release: Mutex::new(Some(release)),
+            flushed_after: Mutex::new(Vec::new()),
+        });
+        (processor, paused_rx, release_tx)
+    }
+}
+
+impl EventProcessor for PausingProcessor {
+    fn is_interested(&self, _description: &EventDescription) -> bool {
+        true
+    }
+
+    fn process(&self, event: &EventView<'_>) {
+        self.events.process(event);
+        let release = self.release.lock().unwrap().take();
+        if let Some(release) = release {
+            self.paused.send(()).unwrap();
+            release.recv().unwrap();
+        }
+    }
+
+    fn flush(&self) -> Result<(), FlushError> {
+        self.flushed_after.lock().unwrap().push(self.events.len());
+        Ok(())
+    }
 }
 
 #[test]
@@ -353,24 +399,116 @@ fn initialize_with_empty_buffer_and_no_processors() {
 }
 
 #[test]
-fn concurrent_emit_and_initialize() {
+fn flush_before_initialization_reports_buffered_events() {
+    let (sink, processor, _init) = delayed_emitter(8);
+    emit!(sink, Ping { n: 1 });
+    emit!(sink, Ping { n: 2 });
+
+    // Buffered events have no destination yet, so a flush cannot deliver them.
+    let err = processor.flush().unwrap_err();
+
+    assert_eq!(err.processor(), "delayed");
+    assert_eq!(err.source().unwrap().to_string(), "buffered events waiting for initialization: 2");
+}
+
+#[test]
+fn dropping_the_sender_without_initialization_stops_accepting_events() {
+    let (processor, init) = DelayedEventProcessor::new(8, RedactionEngine::builder().build());
+    let processor = Arc::new(processor);
+    let sink = Sink::builder(KEY)
+        .processors(vec![Arc::into_std_arc(
+            Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc),
+        )])
+        .clock(tick::SimpleClock::new_frozen())
+        .build();
+    emit!(sink, Ping { n: 1 });
+
+    // Without the sender, nothing can ever deliver buffered or later events.
+    drop(init);
+
+    let description = EventDescription::new("delayed.ping", None, None, None, false, false);
+    assert!(!processor.is_interested(&description));
+    // `Debug` is the only public view of the discarded buffer and its count.
+    let state = format!("{:?}", *processor);
+    assert!(state.contains("buffered: 0, capacity: 8, dropped: 1"), "{state}");
+    // The discarded events no longer wait for delivery, so a flush has nothing to report.
+    processor.flush().unwrap();
+}
+
+#[test]
+fn replay_and_concurrent_emits_deliver_every_event_once() {
     use std::thread;
 
     let (sink, _processor, init) = delayed_emitter(1024);
+    for n in 0..100 {
+        emit!(sink, Ping { n });
+    }
 
-    let mock = MockProcessor::new();
-    let mock_clone = mock.clone();
+    let (processor, paused, release) = PausingProcessor::new();
+    let inner = Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc);
+    let replay = thread::spawn(move || init.initialize(std::iter::once(inner)));
 
-    let handle = thread::spawn(move || {
-        for i in 0..200 {
-            emit!(sink, Ping { n: i });
-        }
+    // The replay pauses on its first event, so these emits overlap with it.
+    paused.recv().unwrap();
+    for n in 100..200 {
+        emit!(sink, Ping { n });
+    }
+    release.send(()).unwrap();
+    replay.join().unwrap();
+
+    // New events can overtake buffered ones, but each event arrives exactly once.
+    let mut received: Vec<i64> = processor
+        .events
+        .events()
+        .iter()
+        .flat_map(|event| event.dimensions())
+        .filter_map(|(key, value)| match (key.as_str(), value) {
+            ("n", Value::I64(n)) => Some(n),
+            _ => None,
+        })
+        .collect();
+    received.sort_unstable();
+    assert_eq!(received, (0..200).collect::<Vec<_>>());
+}
+
+#[test]
+fn flush_during_replay_waits_for_buffered_events() {
+    use std::thread;
+    use std::time::Duration;
+
+    let (sink, _processor, init) = delayed_emitter(8);
+    emit!(sink, Ping { n: 1 });
+    emit!(sink, Ping { n: 2 });
+
+    let (processor, paused, release) = PausingProcessor::new();
+    let inner = Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc);
+    let replay = thread::spawn(move || init.initialize(std::iter::once(inner)));
+
+    // The replay pauses on the first buffered event and still holds the second one.
+    paused.recv().unwrap();
+
+    // A new event skips the paused replay.
+    emit!(sink, Ping { n: 3 });
+
+    let (flush_done_tx, flush_done) = mpsc::channel();
+    let flusher = thread::spawn(move || {
+        sink.flush().unwrap();
+        flush_done_tx.send(()).unwrap();
     });
 
-    init.initialize(std::iter::once(event_processor(mock_clone)));
-    handle.join().unwrap();
+    // A flush that skipped the paused replay would finish within this wait.
+    assert!(flush_done.recv_timeout(Duration::from_millis(100)).is_err());
 
-    assert_eq!(mock.len(), 200);
+    release.send(()).unwrap();
+    replay.join().unwrap();
+    flusher.join().unwrap();
+
+    // The flush saw every event, including the buffered one that arrived after the new event.
+    assert_eq!(*processor.flushed_after.lock().unwrap(), [3]);
+    assert_eq!(
+        processor.events.events(),
+        [1i64, 3, 2].map(|n| ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", n))
+    );
 }
 
 #[test]

@@ -21,6 +21,10 @@
 //! the buffer through the supplied inner processors and forwards every
 //! subsequent event directly.
 //!
+//! While the replay runs, events from other threads already reach the inner
+//! processors, so they can arrive before older buffered events. Replayed events
+//! keep their original timestamps.
+//!
 //! Classified field values are redacted at capture time using the
 //! [`data_privacy::RedactionEngine`] passed to
 //! [`DelayedEventProcessor::new`]; on replay they are emitted as plain
@@ -34,13 +38,12 @@
 //! `observed_otel::processor_builder` to initialize the delayed processor with
 //! log and metric destinations.
 //!
-//! ```no_run
+//! ```
 //! # use data_privacy::RedactionEngine;
 //! # use observed::processing::EventProcessor;
 //! # use observed::{Sink, SinkId, emit, event};
 //! # use observed_delayed::{DEFAULT_BUFFER_CAPACITY, DelayedEventProcessor};
 //! # use observed_otel::processor_builder;
-//! # use observed_destination_file::rolling_file_logs;
 //! # use observed_destination_stdout::{stdout_metrics, stdout_logs};
 //! # use observed_destination_core::LogFormatConfig;
 //! # use opentelemetry_sdk::Resource;
@@ -57,7 +60,6 @@
 //! #
 //! #     let resource = Resource::builder().build();
 //! #     let log_level = log::LevelFilter::Info;
-//! #     let log_file = "app.log";
 //! #
 //! #
 //!     // Set up a Sink from observed crate with a delayed processor.
@@ -75,7 +77,6 @@
 //!     // Build the real processors from log and metric destinations.
 //!     let processors = processor_builder()
 //!         .resource(resource)
-//!         .log(rolling_file_logs(&log_file).level(log_level))
 //!         .log(
 //!             stdout_logs()
 //!                 .level(log_level)
@@ -85,7 +86,7 @@
 //!         .build()?;
 //!
 //!     // Use the init_sender to initialize the delayed processor with the real processors;
-//!     // This will flush the buffered events and forward subsequent events to the real processors.
+//!     // This replays the buffered events and forwards subsequent events to the real processors.
 //!     let report = init_sender.initialize(processors);
 //!
 //!     assert_eq!(report.replayed, 1);
