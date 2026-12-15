@@ -1,6 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Exercises internal Mio driver invariants with deterministic white-box tests.
+//!
+//! These tests cover primary wait budgets, full-buffer waking, and driver-token
+//! filtering; [`PollWake`] activation and cleanup guards; secondary startup
+//! handoff, first-cause retention, helper panics, backpressure, `Condvar` wake-ups,
+//! and runtime failures. The tests reach private hooks in [`PrimaryDriver`],
+//! [`SecondaryDriver`], [`SecondaryShared`], and [`ShutdownCleanup`] where the
+//! operating-system behavior cannot be injected through the public API.
+
 use std::error::Error as StdError;
 use std::io::{Error, ErrorKind};
 use std::net::UdpSocket as StdUdpSocket;
@@ -27,6 +36,7 @@ use crate::error::{NativePollFailed, PollCreationFailed, SecondaryThreadStoppedD
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
+/// Verifies that a cycle returns the first of several helper poll failures.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_background_failure_becomes_driver_error() {
@@ -44,6 +54,8 @@ fn secondary_background_failure_becomes_driver_error() {
     poll_waker.deactivate();
 }
 
+/// Verifies that shutdown returns a retained worker failure not consumed by a
+/// cycle.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_shutdown_returns_the_worker_first_cause() {
@@ -59,6 +71,7 @@ fn secondary_shutdown_returns_the_worker_first_cause() {
     poll_waker.deactivate();
 }
 
+/// Verifies that shutdown permanently deactivates the public [`PollWake`].
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_shutdown_deactivates_the_poll_waker() {
@@ -78,6 +91,7 @@ fn secondary_shutdown_deactivates_the_poll_waker() {
     assert_eq!(events.iter().count(), 0);
 }
 
+/// Verifies that startup forwards an explicit channel error unchanged.
 #[test]
 fn secondary_startup_returns_the_original_error() {
     let shared = SecondaryShared::default();
@@ -94,6 +108,7 @@ fn secondary_startup_returns_the_original_error() {
     assert_error_chain_contains(&error, "could not create its native poll", "scripted poll creation failure");
 }
 
+/// Verifies that channel closure falls back to the shared first creation cause.
 #[test]
 fn secondary_startup_uses_the_shared_first_cause_when_the_channel_closes() {
     let shared = SecondaryShared::default();
@@ -107,6 +122,7 @@ fn secondary_startup_uses_the_shared_first_cause_when_the_channel_closes() {
     assert_error_chain_contains(&error, "could not create its native poll", "scripted shared creation failure");
 }
 
+/// Verifies that an unexplained startup channel close reports helper exit.
 #[test]
 fn secondary_startup_reports_an_unobserved_channel_close() {
     let shared = SecondaryShared::default();
@@ -117,6 +133,7 @@ fn secondary_startup_reports_an_unobserved_channel_close() {
     assert!(error.source().unwrap().is::<SecondaryThreadStoppedDuringCreation>());
 }
 
+/// Verifies that repeated shared creation failures retain the first cause.
 #[test]
 fn secondary_startup_preserves_the_first_shared_cause() {
     let shared = SecondaryShared::default();
@@ -129,6 +146,8 @@ fn secondary_startup_preserves_the_first_shared_cause() {
     assert_error_chain_contains(&error, "could not create its native poll", "scripted first creation failure");
 }
 
+/// Verifies that startup joins a normally exited helper and reports its typed
+/// error.
 #[test]
 fn secondary_startup_returns_the_typed_error_after_the_helper_exits_normally() {
     let shared = SecondaryShared::default();
@@ -139,6 +158,7 @@ fn secondary_startup_returns_the_typed_error_after_the_helper_exits_normally() {
     assert!(error.source().unwrap().is::<SecondaryThreadStoppedDuringCreation>());
 }
 
+/// Verifies that startup propagates a helper thread's panic payload.
 #[test]
 fn secondary_startup_propagates_the_helper_panic() {
     let shared = SecondaryShared::default();
@@ -155,6 +175,8 @@ fn secondary_startup_propagates_the_helper_panic() {
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"scripted secondary startup panic"));
 }
 
+/// Verifies that startup ends on both resource creation and channel-send
+/// failure.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_startup_reports_creation_and_send_failures() {
@@ -172,6 +194,7 @@ fn secondary_startup_reports_creation_and_send_failures() {
     assert!(start_secondary(Ok((poll, StdArc::new(poll_wake), shutdown_waker, registry)), &shared, &started_tx,).is_none());
 }
 
+/// Verifies that an injected creation failure is reported without polling.
 #[test]
 fn secondary_thread_reports_creation_failure_without_spawning() {
     let shared = Arc::new(SecondaryShared::default());
@@ -190,6 +213,8 @@ fn secondary_thread_reports_creation_failure_without_spawning() {
     assert_error_chain_contains(&error, "could not create its native poll", "injected creation failure");
 }
 
+/// Verifies runtime failure retention before attachment and first-cause
+/// retention after attachment.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
@@ -229,6 +254,7 @@ fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
     );
 }
 
+/// Verifies wait-budget mapping and the complete native poll error policy.
 #[test]
 fn poll_interruption_retries_but_other_errors_propagate() {
     assert_eq!(poll_timeout(Duration::MAX), None);
@@ -250,6 +276,8 @@ fn poll_interruption_retries_but_other_errors_propagate() {
     assert_error_chain_contains(&error, "could not poll for native events", "scripted poll failure");
 }
 
+/// Verifies that wake-by-value signals the native poll and deactivation is
+/// permanent.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn poll_wake_by_value_wakes_and_deactivation_is_latched() {
@@ -267,6 +295,8 @@ fn poll_wake_by_value_wakes_and_deactivation_is_latched() {
     assert_eq!(events.iter().count(), 0);
 }
 
+/// Verifies that wake-by-reference signals the native poll with the driver
+/// token.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn poll_wake_by_ref_wakes_the_native_poll() {
@@ -281,6 +311,7 @@ fn poll_wake_by_ref_wakes_the_native_poll() {
     assert_eq!(events.iter().next().unwrap().token(), DRIVER_WAKE_TOKEN);
 }
 
+/// Verifies full-buffer detection for complete and partial native event fills.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn collect_batch_reports_whether_the_native_buffer_is_full() {
@@ -299,6 +330,7 @@ fn collect_batch_reports_whether_the_native_buffer_is_full() {
     assert_eq!(partial_batch.len(), 1);
 }
 
+/// Verifies that helper panic resumes when secondary shutdown joins the thread.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_helper_panic_resumes_during_shutdown() {
@@ -321,6 +353,7 @@ fn secondary_helper_panic_resumes_during_shutdown() {
     poll_waker.deactivate();
 }
 
+/// Verifies that a primary cycle forwards its finite wait budget unchanged.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn primary_idle_cycle_forwards_its_wait_budget() {
@@ -343,6 +376,7 @@ fn primary_idle_cycle_forwards_its_wait_budget() {
         .unwrap();
 }
 
+/// Verifies that a full primary buffer wakes the owner and dispatches one batch.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn primary_full_buffer_wakes_owner_and_dispatches_one_batch() {
@@ -369,6 +403,7 @@ fn primary_full_buffer_wakes_owner_and_dispatches_one_batch() {
     assert_eq!(owner.count(), 1);
 }
 
+/// Verifies that each primary cycle clears its reused dispatch batch.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn primary_dispatch_clears_the_previous_batch() {
@@ -414,6 +449,8 @@ fn primary_dispatch_clears_the_previous_batch() {
     assert_eq!((first_wake.count(), second_wake.count()), (1, 1));
 }
 
+/// Verifies that explicit cleanup, idempotent finish, and guard drop deactivate
+/// the native endpoint.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn poll_wake_cleanup_guards_deactivate_the_native_endpoint() {
@@ -439,6 +476,8 @@ fn poll_wake_cleanup_guards_deactivate_the_native_endpoint() {
     }
 }
 
+/// Verifies full-capacity secondary draining releases backpressure only on the
+/// final bounded batch.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_full_capacity_batch_resumes_after_the_last_budget() {
@@ -468,6 +507,7 @@ fn secondary_full_capacity_batch_resumes_after_the_last_budget() {
     assert!(!shared.state().paused);
 }
 
+/// Verifies that the last secondary batch wakes a helper waiting for resume.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_last_batch_notifies_a_waiting_helper() {
@@ -503,6 +543,8 @@ fn secondary_last_batch_notifies_a_waiting_helper() {
     poll_waker.deactivate();
 }
 
+/// Verifies that shutdown releases a helper waiting for a worker that never
+/// attaches.
 #[test]
 fn secondary_shutdown_without_a_worker_releases_the_worker_waiter() {
     let shared = Arc::new(SecondaryShared::default());
@@ -525,6 +567,8 @@ fn secondary_shutdown_without_a_worker_releases_the_worker_waiter() {
     assert!(result.is_err());
 }
 
+/// Verifies that a helper waits until worker attachment and receives the exact
+/// shared `Arc`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_worker_waits_for_attachment() {
@@ -556,6 +600,8 @@ fn secondary_worker_waits_for_attachment() {
     assert!(Arc::ptr_eq(&returned_worker, &worker));
 }
 
+/// Verifies that a partial secondary cycle re-wakes the owner and drains the
+/// remainder on the next cycle.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_cycle_resumes_and_wakes_owner_for_remaining_events() {
@@ -584,10 +630,12 @@ fn secondary_cycle_resumes_and_wakes_owner_for_remaining_events() {
     poll_waker.deactivate();
 }
 
+/// Synthesizes one real Mio wake event carrying the zero token.
 fn wake_event() -> mio::event::Event {
     wake_event_for(Token(0))
 }
 
+/// Synthesizes a native `Events` buffer with one wake per supplied token.
 fn wake_events_for<const N: usize>(tokens: [Token; N]) -> Events {
     let mut poll = Poll::new().unwrap();
     let wakers = tokens.map(|token| MioWaker::new(poll.registry(), token).unwrap());
@@ -599,6 +647,7 @@ fn wake_events_for<const N: usize>(tokens: [Token; N]) -> Events {
     events
 }
 
+/// Synthesizes one real Mio wake event carrying `token`.
 fn wake_event_for(token: Token) -> mio::event::Event {
     let mut poll = Poll::new().unwrap();
     let waker = MioWaker::new(poll.registry(), token).unwrap();
@@ -608,7 +657,7 @@ fn wake_event_for(token: Token) -> mio::event::Event {
     events.iter().next().unwrap().clone()
 }
 
-/// Checks that an error exposes both operation context and its retained cause.
+/// Verifies that operation context and the retained source are both visible.
 fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str, cause: &str) {
     assert!(
         error.to_string().contains(operation),
@@ -626,14 +675,15 @@ fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str
     panic!("error chain did not retain cause {cause:?}");
 }
 
-/// Counts wake requests in driver unit tests.
+/// Counts task wake requests across shared references in driver tests.
 #[derive(Default)]
 struct WakeCounter(
-    /// Stores wake calls across shared references to the counter.
+    /// Stores the accumulated wake count.
     AtomicUsize,
 );
 
 impl WakeCounter {
+    /// Reads the number of recorded wake requests.
     fn count(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
@@ -649,9 +699,9 @@ impl Wake for WakeCounter {
     }
 }
 
-/// Panics after notifying the test that secondary event delivery reached it.
+/// Signals the test and then panics to exercise helper panic propagation.
 struct PanickingWake(
-    /// Synchronizes the test with the helper thread's panic.
+    /// Synchronizes the assertion with the helper thread's panic.
     mpsc::Sender<()>,
 );
 

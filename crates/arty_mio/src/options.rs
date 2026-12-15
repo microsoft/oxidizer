@@ -1,29 +1,55 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Defines configuration for creating a [`MioContext`](crate::MioContext).
+//!
+//! See `docs/design.md`, "Driver failures and telemetry".
+
 use observed::Sink;
 
-/// Options for creating a [`MioContext`](crate::MioContext).
+/// Configuration used to create a [`MioContext`](crate::MioContext).
 ///
-/// The default configuration uses a no-op telemetry sink.
+/// [`Default::default`] installs the no-op [`Sink::noop`](observed::Sink::noop).
+/// The options implement [`UnwindSafe`](std::panic::UnwindSafe) and
+/// [`RefUnwindSafe`](std::panic::RefUnwindSafe).
+///
+/// # Examples
+///
+/// ```
+/// use arty_mio::MioOptions;
+/// use observed::Sink;
+///
+/// let options = MioOptions::default().sink(Sink::noop());
+/// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MioOptions {
-    /// Sink used for driver lifecycle and failure telemetry.
+    /// Telemetry destination transferred into shared context state.
+    ///
+    /// See `docs/design.md`, "Driver failures and telemetry".
     sink: Sink,
 }
 
-// Options expose the telemetry sink only by ownership. No operation mutates a
-// sink through a shared reference, so unwinding cannot expose partial options.
+// The sink moves by ownership and is never mutated through a shared reference,
+// so unwinding cannot expose a partially changed option.
 impl std::panic::UnwindSafe for MioOptions {}
 impl std::panic::RefUnwindSafe for MioOptions {}
 
 impl MioOptions {
-    /// Sets the telemetry sink for driver lifecycle and failure events.
+    /// Sets the [`Sink`](observed::Sink) for driver lifecycle and failure events.
     ///
-    /// The default is [`Sink::noop`]. Arty Mio does not emit events to this
-    /// sink for successful registration, readiness, polling, or I/O
-    /// operations.
+    /// The default is [`Sink::noop`](observed::Sink::noop). Successful
+    /// registrations, readiness notifications, polls, and I/O operations do
+    /// not emit steady-state events.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arty_mio::MioOptions;
+    /// use observed::Sink;
+    ///
+    /// let options = MioOptions::default().sink(Sink::noop());
+    /// ```
     #[inline]
     #[must_use]
     pub fn sink(mut self, sink: Sink) -> Self {
@@ -31,6 +57,7 @@ impl MioOptions {
         self
     }
 
+    /// Transfers the configured sink into new runtime-shared context state.
     pub(crate) fn into_sink(self) -> Sink {
         self.sink
     }

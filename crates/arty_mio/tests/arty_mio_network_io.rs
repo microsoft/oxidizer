@@ -1,7 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Real network I/O through the public Arty context path and Mio readiness.
+//! Verifies real loopback UDP and TCP I/O through `arty_mio`'s public API.
+//!
+//! These tests exercise both
+//! `Context::io().context::<MioContext>(&MioOptions::default())` and direct
+//! `MioDriver::execute_cycle` usage. They verify that callers retain Mio socket
+//! ownership through `Registered<S>` and use readiness hints to drive
+//! nonblocking try-then-wait loops. The operating-system I/O tests stay disabled
+//! under Miri because Mio depends on native readiness APIs.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -22,16 +29,21 @@ use mio::net::{TcpListener, TcpStream, UdpSocket};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
-// Short datagram values keep the UDP exchange independent of buffer limits.
+/// Supplies a distinct request payload for bidirectional loopback UDP tests
+/// without approaching datagram size limits.
 const UDP_REQUEST: &[u8] = b"request-over-udp";
+/// Supplies a distinct response payload for bidirectional loopback UDP tests
+/// without approaching datagram size limits.
 const UDP_RESPONSE: &[u8] = b"response-over-udp";
-// Loopback readiness usually arrives immediately. A bounded retry count keeps
-// regressions from waiting forever without requiring delivery in the first cycle.
+/// Bounds readiness polling so scheduling delays can succeed while regressions
+/// fail instead of hanging indefinitely.
 const UDP_READINESS_ATTEMPTS: usize = 64;
-// The value is small enough for loopback buffers and large enough for the
-// 128-byte read buffer to require many progress steps.
+/// Sets a loopback stream payload that runs quickly yet requires multiple
+/// progress steps through `read_to_end`'s small scratch buffer.
 const TCP_TRANSFER_SIZE: usize = 16 * 1024;
 
+/// Verifies UDP `WouldBlock`, readiness-driven receive and send, and draining
+/// through an Arty-provided `MioContext`.
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
@@ -60,6 +72,8 @@ async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
     assert_eq!(&buffer[..length], UDP_RESPONSE);
 }
 
+/// Verifies that a direct driver cycle retains native UDP read readiness until
+/// the next `poll_read_ready` observes it.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn udp_worker_cycle_records_readiness_before_polling() {
@@ -96,6 +110,8 @@ fn udp_worker_cycle_records_readiness_before_polling() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies loopback TCP acceptance and complete multi-chunk transfer through
+/// registered listener and stream readiness loops.
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn tcp_listener_accepts_and_transfers_stream_data(context: Context) {
@@ -124,6 +140,10 @@ async fn tcp_listener_accepts_and_transfers_stream_data(context: Context) {
     assert_eq!(received, response);
 }
 
+/// Accepts a registered listener connection with a direct try-then-wait loop.
+///
+/// The helper retries interruptions and waits for read readiness after
+/// `WouldBlock`.
 async fn accept(listener: &mut Registered<TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
     loop {
         let result = listener.source_mut().map_err(registration_closed)?.accept();
@@ -138,6 +158,10 @@ async fn accept(listener: &mut Registered<TcpListener>) -> io::Result<(TcpStream
     }
 }
 
+/// Reads a registered TCP stream to EOF with direct try-then-wait operations.
+///
+/// The helper retries interruptions and awaits read readiness after
+/// `WouldBlock`.
 async fn read_to_end(stream: &mut Registered<TcpStream>) -> io::Result<Vec<u8>> {
     let mut result = Vec::new();
     let mut buffer = [0; 128];
@@ -156,6 +180,10 @@ async fn read_to_end(stream: &mut Registered<TcpStream>) -> io::Result<Vec<u8>> 
     }
 }
 
+/// Writes a complete TCP payload through direct try-then-wait operations.
+///
+/// The helper retries interruptions, awaits write readiness after
+/// `WouldBlock`, and rejects a zero-byte write.
 async fn write_all(stream: &mut Registered<TcpStream>, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         let written = stream.source_mut().map_err(registration_closed)?.write(bytes);
@@ -172,6 +200,10 @@ async fn write_all(stream: &mut Registered<TcpStream>, mut bytes: &[u8]) -> io::
     Ok(())
 }
 
+/// Sends one complete datagram through direct try-then-wait UDP I/O.
+///
+/// The helper retries interruptions and awaits write readiness after
+/// `WouldBlock`.
 async fn send_datagram(socket: &mut Registered<UdpSocket>, bytes: &[u8], address: SocketAddr) -> io::Result<()> {
     loop {
         let sent = socket.source_mut().map_err(registration_closed)?.send_to(bytes, address);
@@ -192,6 +224,10 @@ async fn send_datagram(socket: &mut Registered<UdpSocket>, bytes: &[u8], address
     }
 }
 
+/// Receives one datagram through direct try-then-wait UDP I/O.
+///
+/// The helper retries interruptions and awaits read readiness after
+/// `WouldBlock`.
 async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
     loop {
         let received = socket.source_mut().map_err(registration_closed)?.recv_from(buffer);
@@ -206,6 +242,7 @@ async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8])
     }
 }
 
+/// Adapts `Registered::poll_read_ready` to an asynchronous readiness wait.
 async fn wait_read_ready<S>(registration: &Registered<S>) -> io::Result<()>
 where
     S: Source + Send + Sync + 'static,
@@ -215,6 +252,7 @@ where
         .map_err(registration_closed)
 }
 
+/// Adapts `Registered::poll_write_ready` to an asynchronous readiness wait.
 async fn wait_write_ready<S>(registration: &Registered<S>) -> io::Result<()>
 where
     S: Source + Send + Sync + 'static,
@@ -224,6 +262,7 @@ where
         .map_err(registration_closed)
 }
 
+/// Maps `RegistrationClosed` to `io::ErrorKind::BrokenPipe`.
 fn registration_closed(error: RegistrationClosed) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }

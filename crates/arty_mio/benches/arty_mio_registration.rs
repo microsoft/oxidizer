@@ -1,7 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures Arty Mio registration and deregistration operations.
+//! Measures registration lifecycle costs with Criterion and the metabench
+//! harness.
+//!
+//! The benchmark covers real loopback UDP registration, bookkeeping at low and
+//! high active-table sizes for primary and secondary drivers, deregistration at
+//! the same scales, and steady-state registration with telemetry disabled or
+//! connected to an `observed::Sink`.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
@@ -30,12 +36,19 @@ const REGISTER_UDP_GROUP: &str = "arty_mio_registration/register_udp";
 const DEREGISTER_PRIMARY_GROUP: &str = "arty_mio_registration/deregister/primary";
 const DEREGISTER_SECONDARY_GROUP: &str = "arty_mio_registration/deregister/secondary";
 const TELEMETRY_GROUP: &str = "arty_mio_registration/telemetry";
-// These deliberately arbitrary low and high points compare table scaling.
-// Keep the numeric benchmark case labels synchronized when retuning them.
+/// Selects the low active-table size for registration scaling benchmarks.
+///
+/// The low and high values are deliberately arbitrary comparison points. Keep
+/// the numeric metabench case labels synchronized if this value changes.
 const LOW_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1).unwrap();
+/// Selects the high active-table size for registration scaling benchmarks.
+///
+/// The low and high values are deliberately arbitrary comparison points. Keep
+/// the numeric metabench case labels synchronized if this value changes.
 const HIGH_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
 
-/// Stubs OS registration so Arty Mio bookkeeping can be measured independently.
+/// Provides a no-op Mio source that isolates registration bookkeeping from
+/// operating-system socket calls.
 #[derive(Default)]
 struct BenchSource;
 
@@ -53,18 +66,21 @@ impl Source for BenchSource {
     }
 }
 
-/// Keeps an Arty Mio driver and a fixed registration table alive.
+/// Owns a context, selected driver, and target-size registration table for
+/// registration lifecycle benchmarks.
 struct RegistrationState {
-    /// Creates benchmark registrations on the selected driver.
+    /// Performs the measured registrations on the selected driver.
     io: MioContext,
-    /// Keeps a stable set of registrations behind the measured operation.
+    /// Keeps background registrations alive at the target table size.
     registrations: Vec<Registered<BenchSource>>,
-    /// Keeps the selected driver alive until teardown.
+    /// Keeps the selected driver alive, then moves into `shutdown()` after the
+    /// registration table is cleared.
     driver: Option<MioDriver>,
 }
 
 impl RegistrationState {
-    /// Creates state whose next registration reaches `active_count`.
+    /// Pre-populates one fewer than `active_count` entries so the measured
+    /// registration reaches the target table size.
     fn registering(role: DriverRole, active_count: NonZeroUsize, sink: Option<Sink>) -> Self {
         let mut state = Self::new(role, sink);
         for _ in 1..active_count.get() {
@@ -75,7 +91,8 @@ impl RegistrationState {
         state
     }
 
-    /// Creates state with `active_count` registrations for deregistration.
+    /// Pre-populates `active_count` entries so dropping one measures
+    /// deregistration from the target table size.
     fn deregistering(role: DriverRole, active_count: NonZeroUsize) -> Self {
         let mut state = Self::new(role, None);
         for _ in 0..active_count.get() {
@@ -86,7 +103,8 @@ impl RegistrationState {
         state
     }
 
-    /// Creates a context and driver for the selected role.
+    /// Creates a context and driver for `role`, optionally attaching a
+    /// telemetry sink.
     fn new(role: DriverRole, sink: Option<Sink>) -> Self {
         let options = sink.map_or_else(MioOptions::default, |sink| MioOptions::default().sink(sink));
         let mut io = MioContext::new(options);
@@ -100,7 +118,7 @@ impl RegistrationState {
         }
     }
 
-    /// Registers one source while preserving ownership of the returned value.
+    /// Performs the one-source registration used as the measured operation.
     fn register(&self) -> Registered<BenchSource> {
         self.io.register(BenchSource, Interest::READABLE).unwrap()
     }
@@ -113,17 +131,22 @@ impl Drop for RegistrationState {
     }
 }
 
-/// Keeps the real UDP registration fixture alive.
+/// Stages an unregistered loopback UDP socket for real registration
+/// benchmarks.
 struct UdpRegistrationState {
-    /// Provides the context for the measured UDP registration.
+    /// Performs the measured UDP registration.
     io: MioContext,
-    /// Supplies one unregistered UDP socket.
+    /// Moves into the measured registration and receives a fresh socket
+    /// during untimed preparation.
     source: Option<UdpSocket>,
-    /// Keeps the primary driver alive.
+    /// Keeps the primary driver alive and moves into `shutdown()` during
+    /// teardown.
     driver: Option<MioDriver>,
 }
 
 impl UdpRegistrationState {
+    /// Starts a primary driver, warms up a register-drop-cycle sequence, and
+    /// prepares a fresh socket so one-time setup does not skew measurement.
     fn new() -> Self {
         let mut io = MioContext::new(MioOptions::default());
         let thread = ThreadBuilder::default().build(std::thread::current().id());
@@ -149,7 +172,8 @@ impl UdpRegistrationState {
         state
     }
 
-    /// Prepares a fresh socket outside the measured registration operation.
+    /// Binds a fresh unregistered loopback socket outside the timed
+    /// registration operation.
     fn prepare(&mut self) {
         self.source = Some(UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap());
     }
@@ -161,6 +185,8 @@ impl Drop for UdpRegistrationState {
     }
 }
 
+/// Times only `RegistrationState::register`, dropping each registration
+/// outside the measured window.
 fn time_register(state: &RegistrationState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -172,6 +198,8 @@ fn time_register(state: &RegistrationState, iterations: u64) -> Duration {
     elapsed
 }
 
+/// Pops and drops one registration inside the timed window, then restores the
+/// target table size outside it.
 fn time_deregister(state: &mut RegistrationState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -260,12 +288,15 @@ fn register_telemetry_enabled<S: Borrow<RegistrationState>>(state: S) -> (Regist
     (state.borrow().register(), state)
 }
 
+/// Builds registration state with an `observed_testing` emitter sink so
+/// active-sink overhead can be compared with the default no-op sink.
 fn enabled_telemetry_state() -> Box<RegistrationState> {
     let (sink, processor) = test_emitter(TEST_ID);
     black_box(&processor);
     Box::new(RegistrationState::registering(DriverRole::Primary, LOW_REGISTRATIONS, Some(sink)))
 }
 
+/// Registers Criterion groups matching the metabench benchmark identities.
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut udp = criterion.benchmark_group(REGISTER_UDP_GROUP);
     let mut state = UdpRegistrationState::new();

@@ -1,6 +1,16 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Implements primary-role polling on the Arty worker thread.
+//!
+//! [`PrimaryDriver`] performs a bounded, single-pass dispatch for
+//! [`DriverRole::Primary`][arty_io_core::DriverRole::Primary]. This module also
+//! provides [`collect_batch`], [`poll_timeout`], and [`poll_with`]; the
+//! secondary helper reuses the native poll-error policy. The
+//! [`EVENT_DISPATCH_BUDGET`] bounds native collection and dispatch.
+//!
+//! Ref: `docs/implementation.md`, "Primary driver cycle".
+
 use std::io;
 use std::time::Duration;
 
@@ -13,19 +23,31 @@ use crate::error::{NativePollFailed, WorkerFailure};
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
-/// Runs Mio polling and bounded event dispatch directly on a primary worker.
+/// Polls Mio and dispatches bounded readiness batches on a primary worker.
+///
+/// This driver owns its [`Poll`] exclusively and reuses scratch storage to
+/// avoid a per-cycle allocation and a separate pending queue.
+///
+/// Ref: `docs/implementation.md`, "Primary driver cycle".
 pub(super) struct PrimaryDriver {
-    /// Native Mio poller owned for this worker.
+    /// Owns the native Mio poller used exclusively by this worker.
     poll: Poll,
-    /// Reused buffer that Mio fills during each poll.
+    /// Reuses a native buffer sized to [`EVENT_DISPATCH_BUDGET`], so one poll
+    /// fits in one dispatch pass and sparse Windows wakes avoid unnecessary
+    /// clearing of unused `Events` slots.
     events: Events,
-    /// Reused buffer for one bounded event dispatch.
+    /// Reuses the filtered, bounded batch passed to
+    /// [`WorkerState::dispatch_batch`]; it excludes [`DRIVER_WAKE_TOKEN`].
     pub(super) batch: Vec<Event>,
-    /// Reused token-to-registration resolution output for event dispatch.
+    /// Reuses token-to-[`RegistrationEntry`] resolution storage for
+    /// [`WorkerState::dispatch_batch`].
     resolved: Vec<Option<Arc<RegistrationEntry>>>,
 }
 
 impl PrimaryDriver {
+    /// Creates a primary driver with reusable buffers bounded for one dispatch.
+    ///
+    /// Ref: [`EVENT_DISPATCH_BUDGET`].
     pub(super) fn new(poll: Poll) -> Self {
         Self {
             poll,
@@ -35,6 +57,10 @@ impl PrimaryDriver {
         }
     }
 
+    /// Runs one primary cycle with the native poll operation and batch collector.
+    ///
+    /// This entry point delegates the cycle state machine to
+    /// [`Self::execute_cycle_with`], using [`Poll::poll`] and [`collect_batch`].
     pub(super) fn execute_cycle(&mut self, worker: &Arc<WorkerState>, max_wait: Duration) -> Result<(), WorkerFailure> {
         self.execute_cycle_with(worker, max_wait, |poll, events, batch, timeout| {
             // #[gamma::skip(call_result.default, reason = "Filling the entire native OS poll buffer in one syscall is not deterministically reproducible in a unit test; collect_batch full-buffer detection and execute_cycle_with owner waking are tested directly.")]
@@ -42,6 +68,18 @@ impl PrimaryDriver {
         })
     }
 
+    /// Runs the primary cycle with an injected poll operation.
+    ///
+    /// A retained worker failure surfaces before polling. The cycle maps
+    /// `max_wait` through [`poll_timeout`], applies [`poll_with`] to ignore an
+    /// interrupted poll, dispatches the resulting batch through
+    /// [`WorkerState::dispatch_batch`], and calls
+    /// [`WorkerState::wake_owner`] when the native event buffer filled.
+    ///
+    /// The injected operation makes this state machine deterministic in unit
+    /// tests.
+    ///
+    /// Ref: `docs/implementation.md`, "Primary driver cycle".
     fn execute_cycle_with(
         &mut self,
         worker: &Arc<WorkerState>,
@@ -63,6 +101,10 @@ impl PrimaryDriver {
         })
     }
 
+    /// Exposes the injected primary cycle to unit tests.
+    ///
+    /// This forwards deterministic poll results and full-buffer signals to
+    /// [`Self::execute_cycle_with`].
     #[cfg(test)]
     pub(super) fn execute_cycle_with_poll(
         &mut self,
@@ -74,19 +116,37 @@ impl PrimaryDriver {
     }
 }
 
-/// Clears a dispatch batch, refills it from native events, and reports capacity pressure.
+/// Rebuilds a dispatch batch and reports whether native event capacity filled.
+///
+/// The function filters [`DRIVER_WAKE_TOKEN`] so internal driver interrupts do
+/// not enter registration dispatch. It measures capacity with the unfiltered
+/// [`Events`] iteration count, which preserves kernel queue-pressure detection
+/// even when some returned events are driver wakeups.
+///
+/// Ref: `docs/implementation.md`, "Primary driver cycle".
 pub(super) fn collect_batch(events: &Events, batch: &mut Vec<Event>) -> bool {
     batch.clear();
     batch.extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
     events.iter().count() == events.capacity()
 }
 
-/// Selects no timeout only for an unlimited Arty wait.
+/// Converts Arty's wait budget to the timeout accepted by [`Poll::poll`].
+///
+/// [`Duration::MAX`] requests an indefinite Mio wait; every finite duration is
+/// forwarded unchanged.
+///
+/// Ref: `docs/implementation.md`, "Primary driver cycle".
 pub(super) fn poll_timeout(max_wait: Duration) -> Option<Duration> {
     if max_wait == Duration::MAX { None } else { Some(max_wait) }
 }
 
-/// Runs successful event processing and ignores an interrupted native poll.
+/// Applies the native poll error policy shared with `SecondaryDriver`.
+///
+/// A successful result runs `on_success`. An
+/// [`io::ErrorKind::Interrupted`] ends the cycle without work. Other I/O errors
+/// are wrapped in [`NativePollFailed`] and converted into [`WorkerFailure`].
+///
+/// Ref: `docs/implementation.md`, "Primary driver cycle".
 pub(super) fn poll_with<T>(result: io::Result<T>, on_success: impl FnOnce(T) -> Result<(), WorkerFailure>) -> Result<(), WorkerFailure> {
     match result {
         Ok(value) => on_success(value),

@@ -1,7 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Public telemetry behavior for Mio lifecycle and failure events.
+//! Verifies the telemetry contract configured through `MioOptions::sink`.
+//!
+//! These tests cover driver lifecycle events and role dimensions, failure
+//! classification and deduplication across context and driver boundaries, and
+//! the absence of telemetry on successful steady-state registration, readiness,
+//! polling, and drop operations.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -23,6 +28,8 @@ use observed_testing::{CapturedEvent, MockProcessor, TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
+/// Verifies that `arty.mio.driver.started` and `arty.mio.driver.stopped` emit
+/// once per role with `io.driver.role` and `outcome = "succeeded"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn lifecycle_events_emit_once_per_driver() {
@@ -41,6 +48,8 @@ fn lifecycle_events_emit_once_per_driver() {
     }
 }
 
+/// Verifies that duplicate-driver and foreign-thread creation failures emit
+/// `arty.mio.driver.failed` with `operation = "creation"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
@@ -74,6 +83,9 @@ fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies that repeated native failures emit one
+/// `arty.mio.source.operation_failed` event with registration, error-kind, and
+/// error-message dimensions.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn registration_failure_is_classified_and_reported_once() {
@@ -94,6 +106,8 @@ fn registration_failure_is_classified_and_reported_once() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies that registration on a shut-down driver emits
+/// `arty.mio.source.operation_failed` with `operation = "registration"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn closed_driver_registration_failure_is_reported() {
@@ -108,6 +122,9 @@ fn closed_driver_registration_failure_is_reported() {
     assert_dimension(&failures[0], "operation", "registration");
 }
 
+/// Verifies that deregistration failure emits both
+/// `arty.mio.source.operation_failed` and `arty.mio.driver.failed`, and that a
+/// later shutdown observation does not duplicate the driver failure.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn deregistration_failure_reports_the_source_and_driver_boundaries() {
@@ -136,6 +153,9 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     assert_eq!(events_named(&processor, "arty.mio.driver.failed").len(), 1);
 }
 
+/// Verifies that shutdown reports an unobserved failure through
+/// `arty.mio.driver.failed` with `operation = "shutdown"` and stops the driver
+/// with `outcome = "failed"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_reports_an_unreported_driver_failure() {
@@ -153,6 +173,9 @@ fn shutdown_reports_an_unreported_driver_failure() {
     assert_dimension(&stopped[0], "outcome", "failed");
 }
 
+/// Verifies that repeated unattached registration emits one
+/// `arty.mio.context.attachment_failed` event with
+/// `error.kind = "NotConnected"`.
 #[test]
 fn unattached_context_failure_is_reported_once() {
     let (sink, processor) = test_emitter(TEST_ID);
@@ -173,6 +196,8 @@ fn unattached_context_failure_is_reported_once() {
     assert_dimension(&failures[0], "error.kind", "NotConnected");
 }
 
+/// Verifies that successful registration, readiness delivery, polling, and
+/// drop add no events beyond the driver lifecycle events.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn successful_registration_and_readiness_emit_no_events() {
@@ -193,6 +218,8 @@ fn successful_registration_and_readiness_emit_no_events() {
     assert_eq!(event_names(&processor), ["arty.mio.driver.started", "arty.mio.driver.stopped"]);
 }
 
+/// Creates a context with `options`, relocates it to the current thread, and
+/// starts a driver for `role`.
 fn driver(options: MioOptions, role: DriverRole) -> (MioContext, MioDriver) {
     let mut io = MioContext::new(options);
     let worker = ThreadBuilder::default().build(std::thread::current().id());
@@ -201,6 +228,7 @@ fn driver(options: MioOptions, role: DriverRole) -> (MioContext, MioDriver) {
     (io, driver)
 }
 
+/// Polls `Registered::poll_read_ready` with a no-op task waker.
 fn poll_read_ready<S>(registration: &Registered<S>) -> Poll<Result<(), RegistrationClosed>>
 where
     S: Source + Send + 'static,
@@ -208,7 +236,8 @@ where
     registration.poll_read_ready(&mut Context::from_waker(Waker::noop()))
 }
 
-/// Checks that an error exposes both operation context and its retained cause.
+/// Verifies both the public operation context and the retained underlying
+/// cause in an error chain.
 fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str, cause: &str) {
     assert!(
         error.to_string().contains(operation),
@@ -228,14 +257,20 @@ fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str
     assert!(retained, "error chain did not retain cause {cause:?}");
 }
 
+/// Collects captured telemetry event names in emission order.
 fn event_names(processor: &MockProcessor) -> Vec<String> {
     processor.events().iter().map(|event| event.name().to_owned()).collect()
 }
 
+/// Selects captured telemetry events whose name equals `name`.
 fn events_named(processor: &MockProcessor, name: &str) -> Vec<CapturedEvent> {
     processor.events().into_iter().filter(|event| event.name() == name).collect()
 }
 
+/// Verifies a captured event dimension.
+///
+/// The helper prefix-matches `error.message` because formatting can append
+/// source context and compares every other dimension exactly.
 fn assert_dimension(event: &CapturedEvent, key: &str, expected: &str) {
     let value = event
         .dimensions()
@@ -252,7 +287,7 @@ fn assert_dimension(event: &CapturedEvent, key: &str, expected: &str) {
     }
 }
 
-/// Fails registration to exercise registration-error telemetry.
+/// Produces a deterministic registration failure for telemetry assertions.
 struct FailingRegisterSource;
 
 impl Source for FailingRegisterSource {
@@ -269,7 +304,7 @@ impl Source for FailingRegisterSource {
     }
 }
 
-/// Fails deregistration to exercise deregistration-error telemetry.
+/// Produces a deterministic deregistration failure for telemetry assertions.
 struct FailingDeregisterSource;
 
 impl Source for FailingDeregisterSource {

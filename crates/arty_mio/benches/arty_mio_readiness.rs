@@ -1,7 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures Arty Mio readiness polling operations.
+//! Measures readiness polling paths with Criterion and the metabench harness.
+//!
+//! The benchmark covers ready and pending `poll_read_ready` paths, same-waker
+//! re-polls, different-waker replacement, the ready `poll_write_ready` path, and
+//! independent read and write polling on one registration.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
@@ -29,9 +33,12 @@ const READ_GROUP: &str = "arty_mio_readiness/poll_read_ready";
 const WRITE_GROUP: &str = "arty_mio_readiness/poll_write_ready";
 const INDEPENDENT_GROUP: &str = "arty_mio_readiness/independent_read_write";
 
+/// Abbreviates the result shared by read and write readiness polling
+/// benchmarks.
 type ReadinessPoll = Poll<Result<(), RegistrationClosed>>;
 
-/// Provides a registration without operating-system handle pressure.
+/// Provides a no-op Mio source for polls that do not require operating-system
+/// readiness events.
 #[derive(Default)]
 struct BenchSource;
 
@@ -49,7 +56,10 @@ impl Source for BenchSource {
     }
 }
 
-/// Supplies a waker that has stable identity and performs no wake work.
+/// Provides a distinct, no-op waker allocation for pending-poll benchmarks.
+///
+/// `Waker::noop()` cannot distinguish same-waker re-polls from waiter
+/// replacement.
 #[derive(Default)]
 struct BenchWake;
 
@@ -61,12 +71,15 @@ impl Wake for BenchWake {
     fn wake(self: Arc<Self>) {}
 }
 
-/// Records whether a setup poll receives its expected readiness notification.
+/// Records whether readiness setup notified its polling waiter.
+///
+/// `Release` stores and `Acquire` loads make the notification visible to the
+/// setup polling thread.
 #[derive(Default)]
 struct ReadinessWake(AtomicBool);
 
 impl ReadinessWake {
-    /// Reports whether the driver notified this setup waiter.
+    /// Reports whether the driver delivered the setup notification.
     fn notified(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -79,17 +92,20 @@ impl Wake for ReadinessWake {
     }
 }
 
-/// Keeps a real UDP registration and its readiness peer alive.
+/// Owns a real loopback UDP registration, peer sender, and primary driver for
+/// staging genuine operating-system readiness before measurement.
 struct UdpReadinessState {
-    /// Owns the socket observed by the benchmark.
+    /// Supplies the socket whose readiness the benchmark polls.
     registration: Registered<UdpSocket>,
-    /// Sends readiness-producing datagrams to the registered socket.
+    /// Sends datagrams that make the registered socket readable.
     sender: StdUdpSocket,
-    /// Delivers native readiness to the registration.
+    /// Delivers native readiness and moves into `shutdown()` during teardown.
     driver: Option<MioDriver>,
 }
 
 impl UdpReadinessState {
+    /// Binds a loopback UDP pair and registers the receiver with `interests` on
+    /// a primary driver.
     fn new(interests: Interest) -> Self {
         let (io, driver) = context();
         let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -104,7 +120,8 @@ impl UdpReadinessState {
         }
     }
 
-    /// Stages readable readiness and lets configured interests collect events.
+    /// Installs a read waiter, sends one datagram, and waits for readable
+    /// readiness before measurement.
     fn deliver_readable(&mut self) {
         let read = Arc::new(ReadinessWake::default());
         assert!(
@@ -115,7 +132,8 @@ impl UdpReadinessState {
         self.drive_until_notified(&read, "readable readiness setup timed out");
     }
 
-    /// Waits until one registration reports both configured readiness directions.
+    /// Installs read and write waiters, sends one datagram, and waits until
+    /// both readiness directions arrive.
     fn deliver_independent(&mut self) {
         let read = Arc::new(ReadinessWake::default());
         let write = Arc::new(ReadinessWake::default());
@@ -141,7 +159,8 @@ impl UdpReadinessState {
         }
     }
 
-    /// Records writable readiness before a measured poll.
+    /// Installs a write waiter and waits for writable readiness before
+    /// measurement.
     fn deliver_writable(&mut self) {
         let write = Arc::new(ReadinessWake::default());
         assert!(
@@ -151,7 +170,8 @@ impl UdpReadinessState {
         self.drive_until_notified(&write, "writable readiness setup timed out");
     }
 
-    /// Runs bounded setup cycles until the requested waiter receives readiness.
+    /// Runs bounded setup cycles until `wake` fires or the guard reports
+    /// `timeout`.
     fn drive_until_notified(&mut self, wake: &ReadinessWake, timeout: &str) {
         // This is a last-chance setup guard; loopback readiness should arrive
         // sooner, while a driver regression must not leave setup unbounded.
@@ -166,7 +186,7 @@ impl UdpReadinessState {
         }
     }
 
-    /// Clears the datagram queue after a readable benchmark iteration.
+    /// Drains the setup datagram after a measured readable poll.
     fn drain_readable(&mut self) {
         let mut buffer = [0; 1];
         let mut received = false;
@@ -193,19 +213,21 @@ impl Drop for UdpReadinessState {
     }
 }
 
-/// Keeps one pending registration available for repeated waker polls.
+/// Creates a fresh pending registration before each first-waiter benchmark.
 struct PendingState {
-    /// Creates a fresh registration outside each measured poll.
+    /// Registers fresh sources outside each timed poll.
     io: MioContext,
-    /// Stores the registration after its setup or measured poll.
+    /// Holds the current registration and moves it out between iterations.
     registration: Option<Registered<BenchSource>>,
-    /// Supplies the pending waiter identity.
+    /// Supplies the waiter installed by the measured read poll.
     waker: Waker,
-    /// Keeps the primary driver alive.
+    /// Keeps the primary driver alive and moves into `shutdown()` during
+    /// teardown.
     driver: Option<MioDriver>,
 }
 
 impl PendingState {
+    /// Starts the primary driver and creates the waiter used by measured polls.
     fn new() -> Self {
         let (io, driver) = context();
         Self {
@@ -216,7 +238,7 @@ impl PendingState {
         }
     }
 
-    /// Installs a fresh pending registration outside the measured region.
+    /// Creates the next pending registration before timing begins.
     fn prepare_fresh(&mut self) {
         self.registration = Some(self.io.register(BenchSource, Interest::READABLE).unwrap());
     }
@@ -229,19 +251,23 @@ impl Drop for PendingState {
     }
 }
 
-/// Keeps a pending registration with one previously installed waiter.
+/// Holds a pending registration with its initial waiter already installed for
+/// re-poll benchmarks.
 struct RepollState {
-    /// Supplies the registration being polled.
+    /// Supplies the pending registration used by each measured poll.
     registration: Registered<BenchSource>,
-    /// Supplies the waiter that can be displaced.
+    /// Supplies the initial waiter and the same-waker re-poll identity.
     first: Waker,
-    /// Supplies the incoming waiter.
+    /// Supplies the distinct waiter that can replace `first`.
     second: Waker,
-    /// Keeps the primary driver alive.
+    /// Keeps the primary driver alive and moves into `shutdown()` during
+    /// teardown.
     driver: Option<MioDriver>,
 }
 
 impl RepollState {
+    /// Registers a pending source, creates two distinct wakers, and installs
+    /// `first` with an initial read poll.
     fn new() -> Self {
         let (io, driver) = context();
         let registration = io.register(BenchSource, Interest::READABLE).unwrap();
@@ -264,6 +290,8 @@ impl Drop for RepollState {
     }
 }
 
+/// Creates a relocated `MioContext` and its primary driver on the current
+/// thread.
 fn context() -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let thread = ThreadBuilder::default().build(std::thread::current().id());
@@ -274,6 +302,7 @@ fn context() -> (MioContext, MioDriver) {
     (io, driver)
 }
 
+/// Wraps `Registered::poll_read_ready` with a task context for `waker`.
 fn poll_read<S>(registration: &Registered<S>, waker: &Waker) -> ReadinessPoll
 where
     S: Source + Send + 'static,
@@ -281,6 +310,7 @@ where
     registration.poll_read_ready(&mut Context::from_waker(waker))
 }
 
+/// Wraps `Registered::poll_write_ready` with a task context for `waker`.
 fn poll_write<S>(registration: &Registered<S>, waker: &Waker) -> ReadinessPoll
 where
     S: Source + Send + 'static,
@@ -288,6 +318,8 @@ where
     registration.poll_write_ready(&mut Context::from_waker(waker))
 }
 
+/// Times only ready `poll_read_ready` calls, keeping delivery and drain work
+/// outside the measured window.
 fn time_read_fast_path(state: &mut UdpReadinessState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -301,6 +333,8 @@ fn time_read_fast_path(state: &mut UdpReadinessState, iterations: u64) -> Durati
     elapsed
 }
 
+/// Times only the first-waiter `poll_read_ready` call, keeping registration
+/// setup and teardown outside the measured window.
 fn time_pending_install_waker(state: &mut PendingState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -314,6 +348,7 @@ fn time_pending_install_waker(state: &mut PendingState, iterations: u64) -> Dura
     elapsed
 }
 
+/// Times pending read polls that keep the same stored waiter.
 fn time_repoll_same_waker(state: &RepollState, iterations: u64) -> Duration {
     let start = Instant::now();
     for _ in 0..iterations {
@@ -323,6 +358,8 @@ fn time_repoll_same_waker(state: &RepollState, iterations: u64) -> Duration {
     start.elapsed()
 }
 
+/// Times pending read polls that alternate wakers so every iteration replaces
+/// the stored waiter.
 fn time_repoll_different_waker(state: &RepollState, iterations: u64) -> Duration {
     assert!(poll_read(&state.registration, &state.second).is_pending());
     let start = Instant::now();
@@ -381,24 +418,28 @@ fn independent_read_write<S: Borrow<UdpReadinessState>>(state: S) -> (ReadinessP
     (read, write, state)
 }
 
+/// Builds metabench state with read readiness already delivered.
 fn read_fast_path_state() -> Box<UdpReadinessState> {
     let mut state = Box::new(UdpReadinessState::new(Interest::READABLE));
     state.deliver_readable();
     state
 }
 
+/// Builds metabench or batched Criterion state with write readiness delivered.
 fn write_fast_path_state() -> Box<UdpReadinessState> {
     let mut state = Box::new(UdpReadinessState::new(Interest::WRITABLE));
     state.deliver_writable();
     state
 }
 
+/// Builds metabench state with a fresh registration ready for its first poll.
 fn pending_install_state() -> Box<PendingState> {
     let mut state = Box::new(PendingState::new());
     state.prepare_fresh();
     state
 }
 
+/// Builds metabench state ready for a poll with a replacement waiter.
 fn different_waker_state() -> RepollState {
     let state = RepollState::new();
     let mut context = Context::from_waker(&state.first);
@@ -406,12 +447,15 @@ fn different_waker_state() -> RepollState {
     state
 }
 
+/// Builds metabench or batched Criterion state with independent read and write
+/// readiness delivered.
 fn independent_state() -> Box<UdpReadinessState> {
     let mut state = Box::new(UdpReadinessState::new(Interest::READABLE | Interest::WRITABLE));
     state.deliver_independent();
     state
 }
 
+/// Registers Criterion groups matching the metabench benchmark identities.
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut read = criterion.benchmark_group(READ_GROUP);
     let mut ready = UdpReadinessState::new(Interest::READABLE);

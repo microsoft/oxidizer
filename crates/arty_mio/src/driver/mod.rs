@@ -1,6 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Implements the Arty [`Driver`][arty_io_core::Driver] integration for Mio.
+//!
+//! The `lifecycle` module owns the role-neutral [`MioDriver`] orchestration,
+//! telemetry, and unwind-safe shutdown cleanup. The `primary` module polls
+//! directly on the worker thread for [`DriverRole::Primary`][arty_io_core::DriverRole::Primary].
+//! The `secondary` module uses a helper thread and explicit backpressure for
+//! [`DriverRole::Secondary`][arty_io_core::DriverRole::Secondary]. The
+//! `poll_wake` module adapts [`std::task::Wake`] to a [`mio::Waker`].
+//!
+//! This module exports only [`MioDriver`]. All other items remain crate- or
+//! module-internal.
+//!
+//! Ref: `docs/implementation.md`, "Driver roles, bounded dispatch, and
+//! backpressure".
+
 mod lifecycle;
 mod poll_wake;
 mod primary;
@@ -10,17 +25,29 @@ mod tests;
 
 pub use lifecycle::MioDriver;
 
-/// Limits each driver dispatch pass to keep worker control responsive under load.
+/// Limits the readiness events dispatched in one driver cycle.
 ///
-/// The value is an unmeasured balance between dispatch throughput and executor
-/// responsiveness. Primary polling also uses this budget because the Windows
-/// implementation of `mio::Poll::poll` clears the full `Events` buffer on each
-/// poll. Matching the buffer to the dispatch limit avoids clearing unused slots
-/// when a sparse wake interrupts a primary worker.
+/// The driver returns control to the Arty executor at this bound. The value is
+/// an unmeasured balance between dispatch throughput and executor
+/// responsiveness. It also sizes the primary driver's [`mio::Events`] buffer:
+/// one successful [`mio::Poll::poll`] then fits in one dispatch pass. On
+/// Windows, Mio clears the entire `Events` buffer on each poll, so matching the
+/// buffer to the dispatch limit avoids clearing unused slots after a sparse
+/// wake.
+///
+/// Ref: `docs/implementation.md`, "Driver roles, bounded dispatch, and
+/// backpressure".
 const EVENT_DISPATCH_BUDGET: usize = 256;
 
-/// Sizes the native poll and event queue used by the secondary helper thread.
+/// Sizes the secondary helper's native poll buffer and shared event queue.
 ///
-/// This unmeasured throughput value lets the dedicated helper amortize native
-/// poll calls and cross-thread queue transfers across readiness bursts.
+/// The value is an unmeasured throughput choice. It lets the helper amortize
+/// OS poll calls and cross-thread queue transfers across larger readiness
+/// bursts. The Arty worker drains the queue in [`EVENT_DISPATCH_BUDGET`]
+/// batches.
+///
+/// Ref: `docs/implementation.md`, "Driver roles, bounded dispatch, and
+/// backpressure".
+///
+/// See also [`mio::Events`].
 const EVENT_CAPACITY: usize = 1_024;

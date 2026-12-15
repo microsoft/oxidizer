@@ -7,24 +7,48 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/favicon.ico")]
 
-//! Mio I/O integration for the Arty runtime.
+//! Mio operating-system readiness integration for the Arty asynchronous runtime.
 //!
-//! [`MioContext`] selects the Arty worker that observes a new source.
-//! [`MioContext::register`] returns one [`Registered`] value that owns the
-//! source. Custom [`mio::event::Source`] registration callbacks run on
-//! the registration calling thread. If deregistration is needed, it runs on the
-//! dropping thread. The source callbacks must finish without waiting for work
-//! on the selected worker, later shutdown steps, or synchronous shutdown of
-//! the same driver. Shutdown waits for these callbacks, including registration
-//! rollback and drop-time deregistration.
+//! Arty observes readiness notifications and wakes tasks. The caller retains
+//! direct ownership of each Mio [`mio::event::Source`] and performs all
+//! I/O, framing, retries, and cancellation. This crate provides source
+//! registration, readiness delivery, and driver lifecycle integration; it does
+//! not provide DNS, framing, TLS, retry policy, or completion-based I/O.
 //!
-//! [`MioContext::register`] returns [`RegisterError`] when registration fails.
-//! [`Registered`] provides shared and exclusive source access. Read and write
-//! readiness use separate poll methods. Readiness is a hint after an I/O
-//! operation returns `io::ErrorKind::WouldBlock`. Shutdown closes fresh source
-//! access, but the `Registered` owner retains the source.
+//! # Core types
 //!
-//! # Example
+//! - [`MioContext`] is a cloneable, thread-aware
+//!   [`IoContext`](arty_io_core::IoContext). New registrations prefer the
+//!   calling Arty worker and otherwise use the context's retained attachment.
+//!   Relocation changes only where later registrations attach.
+//! - [`MioOptions`] configures context creation. It can install an
+//!   [`observed::Sink`] for driver lifecycle and failure telemetry. The default
+//!   sink is a no-op, and successful steady-state operations emit no telemetry.
+//! - [`Registered`] owns a registered source, exposes its driver-scoped
+//!   [`mio::Token`], provides shared and exclusive source access, and tracks
+//!   read and write readiness independently.
+//! - [`MioDriver`] is the Arty worker I/O driver constructed through
+//!   [`arty_io_core::IoContext`].
+//! - [`RegisterError`] represents registration failure, while
+//!   [`RegistrationClosed`] represents closure after driver shutdown.
+//!
+//! Register the desired [`mio::Interest`], attempt nonblocking I/O, and poll for
+//! readiness after [`std::io::ErrorKind::WouldBlock`] before retrying. Readiness
+//! is a progress hint: wakeups can be spurious, and retries can still observe
+//! `WouldBlock`. Repeated notifications coalesce into at most one pending hint
+//! per direction. Read and write waiters remain independent.
+//!
+//! Custom [`mio::event::Source`] registration and rollback callbacks
+//! run synchronously on the registering thread. Drop-time deregistration, when
+//! required, runs synchronously on the dropping thread. These callbacks must
+//! finish without waiting for progress from the owning worker, readiness
+//! dispatch, later shutdown steps, or synchronous shutdown or drop of the same
+//! driver. Shutdown waits for callbacks that are already in progress, closes
+//! fresh source access, and permits at most one readiness hint recorded before
+//! closure to be consumed per direction. The [`Registered`] value retains
+//! source ownership until it is dropped.
+//!
+//! # Examples
 //!
 //! ```no_run
 //! use std::io;
@@ -35,8 +59,8 @@
 //! use mio::net::UdpSocket;
 //!
 //! async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
-//!     let io = context.io().context::<MioContext>(&MioOptions::default());
-//!     let mut registration = io
+//!     let mio = context.io().context::<MioContext>(&MioOptions::default());
+//!     let mut registration = mio
 //!         .register(socket, Interest::READABLE)
 //!         .map_err(io::Error::other)?;
 //!     // This example expects one-byte datagrams.

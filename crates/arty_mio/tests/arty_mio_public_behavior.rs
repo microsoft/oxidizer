@@ -1,7 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Public behavior for Mio ownership, registration, readiness, and shutdown.
+//! Verifies `arty_mio`'s public ownership, registration, readiness, driver,
+//! error, and shutdown contracts.
+//!
+//! The suite covers compile-time traits, `Debug` and error chains, worker-thread
+//! driver creation and cleanup, caller-thread source lifecycle callbacks,
+//! context cloning and relocation, readiness retention and waiter replacement,
+//! primary and secondary driver parity, rollback and retained failures, and
+//! registration closure during shutdown or drop.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![expect(clippy::panic, reason = "the polling helper reports a failed test precondition")]
@@ -43,6 +50,8 @@ assert_impl_all!(Registered<TcpStream>: Send, Unpin);
 assert_impl_all!(Registered<TcpStream>: UnwindSafe, RefUnwindSafe);
 assert_not_impl_any!(Registered<NotRefUnwindSafeSource>: RefUnwindSafe);
 
+/// Verifies that public `Debug` output exposes state and preserves error
+/// metadata needed by callers.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn debug_output_reports_public_state_and_error_metadata() {
@@ -64,6 +73,8 @@ fn debug_output_reports_public_state_and_error_metadata() {
     assert!(error_debug.contains("has_backtrace:"));
 }
 
+/// Verifies that `IoContext::driver` rejects creation on a thread other than
+/// the worker specified in `DriverOptions`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_rejects_creation_on_another_thread() {
@@ -82,6 +93,8 @@ fn driver_rejects_creation_on_another_thread() {
     );
 }
 
+/// Verifies duplicate-driver cleanup and replacement for primary and secondary
+/// workers.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
@@ -107,6 +120,8 @@ fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
     }
 }
 
+/// Verifies that dropping a driver closes access and readiness operations on
+/// every live registration.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn dropping_driver_closes_live_registrations() {
@@ -123,6 +138,8 @@ fn dropping_driver_closes_live_registrations() {
     assert!(poll_read_ready(&registration, Waker::noop()).is_ready());
 }
 
+/// Verifies that shutdown returns retained native deregistration failures with
+/// operation and source context for either driver role.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_returns_retained_deregistration_failure_for_each_role() {
@@ -136,6 +153,8 @@ fn shutdown_returns_retained_deregistration_failure_for_each_role() {
     }
 }
 
+/// Verifies that polling consumes read readiness and a `WouldBlock` read rearms
+/// the registration for future delivery.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn read_readiness_is_consumed_and_rearms_after_would_block() {
@@ -163,6 +182,8 @@ fn read_readiness_is_consumed_and_rearms_after_would_block() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies lossless pre-poll readiness retention and replacement of a pending
+/// waiter by the next waker.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn readiness_before_first_poll_and_waiter_replacement_are_lossless() {
@@ -193,6 +214,8 @@ fn readiness_before_first_poll_and_waiter_replacement_are_lossless() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies that readable and writable TCP waiters progress independently on
+/// one registration.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn tcp_readiness_delivers_readable_and_writable_waiters() {
@@ -218,6 +241,8 @@ fn tcp_readiness_delivers_readable_and_writable_waiters() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies that a secondary driver wakes its owner and later dispatches the
+/// queued native readiness during `execute_cycle`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_driver_dispatches_readiness_and_wakes_the_owner() {
@@ -238,6 +263,8 @@ fn secondary_driver_dispatches_readiness_and_wakes_the_owner() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies that cloned contexts invoke `Source::register` synchronously on the
+/// caller thread for both driver roles.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn cloned_registries_run_source_registration_on_the_caller_thread() {
@@ -264,6 +291,8 @@ fn cloned_registries_run_source_registration_on_the_caller_thread() {
     secondary_driver.shutdown().unwrap();
 }
 
+/// Verifies that dropping `Registered<S>` invokes `Source::deregister`
+/// synchronously on the caller thread for both driver roles.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
@@ -292,6 +321,8 @@ fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
     secondary_driver.shutdown().unwrap();
 }
 
+/// Verifies that a cloned `MioContext` retains its driver attachment and
+/// registers synchronously on a non-worker caller thread.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn context_clone_registers_on_the_calling_thread() {
@@ -312,6 +343,8 @@ fn context_clone_registers_on_the_calling_thread() {
     driver.shutdown().unwrap();
 }
 
+/// Verifies that `ThreadAware::relocate` attaches an otherwise local
+/// context so later registrations use the destination worker.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn relocation_updates_a_context_that_has_no_local_worker() {
@@ -343,6 +376,8 @@ fn relocation_updates_a_context_that_has_no_local_worker() {
     });
 }
 
+/// Verifies that registration on an unattached context fails and releases the
+/// source on the calling thread.
 #[test]
 fn unattached_context_rejects_registration_and_releases_the_source() {
     let io = MioContext::new(MioOptions::default());
@@ -362,6 +397,8 @@ fn unattached_context_rejects_registration_and_releases_the_source() {
     assert_eq!(drop_rx.recv().unwrap(), std::thread::current().id());
 }
 
+/// Verifies that relocation affects future registrations only and leaves
+/// existing handles attached to their original drivers.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn relocation_keeps_existing_sources_on_their_original_poller() {
@@ -408,6 +445,8 @@ fn relocation_keeps_existing_sources_on_their_original_poller() {
     drop(old_registration);
 }
 
+/// Verifies that shutdown closes access without taking source ownership and
+/// leaves destruction to `Registered<S>` for either driver role.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_shutdown_closes_registration_without_taking_source_ownership() {
@@ -442,6 +481,8 @@ fn driver_shutdown_closes_registration_without_taking_source_ownership() {
     }
 }
 
+/// Verifies that an existing source borrow survives concurrent shutdown while
+/// later access closes and source destruction occurs on the owner thread.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_can_race_source_access_and_releases_on_the_owner_thread() {
@@ -480,6 +521,8 @@ fn shutdown_can_race_source_access_and_releases_on_the_owner_thread() {
     assert_ne!(drop_rx.recv().unwrap(), current);
 }
 
+/// Verifies that a drop-time deregistration failure becomes a fatal cycle
+/// error and wakes the owner for either driver role.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn drop_deregistration_failure_is_reported_by_each_driver_role() {
@@ -503,6 +546,8 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     secondary_driver.shutdown().unwrap();
 }
 
+/// Verifies that successful registration and deregistration do not wake the
+/// driver owner for either driver role.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn successful_registry_operations_do_not_wake_the_driver_owner() {
@@ -517,6 +562,8 @@ fn successful_registry_operations_do_not_wake_the_driver_owner() {
     }
 }
 
+/// Verifies that failed registration releases the source on the caller thread
+/// and never reuses the failed token for either driver role.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
@@ -547,6 +594,8 @@ fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
     }
 }
 
+/// Verifies that a panicking registration rolls back before clean shutdown for
+/// either driver role.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn panicking_registration_rolls_back_before_shutdown() {
@@ -561,6 +610,8 @@ fn panicking_registration_rolls_back_before_shutdown() {
     }
 }
 
+/// Verifies that `Driver::waker()` remains distinct, wakes without blocking, and
+/// becomes inert after shutdown.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_waker_is_distinct_nonblocking_and_inert_after_drop() {
@@ -576,6 +627,8 @@ fn driver_waker_is_distinct_nonblocking_and_inert_after_drop() {
     driver_waker.wake_by_ref();
 }
 
+/// Verifies that shutdown wakes pending waiters, closes live access, and
+/// rejects later registration.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_closes_live_registration_and_rejects_later_registration() {
@@ -605,6 +658,8 @@ fn shutdown_closes_live_registration_and_rejects_later_registration() {
     assert!(error.to_string().starts_with("the Arty Mio driver is closed"));
 }
 
+/// Verifies that shutdown lets callers consume one recorded readiness signal
+/// before subsequent polls report closure.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_reports_accumulated_readiness_before_closure() {
@@ -625,6 +680,7 @@ fn shutdown_reports_accumulated_readiness_before_closure() {
     );
 }
 
+/// Starts a relocated `MioContext` and `MioDriver` for one contract test.
 fn driver(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(std::thread::current().id());
@@ -633,6 +689,7 @@ fn driver(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
     (io, driver)
 }
 
+/// Creates a connected loopback UDP receiver and sender pair.
 fn udp_pair() -> (UdpSocket, StdUdpSocket) {
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let sender = StdUdpSocket::bind("127.0.0.1:0").unwrap();
@@ -640,6 +697,7 @@ fn udp_pair() -> (UdpSocket, StdUdpSocket) {
     (receiver, sender)
 }
 
+/// Creates connected loopback Mio and standard TCP endpoints.
 fn tcp_pair() -> (TcpStream, StdTcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let peer = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -648,6 +706,7 @@ fn tcp_pair() -> (TcpStream, StdTcpStream) {
     (TcpStream::from_std(stream), peer)
 }
 
+/// Creates a lifecycle-recording source without enabled reporters.
 fn recording_source() -> RecordingSource {
     RecordingSource {
         reporter: None,
@@ -656,6 +715,7 @@ fn recording_source() -> RecordingSource {
     }
 }
 
+/// Polls `Registered::poll_read_ready` with a task context for `waker`.
 fn poll_read_ready<S>(registration: &Registered<S>, waker: &Waker) -> Poll<Result<(), RegistrationClosed>>
 where
     S: Source + Send + 'static,
@@ -663,6 +723,7 @@ where
     registration.poll_read_ready(&mut Context::from_waker(waker))
 }
 
+/// Polls `Registered::poll_write_ready` with a task context for `waker`.
 fn poll_write_ready<S>(registration: &Registered<S>, waker: &Waker) -> Poll<Result<(), RegistrationClosed>>
 where
     S: Source + Send + 'static,
@@ -670,6 +731,7 @@ where
     registration.poll_write_ready(&mut Context::from_waker(waker))
 }
 
+/// Extracts a ready value and panics when readiness has not arrived.
 fn expect_ready<T>(poll: Poll<T>) -> T {
     match poll {
         Poll::Ready(value) => value,
@@ -677,6 +739,8 @@ fn expect_ready<T>(poll: Poll<T>) -> T {
     }
 }
 
+/// Drives bounded cycles until `condition` holds, failing instead of hanging
+/// on a readiness regression.
 fn poll_until(driver: &mut MioDriver, mut condition: impl FnMut() -> bool) {
     // The bound allows slow loopback readiness without making failure wait indefinitely.
     for _ in 0..64 {
@@ -688,14 +752,15 @@ fn poll_until(driver: &mut MioDriver, mut condition: impl FnMut() -> bool) {
     assert!(condition(), "polling must observe the expected readiness");
 }
 
-/// Counts wake calls without depending on thread scheduling.
+/// Records wake counts deterministically for driver and waiter assertions.
 #[derive(Default)]
 struct WakeCounter(
-    /// Stores wake calls across shared references to the counter.
+    /// Stores the aggregate wake count across cloned wakers.
     AtomicUsize,
 );
 
 impl WakeCounter {
+    /// Returns the total number of recorded wake calls.
     fn count(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
@@ -707,7 +772,8 @@ impl Wake for WakeCounter {
     }
 }
 
-/// Checks that an error exposes both operation context and its retained cause.
+/// Verifies both the public operation context and the retained underlying
+/// cause in an error chain.
 fn assert_error_chain_contains(error: &(dyn Error + 'static), operation: &str, cause: &str) {
     assert!(
         error.to_string().contains(operation),
@@ -725,9 +791,9 @@ fn assert_error_chain_contains(error: &(dyn Error + 'static), operation: &str, c
     panic!("error chain did not retain cause {cause:?}");
 }
 
-/// Sends a channel message whenever the driver wakes its Arty worker.
+/// Sends a channel message whenever a driver wakes its Arty owner.
 struct ChannelWake(
-    /// Receives wake notifications from the driver.
+    /// Carries owner wake notifications into the test assertion.
     mpsc::Sender<()>,
 );
 
@@ -737,28 +803,31 @@ impl Wake for ChannelWake {
     }
 }
 
-/// Reports source lifecycle operations to test code.
+/// Records the threads that execute source lifecycle callbacks.
 #[derive(Debug)]
 struct RecordingSource {
-    /// Receives the thread that handles registration.
+    /// Receives the thread that calls `Source::register`.
     reporter: Option<mpsc::Sender<ThreadId>>,
-    /// Receives the thread that handles deregistration.
+    /// Receives the thread that calls `Source::deregister`.
     deregister_reporter: Option<mpsc::Sender<ThreadId>>,
-    /// Receives the thread that drops the source.
+    /// Receives the thread that owns source destruction.
     drop_reporter: Option<mpsc::Sender<ThreadId>>,
 }
 
 impl RecordingSource {
+    /// Attaches a channel that receives the registration callback's thread.
     fn registration_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
         self.reporter = Some(reporter);
         self
     }
 
+    /// Attaches a channel that receives the deregistration callback's thread.
     fn deregistration_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
         self.deregister_reporter = Some(reporter);
         self
     }
 
+    /// Attaches a channel that receives the source drop thread.
     fn drop_reporter(mut self, reporter: mpsc::Sender<ThreadId>) -> Self {
         self.drop_reporter = Some(reporter);
         self
@@ -796,7 +865,7 @@ impl Source for RecordingSource {
     }
 }
 
-/// Produces a deterministic deregistration failure.
+/// Produces a deterministic native deregistration failure.
 struct FailingDeregisterSource;
 
 impl Source for FailingDeregisterSource {
@@ -813,7 +882,7 @@ impl Source for FailingDeregisterSource {
     }
 }
 
-/// Panics during native registration to exercise rollback during unwinding.
+/// Panics during native registration to exercise rollback while unwinding.
 struct PanickingRegisterSource;
 
 impl Source for PanickingRegisterSource {
@@ -830,11 +899,11 @@ impl Source for PanickingRegisterSource {
     }
 }
 
-/// Produces a registration failure and reports cleanup to test code.
+/// Fails native registration and reports the failed token and cleanup thread.
 struct FailingRegisterSource {
-    /// Receives the token assigned before registration fails.
+    /// Receives the token assigned to the failed registration attempt.
     token_tx: mpsc::Sender<Token>,
-    /// Receives the thread that drops the failed source.
+    /// Receives the thread that drops the source after failure.
     drop_tx: mpsc::Sender<ThreadId>,
 }
 
@@ -859,9 +928,9 @@ impl Source for FailingRegisterSource {
     }
 }
 
-/// Reports the token assigned during registration.
+/// Reports the token assigned by a successful registration.
 struct TokenReportingSource(
-    /// Receives the assigned token.
+    /// Receives the assigned registration token.
     mpsc::Sender<Token>,
 );
 
@@ -880,9 +949,9 @@ impl Source for TokenReportingSource {
     }
 }
 
-/// A test source whose shared state deliberately is not unwind safe.
+/// Provides a test source whose shared state is `!RefUnwindSafe`.
 struct NotRefUnwindSafeSource {
-    /// Interior mutable state makes shared references unsafe across unwind boundaries.
+    /// Uses interior mutability to prevent `RefUnwindSafe` implementation.
     _state: Cell<()>,
 }
 

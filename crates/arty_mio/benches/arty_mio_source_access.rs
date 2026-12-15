@@ -1,7 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures direct source access through an Arty Mio registration.
+//! Measures direct operations on an owned source through
+//! `Registered::source_mut()`.
+//!
+//! A minimal in-memory Mio source exercises read, write, and vectored-write
+//! access while isolating registration borrow overhead from operating-system
+//! I/O calls.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
@@ -21,37 +26,55 @@ use thread_aware_core::ThreadAware;
 const READ_GROUP: &str = "arty_mio/source_access/read";
 const WRITE_GROUP: &str = "arty_mio/source_access/write";
 const VECTORED_WRITE_GROUP: &str = "arty_mio/source_access/write_vectored";
+/// Supplies a fixed payload for direct read, write, and vectored-write
+/// operations.
+///
+/// The small, arbitrary size keeps memory-copy cost minor relative to
+/// registration access. The nonzero fill byte is also arbitrary and avoids a
+/// default all-zero pattern.
 const BUFFER: [u8; 64] = [42; 64];
 
-/// Keeps a registered source and its driver alive during access benchmarks.
+/// Owns a registered in-memory source, primary driver, and destination buffer
+/// for direct-access benchmarks.
 struct SourceAccessState {
-    /// Provides direct access to the benchmark source.
+    /// Supplies the source borrowed through `source_mut()` in every measured
+    /// operation.
     registration: Registered<BenchSource>,
-    /// Keeps the driver for this Arty worker alive.
+    /// Keeps the registration open until teardown; the benchmark never reads
+    /// this field directly.
     _driver: MioDriver,
-    /// Receives bytes from the benchmark source.
+    /// Receives bytes written by the direct read benchmark.
     destination: [u8; BUFFER.len()],
 }
 
-/// Provides minimal source operations that record the measured byte count.
+/// Provides minimal in-memory source operations that record each byte count.
+///
+/// These operations isolate `Registered::source_mut()` access from operating
+/// system I/O.
 #[derive(Default)]
 struct BenchSource {
-    /// Stores the most recent operation's byte count.
+    /// Retains the latest operation length so the compiler observes the
+    /// in-memory mutation.
     bytes: usize,
 }
 
 impl BenchSource {
+    /// Copies the fixed payload into `destination` while preventing the
+    /// compiler from discarding the operation.
     fn read(&mut self, destination: &mut [u8; BUFFER.len()]) -> usize {
         destination.copy_from_slice(black_box(&BUFFER));
         self.bytes = destination.len();
         self.bytes
     }
 
+    /// Records the source slice length through an in-memory no-op write.
     fn write(&mut self, source: &[u8]) -> usize {
         self.bytes = black_box(source).len();
         self.bytes
     }
 
+    /// Records the combined `IoSlice` length through an in-memory vectored
+    /// write.
     fn write_vectored(&mut self, sources: &[IoSlice<'_>]) -> usize {
         self.bytes = black_box(sources).iter().map(|source| source.len()).sum();
         self.bytes
@@ -72,6 +95,8 @@ impl Source for BenchSource {
     }
 }
 
+/// Creates a relocated `MioContext` and its primary driver on the current
+/// thread.
 fn context() -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let thread = ThreadBuilder::default().build(std::thread::current().id());
@@ -82,6 +107,7 @@ fn context() -> (MioContext, MioDriver) {
     (io, driver)
 }
 
+/// Creates benchmark state with one registered `BenchSource`.
 fn source_access_state() -> SourceAccessState {
     let (io, driver) = context();
     let registration = io.register(BenchSource::default(), Interest::READABLE).unwrap();
@@ -110,6 +136,7 @@ fn write_direct<S: std::borrow::BorrowMut<SourceAccessState>>(mut owned_input: S
 
 #[metabench::benchmark(VECTORED_WRITE_DIRECT, VECTORED_WRITE_GROUP, "direct")]
 #[bench::source(Box::new(source_access_state()))]
+/// Measures direct vectored access with an arbitrary non-empty slice split.
 fn write_vectored_direct<S: std::borrow::BorrowMut<SourceAccessState>>(mut owned_input: S) -> (usize, S) {
     let state = owned_input.borrow_mut();
     let buffers = [IoSlice::new(&BUFFER[..16]), IoSlice::new(&BUFFER[16..])];
@@ -117,6 +144,8 @@ fn write_vectored_direct<S: std::borrow::BorrowMut<SourceAccessState>>(mut owned
     (result, owned_input)
 }
 
+/// Registers Criterion groups for direct read, write, and vectored-write access
+/// matching the metabench identities.
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut read = criterion.benchmark_group(READ_GROUP);
     let mut direct = source_access_state();

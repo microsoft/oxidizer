@@ -1,6 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Emits classified Mio driver lifecycle and failure telemetry.
+//!
+//! This module owns event definitions, data-privacy classes, and bounded
+//! error-kind categories. See `docs/design.md`, "Driver failures and
+//! telemetry", and `docs/implementation.md`, "First-cause failure retention and
+//! telemetry deduplication". Successful steady-state operations emit no events.
+
 use std::borrow::Cow;
 use std::error::Error;
 use std::thread::ThreadId;
@@ -12,52 +19,56 @@ use observed::{Sink, emit, event};
 
 use crate::error::{ContextNotAttached, DriverClosed, DriverClosedDuringRegistration, TokenSpaceExhausted};
 
+/// Classifies low-cardinality runtime and worker metadata in the `arty` namespace.
 static SYSTEM_METADATA: DataClass = DataClass::new("arty", "SystemMetadata");
+/// Classifies driver error text under the telemetry privacy policy.
 static IO_DRIVER_ERROR_MESSAGE: DataClass = DataClass::new("arty", "IoDriverErrorMessage");
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
-/// Classified worker identifier used in Mio lifecycle events.
+/// Carries a worker identifier classified as system metadata.
 struct WorkerId(String);
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone, Copy)]
-/// Classified operation name used as a log and metric dimension.
+/// Carries a classified, stable operation dimension.
 struct OperationLabel(&'static str);
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone, Copy)]
-/// Classified result name for completed driver lifecycle events.
+/// Carries a classified, stable driver outcome dimension.
 struct OutcomeLabel(&'static str);
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
-/// Classified error-kind name used to group Mio failures.
+/// Carries a classified, bounded error category.
 struct ErrorKindLabel(Cow<'static, str>);
 
 #[classified(IO_DRIVER_ERROR_MESSAGE)]
 #[derive(Clone)]
-/// Classified text for an I/O driver error that must follow telemetry policy.
+/// Carries error text under the driver-message privacy classification.
 struct ErrorMessage(String);
 
 impl ErrorMessage {
+    /// Formats an error for a classified telemetry dimension.
     fn new(error: &(impl fmt::Display + ?Sized)) -> Self {
         Self(error.to_string())
     }
 }
 
 #[derive(Clone, Copy)]
-/// Driver phase that supplies the operation dimension for failure telemetry.
+/// Selects the driver lifecycle phase dimension for failure events.
 pub(crate) enum DriverOperation {
-    /// Creates the driver for an Arty worker.
+    /// The driver creation phase.
     Creation,
-    /// Runs one driver polling cycle.
+    /// The event-polling cycle phase.
     Cycle,
-    /// Stops the driver for an Arty worker.
+    /// The driver shutdown phase.
     Shutdown,
 }
 
 impl DriverOperation {
+    /// Maps a driver phase to its stable classified dimension.
     const fn label(self) -> OperationLabel {
         OperationLabel(match self {
             Self::Creation => "creation",
@@ -68,15 +79,16 @@ impl DriverOperation {
 }
 
 #[derive(Clone, Copy)]
-/// Final result reported when a Mio driver stops.
+/// Selects the terminal result dimension for a stopped driver.
 pub(crate) enum DriverOutcome {
-    /// The driver stopped without a lifecycle failure.
+    /// Shutdown completed without a retained lifecycle failure.
     Succeeded,
-    /// The driver stopped because its lifecycle failed.
+    /// Shutdown observed a retained lifecycle failure.
     Failed,
 }
 
 impl DriverOutcome {
+    /// Maps a terminal result to its stable classified dimension.
     const fn label(self) -> OutcomeLabel {
         OutcomeLabel(match self {
             Self::Succeeded => "succeeded",
@@ -86,15 +98,16 @@ impl DriverOutcome {
 }
 
 #[derive(Clone, Copy)]
-/// Native source operation that can emit a failure event.
+/// Selects the native source operation dimension for failure events.
 pub(crate) enum SourceOperation {
-    /// Adds a source to the native Mio registry.
+    /// Native source registration.
     Registration,
-    /// Removes a source from the native Mio registry.
+    /// Native source deregistration.
     Deregistration,
 }
 
 impl SourceOperation {
+    /// Maps a source operation to its stable classified dimension.
     const fn label(self) -> OperationLabel {
         OperationLabel(match self {
             Self::Registration => "registration",
@@ -103,6 +116,9 @@ impl SourceOperation {
     }
 }
 
+/// Emits the classified event for successful driver creation.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 pub(crate) fn report_driver_started(sink: &Sink, role: DriverRole, worker_id: ThreadId) {
     emit!(
         sink,
@@ -113,6 +129,9 @@ pub(crate) fn report_driver_started(sink: &Sink, role: DriverRole, worker_id: Th
     );
 }
 
+/// Emits a classified driver lifecycle failure.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 pub(crate) fn report_driver_failed(sink: &Sink, role: DriverRole, worker_id: ThreadId, operation: DriverOperation, error: &DriverError) {
     emit!(
         sink,
@@ -126,6 +145,9 @@ pub(crate) fn report_driver_failed(sink: &Sink, role: DriverRole, worker_id: Thr
     );
 }
 
+/// Emits the terminal classified event for driver shutdown.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 pub(crate) fn report_driver_stopped(sink: &Sink, role: DriverRole, worker_id: ThreadId, outcome: DriverOutcome) {
     emit!(
         sink,
@@ -137,6 +159,9 @@ pub(crate) fn report_driver_stopped(sink: &Sink, role: DriverRole, worker_id: Th
     );
 }
 
+/// Emits a classified native source registration or deregistration failure.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 pub(crate) fn report_source_operation_failed(sink: &Sink, operation: SourceOperation, error: &(dyn Error + 'static)) {
     emit!(
         sink,
@@ -148,6 +173,9 @@ pub(crate) fn report_source_operation_failed(sink: &Sink, operation: SourceOpera
     );
 }
 
+/// Emits the classified failure for an unattached context registration.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 pub(crate) fn report_context_attachment_failed(sink: &Sink, error: &(dyn Error + 'static)) {
     emit!(
         sink,
@@ -158,18 +186,26 @@ pub(crate) fn report_context_attachment_failed(sink: &Sink, error: &(dyn Error +
     );
 }
 
+/// Formats a worker thread identifier for the classified event dimension.
 fn worker_id_label(worker_id: ThreadId) -> WorkerId {
     WorkerId(format!("{worker_id:?}"))
 }
 
+/// Converts a native `io::ErrorKind` into a bounded classified category.
 fn io_error_kind(error: &io::Error) -> ErrorKindLabel {
     ErrorKindLabel(Cow::Owned(format!("{:?}", error.kind())))
 }
 
+/// Classifies a public driver error by traversing its retained cause.
 fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
     error_kind(error)
 }
 
+/// Derives a bounded category from an error and its source chain.
+///
+/// Known registration and driver closure errors use stable names; native I/O
+/// errors use their `io::ErrorKind`. Unknown terminal errors use the driver
+/// fallback category.
 fn error_kind(error: &(dyn Error + 'static)) -> ErrorKindLabel {
     if let Some(error) = error.downcast_ref::<io::Error>() {
         return io_error_kind(error);
@@ -189,83 +225,93 @@ fn error_kind(error: &(dyn Error + 'static)) -> ErrorKindLabel {
 #[event("arty.mio.driver.started")]
 #[debug("Mio driver started")]
 #[counter(name = "arty.mio.driver.started")]
-/// Describes successful creation of one Mio driver for an Arty worker.
+/// Payload emitted after one Arty worker creates its Mio driver.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 struct DriverStarted {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
-    /// Arty role assigned to the created driver.
+    /// Role that describes how the worker participates in Arty I/O.
     role: DriverRole,
     #[dimension(log = "worker.id")]
-    /// Worker that owns the created driver.
+    /// System-metadata identifier of the worker that owns the driver.
     worker_id: WorkerId,
 }
 
 #[event("arty.mio.driver.failed")]
 #[error("Mio driver failed")]
 #[counter(name = "arty.mio.driver.failed")]
-/// Describes a lifecycle failure that prevents a worker driver from continuing.
+/// Payload emitted when a driver cannot continue a lifecycle operation.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 struct DriverFailed {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
-    /// Arty role of the failed driver.
+    /// Role that describes the failed driver's Arty responsibility.
     role: DriverRole,
     #[dimension(log = "worker.id")]
-    /// Worker that owns the failed driver.
+    /// System-metadata identifier of the worker that owns the driver.
     worker_id: WorkerId,
     #[dimension(log = "operation", metric = "operation")]
-    /// Driver phase in which the failure occurred.
+    /// Classified lifecycle phase in which the failure occurred.
     operation: OperationLabel,
     #[dimension(log = "error.kind", metric = "error.kind")]
-    /// Classified category of the underlying error.
+    /// Bounded category derived from the retained error cause.
     error_kind: ErrorKindLabel,
     #[dimension(log = "error.message")]
-    /// Classified error text for diagnostics.
+    /// Privacy-classified error text for diagnostics.
     error: ErrorMessage,
 }
 
 #[event("arty.mio.driver.stopped")]
 #[debug("Mio driver stopped")]
 #[counter(name = "arty.mio.driver.stopped")]
-/// Describes completion of one driver shutdown for an Arty worker.
+/// Payload emitted when a worker completes driver shutdown.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 struct DriverStopped {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
-    /// Arty role of the stopped driver.
+    /// Role that described the stopped driver's Arty responsibility.
     role: DriverRole,
     #[dimension(log = "worker.id")]
-    /// Worker that owned the stopped driver.
+    /// System-metadata identifier of the worker that owned the driver.
     worker_id: WorkerId,
     #[dimension(log = "outcome", metric = "outcome")]
-    /// Success or failure of the shutdown operation.
+    /// Classified terminal result of shutdown.
     outcome: OutcomeLabel,
 }
 
 #[event("arty.mio.source.operation_failed")]
 #[error("Mio source operation failed")]
 #[counter(name = "arty.mio.source.operation_failed")]
-/// Describes a registration or deregistration failure for one source.
+/// Payload emitted when a native source operation fails.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 struct SourceOperationFailed {
     #[dimension(log = "operation", metric = "operation")]
-    /// Native source operation that failed.
+    /// Classified source operation that failed.
     operation: OperationLabel,
     #[dimension(log = "error.kind", metric = "error.kind")]
-    /// Classified category of the source error.
+    /// Bounded category derived from the source error.
     error_kind: ErrorKindLabel,
     #[dimension(log = "error.message")]
-    /// Classified source error text.
+    /// Privacy-classified source error text.
     error: ErrorMessage,
 }
 
 #[event("arty.mio.context.attachment_failed")]
 #[error("Mio context is not attached to a driver")]
 #[counter(name = "arty.mio.context.attachment_failed")]
-/// Describes an attempt to register a source through an unattached context.
+/// Payload emitted when source registration lacks a worker attachment.
+///
+/// See `docs/design.md`, "Driver failures and telemetry".
 struct ContextAttachmentFailed {
     #[dimension(log = "error.kind", metric = "error.kind")]
-    /// Classified category of the attachment error.
+    /// Bounded category derived from the attachment error.
     error_kind: ErrorKindLabel,
     #[dimension(log = "error.message")]
-    /// Classified attachment error text.
+    /// Privacy-classified attachment error text.
     error: ErrorMessage,
 }
 

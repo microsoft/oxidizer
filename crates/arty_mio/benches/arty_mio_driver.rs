@@ -1,7 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures real Arty Mio driver operations.
+//! Measures driver-level operations with Criterion and the metabench harness.
+//!
+//! The benchmark covers driver waker wake-ups for primary and secondary roles,
+//! wake-up-driven `execute_cycle` calls at low and high registration-table
+//! sizes, loopback UDP readiness delivery followed by
+//! `Registered::poll_read_ready`, and fixed-size loopback TCP echo round trips.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
@@ -34,17 +39,35 @@ const WAKEUP_SECONDARY_GROUP: &str = "arty_mio_driver/execute_cycle_wakeup/secon
 const UDP_READY_PRIMARY_GROUP: &str = "arty_mio_driver/execute_cycle_udp_ready/primary";
 const UDP_READY_SECONDARY_GROUP: &str = "arty_mio_driver/execute_cycle_udp_ready/secondary";
 const TCP_ROUNDTRIP_GROUP: &str = "arty_mio_driver/loopback_tcp_roundtrip";
-// These deliberately arbitrary low and high points compare table scaling. Keep
-// the numeric benchmark case labels synchronized when retuning them. The
-// high UDP cases have one real event source; the remaining entries are inert.
+/// Selects the low active-table size for driver scaling benchmarks.
+///
+/// The low and high values are deliberately arbitrary comparison points. High
+/// UDP cases use one real socket and fill the remaining slots with inert
+/// `BenchSource` entries. Keep the numeric metabench case labels synchronized
+/// if this value changes.
 const LOW_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1).unwrap();
+/// Selects the high active-table size for driver scaling benchmarks.
+///
+/// The low and high values are deliberately arbitrary comparison points. High
+/// UDP cases use one real socket and fill the remaining slots with inert
+/// `BenchSource` entries. Keep the numeric metabench case labels synchronized
+/// if this value changes.
 const HIGH_REGISTRATIONS: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
-// These deliberately arbitrary payload points compare small and large transfers.
-// Keep the numeric benchmark case labels synchronized when retuning them.
+/// Selects the small payload for loopback TCP round-trip benchmarks.
+///
+/// The low and high values are deliberately arbitrary points that compare
+/// per-round-trip overhead with larger multi-chunk transfers. Keep the numeric
+/// metabench case labels synchronized if this value changes.
 const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+/// Selects the large payload for loopback TCP round-trip benchmarks.
+///
+/// The low and high values are deliberately arbitrary points that compare
+/// per-round-trip overhead with larger multi-chunk transfers. Keep the numeric
+/// metabench case labels synchronized if this value changes.
 const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
 
-/// Stubs OS registration so driver bookkeeping can be measured independently.
+/// Provides a no-op Mio source that populates the registration table without
+/// allocating operating-system socket handles.
 #[derive(Default)]
 struct BenchSource;
 
@@ -62,8 +85,12 @@ impl Source for BenchSource {
     }
 }
 
-/// Sends a signal when the driver wakes its Arty owner.
-struct ChannelWake(mpsc::Sender<()>);
+/// Signals a channel when a secondary driver wakes its Arty owner.
+struct ChannelWake(
+    /// Sends each owner wake so fixture setup can observe event queuing outside
+    /// the measured region.
+    mpsc::Sender<()>,
+);
 
 impl Wake for ChannelWake {
     fn wake(self: Arc<Self>) {
@@ -71,17 +98,19 @@ impl Wake for ChannelWake {
     }
 }
 
-/// Keeps one driver and its active lightweight registrations alive.
+/// Owns a driver, cached waker, and inert registrations for wake-up benchmarks.
 struct DriverState {
-    /// Keeps the fixed registration table alive.
+    /// Keeps the configured number of inert registrations active in the table.
     registrations: Vec<Registered<BenchSource>>,
-    /// Supplies a cached waker for comparison with driver waker reacquisition.
+    /// Compares a cached `Waker` with reacquiring one for every wake-up.
     waker: Waker,
-    /// Executes the measured driver operation.
+    /// Runs the measured operation and moves into `shutdown()` during teardown.
     driver: Option<MioDriver>,
 }
 
 impl DriverState {
+    /// Builds a driver for `role`, populates `active_count` table entries, and
+    /// caches its waker.
     fn new(role: DriverRole, active_count: usize) -> Self {
         let (io, driver) = context(role, Waker::noop().clone());
         let registrations = (0..active_count)
@@ -95,7 +124,7 @@ impl DriverState {
         }
     }
 
-    /// Wakes the driver and executes one cycle with no wait budget.
+    /// Runs the full wake-up-and-drain path with a zero-timeout cycle.
     fn wake_and_cycle(&mut self) {
         let driver = self.driver.as_mut().unwrap();
         driver.waker().wake_by_ref();
@@ -110,21 +139,25 @@ impl Drop for DriverState {
     }
 }
 
-/// Keeps one real UDP registration among optional lightweight table entries.
+/// Owns a real loopback UDP registration and inert table entries for cycle
+/// measurements.
 struct UdpReadyState {
-    /// Receives datagrams and exposes readiness through Arty Mio.
+    /// Receives the datagram whose readiness the benchmark polls.
     registration: Registered<UdpSocket>,
-    /// Supplies datagrams outside the measured region.
+    /// Sends datagrams during fixture setup outside the measured region.
     sender: StdUdpSocket,
-    /// Keeps the requested active table size.
+    /// Fills the remaining slots in the target active table.
     registrations: Vec<Registered<BenchSource>>,
-    /// Receives secondary-driver owner wakeups outside the measured region.
+    /// Receives owner wakeups only for a secondary driver.
     owner_wakeup: Option<Receiver<()>>,
-    /// Executes primary or secondary driver cycles.
+    /// Runs the selected driver role and moves into `shutdown()` during
+    /// teardown.
     driver: Option<MioDriver>,
 }
 
 impl UdpReadyState {
+    /// Binds a loopback UDP pair, registers the receiver on `role`, wires the
+    /// secondary owner waker when needed, and fills the remaining table slots.
     fn new(role: DriverRole, active_count: NonZeroUsize) -> Self {
         let (owner_waker, owner_wakeup) = if role == DriverRole::Secondary {
             let (sender, receiver) = mpsc::channel();
@@ -150,7 +183,8 @@ impl UdpReadyState {
         }
     }
 
-    /// Delivers one datagram and waits until a secondary helper queued its event.
+    /// Sends one datagram and, for a secondary driver, waits until its helper
+    /// thread wakes the owner.
     fn prepare(&self) {
         self.sender.send(&[1]).unwrap();
         if let Some(receiver) = &self.owner_wakeup {
@@ -158,7 +192,7 @@ impl UdpReadyState {
         }
     }
 
-    /// Executes the driver cycle and polls the resulting read readiness.
+    /// Runs the measured zero-timeout driver cycle and polls UDP read readiness.
     fn execute(&mut self) -> Poll<Result<(), RegistrationClosed>> {
         self.driver
             .as_mut()
@@ -168,7 +202,7 @@ impl UdpReadyState {
         self.registration.poll_read_ready(&mut Context::from_waker(Waker::noop()))
     }
 
-    /// Removes the datagram after one measured cycle.
+    /// Drains the setup datagram outside the measured region.
     fn consume(&mut self) {
         let mut buffer = [0; 1];
         let mut received = false;
@@ -196,21 +230,26 @@ impl Drop for UdpReadyState {
     }
 }
 
-/// Runs repeated fixed-size echo transfers through one registered TCP stream.
+/// Owns a registered loopback TCP stream and fixed buffers for repeated
+/// fixed-size echo round trips.
 struct TcpRoundtripState {
-    /// Performs all client I/O on the Arty Mio worker.
+    /// Keeps the client stream open and moves into teardown to signal EOF to
+    /// the echo thread.
     registration: Option<Registered<TcpStream>>,
-    /// Supplies bytes written by each round trip.
+    /// Reuses outgoing bytes without allocating on the measured path.
     payload: Vec<u8>,
-    /// Stores echoed bytes without allocating on the measured path.
+    /// Reuses the echo destination without allocating on the measured path.
     received: Vec<u8>,
-    /// Joins the loopback echo thread during teardown.
+    /// Allows `finish()` or `Drop` to join the echo thread exactly once.
     server: Option<JoinHandle<io::Result<()>>>,
-    /// Advances the Mio poller when an operation returns `WouldBlock`.
+    /// Advances readiness after nonblocking I/O returns `WouldBlock` and
+    /// moves into idempotent shutdown.
     driver: Option<MioDriver>,
 }
 
 impl TcpRoundtripState {
+    /// Spawns the loopback echo server, connects and registers a nonblocking
+    /// client, and pre-allocates the fixed-size transfer buffers.
     fn new(payload_size: NonZeroUsize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -239,7 +278,8 @@ impl TcpRoundtripState {
         }
     }
 
-    /// Sends and receives the complete payload through readiness polling.
+    /// Transfers the complete fixed payload through try-then-wait loops and
+    /// reports the byte count read.
     fn roundtrip(&mut self) -> usize {
         let mut written = 0;
         while written < self.payload.len() {
@@ -280,6 +320,8 @@ impl TcpRoundtripState {
         read
     }
 
+    /// Polls write readiness and drives the primary driver until writing can
+    /// make progress.
     fn wait_write(&mut self) {
         loop {
             let poll = self
@@ -298,6 +340,8 @@ impl TcpRoundtripState {
         }
     }
 
+    /// Polls read readiness and drives the primary driver until reading can
+    /// make progress.
     fn wait_read(&mut self) {
         loop {
             let poll = self
@@ -316,7 +360,7 @@ impl TcpRoundtripState {
         }
     }
 
-    /// Closes the client before reporting the echo server's completion result.
+    /// Closes the client transport and driver before joining the echo server.
     fn finish(&mut self) -> io::Result<()> {
         self.close_client();
         let Some(server) = self.server.take() else {
@@ -328,7 +372,7 @@ impl TcpRoundtripState {
         }
     }
 
-    /// Performs idempotent shutdown of the client transport and Mio driver.
+    /// Drops the client registration before shutting down the driver.
     fn close_client(&mut self) {
         self.registration.take();
         if let Some(driver) = self.driver.take() {
@@ -355,6 +399,8 @@ impl Drop for TcpRoundtripState {
     }
 }
 
+/// Creates a relocated `MioContext` and starts a driver with the requested role
+/// and owner waker.
 fn context(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let thread = ThreadBuilder::default().build(std::thread::current().id());
@@ -363,6 +409,7 @@ fn context(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
     (io, driver)
 }
 
+/// Times repeated full wake-up-and-drain operations for Criterion.
 fn time_wakeup(state: &mut DriverState, iterations: u64) -> Duration {
     let start = Instant::now();
     for _ in 0..iterations {
@@ -371,6 +418,8 @@ fn time_wakeup(state: &mut DriverState, iterations: u64) -> Duration {
     start.elapsed()
 }
 
+/// Times only each reacquired waker's `wake_by_ref()` call, draining the wake-up
+/// outside the timed window.
 fn time_waker_wake(state: &mut DriverState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -387,6 +436,8 @@ fn time_waker_wake(state: &mut DriverState, iterations: u64) -> Duration {
     elapsed
 }
 
+/// Times only each cached waker's `wake_by_ref()` call, draining the wake-up
+/// outside the timed window.
 fn time_waker_wake_cached(state: &mut DriverState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -403,6 +454,8 @@ fn time_waker_wake_cached(state: &mut DriverState, iterations: u64) -> Duration 
     elapsed
 }
 
+/// Times only `UdpReadyState::execute`, keeping datagram preparation and drain
+/// work outside the timed window.
 fn time_udp_ready(state: &mut UdpReadyState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -512,12 +565,15 @@ fn tcp_roundtrip_high<S: BorrowMut<TcpRoundtripState>>(mut state: S) -> (usize, 
     (state.borrow_mut().roundtrip(), state)
 }
 
+/// Constructs metabench state with one datagram already staged for measurement.
 fn udp_ready_state(role: DriverRole, active_count: NonZeroUsize) -> Box<UdpReadyState> {
     let state = Box::new(UdpReadyState::new(role, active_count));
     state.prepare();
     state
 }
 
+/// Registers the Criterion groups that match the metabench benchmark
+/// identities.
 fn criterion_benchmarks(criterion: &mut Criterion) {
     for (group_name, role, cases) in [
         (

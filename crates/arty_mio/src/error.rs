@@ -1,19 +1,32 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Defines public registration errors and internal driver failure types.
+//!
+//! The aggregate errors in this module retain the first relevant cause while
+//! their wrapper types carry worker-lifecycle, secondary-startup, and
+//! deregistration failures through the driver. See `docs/design.md`, "Shutdown
+//! and closure" and "Driver failures and telemetry", and
+//! `docs/implementation.md`, "First-cause failure retention and telemetry
+//! deduplication".
+
 use std::any::type_name;
 use std::error::Error as _;
 use std::{fmt, io};
 
 use ohno::ErrorExt as _;
 
-/// A failure to register an owned Mio source.
+/// An opaque error returned when Mio source registration fails.
 ///
-/// The error preserves the original registration cause. Callers can handle the
-/// error through [`std::error::Error`] or report it through its display text.
-/// Unwind safety depends on the retained cause, so this type does not promise
-/// [`UnwindSafe`](std::panic::UnwindSafe) or
-/// [`RefUnwindSafe`](std::panic::RefUnwindSafe).
+/// [`MioContext::register`](crate::MioContext::register) returns this error for
+/// an unattached context, a closed driver, exhausted token space, or a native
+/// Mio registration failure. It implements [`std::error::Error`], exposes its
+/// retained cause through [`std::error::Error::source`], and supports
+/// human-readable text through [`std::fmt::Display`].
+///
+/// This type does not promise [`UnwindSafe`](std::panic::UnwindSafe) or
+/// [`RefUnwindSafe`](std::panic::RefUnwindSafe), because that property depends on
+/// the retained cause.
 #[ohno::error]
 #[no_debug]
 #[from(ContextNotAttached)]
@@ -32,109 +45,161 @@ impl fmt::Debug for RegisterError {
     }
 }
 
-/// The Mio driver closed before it reported more readiness.
+/// Indicates that driver shutdown has closed a registration.
 ///
-/// Fresh source access returns this error after driver shutdown closes a
-/// registration. Readiness polling first consumes a previously recorded hint
-/// and returns this error when no hint remains for that direction.
+/// Fresh [`Registered::source`](crate::Registered::source) and
+/// [`Registered::source_mut`](crate::Registered::source_mut) calls return this
+/// error once the registration is closed. A borrow acquired earlier remains
+/// valid for its Rust lifetime.
+///
+/// [`Registered::poll_read_ready`](crate::Registered::poll_read_ready) and
+/// [`Registered::poll_write_ready`](crate::Registered::poll_write_ready) return
+/// this error when no pre-closure readiness hint remains. At most one hint per
+/// direction can be consumed before closure.
+///
+/// This type implements [`UnwindSafe`](std::panic::UnwindSafe) and
+/// [`RefUnwindSafe`](std::panic::RefUnwindSafe).
 #[ohno::error]
 #[display("the Arty Mio registration is closed")]
 pub struct RegistrationClosed;
 
-// Registration closure has no retained source that can expose mutated state
-// after unwinding.
+// Closure retains no source whose state could become visible to an unwind
+// boundary.
 impl std::panic::UnwindSafe for RegistrationClosed {}
 impl std::panic::RefUnwindSafe for RegistrationClosed {}
 
-/// Reports that a context has no driver worker for registration.
+/// Marks an unattached context failure before conversion to `RegisterError`.
+///
+/// See `docs/implementation.md`, "Worker lookup and attachment".
 #[ohno::error]
 #[display("the Arty Mio context is not attached to a worker driver")]
 pub(crate) struct ContextNotAttached;
 
-/// Reports that the worker has no unused registration token values left.
+/// Marks exhaustion of the monotonic worker token space.
 ///
-/// Deregistration does not make an issued token value available again.
+/// Deregistration never recycles an issued token. See
+/// `docs/implementation.md`, "Monotonic tokens and decoupled ownership".
 #[ohno::error]
 #[display("the Arty Mio token space is exhausted")]
 pub(crate) struct TokenSpaceExhausted;
 
-/// Reports that shutdown closed the worker before a registry operation.
+/// Marks registration rejection after driver admission has closed.
+///
+/// See `docs/implementation.md`, "Registration transaction and rollback".
 #[ohno::error]
 #[display("the Arty Mio driver is closed")]
 pub(crate) struct DriverClosed;
 
-/// Reports that shutdown won while native source registration was in progress.
+/// Marks a shutdown race during native source registration.
+///
+/// This cause selects rollback deregistration. See
+/// `docs/implementation.md`, "Registration transaction and rollback".
 #[ohno::error]
 #[display("the Arty Mio driver closed while it registered the source")]
 pub(crate) struct DriverClosedDuringRegistration;
 
-/// Reports an attempt to install a second driver on the same worker.
+/// Marks a duplicate driver installation for one worker thread.
+///
+/// See `docs/implementation.md`, "Secondary startup and shutdown
+/// choreography".
 #[ohno::error]
 #[display("the current thread already has an Arty Mio driver")]
 pub(crate) struct DuplicateWorkerDriver;
 
-/// Reports that driver construction ran on a worker other than the selected one.
+/// Marks driver construction on a thread other than its configured worker.
+///
+/// `MioDriver::new` wraps this cause in `DriverError`.
 #[ohno::error]
 #[display("the caller must create the Arty Mio driver on the worker specified in its options")]
 pub(crate) struct WrongDriverThread;
 
-/// Reports that secondary setup lost its receiver.
+/// Marks loss of the secondary startup receiver before result delivery.
+///
+/// See `docs/implementation.md`, "Secondary startup and shutdown
+/// choreography".
 #[ohno::error]
 #[display("the Arty worker stopped secondary driver creation")]
 pub(crate) struct SecondaryCreationStopped;
 
-/// Reports that the helper ended before it sent its startup result.
+/// Marks helper termination before secondary startup result delivery.
+///
+/// This is the fallback when no earlier cause is available. See
+/// `docs/implementation.md`, "Secondary startup and shutdown choreography".
 #[ohno::error]
 #[display("the secondary Arty Mio poll thread stopped during creation")]
 pub(crate) struct SecondaryThreadStoppedDuringCreation;
 
-/// Reports that a secondary helper has no worker during shutdown.
+/// Marks secondary shutdown without an attached worker state.
+///
+/// `WorkerFailure` retains this cause when shutdown observes the missing state.
 #[ohno::error]
 #[display("the secondary Arty Mio driver is closed")]
 pub(crate) struct SecondaryDriverClosed;
 
-/// Reports that native Mio poll creation failed.
+/// Wraps native `mio::Poll::new` failure during driver creation.
+///
+/// Primary and secondary startup promote this cause into `DriverError` and
+/// `SecondaryCreationError`, respectively.
 #[ohno::error]
 #[from(io::Error)]
 #[display("the Arty Mio driver could not create its native poll")]
 pub(crate) struct PollCreationFailed;
 
-/// Reports that native Mio waker creation failed.
+/// Wraps native `mio::Waker::new` failure during driver creation.
+///
+/// Primary and secondary startup promote this cause into `DriverError` and
+/// `SecondaryCreationError`, respectively.
 #[ohno::error]
 #[from(io::Error)]
 #[display("the Arty Mio driver could not create its native waker")]
 pub(crate) struct WakerCreationFailed;
 
-/// Reports that cloning the native Mio registry failed.
+/// Wraps native registry cloning failure during driver creation.
+///
+/// Primary and secondary startup promote this cause into `DriverError` and
+/// `SecondaryCreationError`, respectively.
 #[ohno::error]
 #[from(io::Error)]
 #[display("the Arty Mio driver could not clone its native registry")]
 pub(crate) struct RegistryCloneFailed;
 
-/// Reports that spawning the secondary helper thread failed.
+/// Wraps failure to spawn the `arty-mio-secondary` helper thread.
+///
+/// Secondary startup stores this cause in `SecondaryCreationError`.
 #[ohno::error]
 #[from(io::Error)]
 #[display("the Arty Mio driver could not spawn its secondary helper thread")]
 pub(crate) struct SecondaryThreadSpawnFailed;
 
-/// Reports that Mio rejected a native source registration.
+/// Wraps a native Mio registration rejection before conversion to `RegisterError`.
 #[ohno::error]
 #[from(io::Error)]
 pub(crate) struct SourceRegistrationFailed;
 
-/// Reports that a native Mio poll operation failed.
+/// Wraps a non-interrupted native `Poll::poll` failure.
+///
+/// Worker processing retains it in `WorkerFailure` and later promotes it into
+/// `DriverError`.
 #[ohno::error]
 #[from(io::Error)]
 #[display("the Arty Mio driver could not poll for native events")]
 pub(crate) struct NativePollFailed;
 
-/// Reports that Mio rejected native source deregistration.
+/// Wraps native source deregistration failure during rollback or drop.
+///
+/// The worker retains this cause in `WorkerFailure`.
+/// See `docs/implementation.md`, "First-cause failure retention and telemetry
+/// deduplication".
 #[ohno::error]
 #[from(io::Error)]
 #[display("the Arty Mio driver could not deregister a native source")]
 pub(crate) struct SourceDeregistrationFailed;
 
-/// Contains a failure from one secondary helper startup.
+/// Clones and aggregates a failure produced by secondary driver startup.
+///
+/// The helper stores this value in shared state and sends it through the
+/// startup channel. See `docs/implementation.md`, "Secondary startup and
+/// shutdown choreography".
 #[ohno::error]
 #[from(PollCreationFailed)]
 #[from(WakerCreationFailed)]
@@ -145,7 +210,11 @@ pub(crate) struct SourceDeregistrationFailed;
 #[derive(Clone)]
 pub(crate) struct SecondaryCreationError;
 
-/// Contains the first retained failure from one worker driver.
+/// Clones and aggregates the worker's first retained post-creation failure.
+///
+/// `WorkerState` preserves the first writer so cycle and shutdown processing
+/// observe the same original cause. See `docs/implementation.md`, "First-cause
+/// failure retention and telemetry deduplication".
 #[ohno::error]
 #[from(NativePollFailed)]
 #[from(SourceDeregistrationFailed)]
