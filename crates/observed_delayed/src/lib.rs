@@ -26,7 +26,7 @@
 //! [`DelayedEventProcessor::new`]; on replay they are emitted as plain
 //! unredacted values.
 //!
-//! Buffer is limited by capacity and drops oldest events on overflow.
+//! The buffer holds at most `capacity` events and drops the oldest events on overflow.
 //!
 //! # Examples
 //!

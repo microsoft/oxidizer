@@ -17,7 +17,7 @@ use performables::sync::once::OnceLock;
 
 use crate::capture::CapturedEvent;
 
-/// Default buffer capacity used by [`DelayedEventProcessor::new`].
+/// Default buffer capacity for [`DelayedEventProcessor::new`], as a number of events.
 pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
 struct SharedState {
@@ -42,6 +42,8 @@ pub struct DelayedEventProcessor {
 impl DelayedEventProcessor {
     /// Creates a delayed processor with the given buffer capacity and
     /// redaction engine.
+    ///
+    /// `capacity` is the maximum number of events in the buffer.
     ///
     /// Classified field values are redacted at capture time using
     /// `engine`; on replay they are emitted as plain unredacted values.
