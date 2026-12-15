@@ -12,6 +12,8 @@ enum ErrorKind {
     /// slot-index ceiling), or a multi pool's `max_layouts` limit on the number
     /// of internal layout pools.
     CapacityExhausted,
+    /// The requested routing layout cannot be represented as a pool slot.
+    UnrepresentableLayout,
     /// The pool could not obtain memory needed for its own use.
     AllocatorFailed,
 }
@@ -40,6 +42,11 @@ impl AllocError {
         kind: ErrorKind::CapacityExhausted,
     };
 
+    /// The requested layout cannot be represented as a pool slot.
+    pub(crate) const UNREPRESENTABLE_LAYOUT: Self = Self {
+        kind: ErrorKind::UnrepresentableLayout,
+    };
+
     /// The pool could not obtain required memory (see
     /// [`is_allocator_failure`]).
     ///
@@ -48,13 +55,16 @@ impl AllocError {
         kind: ErrorKind::AllocatorFailed,
     };
 
-    /// Returns `true` if a configured capacity limit was reached: either the
-    /// pool may grow no further, or a [`MultiPool`](crate::MultiPool) reached
-    /// its limit on the number of internal layout pools and the request needed
-    /// a new one.
+    /// Returns `true` for capacity exhaustion or an unrepresentable layout.
+    ///
+    /// Capacity exhaustion means that the pool may grow no further or that a
+    /// [`MultiPool`](crate::MultiPool) reached its layout-directory limit.
+    /// Widening a valid requested layout to include slot metadata can also
+    /// produce a layout that the target cannot represent. That case is
+    /// classified here because changing a capacity limit cannot resolve it.
     #[must_use]
     pub fn is_capacity_exhausted(self) -> bool {
-        matches!(self.kind, ErrorKind::CapacityExhausted)
+        matches!(self.kind, ErrorKind::CapacityExhausted | ErrorKind::UnrepresentableLayout)
     }
 
     /// Returns `true` if the pool could not obtain memory needed for its own
@@ -69,9 +79,26 @@ impl fmt::Display for AllocError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
             ErrorKind::CapacityExhausted => "the pool reached its maximum capacity",
+            ErrorKind::UnrepresentableLayout => "the requested layout cannot be represented as a pool slot",
             ErrorKind::AllocatorFailed => "the pool could not obtain required memory",
         })
     }
 }
 
 impl Error for AllocError {}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::AllocError;
+
+    #[test]
+    fn unrepresentable_layout_is_capacity_exhaustion_with_a_distinct_message() {
+        let error = AllocError::UNREPRESENTABLE_LAYOUT;
+
+        assert!(error.is_capacity_exhausted());
+        assert!(!error.is_allocator_failure());
+        assert_ne!(error.to_string(), AllocError::CAPACITY_EXHAUSTED.to_string());
+    }
+}

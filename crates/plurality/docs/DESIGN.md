@@ -142,9 +142,9 @@ invariants:
     layout pool is installed and is covered by the same ordering. Pooled
     values' destructors and the closures passed to `_with` constructors run
     with no pool state in flight, so they may allocate from and free into the
-    pool freely. An allocator that re-enters unconditionally recurses until the
-    stack is exhausted, and the pool does not bound that depth. See
-    [allocator reentrancy](./implementation/reentrancy.md).
+    pool freely. Nested allocator calls must terminate. A reentry guard or
+    non-recursive fallback satisfies this requirement. See [allocator
+    reentrancy](./implementation/reentrancy.md).
 
 ## Verification strategy
 

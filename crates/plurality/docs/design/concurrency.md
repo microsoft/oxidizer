@@ -93,5 +93,5 @@ The following apply:
   run with no pool state in flight, so they may allocate from and free into the
   pool freely.
 
-An allocator that re-enters unconditionally recurses until the stack is
-exhausted; the pool does not bound recursion depth.
+Nested allocator calls must terminate. A reentry guard or non-recursive fallback
+satisfies this requirement.

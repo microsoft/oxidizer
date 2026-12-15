@@ -130,6 +130,39 @@ fn debug_reports_directory_state() {
 }
 
 #[test]
+fn builder_debug_needs_no_allocator_debug_bound_and_omits_allocator_state() {
+    #[derive(Clone)]
+    struct AllocatorState(u64);
+
+    // SAFETY: this allocator never returns memory, so no pointer is later
+    // deallocated through it.
+    unsafe impl Allocator for AllocatorState {
+        fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, BackingAllocError> {
+            _ = self.0;
+            Err(BackingAllocError)
+        }
+
+        unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {
+            unreachable!("the allocator never returns an allocation")
+        }
+    }
+
+    let rendered = format!(
+        "{:?}",
+        MultiPool::builder()
+            .chunk_size(7)
+            .max_chunks(9)
+            .max_layouts(11)
+            .allocator(AllocatorState(123_456_789))
+    );
+
+    assert!(rendered.contains("sizing: Slots(7)"));
+    assert!(rendered.contains("max_chunks: Some(9)"));
+    assert!(rendered.contains("max_layouts: Some(11)"));
+    assert!(!rendered.contains("123456789"));
+}
+
+#[test]
 fn aggregate_queries_sum_across_layouts() {
     let pool = MultiPool::builder().chunk_size(2).build();
     assert_eq!(pool.layouts(), 0);
@@ -1906,6 +1939,22 @@ fn a_pool_moved_to_another_thread_serves_allocations_there() {
 
     assert_eq!(*held, 123);
     assert_eq!(reported, (2, 2, 5));
+}
+
+#[test]
+fn routed_slot_dropped_on_worker_is_reused_on_owner_thread() {
+    // One chunk and one slot make address equality prove this is the same
+    // routed slot rather than another slot in the same pool.
+    let pool = MultiPool::builder().chunk_size(1).max_chunks(1).build();
+    let held = pool.alloc_arc(17_u64);
+    let address = from_ref::<u64>(&held) as usize;
+
+    thread::spawn(move || drop(held)).join().unwrap();
+
+    let reused = pool.try_alloc_arc(23_u64).unwrap();
+    assert_eq!(from_ref::<u64>(&reused) as usize, address);
+    assert_eq!(*reused, 23);
+    assert_eq!(pool.chunks_allocated_of::<u64>(), 1);
 }
 
 // ── statistics ───────────────────────────────────────────────────────────

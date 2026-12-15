@@ -16,13 +16,13 @@ use allocator_api2::alloc::{Allocator, Global};
 
 use crate::atomic::Ordering::{Acquire, Relaxed, Release};
 use crate::atomic::fence;
-use crate::coerce::{self, Coercion};
 use crate::common::impl_handle_common_unsized;
 use crate::pool::{drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
+use crate::{Coercion, coerce};
 
 /// A shared, atomically reference-counted handle to a value in a
-/// [`Pool`](crate::Pool).
+/// [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// Derefs to `&T` (read-only — put a `Mutex`/`RefCell` inside `T` for interior
 /// mutability). Cloning bumps an atomic refcount; the value is dropped and the
@@ -58,8 +58,17 @@ impl<T: ?Sized + core::panic::RefUnwindSafe, A: Allocator + core::panic::RefUnwi
 impl<T: ?Sized + core::panic::RefUnwindSafe, A: Allocator + core::panic::RefUnwindSafe> core::panic::UnwindSafe for Arc<T, A> {}
 
 impl<T, A: Allocator> Arc<T, A> {
+    /// Constructs an `Arc` claim from an occupied slot.
+    ///
+    /// # Safety
+    /// `slot` must be a live, occupied slot initialized for `T`, with an
+    /// initialized atomic shared count of one. `A` must be the allocator type
+    /// used by the originating pool, including any lifetime carried by that
+    /// type; a different `A` could falsely grant cross-thread teardown or
+    /// extend the allocator lifetime. Ownership of the corresponding detached
+    /// pool claim must transfer exactly once to this handle.
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot address.
             slot: slot.cast::<T>(),
@@ -92,7 +101,10 @@ impl<T, A: Allocator> Arc<T, A> {
         let value = coerce::unsize(this.slot, coercion);
         // The returned handle inherits this handle's share of the slot.
         forget(this);
-        Arc::from_value(value)
+        // SAFETY: coercion preserves the occupied slot address, and `forget`
+        // transfers this handle's one slot and detached pool claim. The new
+        // handle preserves this handle's `A`.
+        unsafe { Arc::from_value(value) }
     }
 
     /// Erases a pinned sized owner while preserving its pinning guarantee.
@@ -125,8 +137,17 @@ impl<T, A: Allocator> Arc<T, A> {
 }
 
 impl<T: ?Sized, A: Allocator> Arc<T, A> {
+    /// Constructs an `Arc` claim from an occupied value pointer.
+    ///
+    /// # Safety
+    /// `value` must address a live, initialized occupied slot with the selected
+    /// pointer metadata. `A` must be the allocator type used by the originating
+    /// pool, including any lifetime carried by that type; a different `A` could
+    /// falsely grant cross-thread teardown or extend the allocator lifetime.
+    /// One live atomic slot count claim must transfer or be newly established,
+    /// and the detached pool claim must remain outstanding.
     #[inline]
-    pub(crate) fn from_value(value: NonNull<T>) -> Self {
+    pub(crate) unsafe fn from_value(value: NonNull<T>) -> Self {
         Self {
             slot: value,
             _marker: PhantomData,
@@ -193,7 +214,10 @@ impl<T, A: Allocator> Arc<MaybeUninit<T>, A> {
         // Don't run the uninit arc's destructor; transfer the slot as-is
         // (the refcount is preserved unchanged).
         forget(self);
-        Arc::from_value(value)
+        // SAFETY: the caller initialized the value and `forget` transfers this
+        // handle's one slot and detached pool claim at the same address. `A` is
+        // preserved from the uninitialized owner.
+        unsafe { Arc::from_value(value) }
     }
 }
 
@@ -203,7 +227,9 @@ impl<T: ?Sized, A: Allocator> Clone for Arc<T, A> {
         // SAFETY: the slot is occupied while this `Arc` is alive.
         let old = unsafe { (*refcount_ptr(self.slot)).fetch_add(1, Relaxed) };
         check_refcount_overflow(old);
-        Self::from_value(self.slot)
+        // SAFETY: the increment established one additional live slot claim at
+        // the same occupied value address. The clone preserves `A`.
+        unsafe { Self::from_value(self.slot) }
     }
 }
 

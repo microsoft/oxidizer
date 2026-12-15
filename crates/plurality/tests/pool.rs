@@ -383,9 +383,81 @@ fn chunk_size_too_large_panics() {
 }
 
 #[test]
-#[should_panic(expected = "exceeds the addressable slot/refcount ceiling")]
 fn capacity_overflow_panics() {
-    let _ = Pool::<u32>::builder().chunk_size(1 << 16).max_chunks(1 << 16).build();
+    let max_chunks = (u64::from(u32::MAX) / 4 + 1) as u32;
+    let panic = catch_unwind(|| {
+        let _ = Pool::<u32>::builder().chunk_size(3).max_chunks(max_chunks).build();
+    })
+    .unwrap_err();
+    let panic = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+
+    assert!(panic.contains("requested chunk_size 3"));
+    assert!(panic.contains("rounded chunk_size 4"));
+    assert!(panic.contains(&format!("max_chunks {max_chunks}")));
+    assert!(panic.contains(&format!("effective product {}", 4_u64 * u64::from(max_chunks))));
+    #[cfg(target_pointer_width = "64")]
+    let slot_ceiling = u64::from(u32::MAX);
+    #[cfg(not(target_pointer_width = "64"))]
+    let slot_ceiling = usize::MAX as u64 - 1;
+    assert!(panic.contains(&format!("slot ceiling {slot_ceiling}")));
+}
+
+#[test]
+fn layout_overflow_panic_names_type_and_effective_geometry() {
+    type LargePayload = [u8; 1_usize << (usize::BITS as usize / 2)];
+
+    let panic = catch_unwind(|| {
+        let _ = Pool::<LargePayload>::builder().chunk_size(1 << 31).build();
+    })
+    .unwrap_err();
+    let panic = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+
+    assert!(panic.contains(core::any::type_name::<LargePayload>()));
+    assert!(panic.contains(&format!(
+        "effective slot stride {} bytes",
+        std::mem::size_of::<LargePayload>() + 2 * size_of::<u32>()
+    )));
+    assert!(panic.contains("effective chunk size 2147483648 slots"));
+}
+
+#[test]
+fn builder_debug_needs_no_debug_bounds_and_omits_allocator_state() {
+    struct Payload;
+    struct AllocatorState(u64);
+
+    // SAFETY: this allocator never returns memory, so no pointer is later
+    // deallocated through it.
+    unsafe impl Allocator for AllocatorState {
+        fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, BackingAllocError> {
+            _ = self.0;
+            Err(BackingAllocError)
+        }
+
+        unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {
+            unreachable!("the allocator never returns an allocation")
+        }
+    }
+
+    let rendered = format!(
+        "{:?}",
+        Pool::<Payload>::builder()
+            .chunk_size(7)
+            .max_chunks(9)
+            .allocator(AllocatorState(123_456_789))
+    );
+
+    assert!(rendered.contains("chunk_size: 7"));
+    assert!(rendered.contains("max_chunks: Some(9)"));
+    assert!(!rendered.contains("PhantomData"));
+    assert!(!rendered.contains("123456789"));
 }
 
 // ── custom allocators ────────────────────────────────────────────────────

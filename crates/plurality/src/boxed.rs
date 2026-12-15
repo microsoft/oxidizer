@@ -14,15 +14,18 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::coerce::{self, Coercion};
 use crate::common::{impl_handle_common_unsized, impl_handle_mut_unsized};
 use crate::pool::drop_and_free_val;
 use crate::slot::SlotCell;
+use crate::{Coercion, coerce};
 
-/// A unique, owning handle to a value in a [`Pool`](crate::Pool).
+/// A unique owner for a value allocated by [`Pool`](crate::Pool) or
+/// [`MultiPool`](crate::MultiPool).
 ///
-/// Derefs to `&T`/`&mut T`; dropping it runs `T`'s destructor and returns the
-/// slot to the pool. `Box` may outlive the `Pool` handle.
+/// Dereferencing produces `&T`. It produces `&mut T` when `T: Unpin`;
+/// [`as_pin_mut`](Self::as_pin_mut) provides pinned mutable access and requires
+/// `A: 'static`. Dropping the handle runs `T`'s destructor and returns the slot.
+/// `Box` may outlive its originating pool.
 ///
 /// `Box` is generic over `T: ?Sized`, so it can own an unsized value — a trait
 /// object (`Box<dyn Trait>`) or a slice (`Box<[U]>`) — obtained from a sized
@@ -51,8 +54,17 @@ impl<T: ?Sized + core::panic::RefUnwindSafe, A: Allocator + core::panic::RefUnwi
 impl<T: ?Sized + core::panic::UnwindSafe, A: Allocator + core::panic::RefUnwindSafe> core::panic::UnwindSafe for Box<T, A> {}
 
 impl<T, A: Allocator> Box<T, A> {
+    /// Constructs a detached owner from a claimed slot.
+    ///
+    /// # Safety
+    /// `slot` must be a live, exclusively claimed occupied slot, initialized
+    /// for `T`. `A` must be the allocator type used by the originating pool,
+    /// including any lifetime carried by that type; a different `A` could
+    /// falsely grant cross-thread teardown or extend the allocator lifetime.
+    /// Its ownership and one pool reference claim must transfer exactly once
+    /// to the returned handle.
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot
             // address.
@@ -61,8 +73,7 @@ impl<T, A: Allocator> Box<T, A> {
         }
     }
 
-    /// Erases a `Box<T>` into a `Box<U>` for an unsized `U` (e.g. `dyn Trait` or
-    /// a slice), keeping the value in its pool slot.
+    /// Unsizes a box without moving its value.
     ///
     /// The [`Coercion`] token proves that `T` can be unsized to `U` while
     /// preserving the value's address and provenance. Use the [`coerce!`](crate::coerce!)
@@ -70,14 +81,22 @@ impl<T, A: Allocator> Box<T, A> {
     /// [`Coercion::to_slice`].
     ///
     /// ```
-    /// use core::fmt::Debug;
+    /// trait Value {
+    ///     fn value(&self) -> u32;
+    /// }
+    ///
+    /// impl Value for u32 {
+    ///     fn value(&self) -> u32 {
+    ///         *self
+    ///     }
+    /// }
     ///
     /// use plurality::{Box, Pool, coerce};
     ///
     /// let pool = Pool::<u32>::new();
     /// let b = pool.alloc_box(7u32);
-    /// let dyn_b: Box<dyn Debug> = Box::unsize::<dyn Debug>(b, coerce!(dyn Debug));
-    /// assert_eq!(format!("{dyn_b:?}"), "7");
+    /// let erased: Box<dyn Value> = Box::unsize::<dyn Value>(b, coerce!(dyn Value));
+    /// assert_eq!(erased.value(), 7);
     /// ```
     ///
     /// The returned `Box<U>` owns the same slot; dropping it runs `T`'s
@@ -90,13 +109,25 @@ impl<T, A: Allocator> Box<T, A> {
         let value = coerce::unsize(this.slot, coercion);
         // The returned box inherits ownership of the same slot.
         forget(this);
-        Box::from_value(value)
+        // SAFETY: `coerce::unsize` preserves the live occupied slot address,
+        // and `forget` transfers this unique owner and its pool claim. The
+        // resulting handle preserves this handle's `A`.
+        unsafe { Box::from_value(value) }
     }
 }
 
 impl<T: ?Sized, A: Allocator> Box<T, A> {
+    /// Constructs a detached owner from an occupied value pointer.
+    ///
+    /// # Safety
+    /// `value` must be the address of a live, initialized occupied slot and
+    /// carry the pointer metadata established for `T`. `A` must be the
+    /// allocator type used by the originating pool, including any lifetime
+    /// carried by that type; a different `A` could falsely grant cross-thread
+    /// teardown or extend the allocator lifetime. Its unique ownership and one
+    /// pool reference claim must transfer exactly once.
     #[inline]
-    pub(crate) fn from_value(value: NonNull<T>) -> Self {
+    pub(crate) unsafe fn from_value(value: NonNull<T>) -> Self {
         Self {
             slot: value,
             _marker: PhantomData,
@@ -119,14 +150,15 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
         unsafe { Pin::new_unchecked(this) }
     }
 
-    /// Consumes the handle and returns the raw value pointer **without** freeing
-    /// the slot, leaving the value alive and the slot occupied.
+    /// Transfers the occupied slot to a raw pointer.
     ///
     /// This is the escape hatch for manual lifetime management (mirroring
     /// [`alloc::boxed::Box::into_raw`]): ownership of the slot is transferred to
     /// the returned pointer. The value is not dropped and the slot is not
-    /// returned to the pool until the pointer is handed back to
-    /// [`from_raw`](Self::from_raw). The pointer stays valid and stable (the
+    /// returned to the pool until the pointer is reclaimed with
+    /// [`from_raw`](Self::from_raw) and the reconstructed owner is dropped.
+    /// Abandoning or losing the raw pointer leaks the value and occupied slot
+    /// and leaves the detached pool claim outstanding. The pointer stays valid and stable (the
     /// value never moves) until then, provided the allocator's backing storage
     /// remains valid.
     #[must_use]
@@ -155,13 +187,16 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// [`MultiPool`](crate::MultiPool), itself deallocates the chunk during
     /// teardown. This can occur after the reconstructed `Box` is dropped,
     /// because another detachable handle can delay teardown.
-    /// The pointer must be passed to `from_raw` **exactly once**. After this call
-    /// the reconstructed `Box` owns the slot; dropping it runs the value's
-    /// destructor and returns the slot to the pool.
+    /// A raw pointer from one transfer may be reclaimed at most once. After
+    /// this call the reconstructed `Box` owns the slot; dropping it runs the
+    /// value's destructor and returns the slot to the pool.
     #[must_use]
     #[inline]
     pub unsafe fn from_raw(ptr: NonNull<T>) -> Self {
-        Self::from_value(ptr)
+        // SAFETY: `ptr` satisfies this function's raw-transfer contract, which
+        // is the ownership and accounting contract of `from_value`, including
+        // preservation of the originating pool's allocator type.
+        unsafe { Self::from_value(ptr) }
     }
 
     /// Borrows the owned value as a [`Pin<&mut T>`].
@@ -215,7 +250,9 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
         let value = self.slot.cast::<T>();
         // Don't run the uninit box's destructor; transfer the slot as-is.
         forget(self);
-        Box::from_value(value)
+        // SAFETY: the caller initialized the payload, and `forget` transfers
+        // this handle's unique slot ownership and pool claim. `A` is preserved.
+        unsafe { Box::from_value(value) }
     }
 
     /// Converts a pinned, uninitialized box into a pinned, initialized one.

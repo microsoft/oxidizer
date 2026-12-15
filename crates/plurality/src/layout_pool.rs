@@ -204,7 +204,7 @@ impl<A: Allocator> LayoutPoolRef<A> {
         let inner = unsafe { self.inner.as_ref() };
         debug_assert_eq!(
             crate::geometry::routing_key(Layout::new::<T>()),
-            inner.geometry.layout(),
+            Some(inner.geometry.layout()),
             "layout pool served a mismatched type"
         );
         match inner.alloc_slot() {

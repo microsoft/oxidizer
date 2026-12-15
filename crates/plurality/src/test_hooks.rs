@@ -9,7 +9,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 std::thread_local! {
     static FENCES: Cell<usize> = const { Cell::new(0) };
     static INTERCEPT_ABORT: Cell<bool> = const { Cell::new(false) };
-    static SLOT_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 struct RefcountAbort;
@@ -37,21 +36,6 @@ pub(crate) fn abort_was_requested(run: impl FnOnce()) -> bool {
         Err(payload) if payload.is::<RefcountAbort>() => true,
         Err(payload) => resume_unwind(payload),
     }
-}
-
-pub(crate) fn slot_limit() -> Option<u64> {
-    SLOT_LIMIT.get()
-}
-
-pub(crate) fn with_slot_limit(limit: u64, run: impl FnOnce()) {
-    struct Reset(Option<u64>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            SLOT_LIMIT.set(self.0);
-        }
-    }
-    let _reset = Reset(SLOT_LIMIT.replace(Some(limit)));
-    run();
 }
 
 #[test]

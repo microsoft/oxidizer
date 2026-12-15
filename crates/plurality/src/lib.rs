@@ -16,15 +16,17 @@
 //!
 //! - [`Box<T>`] — unique owner, `Send` when `T: Send` and `A: Send + Sync`, may
 //!   outlive the pool.
-//! - [`Alloc<'pool, T>`] — unique owner that borrows the pool; the cheapest
-//!   handle, but `!Send` and cannot outlive the pool.
+//! - [`Alloc<'pool, T>`] — unique owner that borrows the pool; allocation and
+//!   reclamation skip pool-reference updates, but it is `!Send` and cannot
+//!   outlive the pool.
 //! - [`Arc<T>`] — shared, atomically reference-counted, `Send + Sync` when
 //!   `T: Send + Sync` and `A: Send + Sync`.
 //! - [`Rc<T>`] — shared, non-atomically reference-counted, `!Send` (cheaper
 //!   clone/drop than [`Arc`] for single-threaded sharing).
 //!
-//! Every handle derefs to `&T`; [`Box`] and [`Alloc`] also give `&mut T`. Dropping a
-//! handle runs `T`'s destructor and returns the slot to the pool.
+//! Every handle derefs to `&T`. [`Alloc`] always gives `&mut T` because it is a
+//! unique pool-borrowed owner. [`Box`] gives `&mut T` when `T: Unpin`. Dropping
+//! a handle runs `T`'s destructor and returns the slot to the pool.
 //!
 //! A [`MultiPool`] moves the element type from the pool to each allocation, so
 //! one pool object backs values of many types. It creates an internal layout
@@ -41,6 +43,9 @@
 //! [`MultiPool`] growth also requires `max_layouts`, and total memory depends
 //! on the layouts and effective chunk sizes. Prefer a general allocator for
 //! long-lived values or an arena when values can all be reclaimed together.
+//! Borrowed [`Alloc`] handles still occupy slots. A positive [`Pool::available`]
+//! result therefore does not guarantee that an allocation will succeed without
+//! concurrent activity; an allocation attempt is the authoritative check.
 //!
 //! # Performance
 //!
@@ -108,10 +113,10 @@
 //!   `no_std` (it needs only [`alloc`]); disable default features to build for
 //!   a `no_std` target.
 //! - **`stats`** *(disabled by default)* — enables runtime allocation
-//!   statistics: the `PoolStats` type and the `Pool::stats` and
-//!   `MultiPool::stats` methods. The accounting counters are compiled in only
-//!   when this feature is active, so leaving it off keeps the pool free of any
-//!   tracking overhead.
+//!   statistics through the `PoolStats` type and the `stats()` method on every
+//!   pool variant. The accounting counters are compiled in only when this
+//!   feature is active, so leaving it off keeps the pool free of tracking
+//!   overhead and its counter costs.
 //!
 //! [`allocator-api2`]: https://crates.io/crates/allocator-api2
 //!
@@ -125,14 +130,22 @@
 //! token:
 //!
 //! ```
-//! use core::fmt::Debug;
+//! trait Value {
+//!     fn value(&self) -> u32;
+//! }
+//!
+//! impl Value for u32 {
+//!     fn value(&self) -> u32 {
+//!         *self
+//!     }
+//! }
 //!
 //! use plurality::{Box, Pool, coerce};
 //!
 //! let pool = Pool::<u32>::new();
 //! let b = pool.alloc_box(7u32);
-//! let erased = Box::unsize(b, coerce!(dyn Debug));
-//! assert_eq!(format!("{erased:?}"), "7");
+//! let erased = Box::unsize(b, coerce!(dyn Value));
+//! assert_eq!(erased.value(), 7);
 //! ```
 //!
 //! A sized handle stays exactly one pointer wide; the unsized forms carry the

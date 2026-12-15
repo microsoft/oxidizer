@@ -200,14 +200,18 @@ long enough for its length to matter.
 The chunk cap is the caller's `max_chunks`, or, for an unbounded pool, the
 chunk count that keeps every global index below the sentinel. Reaching it
 reports capacity exhaustion; a failing allocator reports allocator failure.
+Growth first checks this cap, allocates the chunk, reserves directory space, and
+then checks the cap again because an allocator re-entry may have consumed the
+final chunk. See [the growth protocol](./reentrancy.md#growth) for the complete
+callback and publication ordering.
 
 A new chunk is fully initialized before it is published. The header is written
 first, then every slot's counter is set to the *next* global index, which
 pre-threads the whole chunk as a free chain. The chunk is then pushed into the
 directory, and only afterwards is the chunk count published with a `Release`
-store, which teardown pairs with. The push runs into capacity reserved before
-the chunk was allocated, so it neither allocates nor fails; ownership of the
-chunk passes to the pool at that point, and every earlier exit deallocates it
+store, which teardown pairs with. The push runs into capacity reserved after
+the chunk allocation, so it neither allocates nor fails; ownership of the chunk
+passes to the pool at that point, and every earlier exit deallocates it
 explicitly. Ref: [allocator reentrancy](./reentrancy.md).
 
 Finally, the chunk's slots from the second onwards are spliced onto the free

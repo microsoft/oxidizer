@@ -30,6 +30,7 @@ use std::hint::black_box;
 
 use criterion::Criterion;
 use gungraun::{Callgrind, CallgrindMetrics, LibraryBenchmarkConfig};
+use plurality::{Arc, MultiPool, Pool, Rc};
 
 #[path = "plurality_ops_common/mod.rs"]
 mod ops;
@@ -40,14 +41,13 @@ mod pool_shared;
 
 const N: u64 = 1000;
 
-#[cfg(target_os = "linux")]
 const CHURN_COUNT: u64 = 10_000;
 
 macro_rules! alloc_benchmark {
     ($const_name:ident, $fn_name:ident, $label:literal) => {
         #[metabench::benchmark($const_name, "alloc", $label)]
         #[bench::run(ops::setup_pool(ops::CAP))]
-        fn $fn_name(pool: plurality::Pool<ops::Obj>) -> plurality::Pool<ops::Obj> {
+        fn $fn_name(pool: Pool<ops::Obj>) -> Pool<ops::Obj> {
             ops::$fn_name(black_box(&pool), 0);
             pool
         }
@@ -81,47 +81,47 @@ alloc_benchmark!(
     multi_box_val,
     "multi_box_val",
     ops::setup_multi_pool(ops::CAP),
-    plurality::MultiPool
+    MultiPool
 );
 alloc_benchmark!(
     ALLOC_MULTI_BOX_VAL_SPREAD,
     multi_box_val_spread,
     "multi_box_val_spread",
     ops::setup_multi_pool_spread(ops::CAP),
-    plurality::MultiPool
+    MultiPool
 );
 alloc_benchmark!(
     ALLOC_MULTI_BOX_VAL_MISS,
     multi_box_val_miss,
     "multi_box_val_miss",
     ops::setup_multi_pool_miss(ops::CAP),
-    plurality::MultiPool
+    MultiPool
 );
 
 #[metabench::benchmark(CLONE_ARC_CLONE, "clone", "arc_clone")]
 #[bench::run(ops::setup_arc(ops::CAP))]
-fn arc_clone(setup: (plurality::Pool<ops::Obj>, plurality::Arc<ops::Obj>)) -> (plurality::Pool<ops::Obj>, plurality::Arc<ops::Obj>) {
+fn arc_clone(setup: (Pool<ops::Obj>, Arc<ops::Obj>)) -> (Pool<ops::Obj>, Arc<ops::Obj>) {
     ops::arc_clone(black_box(&setup.1));
     setup
 }
 
 #[metabench::benchmark(CLONE_RC_CLONE, "clone", "rc_clone")]
 #[bench::run(ops::setup_rc(ops::CAP))]
-fn rc_clone(setup: (plurality::Pool<ops::Obj>, plurality::Rc<ops::Obj>)) -> (plurality::Pool<ops::Obj>, plurality::Rc<ops::Obj>) {
+fn rc_clone(setup: (Pool<ops::Obj>, Rc<ops::Obj>)) -> (Pool<ops::Obj>, Rc<ops::Obj>) {
     ops::rc_clone(black_box(&setup.1));
     setup
 }
 
 #[metabench::benchmark(DYN_BOX_PLURALITY_BOX, "dyn_box", "plurality_box")]
 #[bench::run(ops::setup_plurality(ops::CAP))]
-fn plurality_box(pool: plurality::Pool<ops::Obj>) -> plurality::Pool<ops::Obj> {
+fn plurality_box(pool: Pool<ops::Obj>) -> Pool<ops::Obj> {
     ops::plurality_box(black_box(&pool), 0);
     pool
 }
 
 #[metabench::benchmark(DYN_BOX_PLURALITY_MULTI_BOX, "dyn_box", "plurality_multi_box")]
 #[bench::run(ops::setup_plurality_multi(ops::CAP))]
-fn plurality_multi_box(pool: plurality::MultiPool) -> plurality::MultiPool {
+fn plurality_multi_box(pool: MultiPool) -> MultiPool {
     ops::plurality_multi_box(black_box(&pool), 0);
     pool
 }
@@ -132,7 +132,6 @@ fn std_box(_setup: ()) {
     ops::std_box(0);
 }
 
-#[cfg(target_os = "linux")]
 macro_rules! pool_benchmark {
     ($const_name:ident, $wrapper:ident, $op:path, $label:literal, $setup:expr, $ty:ty) => {
         #[metabench::benchmark($const_name, "pool_comparison/churn", $label)]
@@ -156,23 +155,29 @@ macro_rules! pool_benchmark {
     };
 }
 
-#[cfg(target_os = "linux")]
 pool_benchmark!(
     POOL_COMPARISON_CHURN_PLURALITY_BOX,
     pool_plurality_box,
-    pool_shared::plurality_box,
+    ops::box_val,
     "plurality_box",
-    pool_shared::setup_plurality(pool_shared::CAP),
-    plurality::Pool<pool_shared::Obj>
+    ops::setup_pool(ops::CAP),
+    Pool<ops::Obj>
 );
-#[cfg(target_os = "linux")]
 pool_benchmark!(
     POOL_COMPARISON_CHURN_PLURALITY_ALLOC,
     pool_plurality_alloc,
-    pool_shared::plurality_alloc,
+    ops::alloc_val,
     "plurality_alloc",
-    pool_shared::setup_plurality(pool_shared::CAP),
-    plurality::Pool<pool_shared::Obj>
+    ops::setup_pool(ops::CAP),
+    Pool<ops::Obj>
+);
+pool_benchmark!(
+    POOL_COMPARISON_CHURN_PLURALITY_RC,
+    pool_plurality_rc,
+    ops::rc_val,
+    "plurality_rc",
+    ops::setup_pool(ops::CAP),
+    Pool<ops::Obj>
 );
 #[cfg(target_os = "linux")]
 pool_benchmark!(
@@ -239,6 +244,16 @@ mod graph_churn {
     pub(super) const DEG: usize = 8;
     pub(super) const CAP: usize = 250_000;
     pub(super) const TARGET_INSERTS: usize = 1_000_000;
+
+    /// Chunk slots for both graph-churn pools.
+    ///
+    /// The live set must cross chunk boundaries repeatedly. The chosen power of
+    /// two balances repeated growth with a manageable number of chunks.
+    const GRAPH_CHUNK_SIZE: u32 = 8192;
+
+    /// Replay count used to produce the best-of statistic.
+    ///
+    /// A small count limits setup work while suppressing incidental slow trials.
     const ITERS: usize = 5;
 
     #[derive(Clone)]
@@ -415,28 +430,24 @@ mod graph_churn {
 
     pub(super) fn prepare() -> Scenario {
         let ops = generate_ops().into_boxed_slice();
-        let scenario = Scenario { ops, checksum: 0 };
-        let (_, std_checksum) = bench_mimalloc(&scenario);
-        let (_, pool_checksum) = bench_pool(&scenario);
-        assert_eq!(
-            std_checksum, pool_checksum,
-            "shared graph-churn workload must produce identical checksums"
-        );
-        Scenario {
-            ops: scenario.ops,
-            checksum: std_checksum,
-        }
+        let (_, checksum) = replay(&ops, mibox);
+        Scenario { ops, checksum }
     }
 
     pub(super) fn expected_checksum(scenario: &Scenario) -> u64 {
         scenario.checksum
     }
 
+    /// Reports the best complete replay duration from one helper call.
+    ///
+    /// Each replay creates a fresh pool and returns its checksum. The helper
+    /// returns the final replay's checksum with the best-of-[`ITERS`] duration;
+    /// Criterion validates that checksum against the scenario.
     pub(super) fn bench_pool(scenario: &Scenario) -> (Duration, u64) {
         let mut best = Duration::MAX;
         let mut checksum = 0;
         for _ in 0..ITERS {
-            let pool = Pool::<Node>::builder().chunk_size(8192).build();
+            let pool = Pool::<Node>::builder().chunk_size(GRAPH_CHUNK_SIZE).build();
             let (elapsed, sum) = replay(&scenario.ops, |node| pool.alloc_box(node));
             best = best.min(elapsed);
             checksum = sum;
@@ -444,6 +455,11 @@ mod graph_churn {
         (best, checksum)
     }
 
+    /// Reports the best complete replay duration from one helper call.
+    ///
+    /// The helper replays the graph workload against MiMalloc [`ITERS`] times
+    /// and returns the best duration with the final replay's checksum. Criterion
+    /// validates that checksum against the scenario.
     pub(super) fn bench_mimalloc(scenario: &Scenario) -> (Duration, u64) {
         let mut best = Duration::MAX;
         let mut checksum = 0;
@@ -456,8 +472,8 @@ mod graph_churn {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "preserving the original benchmark group layout")]
-fn criterion_benchmarks(criterion: &mut Criterion) {
+/// Registers the portable allocation benchmark group.
+fn register_alloc_benchmarks(criterion: &mut Criterion) {
     let pool = ops::setup_pool(ops::CAP);
     let multi = ops::setup_multi_pool(ops::CAP);
     let multi_spread = ops::setup_multi_pool_spread(ops::CAP);
@@ -501,7 +517,10 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         );
     });
     alloc.finish();
+}
 
+/// Registers the shared-pointer clone benchmark group.
+fn register_clone_benchmarks(criterion: &mut Criterion) {
     let (_arc_pool, arc_base) = ops::setup_arc(ops::CAP);
     let (_rc_pool, rc_base) = ops::setup_rc(ops::CAP);
     let mut clone = criterion.benchmark_group(CLONE_ARC_CLONE.group_name());
@@ -520,7 +539,10 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         });
     });
     clone.finish();
+}
 
+/// Registers the dynamic-dispatch allocation benchmark group.
+fn register_dynamic_box_benchmarks(criterion: &mut Criterion) {
     let plurality = ops::setup_plurality(ops::CAP);
     let plurality_multi = ops::setup_plurality_multi(ops::CAP);
     ops::setup_std_box(ops::CAP);
@@ -547,10 +569,29 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         });
     });
     dyn_box.finish();
+}
+
+/// Registers portable churn cases and Linux-only external pool baselines.
+fn register_pool_comparison_benchmarks(criterion: &mut Criterion) {
+    let plurality = ops::setup_pool(ops::CAP);
+    let mut churn = criterion.benchmark_group(POOL_COMPARISON_CHURN_PLURALITY_BOX.group_name());
+    macro_rules! churn_loop {
+        ($const_name:ident, $op:path, $pool:expr) => {
+            churn.bench_function($const_name.benchmark_name(), |bencher| {
+                bencher.iter(|| {
+                    for i in 0..N {
+                        $op(black_box($pool), i);
+                    }
+                });
+            });
+        };
+    }
+    churn_loop!(POOL_COMPARISON_CHURN_PLURALITY_BOX, ops::box_val, &plurality);
+    churn_loop!(POOL_COMPARISON_CHURN_PLURALITY_ALLOC, ops::alloc_val, &plurality);
+    churn_loop!(POOL_COMPARISON_CHURN_PLURALITY_RC, ops::rc_val, &plurality);
 
     #[cfg(target_os = "linux")]
     {
-        let plurality = pool_shared::setup_plurality(pool_shared::CAP);
         let mut slab = pool_shared::setup_slab(pool_shared::CAP);
         let sharded = pool_shared::setup_sharded_slab(pool_shared::CAP);
         let mut slotmap = pool_shared::setup_slotmap(pool_shared::CAP);
@@ -558,20 +599,6 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let opool = pool_shared::setup_opool(pool_shared::CAP);
         let deadpool = pool_shared::setup_deadpool(pool_shared::CAP);
 
-        let mut churn = criterion.benchmark_group(POOL_COMPARISON_CHURN_PLURALITY_BOX.group_name());
-        macro_rules! churn_loop {
-            ($const_name:ident, $op:path, $pool:expr) => {
-                churn.bench_function($const_name.benchmark_name(), |bencher| {
-                    bencher.iter(|| {
-                        for i in 0..N {
-                            $op(black_box($pool), i);
-                        }
-                    });
-                });
-            };
-        }
-        churn_loop!(POOL_COMPARISON_CHURN_PLURALITY_BOX, pool_shared::plurality_box, &plurality);
-        churn_loop!(POOL_COMPARISON_CHURN_PLURALITY_ALLOC, pool_shared::plurality_alloc, &plurality);
         churn_loop!(POOL_COMPARISON_CHURN_SLAB_INSERT_REMOVE, pool_shared::slab_insert_remove, &mut slab);
         churn_loop!(
             POOL_COMPARISON_CHURN_SHARDED_SLAB_INSERT_REMOVE,
@@ -586,9 +613,13 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         churn_loop!(POOL_COMPARISON_CHURN_OBJECT_POOL_PULL, pool_shared::object_pool_pull, &object_pool);
         churn_loop!(POOL_COMPARISON_CHURN_OPOOL_GET, pool_shared::opool_get, &opool);
         churn_loop!(POOL_COMPARISON_CHURN_DEADPOOL_GET, pool_shared::deadpool_get, &deadpool);
-        churn.finish();
     }
 
+    churn.finish();
+}
+
+/// Registers the graph replay benchmark group.
+fn register_graph_churn_benchmarks(criterion: &mut Criterion) {
     let graph = graph_churn::prepare();
     let mut churn = criterion.benchmark_group("graph_churn");
     churn.bench_function("std_box_mimalloc", |bencher| {
@@ -614,6 +645,15 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         });
     });
     churn.finish();
+}
+
+/// Registers all Criterion groups in stable display order.
+fn criterion_benchmarks(criterion: &mut Criterion) {
+    register_alloc_benchmarks(criterion);
+    register_clone_benchmarks(criterion);
+    register_dynamic_box_benchmarks(criterion);
+    register_pool_comparison_benchmarks(criterion);
+    register_graph_churn_benchmarks(criterion);
 }
 
 fn callgrind_branch_config() -> LibraryBenchmarkConfig {
@@ -664,6 +704,7 @@ metabench::main!(
             benchmarks = [
                 POOL_COMPARISON_CHURN_PLURALITY_BOX,
                 POOL_COMPARISON_CHURN_PLURALITY_ALLOC,
+                POOL_COMPARISON_CHURN_PLURALITY_RC,
                 POOL_COMPARISON_CHURN_SLAB_INSERT_REMOVE,
                 POOL_COMPARISON_CHURN_SHARDED_SLAB_INSERT_REMOVE,
                 POOL_COMPARISON_CHURN_SLOTMAP_INSERT_REMOVE,
@@ -712,6 +753,13 @@ metabench::main!(
                 DYN_BOX_STD_BOX,
             ],
             gungraun_config = callgrind_branch_config(),
+        },
+        POOL_COMPARISON {
+            benchmarks = [
+                POOL_COMPARISON_CHURN_PLURALITY_BOX,
+                POOL_COMPARISON_CHURN_PLURALITY_ALLOC,
+                POOL_COMPARISON_CHURN_PLURALITY_RC,
+            ],
         },
     },
 );

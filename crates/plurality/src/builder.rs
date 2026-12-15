@@ -4,19 +4,24 @@
 use alloc::boxed::Box as AllocBox;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::fmt;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::Pool;
 use crate::atomic::{AtomicU32, AtomicUsize};
 use crate::chunk::chunk_layout;
 use crate::geometry::TypedGeometry;
-use crate::pool::{Pool, PoolCore, PoolInner, publish_address, teardown_erased};
+use crate::pool::{PoolCore, PoolInner, publish_address, teardown_erased};
 use crate::slot::{FREE_END, MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS};
 
 /// Default number of slots per chunk.
-const DEFAULT_CHUNK_SIZE: u32 = 32;
+///
+/// The typed pool builders share this tuning so they acquire capacity in the
+/// same-sized growth steps by default.
+pub(crate) const DEFAULT_CHUNK_SIZE: u32 = 32;
 
 /// Configures and builds a [`Pool`].
 ///
@@ -28,12 +33,20 @@ const DEFAULT_CHUNK_SIZE: u32 = 32;
 /// assert_eq!(pool.chunk_size(), 64);
 /// assert_eq!(pool.max_capacity(), Some(64 * 16));
 /// ```
-#[derive(Debug)]
 pub struct PoolBuilder<T, A: Allocator = Global> {
     chunk_size: u32,
     max_chunks: Option<u32>,
     allocator: A,
     _marker: PhantomData<fn() -> T>,
+}
+
+impl<T, A: Allocator> fmt::Debug for PoolBuilder<T, A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(core::any::type_name::<Self>())
+            .field("chunk_size", &self.chunk_size)
+            .field("max_chunks", &self.max_chunks)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> PoolBuilder<T, Global> {
@@ -76,9 +89,9 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
 
     /// Swaps in a custom allocator for chunk allocations.
     ///
-    /// The allocator may allocate from, and free into, the pool it serves. An
-    /// allocator that does so unconditionally recurses until the stack is
-    /// exhausted, since serving the nested allocation calls it again.
+    /// The allocator may allocate from, and free into, the pool it serves.
+    /// Nested allocator calls must terminate, for example by using a reentry
+    /// guard or a non-recursive fallback.
     #[must_use]
     pub fn allocator<A2: Allocator>(self, allocator: A2) -> PoolBuilder<T, A2> {
         PoolBuilder {
@@ -100,6 +113,10 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
     /// pool's refcount — or if the per-chunk memory layout overflows.
     #[must_use]
     #[cold]
+    #[expect(
+        clippy::panic,
+        reason = "build's documented configuration failures panic, and the layout diagnostic requires runtime formatting"
+    )]
     pub fn build(self) -> Pool<T, A> {
         assert!(self.chunk_size >= 1, "chunk_size must be >= 1");
         assert!(
@@ -113,10 +130,22 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
             // the pool's `AtomicUsize` refcount.
             assert!(
                 total <= MAX_POOL_SLOTS,
-                "chunk_size * max_chunks exceeds the addressable slot/refcount ceiling"
+                "chunk_size * max_chunks exceeds the addressable slot/refcount ceiling: requested chunk_size \
+                 {requested}, rounded chunk_size {rounded}, max_chunks {max}, effective product {total}, slot ceiling \
+                 {MAX_POOL_SLOTS}",
+                requested = self.chunk_size,
+                rounded = chunk_size,
+                max = max,
             );
         }
-        let layout = chunk_layout::<T>(chunk_size as usize).expect("chunk layout overflow");
+        let layout = chunk_layout::<T>(chunk_size as usize).unwrap_or_else(|| {
+            panic!(
+                "chunk layout overflow for payload type {payload_type}: effective slot stride {slot_stride} bytes, \
+                 effective chunk size {chunk_size} slots",
+                payload_type = core::any::type_name::<T>(),
+                slot_stride = crate::geometry::stride(core::mem::size_of::<T>(), core::mem::align_of::<T>()),
+            )
+        });
 
         let inner = PoolInner {
             core: PoolCore {
@@ -137,11 +166,15 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
             allocator: self.allocator,
             geometry: TypedGeometry::<T>::new(),
         };
-        let raw = AllocBox::into_raw(AllocBox::new(inner));
-        let inner = NonNull::new(raw).expect("Box::into_raw never returns a null pointer");
-        // SAFETY: `inner` addresses the initialized pool nothing has borrowed
-        // yet, and carries the allocation's own provenance.
+        let inner = AllocBox::into_raw(AllocBox::new(inner));
+        let inner = NonNull::new(inner).expect("Box::into_raw never returns a null pointer");
+        // SAFETY: `inner` addresses the initialized pool allocation, nothing
+        // has borrowed it, and no `Pool` handle exists yet. The address is
+        // published with its own provenance.
         unsafe { publish_address(inner) };
-        Pool::from_inner(inner)
+        // SAFETY: `inner` came from `Box::into_raw`, the initialized allocation
+        // is unique, and its pool refcount is one with its self address
+        // published above; this transfers its sole initial pool claim.
+        unsafe { Pool::from_inner(inner) }
     }
 }
