@@ -16,7 +16,7 @@ use observed::processing::{EventProcessor, EventView};
 use observed::{Enrichment, FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
 use observed_delayed::DelayedEventProcessor;
 use observed_destination_memory::{memory_logs, memory_metrics};
-use observed_testing::{ExpectedEvent, MockProcessor};
+use observed_testing::{CapturedEvent, ExpectedEvent, MockProcessor};
 use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
@@ -131,6 +131,7 @@ impl PausingProcessor {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
 impl EventProcessor for PausingProcessor {
     fn is_interested(&self, _description: &EventDescription) -> bool {
         true
@@ -149,6 +150,37 @@ impl EventProcessor for PausingProcessor {
         self.flushed_after.lock().unwrap().push(self.events.len());
         Ok(())
     }
+}
+
+/// A field value whose first conversion signals the test and waits until the
+/// test resumes it, so that an emitter pauses inside capture.
+#[derive(Clone)]
+struct PausingValue {
+    capturing: SyncSender<()>,
+    resume: Arc<Mutex<Option<Receiver<()>>>>,
+}
+
+#[expect(
+    clippy::fallible_impl_from,
+    clippy::unwrap_used,
+    reason = "test fixture failures use unwrap for concise backtraces"
+)]
+impl From<PausingValue> for Value {
+    fn from(value: PausingValue) -> Self {
+        let resume = value.resume.lock().unwrap().take();
+        if let Some(resume) = resume {
+            value.capturing.send(()).unwrap();
+            resume.recv().unwrap();
+        }
+        0i64.into()
+    }
+}
+
+#[event("delayed.paused_capture")]
+#[info("paused capture")]
+struct PausedCapture {
+    #[unredacted]
+    value: PausingValue,
 }
 
 #[test]
@@ -461,7 +493,7 @@ fn replay_and_concurrent_emits_deliver_every_event_once() {
         .events
         .events()
         .iter()
-        .flat_map(|event| event.dimensions())
+        .flat_map(CapturedEvent::dimensions)
         .filter_map(|(key, value)| match (key.as_str(), value) {
             ("n", Value::I64(n)) => Some(n),
             _ => None,
@@ -490,13 +522,17 @@ fn flush_during_replay_waits_for_buffered_events() {
     // A new event skips the paused replay.
     emit!(sink, Ping { n: 3 });
 
+    let (flush_started_tx, flush_started) = mpsc::channel();
     let (flush_done_tx, flush_done) = mpsc::channel();
     let flusher = thread::spawn(move || {
+        flush_started_tx.send(()).unwrap();
         sink.flush().unwrap();
         flush_done_tx.send(()).unwrap();
     });
 
-    // A flush that skipped the paused replay would finish within this wait.
+    // The flusher is about to call `flush` while the replay is paused. A flush
+    // that skipped the paused replay would finish within this wait.
+    flush_started.recv().unwrap();
     assert!(flush_done.recv_timeout(Duration::from_millis(100)).is_err());
 
     release.send(()).unwrap();
@@ -508,6 +544,55 @@ fn flush_during_replay_waits_for_buffered_events() {
     assert_eq!(
         processor.events.events(),
         [1i64, 3, 2].map(|n| ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", n))
+    );
+}
+
+#[test]
+fn emit_started_before_initialization_does_not_wait_for_the_replay() {
+    use std::thread;
+    use std::time::Duration;
+
+    let (sink, _processor, init) = delayed_emitter(8);
+    emit!(sink, Ping { n: 1 });
+
+    // The emitter finds no inner processors and pauses inside capture, before it takes the buffer lock.
+    let (capturing_tx, capturing) = mpsc::sync_channel(0);
+    let (resume, resume_rx) = mpsc::channel();
+    let value = PausingValue {
+        capturing: capturing_tx,
+        resume: Arc::new(Mutex::new(Some(resume_rx))),
+    };
+    let (emit_done_tx, emit_done) = mpsc::channel();
+    let emitter = thread::spawn(move || {
+        emit!(sink, PausedCapture { value });
+        emit_done_tx.send(()).unwrap();
+    });
+    capturing.recv().unwrap();
+
+    // The replay publishes the inner processors and pauses on the buffered event.
+    let (processor, paused, release) = PausingProcessor::new();
+    let inner = Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc);
+    let replay = thread::spawn(move || init.initialize(std::iter::once(inner)));
+    paused.recv().unwrap();
+
+    // The emitter finishes while the replay is paused. An inner processor that waits
+    // for an emitter during the replay would otherwise wait forever.
+    resume.send(()).unwrap();
+    emit_done.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    release.send(()).unwrap();
+    replay.join().unwrap();
+    emitter.join().unwrap();
+
+    // The emitter found the inner processors when it checked again under the lock, so it forwarded its event live.
+    assert_eq!(
+        processor.events.events(),
+        [
+            ExpectedEvent::new("delayed.ping", Severity::Info).body("ping").dimension("n", 1i64),
+            ExpectedEvent::new("delayed.paused_capture", Severity::Info)
+                .body("paused capture")
+                .dimension("value", 0i64),
+        ]
     );
 }
 

@@ -24,6 +24,8 @@ struct SharedState {
     engine: RedactionEngine,
     inner: OnceLock<Box<[Arc<dyn EventProcessor>]>>,
     buffer: Mutex<VecDeque<CapturedEvent>>,
+    // `initialize` holds this lock until its replay ends, so that `flush` can wait for the replay.
+    replay: Mutex<()>,
     capacity: usize,
     dropped: AtomicU64,
 }
@@ -64,6 +66,7 @@ impl DelayedEventProcessor {
             engine,
             inner: OnceLock::new(),
             buffer: Mutex::new(VecDeque::with_capacity(initial)),
+            replay: Mutex::new(()),
             capacity,
             dropped: AtomicU64::new(0),
         });
@@ -123,8 +126,6 @@ impl EventProcessor for DelayedEventProcessor {
 
     fn flush(&self) -> Result<(), FlushError> {
         let inner = {
-            // `initialize` holds this lock from before it publishes the processors
-            // until its replay ends, so here the replay has either finished or not started.
             let buffer = lock_or_recover(&self.shared.buffer);
             match self.shared.inner.get() {
                 Some(inner) => inner,
@@ -138,6 +139,10 @@ impl EventProcessor for DelayedEventProcessor {
                 }
             }
         };
+
+        // `initialize` holds the replay lock from before it publishes the processors
+        // until its replay ends, so this waits until the buffered events reach them.
+        drop(lock_or_recover(&self.shared.replay));
 
         // Flush every inner processor, then report all failures at once: the
         // aggregate becomes this processor's cause, so nothing is discarded.
@@ -205,14 +210,19 @@ impl DelayedInitSender {
     {
         let processors: Box<[Arc<dyn EventProcessor>]> = processors.into_iter().collect();
 
-        // Lock before publishing and hold the lock until the replay ends, so any
+        // Hold the replay lock from before publishing until the replay ends, so any
         // flush that sees the inner processors waits for the buffered events.
-        let mut buffer = lock_or_recover(&self.shared.buffer);
-        // set processors right away to avoid blocking incoming telemetry
-        let inner = self.shared.inner.get_or_init(|| processors);
+        let _replay = lock_or_recover(&self.shared.replay);
+        // Replay outside the buffer lock: an emitter that found no inner processors
+        // waits for this lock, and an inner processor can wait for that emitter.
+        let (inner, buffered) = {
+            let mut buffer = lock_or_recover(&self.shared.buffer);
+            // set processors right away to avoid blocking incoming telemetry
+            (self.shared.inner.get_or_init(|| processors), std::mem::take(&mut *buffer))
+        };
 
         let mut replayed = 0usize;
-        for event in buffer.drain(..) {
+        for event in &buffered {
             forward(inner, &event.as_view());
             replayed += 1;
         }
@@ -269,10 +279,11 @@ fn forward(processors: &[Arc<dyn EventProcessor>], view: &EventView<'_>) {
     }
 }
 
-/// Acquires the buffer lock while retaining its poison state.
+/// Acquires a lock while retaining its poison state.
 ///
-/// A panic in another `process()` call can poison the lock, but the buffer is
-/// plain owned data and remains safe to inspect or drain.
+/// A panic in another `process()` call can poison the buffer lock, but the
+/// buffer is plain owned data and remains safe to inspect or drain. A panic
+/// during the replay can poison the replay lock, which protects no data.
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock_result().unwrap_or_else(Error::into_inner)
 }
