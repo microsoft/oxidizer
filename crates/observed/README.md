@@ -160,7 +160,7 @@ collects all visible entries and passes them to processors along with the event.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb64fT8lFpx0Ab7pyhmY3xX0UbdSR0_0_xjG4bz3Q38pEgoPhhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjSCaG9ic2VydmVkZjAuMzIuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb64fT8lFpx0Ab7pyhmY3xX0UbdSR0_0_xjG4bz3Q38pEgoPhhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjSCaG9ic2VydmVkZjAuMzIuMA
  [__link0]: `emit!`
  [__link1]: https://docs.rs/data_privacy/0.13.4/data_privacy/?search=RedactionEngine
  [__link10]: https://docs.rs/observed/0.32.0/observed/?search=context::Transfer::with_enrichment

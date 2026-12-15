@@ -1,0 +1,70 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "observed_otel"
+description = "OpenTelemetry destinations for the observed crate"
+version = "0.1.0"
+readme = "README.md"
+keywords = ["observed", "telemetry", "logging", "metrics", "routing"]
+categories = ["development-tools::debugging"]
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel"
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "data_privacy_core::data_class::IntoDataClass",
+    "data_privacy_core::redactor::Redactor",
+    "data_privacy::redaction_engine::RedactionEngine",
+    "observed_destination_core::DestinationResult",
+    "observed_destination_core::IntoLogDestination",
+    "observed_destination_core::IntoMetricDestination",
+    "observed_destination_core::meter_provider::FlushableMetricsProvider",
+    "observed::processing::processor::EventProcessor",
+    "observed::sampling::sampler::EventSampler",
+    "observed::sink::core::Sink",
+    "observed::sink::id::SinkId",
+    "opentelemetry_sdk::logs::record::SdkLogRecord",
+    "opentelemetry_sdk::resource::Resource",
+    "opentelemetry::common::InstrumentationScope",
+    "opentelemetry::context::Context",
+    "performables::arc::Arc",
+    "tick::simple_clock::SimpleClock",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+data_privacy = { workspace = true }
+observed = { workspace = true }
+observed_destination_core = { workspace = true }
+observed_utils = { workspace = true }
+opentelemetry = { workspace = true, features = ["logs", "metrics"] }
+opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "trace"] }
+performables = { workspace = true }
+rustc-hash = { workspace = true }
+smallvec = { workspace = true, features = ["union"] }
+thread_local = { workspace = true }
+tick = { workspace = true }
+
+[dev-dependencies]
+log = { workspace = true }
+observed_destination_file = { path = "../observed_destination_file" }
+observed_destination_memory = { path = "../observed_destination_memory" }
+observed_destination_stdout = { path = "../observed_destination_stdout" }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+tempfile = { workspace = true }
+testing_aids = { path = "../testing_aids" }
+tick = { path = "../tick", features = ["test-util"] }
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

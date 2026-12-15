@@ -53,28 +53,52 @@ make every handle a sound pinned owner. The owner must also keep the slot
 occupied for the full duration of the pinning guarantee, even if that owner is
 forgotten.
 
-The **bound owner is therefore not pinnable**. It relies on its borrow of the
-pool rather than independently retaining pool storage. Forgetting it ends that
-borrow without returning the slot, after which dropping the pool could reclaim
-the backing memory. A pinning guarantee cannot depend on the forgotten handle's
-destructor running.
+The **bound owner therefore cannot establish Plurality pinning for a `!Unpin`
+target**. It relies on its borrow of the pool rather than independently
+retaining pool storage. Forgetting it ends that borrow without returning the
+slot, after which dropping the pool could reclaim the backing memory. A pinning
+guarantee cannot depend on the forgotten handle's destructor running.
 
-The detachable owners provide pinning according to their ownership discipline:
+Ordinary allocations do not require `A: 'static`. Neither does
+`core::pin::Pin::new` when it wraps an existing owner whose target is `Unpin`.
+Plurality's own pinned operations below require `A: 'static` and the detachable
+owners provide them according to their ownership discipline:
 
 - A unique detached owner may be converted into a pin. It independently keeps
-  the pool alive, so forgetting it leaks the slot and its pool claim rather than
-  permitting reuse.
-- Atomic and local shared owners may be pinned only while freshly constructed,
-  before an ordinary alias can escape. Converting an existing shared owner
-  would be unsafe because another ordinary alias might later become unique and
-  gain mutable access to a `!Unpin` value.
+  the pool alive, so forgetting it leaks the slot and leaves its pool-level
+  reference outstanding rather than permitting reuse.
+- Atomic and local shared owners of `!Unpin` values may be pinned only while
+  freshly constructed, before an ordinary alias can escape. Converting an
+  existing shared owner of a `!Unpin` value would be unsafe because another
+  ordinary alias might later become unique and gain mutable access to that
+  value.
 - A pinned shared owner may be unsized while remaining pinned. Unsizing changes
   pointer metadata, not the allocation or the value's address, and never
   exposes an ordinary owner.
 
+An existing concrete `Unpin` shared value may also be wrapped with
+`core::pin::Pin::new` and passed to `unsize_pin` when `A: 'static`; type erasure
+can remove the resulting type's `Unpin` promise without requiring a fresh or
+unaliased owner.
+
+Forgetting a detachable owner leaks its slot and leaves its pool-level
+reference outstanding. That reference prevents Plurality from tearing down the
+affected pool, or its layout pool in `MultiPool`, and retains its
+`PoolInner`, including the stored allocator instance and the chunks. It does
+not arrange later cleanup. Other layout pools can still release their chunks.
+The reference alone does not prevent an external owner, such as the owner of a
+borrowed arena, from reclaiming externally owned backing storage after an
+allocator's borrow ends.
+
+Plurality's pinned operations require `A: 'static`, which excludes
+shorter-lived allocator borrows. Under that bound, the allocator safety
+contract keeps the allocated chunks valid even if the forgotten value's
+`T::drop` never runs. The bound does not require the pool or allocator value
+to be global.
+
 Uniqueness-checked mutable access on ordinary shared owners is compatible with
 this model precisely because pinned shared construction prevents ordinary
-owners from coexisting with the pinned family.
+owners from coexisting with a pinned `!Unpin` value.
 
 Shared uninitialized owners do not support a pin-then-initialize transition.
 The uninitialized wrapper is movable, which would make it possible for an
@@ -168,8 +192,10 @@ departs.
 
 Forgetting a handle instead of dropping it is sound, and its slot stays occupied
 for as long as the pool's memory exists. A detachable handle also keeps its unit
-of the pool-level count, so the pool's memory outlives the forgotten handle
-along with the slot.
+of the pool-level count. For a pinned owner, that outstanding claim retains the
+`PoolInner`, stored allocator instance (the layout pool's clone in `MultiPool`),
+and chunks. `A: 'static` separately excludes allocator types that carry
+shorter-lived borrows.
 
 Teardown may run on whatever thread happens to drop the last handle, which need
 not be the allocator thread. This is sound because a zero pool-level count

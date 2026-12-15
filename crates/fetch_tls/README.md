@@ -47,7 +47,7 @@ are unavailable. Building an automatic TLS backend returns [`BackendError`][__li
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_tls">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbTPYJ-LqZC8kbySegBD6GrN8bDvFGDZLqN_Mbf1Cnh80FpOFhZIGCaWZldGNoX3Rsc2UwLjUuMw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbTPYJ-LqZC8kbySegBD6GrN8bDvFGDZLqN_Mbf1Cnh80FpOFhZIGCaWZldGNoX3Rsc2UwLjUuMw
  [__link0]: https://docs.rs/fetch_tls/0.5.3/fetch_tls/?search=TlsOptions
  [__link1]: https://docs.rs/fetch_tls/0.5.3/fetch_tls/?search=TlsOptionsBuilder
  [__link2]: https://docs.rs/fetch_tls/0.5.3/fetch_tls/?search=TlsBackendBuilder

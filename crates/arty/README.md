@@ -78,7 +78,7 @@ await child tasks before you return. Use [`Scheduler`][__link9] to
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbReKoluhpwt4bieU-s_H7whMbJNT8M_EAvSobxrIsHzbNWp9hZIKCZGFydHllMC44LjCCa2FydHlfbWFjcm9zZTAuOC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbReKoluhpwt4bieU-s_H7whMbJNT8M_EAvSobxrIsHzbNWp9hZIKCZGFydHllMC44LjCCa2FydHlfbWFjcm9zZTAuOC4w
  [__link0]: https://docs.rs/arty/0.8.0/arty/?search=runtime::thread::Pool
  [__link1]: https://docs.rs/arty/0.8.0/arty/?search=runtime::hook
  [__link10]: https://docs.rs/arty/0.8.0/arty/?search=task::Scheduler::spawn

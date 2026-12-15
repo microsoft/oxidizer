@@ -39,7 +39,7 @@ The runtime is supplied by the caller via an [`anyspawn::Spawner`][__link6].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_hyper">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb1PafKPRqQnMbycEo89Tdc1Ibs7VR1QL49eUbNVExL_GkLMNhZISCaGFueXNwYXduZjAuMTMuMIJrZmV0Y2hfaHlwZXJmMC4xNC4wgm1mZXRjaF9vcHRpb25zZTAuMi43gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb1PafKPRqQnMbycEo89Tdc1Ibs7VR1QL49eUbNVExL_GkLMNhZISCaGFueXNwYXduZjAuMTMuMIJrZmV0Y2hfaHlwZXJmMC4xNC4wgm1mZXRjaF9vcHRpb25zZTAuMi43gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4w
  [__link0]: https://docs.rs/fetch_hyper/0.14.0/fetch_hyper/?search=HyperTransportBuilder
  [__link1]: https://docs.rs/fetch_hyper/0.14.0/fetch_hyper/?search=Connect
  [__link2]: https://docs.rs/fetch_options/0.2.7/fetch_options/?search=TransportOptions

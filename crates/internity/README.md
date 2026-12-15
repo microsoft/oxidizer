@@ -172,7 +172,7 @@ the number of distinct strings is bounded by the 4-byte handle (approximately
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/internity">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbj0Z_EZ7O_tIbP0DJZacUVXwb3sG3ZA9s8ysbN8BvqvbiFOphZIKCaWludGVybml0eWUwLjMuM4Jlc2VyZGVnMS4wLjIyOA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbj0Z_EZ7O_tIbP0DJZacUVXwb3sG3ZA9s8ysbN8BvqvbiFOphZIKCaWludGVybml0eWUwLjMuM4Jlc2VyZGVnMS4wLjIyOA
  [__link0]: https://github.com/microsoft/oxidizer/blob/main/crates/internity/docs/PERF.md
  [__link1]: https://github.com/microsoft/oxidizer/blob/main/crates/internity/docs/COMPARISON.md
  [__link10]: https://doc.rust-lang.org/stable/core/?search=hash::BuildHasher

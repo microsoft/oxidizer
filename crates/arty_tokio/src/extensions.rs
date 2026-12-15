@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_installation_does_not_wake_the_waiter() {
+    fn only_a_new_worker_installation_wakes_the_waiter() {
         let installation = InstallationBarrier::default();
         let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&wake_count));
@@ -437,6 +437,9 @@ mod tests {
 
         installation.register(&waker);
         installation.record(worker);
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
+        assert!(installation.includes(worker));
+
         installation.register(&waker);
         installation.record(worker);
 

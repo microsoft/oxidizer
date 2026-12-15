@@ -739,7 +739,9 @@ mod tests {
         assert!(press(&mut app, KeyCode::Right, KeyModifiers::NONE));
         render(&mut terminal, &app, &task);
         insta::assert_snapshot!("poll_stack_before_filter_toggle", buffer_text(&terminal));
+        let previous_filter = app.runtime_view.events.stack_filter;
         assert!(press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE));
+        assert_ne!(app.runtime_view.events.stack_filter, previous_filter);
         render(&mut terminal, &app, &task);
         insta::assert_snapshot!("poll_stack_after_filter_toggle", buffer_text(&terminal));
         assert!(!press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE));
@@ -787,6 +789,14 @@ mod tests {
         assert_eq!(buffer[(57, 3)].style().fg, Some(Color::Reset));
         assert_eq!(mouse.at(area, 27, 1), None);
         assert_eq!(mouse.at(area, 43, 1), None);
+
+        rows[1].elapsed_ns = Some(999_999_999_995_000_000);
+        let page = Page::from_rows(&rows, 1);
+        let mut compact = Terminal::new(TestBackend::new(74, 6)).unwrap();
+        compact
+            .draw(|frame| draw_operations(frame, &mouse, frame.area(), &page, view))
+            .unwrap();
+        insta::assert_snapshot!("poll_operations_with_long_elapsed_time", buffer_text(&compact));
     }
 
     #[test]

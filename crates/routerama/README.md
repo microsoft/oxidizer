@@ -177,7 +177,7 @@ atomics). The generated resolvers run on bare-metal targets; the
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/routerama">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbHOi8QcR7GzUbWNQ2_S3ygncb4N9E3BpA5FAbBPdYPdGfr2NhZIGCaXJvdXRlcmFtYWUwLjMuMw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbHOi8QcR7GzUbWNQ2_S3ygncb4N9E3BpA5FAbBPdYPdGfr2NhZIGCaXJvdXRlcmFtYWUwLjMuMw
  [__link0]: macro@resolver
  [__link1]: https://docs.rs/routerama/0.3.3/routerama/?search=Resolver
  [__link2]: https://docs.rs/routerama/0.3.3/routerama/?search=RouteTable

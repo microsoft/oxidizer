@@ -134,7 +134,7 @@ unchanged.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_compression">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQba4Ay20GeoPMbeDhVWWCtjjYb0vgSPiTQWh8bG_Mov4IwLllhZIKCa2NvbXByZXNzb3JzZTAuNy4wgnBodHRwX2NvbXByZXNzaW9uZTAuNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQba4Ay20GeoPMbeDhVWWCtjjYb0vgSPiTQWh8bG_Mov4IwLllhZIKCa2NvbXByZXNzb3JzZTAuNy4wgnBodHRwX2NvbXByZXNzaW9uZTAuNy4w
  [__link0]: https://docs.rs/http_compression/0.7.0/http_compression/?search=Compression
  [__link1]: https://docs.rs/http_compression/0.7.0/http_compression/?search=Client
  [__link10]: https://docs.rs/http_compression/0.7.0/http_compression/?search=CompressionLayer::compressible_types

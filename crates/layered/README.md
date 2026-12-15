@@ -117,7 +117,7 @@ Each service must implement [`Send`][__link7] and [`Sync`][__link8]. Each return
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/layered">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbe3brLzpMi1obGPHAbdPVJrYbat9e_USDOP4bIvkdvp9GXy5hZIGCZ2xheWVyZWRmMC4zLjEx
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbe3brLzpMi1obGPHAbdPVJrYbat9e_USDOP4bIvkdvp9GXy5hZIGCZ2xheWVyZWRmMC4zLjEx
  [__link0]: https://docs.rs/layered/0.3.11/layered/?search=Service
  [__link1]: https://docs.rs/tower
  [__link10]: https://docs.rs/layered/0.3.11/layered/?search=Intercept

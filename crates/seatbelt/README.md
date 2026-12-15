@@ -182,7 +182,7 @@ Enable the features that the service needs:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seatbelt">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCa3JlY292ZXJhYmxlZTAuMy4ygmhzZWF0YmVsdGYwLjE0LjCCZHRpY2tmMC4xMS4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQblKNwWTmYnRIbdIdbm18MFUAbKqCxCLb2a3cbaHBsildpGythZIaCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCa3JlY292ZXJhYmxlZTAuMy4ygmhzZWF0YmVsdGYwLjE0LjCCZHRpY2tmMC4xMS4wg210b3dlci1zZXJ2aWNlZTAuMy4zbXRvd2VyX3NlcnZpY2U
  [__link0]: https://crates.io/crates/layered/0.3.11
  [__link1]: https://docs.rs/layered/0.3.11/layered/?search=Stack
  [__link10]: https://docs.rs/seatbelt/0.14.0/seatbelt/hedging/index.html

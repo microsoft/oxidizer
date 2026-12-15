@@ -509,7 +509,7 @@ See the `mem::testing` module for details (requires `test-util` Cargo feature).
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbxNFnSaMx7SUbxa8YrPh5hXcbAOSCuL9Qs3kb3zVXh5ynji5hZIGCaGJ5dGVzYnVmZjAuMTYuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbxNFnSaMx7SUbxa8YrPh5hXcbAOSCuL9Qs3kb3zVXh5ynji5hZIGCaGJ5dGVzYnVmZjAuMTYuMA
  [__link0]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
  [__link1]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
  [__link10]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView

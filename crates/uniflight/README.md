@@ -139,7 +139,7 @@ Use `--save-baseline` and `--baseline` flags to track regressions over time.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/uniflight">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb_4UF3EWQQjkbkYVYNK5rhqsbJxdEypQl1Y4bWzGNWNVA68hhZIOCbHBlcmZvcm1hYmxlc2UwLjYuMIJsdGhyZWFkX2F3YXJlZjAuMTIuNIJpdW5pZmxpZ2h0ZjAuMTEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb_4UF3EWQQjkbkYVYNK5rhqsbJxdEypQl1Y4bWzGNWNVA68hhZIOCbHBlcmZvcm1hYmxlc2UwLjYuMIJsdGhyZWFkX2F3YXJlZjAuMTIuNIJpdW5pZmxpZ2h0ZjAuMTEuMA
  [__link0]: https://docs.rs/uniflight/0.11.0/uniflight/struct.Merger.html
  [__link1]: https://docs.rs/uniflight/0.11.0/uniflight/?search=Merger::execute
  [__link10]: https://docs.rs/uniflight/0.11.0/uniflight/struct.LeaderPanicked.html

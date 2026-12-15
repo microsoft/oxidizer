@@ -195,7 +195,7 @@ See [`documentation`][__link19] for the longer form guides.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/compressors">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbVgAQTz8Pow4bTv1BigtOEpYbDQDBiSEoMUsb1ZiCH73NLEphZIKCaGJ5dGVzYnVmZjAuMTYuMIJrY29tcHJlc3NvcnNlMC43LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbVgAQTz8Pow4bTv1BigtOEpYbDQDBiSEoMUsb1ZiCH73NLEphZIKCaGJ5dGVzYnVmZjAuMTYuMIJrY29tcHJlc3NvcnNlMC43LjA
  [__link0]: https://crates.io/crates/bytesbuf/0.16.0
  [__link1]: https://docs.rs/compressors/0.7.0/compressors/?search=Result
  [__link10]: https://docs.rs/compressors/0.7.0/compressors/?search=format

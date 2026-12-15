@@ -170,7 +170,7 @@ A pooled provider can reuse memory after the body data is consumed.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_extensions">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbnVchMiUtu-UbiATCmjs6GxQbexXb3pAL3wkbyTgMMqkyA_thZIWCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNi4wgmRodHRwZTEuNS4wg2lodHRwLWJvZHllMS4xLjBpaHR0cF9ib2R5gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbnVchMiUtu-UbiATCmjs6GxQbexXb3pAL3wkbyTgMMqkyA_thZIWCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNi4wgmRodHRwZTEuNS4wg2lodHRwLWJvZHllMS4xLjBpaHR0cF9ib2R5gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4w
  [__link0]: https://crates.io/crates/http/1.5.0
  [__link1]: https://docs.rs/http_extensions/0.17.0/http_extensions/type.HttpRequest.html
  [__link10]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=StatusExt

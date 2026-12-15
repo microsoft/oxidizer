@@ -1412,16 +1412,23 @@ fn runtime_task_search_popup_shows_input_and_errors() {
         tab: MonitorTab::Runtime,
         snapshot: Some(representative_capture()),
     };
-    app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL);
+    assert!(!app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL));
     assert!(app.task_search_popup.is_none());
+    assert_eq!(app.status, "Task ID search is available in Detail after a snapshot is loaded.");
     if let Screen::Connected { tab, .. } = &mut app.screen {
         *tab = MonitorTab::RuntimeTask;
     }
     insta::assert_snapshot!("ui_runtime_task_empty", render(&app));
     app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL);
+    app.handle_key(crossterm::event::KeyCode::Enter);
+    assert_eq!(
+        app.task_search_popup.as_ref().unwrap().error.as_deref(),
+        Some("Enter a valid numeric task ID.")
+    );
     app.handle_key(crossterm::event::KeyCode::Char('4'));
+    assert!(app.task_search_popup.as_ref().unwrap().error.is_none());
     app.handle_key(crossterm::event::KeyCode::Char('2'));
-    app.task_search_popup.as_mut().unwrap().error = Some("Task #42 is not retained.".into());
+    app.handle_key(crossterm::event::KeyCode::Enter);
 
     let mut terminal = Terminal::new(TestBackend::new(180, 60)).unwrap();
     terminal
@@ -1429,6 +1436,8 @@ fn runtime_task_search_popup_shows_input_and_errors() {
         .unwrap();
     insta::assert_snapshot!("ui_runtime_task_search_error", buffer_text(&terminal));
     assert_eq!(terminal.backend().buffer()[(64, 28)].fg, Color::Red);
+    app.handle_key(crossterm::event::KeyCode::Backspace);
+    assert!(app.task_search_popup.as_ref().unwrap().error.is_none());
 }
 
 #[test]

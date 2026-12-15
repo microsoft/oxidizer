@@ -192,7 +192,7 @@ assert_eq!(output_buffer, "********");
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/data_privacy">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbaPmyh-jBm90b5H9mU2JRAzgbIS0gQQzjBCMbyrHPi_M1NtBhZIOCbGRhdGFfcHJpdmFjeWYwLjEzLjSCcWRhdGFfcHJpdmFjeV9jb3JlZTAuMS41gnNkYXRhX3ByaXZhY3lfbWFjcm9zZjAuMTMuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbaPmyh-jBm90b5H9mU2JRAzgbIS0gQQzjBCMbyrHPi_M1NtBhZIOCbGRhdGFfcHJpdmFjeWYwLjEzLjSCcWRhdGFfcHJpdmFjeV9jb3JlZTAuMS41gnNkYXRhX3ByaXZhY3lfbWFjcm9zZjAuMTMuNA
  [__link0]: https://docs.rs/data_privacy_core/0.1.5/data_privacy_core/?search=Classified
  [__link1]: https://docs.rs/data_privacy_core/0.1.5/data_privacy_core/?search=Redactor
  [__link10]: https://docs.rs/data_privacy_macros/0.13.4/data_privacy_macros/?search=classified

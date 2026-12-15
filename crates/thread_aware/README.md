@@ -136,7 +136,7 @@ struct Point {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/thread_aware">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQburAvdYZeQXwbsxAmczn2sx8bfyf9Ch8-naMbc1jLWJX0UERhZIOCbHRocmVhZF9hd2FyZWYwLjEyLjSCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41gnN0aHJlYWRfYXdhcmVfbWFjcm9zZjAuMTIuNA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQburAvdYZeQXwbsxAmczn2sx8bfyf9Ch8-naMbc1jLWJX0UERhZIOCbHRocmVhZF9hd2FyZWYwLjEyLjSCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41gnN0aHJlYWRfYXdhcmVfbWFjcm9zZjAuMTIuNA
  [__link0]: https://docs.rs/thread_aware_core
  [__link1]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
  [__link10]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware

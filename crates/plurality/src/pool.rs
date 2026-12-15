@@ -434,12 +434,15 @@ impl<T, A: Allocator> Pool<T, A> {
     /// No ordinary `Arc` to the allocation is exposed before it is pinned,
     /// matching [`alloc::sync::Arc::pin`].
     ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Panics
     /// Panics if allocation fails.
     #[inline]
     pub fn alloc_arc_pin(&self, value: T) -> Pin<Arc<T, A>>
     where
         T: Send + Sync,
+        A: 'static,
     {
         match self.try_alloc_arc_pin(value) {
             Ok(a) => a,
@@ -447,8 +450,12 @@ impl<T, A: Allocator> Pool<T, A> {
         }
     }
 
-    /// Allocates a value produced by `f` and returns a construction-time pinned
-    /// shared [`Arc`].
+    /// Allocates a value produced by `f` and returns a pinned shared [`Arc`].
+    ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Arc`] alias can escape.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
     /// Panics if allocation fails.
@@ -456,6 +463,7 @@ impl<T, A: Allocator> Pool<T, A> {
     pub fn alloc_arc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Pin<Arc<T, A>>
     where
         T: Send + Sync,
+        A: 'static,
     {
         match self.try_alloc_arc_pin_with(f) {
             Ok(a) => a,
@@ -465,12 +473,18 @@ impl<T, A: Allocator> Pool<T, A> {
 
     /// Fallible [`alloc_arc_pin`](Self::alloc_arc_pin).
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Arc`] alias can escape.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `value` is dropped.
     #[inline]
     pub fn try_alloc_arc_pin(&self, value: T) -> Result<Pin<Arc<T, A>>, AllocError>
     where
         T: Send + Sync,
+        A: 'static,
     {
         let fresh = self.try_alloc_arc(value)?;
         // SAFETY: `fresh` was just constructed here and no alias has escaped.
@@ -479,12 +493,18 @@ impl<T, A: Allocator> Pool<T, A> {
 
     /// Fallible [`alloc_arc_pin_with`](Self::alloc_arc_pin_with).
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Arc`] alias can escape.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `f` is not called.
     #[inline]
     pub fn try_alloc_arc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Result<Pin<Arc<T, A>>, AllocError>
     where
         T: Send + Sync,
+        A: 'static,
     {
         let fresh = self.try_alloc_arc_with(f)?;
         // SAFETY: `fresh` was just constructed here and no alias has escaped.
@@ -609,23 +629,35 @@ impl<T, A: Allocator> Pool<T, A> {
     /// No ordinary `Rc` to the allocation is exposed before it is pinned,
     /// matching [`alloc::rc::Rc::pin`].
     ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Panics
     /// Panics if allocation fails.
     #[inline]
-    pub fn alloc_rc_pin(&self, value: T) -> Pin<Rc<T, A>> {
+    pub fn alloc_rc_pin(&self, value: T) -> Pin<Rc<T, A>>
+    where
+        A: 'static,
+    {
         match self.try_alloc_rc_pin(value) {
             Ok(r) => r,
             Err(err) => allocation_failed(err),
         }
     }
 
-    /// Allocates a value produced by `f` and returns a construction-time pinned
-    /// shared [`Rc`].
+    /// Allocates a value produced by `f` and returns a pinned shared [`Rc`].
+    ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Rc`] alias can escape.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Panics
     /// Panics if allocation fails.
     #[inline]
-    pub fn alloc_rc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Pin<Rc<T, A>> {
+    pub fn alloc_rc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Pin<Rc<T, A>>
+    where
+        A: 'static,
+    {
         match self.try_alloc_rc_pin_with(f) {
             Ok(r) => r,
             Err(err) => allocation_failed(err),
@@ -634,10 +666,18 @@ impl<T, A: Allocator> Pool<T, A> {
 
     /// Fallible [`alloc_rc_pin`](Self::alloc_rc_pin).
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Rc`] alias can escape.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `value` is dropped.
     #[inline]
-    pub fn try_alloc_rc_pin(&self, value: T) -> Result<Pin<Rc<T, A>>, AllocError> {
+    pub fn try_alloc_rc_pin(&self, value: T) -> Result<Pin<Rc<T, A>>, AllocError>
+    where
+        A: 'static,
+    {
         let fresh = self.try_alloc_rc(value)?;
         // SAFETY: `fresh` was just constructed here and no alias has escaped.
         Ok(unsafe { Rc::into_pin_fresh(fresh) })
@@ -645,10 +685,18 @@ impl<T, A: Allocator> Pool<T, A> {
 
     /// Fallible [`alloc_rc_pin_with`](Self::alloc_rc_pin_with).
     ///
+    /// The value is pinned while its shared owner is freshly constructed,
+    /// before an ordinary [`Rc`] alias can escape.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Errors
     /// Returns [`AllocError`] if no slot is available; `f` is not called.
     #[inline]
-    pub fn try_alloc_rc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Result<Pin<Rc<T, A>>, AllocError> {
+    pub fn try_alloc_rc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Result<Pin<Rc<T, A>>, AllocError>
+    where
+        A: 'static,
+    {
         let fresh = self.try_alloc_rc_with(f)?;
         // SAFETY: `fresh` was just constructed here and no alias has escaped.
         Ok(unsafe { Rc::into_pin_fresh(fresh) })
@@ -1442,3 +1490,26 @@ pub(crate) unsafe fn occupy_local<T>(slot: NonNull<SlotCell<T>>, value: T) {
 pub(crate) fn allocation_failed(err: AllocError) -> ! {
     panic!("plurality: {err}");
 }
+
+/// Preserves the allocator lifetime requirement for pinned pool allocations.
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::Pool;
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// _ = pool.alloc_arc_pin(1);
+/// ```
+///
+/// ```compile_fail
+/// use allocator_api2::alloc::Global;
+/// use plurality::Pool;
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// _ = pool.alloc_rc_pin(1);
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct PoolPinRequiresStaticAllocator;
