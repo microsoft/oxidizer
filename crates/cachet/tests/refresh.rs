@@ -19,7 +19,7 @@ mod loader_refresh {
         Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTierEvent, InsertPolicy, TimeToRefresh, TransformCodec,
         TransformEncoder, infallible_owned,
     };
-    use cachet_tier::MockCache;
+    use cachet_tier::{CacheOp, MockCache};
     use futures::channel::{mpsc, oneshot};
     use futures::{FutureExt, StreamExt};
     use tick::{Clock, ClockControl};
@@ -27,6 +27,7 @@ mod loader_refresh {
     #[derive(Clone)]
     struct Events {
         outcomes: Arc<Mutex<Vec<(String, u64, bool)>>>,
+        operations: Arc<Mutex<Vec<(String, u64, bool)>>>,
         completed: mpsc::UnboundedSender<()>,
     }
 
@@ -39,6 +40,10 @@ mod loader_refresh {
         }
 
         fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
+            self.operations
+                .lock()
+                .unwrap()
+                .push((event.operation.to_owned(), event.request_id, event.coalesced));
             if event.operation == "cache.refresh" {
                 assert_ne!(event.request_id, 0);
                 self.completed.unbounded_send(()).unwrap();
@@ -51,6 +56,7 @@ mod loader_refresh {
         (
             Events {
                 outcomes: Arc::default(),
+                operations: Arc::default(),
                 completed,
             },
             receiver,
@@ -59,6 +65,36 @@ mod loader_refresh {
 
     fn refresh<K: Clone + Eq + std::hash::Hash + Send + 'static>() -> TimeToRefresh<K> {
         TimeToRefresh::new(Duration::from_secs(10), Spawner::new_tokio(None))
+    }
+
+    fn run_refresh_test(work: impl Future<Output = ()>) {
+        // All dependencies are in memory. Parking means an expected signal cannot arrive.
+        tokio::runtime::Builder::new_current_thread()
+            .on_thread_park(|| panic!("refresh test cannot complete with no runnable work"))
+            .build()
+            .unwrap()
+            .block_on(work);
+    }
+
+    #[cfg(feature = "seismograph")]
+    fn recorded(kind: seismograph::recorder::event::EventKind) -> usize {
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .cache(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(1024)),
+        );
+        let thread = seismograph::recorder::thread_id();
+        seismograph::snapshot::decode(
+            seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default())
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap()
+        .events
+        .events
+        .iter()
+        .filter(|event| event.thread_id == thread && event.kind == kind)
+        .count()
     }
 
     async fn unexpected_loader<T>() -> Result<T, std::io::Error> {
@@ -79,113 +115,158 @@ mod loader_refresh {
         )
     }
 
-    #[tokio::test]
-    async fn stale_hits_return_before_loading_and_only_one_loader_runs() {
-        for stampede in [false, true] {
+    #[test]
+    fn stale_hits_return_before_loading_and_only_one_loader_runs() {
+        run_refresh_test(async {
+            for stampede in [false, true] {
+                #[cfg(feature = "seismograph")]
+                let succeeded = recorded(seismograph::recorder::event::EventKind::CacheComputeSucceeded);
+                #[cfg(feature = "seismograph")]
+                let suppressed = recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed);
+                let control = ClockControl::new();
+                let clock = control.to_clock();
+                let (events, mut completed) = events();
+                let builder = Cache::builder::<String, i32>(clock.clone())
+                    .loader_time_to_refresh(refresh())
+                    .memory()
+                    .ttl(Duration::from_mins(1))
+                    .event_handler(events.clone());
+                let cache = if stampede { builder.stampede_protection() } else { builder }.build();
+                cache.insert("key".to_owned(), 1).await.unwrap();
+                let original = cache.get("key").await.unwrap().unwrap();
+                let (loader, unused) = tracked_loader();
+                assert_eq!(cache.try_get_or_insert_refresh("key", loader).await.unwrap(), original);
+                assert!(unused.await.is_err());
+                control.advance(Duration::from_secs(10));
+                let (started, running) = oneshot::channel();
+                let (release, held) = oneshot::channel();
+                let stale = cache
+                    .try_get_or_insert_refresh("key", move || async move {
+                        started.send(()).unwrap();
+                        held.await.unwrap();
+                        Ok::<_, std::io::Error>(2)
+                    })
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stale, original);
+                running.await.unwrap();
+                for _ in 0..8 {
+                    let (loader, unused) = tracked_loader();
+                    assert_eq!(
+                        cache.try_get_or_insert_refresh("key", loader).now_or_never().unwrap().unwrap(),
+                        original
+                    );
+                    assert!(unused.await.is_err());
+                }
+                control.advance(Duration::from_secs(2));
+                release.send(()).unwrap();
+                completed.next().await.unwrap();
+                let replacement = cache.get("key").await.unwrap().unwrap();
+                assert_eq!(*replacement.value(), 2);
+                assert_eq!(replacement.cached_at(), Some(clock.system_time()));
+                control.advance(Duration::from_secs(9));
+                let (loader, unused) = tracked_loader();
+                assert_eq!(cache.try_get_or_insert_refresh("key", loader).await.unwrap(), replacement);
+                assert!(unused.await.is_err());
+                assert!(
+                    events
+                        .outcomes
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(outcome, id, fallback)| outcome == "cache.refresh_hit" && *id != 0 && !fallback)
+                );
+                assert!(
+                    !events
+                        .outcomes
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(outcome, _, _)| outcome == "cache.refresh_error")
+                );
+                let operations = events.operations.lock().unwrap();
+                let foreground = operations
+                    .iter()
+                    .filter(|(operation, _, _)| operation == "cache.try_get_or_insert_refresh")
+                    .collect::<Vec<_>>();
+                assert_eq!(foreground.len(), 11);
+                assert!(foreground.iter().all(|(_, id, coalesced)| *id != 0 && !coalesced));
+                let background = operations
+                    .iter()
+                    .filter(|(operation, _, _)| operation == "cache.refresh")
+                    .collect::<Vec<_>>();
+                assert_eq!(background.len(), 1);
+                assert!(!background[0].2);
+                assert!(!foreground.iter().any(|(_, id, _)| *id == background[0].1));
+                #[cfg(feature = "seismograph")]
+                {
+                    assert_eq!(
+                        recorded(seismograph::recorder::event::EventKind::CacheComputeSucceeded),
+                        succeeded + 1
+                    );
+                    assert_eq!(
+                        recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed),
+                        suppressed + 8
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn failed_refresh_preserves_expiration_and_releases_the_key_for_a_new_loader() {
+        run_refresh_test(async {
+            #[cfg(feature = "seismograph")]
+            let failed = recorded(seismograph::recorder::event::EventKind::CacheComputeFailed);
             let control = ClockControl::new();
             let clock = control.to_clock();
             let (events, mut completed) = events();
-            let builder = Cache::builder::<String, i32>(clock.clone())
-                .loader_time_to_refresh(refresh())
+            let cache = Cache::builder::<String, i32>(clock)
                 .memory()
-                .ttl(Duration::from_mins(1))
-                .event_handler(events.clone());
-            let cache = if stampede { builder.stampede_protection() } else { builder }.build();
-            cache.insert("key".to_owned(), 1).await.unwrap();
-            let original = cache.get("key").await.unwrap().unwrap();
-            let (loader, unused) = tracked_loader();
-            assert_eq!(cache.try_get_or_insert_refresh("key", loader).await.unwrap(), original);
-            assert!(unused.await.is_err());
-            control.advance(Duration::from_secs(10));
-            let (started, running) = oneshot::channel();
-            let (release, held) = oneshot::channel();
-            let stale = cache
-                .try_get_or_insert_refresh("key", move || async move {
-                    started.send(()).unwrap();
-                    held.await.unwrap();
-                    Ok::<_, std::io::Error>(2)
-                })
-                .now_or_never()
-                .unwrap()
-                .unwrap();
-            assert_eq!(stale, original);
-            running.await.unwrap();
-            for _ in 0..8 {
-                let (loader, unused) = tracked_loader();
+                .ttl(Duration::from_secs(100))
+                .loader_time_to_refresh(refresh())
+                .event_handler(events.clone())
+                .build();
+            for key in ["expires", "retry"] {
+                cache
+                    .insert(key.to_owned(), CacheEntry::expires_after(1, Duration::from_secs(20)))
+                    .await
+                    .unwrap();
+            }
+            let original = cache.get("expires").await.unwrap().unwrap();
+            control.advance(Duration::from_secs(11));
+            for key in ["expires", "retry"] {
                 assert_eq!(
-                    cache.try_get_or_insert_refresh("key", loader).now_or_never().unwrap().unwrap(),
+                    cache
+                        .try_get_or_insert_refresh(key, || async { Err::<i32, _>(std::io::Error::other("load failed")) })
+                        .now_or_never()
+                        .unwrap()
+                        .unwrap(),
                     original
                 );
-                assert!(unused.await.is_err());
+                completed.next().await.unwrap();
+                assert_eq!(cache.get(key).await.unwrap().unwrap(), original);
             }
-            control.advance(Duration::from_secs(2));
-            release.send(()).unwrap();
-            completed.next().await.unwrap();
-            let replacement = cache.get("key").await.unwrap().unwrap();
-            assert_eq!(*replacement.value(), 2);
-            assert_eq!(replacement.cached_at(), Some(clock.system_time()));
-            control.advance(Duration::from_secs(9));
-            let (loader, unused) = tracked_loader();
-            assert_eq!(cache.try_get_or_insert_refresh("key", loader).await.unwrap(), replacement);
-            assert!(unused.await.is_err());
             assert!(
                 events
                     .outcomes
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|(outcome, id, fallback)| outcome == "cache.refresh_hit" && *id != 0 && !fallback)
+                    .any(|(outcome, id, fallback)| outcome == "cache.refresh_error" && *id != 0 && !fallback)
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_refresh_preserves_expiration_and_releases_the_key_for_a_new_loader() {
-        let control = ClockControl::new();
-        let clock = control.to_clock();
-        let (events, mut completed) = events();
-        let cache = Cache::builder::<String, i32>(clock)
-            .memory()
-            .ttl(Duration::from_secs(100))
-            .loader_time_to_refresh(refresh())
-            .event_handler(events.clone())
-            .build();
-        for key in ["expires", "retry"] {
+            #[cfg(feature = "seismograph")]
+            assert_eq!(recorded(seismograph::recorder::event::EventKind::CacheComputeFailed), failed + 2);
             cache
-                .insert(key.to_owned(), CacheEntry::expires_after(1, Duration::from_secs(20)))
+                .try_get_or_insert_refresh("retry", || async { Ok::<_, std::io::Error>(3) })
                 .await
                 .unwrap();
-        }
-        let original = cache.get("expires").await.unwrap().unwrap();
-        control.advance(Duration::from_secs(11));
-        for key in ["expires", "retry"] {
-            assert_eq!(
-                cache
-                    .try_get_or_insert_refresh(key, || async { Err::<i32, _>(std::io::Error::other("load failed")) })
-                    .now_or_never()
-                    .unwrap()
-                    .unwrap(),
-                original
-            );
             completed.next().await.unwrap();
-            assert_eq!(cache.get(key).await.unwrap().unwrap(), original);
-        }
-        assert!(
-            events
-                .outcomes
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(outcome, id, fallback)| outcome == "cache.refresh_error" && *id != 0 && !fallback)
-        );
-        cache
-            .try_get_or_insert_refresh("retry", || async { Ok::<_, std::io::Error>(3) })
-            .await
-            .unwrap();
-        completed.next().await.unwrap();
-        assert_eq!(*cache.get("retry").await.unwrap().unwrap().value(), 3);
-        control.advance(Duration::from_secs(10));
-        assert!(cache.get("expires").await.unwrap().is_none());
+            assert_eq!(*cache.get("retry").await.unwrap().unwrap().value(), 3);
+            control.advance(Duration::from_secs(10));
+            assert!(cache.get("expires").await.unwrap().is_none());
+        });
     }
 
     #[tokio::test]
@@ -215,33 +296,106 @@ mod loader_refresh {
         }
     }
 
-    #[tokio::test]
-    async fn rejected_background_insert_keeps_the_old_entry_and_reports_rejection() {
-        let control = ClockControl::new();
-        let (events, mut completed) = events();
-        let cache = Cache::builder::<String, i32>(control.to_clock())
-            .memory()
-            .loader_time_to_refresh(refresh())
-            .insert_policy(InsertPolicy::when(|entry: &CacheEntry<i32>| *entry.value() == 1))
-            .event_handler(events.clone())
-            .build();
-        cache.insert("key".to_owned(), 1).await.unwrap();
-        let original = cache.get("key").await.unwrap().unwrap();
-        control.advance(Duration::from_secs(11));
-        cache
-            .try_get_or_insert_refresh("key", || async { Ok::<_, std::io::Error>(2) })
-            .await
-            .unwrap();
-        completed.next().await.unwrap();
-        assert_eq!(cache.get("key").await.unwrap().unwrap(), original);
-        assert!(
-            events
-                .outcomes
-                .lock()
-                .unwrap()
+    #[test]
+    fn rejected_background_insert_keeps_the_old_entry_and_reports_rejection() {
+        run_refresh_test(async {
+            let control = ClockControl::new();
+            let (events, mut completed) = events();
+            let cache = Cache::builder::<String, i32>(control.to_clock())
+                .memory()
+                .loader_time_to_refresh(refresh())
+                .insert_policy(InsertPolicy::when(|entry: &CacheEntry<i32>| *entry.value() == 1))
+                .event_handler(events.clone())
+                .build();
+            cache.insert("key".to_owned(), 1).await.unwrap();
+            let original = cache.get("key").await.unwrap().unwrap();
+            control.advance(Duration::from_secs(11));
+            cache
+                .try_get_or_insert_refresh("key", || async { Ok::<_, std::io::Error>(2) })
+                .await
+                .unwrap();
+            completed.next().await.unwrap();
+            assert_eq!(cache.get("key").await.unwrap().unwrap(), original);
+            assert!(
+                events
+                    .outcomes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(outcome, _, _)| outcome == "cache.insert_rejected")
+            );
+        });
+    }
+
+    #[test]
+    fn read_errors_propagate_without_invoking_the_loader() {
+        run_refresh_test(async {
+            let storage = MockCache::new();
+            storage.fail_when(|operation| matches!(operation, CacheOp::Get(_)));
+            let (events, _completed) = events();
+            let cache = Cache::builder::<String, i32>(Clock::new_frozen())
+                .storage(storage)
+                .loader_time_to_refresh(refresh())
+                .event_handler(events.clone())
+                .build();
+            let (loader, unused) = tracked_loader();
+            let error = cache.try_get_or_insert_refresh("key", loader).await.unwrap_err();
+            assert!(error.to_string().contains("mock: get failed"));
+            assert!(unused.await.is_err());
+            let operations = events.operations.lock().unwrap();
+            assert_eq!(operations.len(), 1);
+            assert_eq!(operations[0].0, "cache.try_get_or_insert_refresh");
+            assert_ne!(operations[0].1, 0);
+            assert!(!operations[0].2);
+        });
+    }
+
+    #[test]
+    fn failed_background_insert_preserves_the_entry_reports_error_and_releases_the_key() {
+        run_refresh_test(async {
+            let control = ClockControl::new();
+            let storage = MockCache::new();
+            let (events, mut completed) = events();
+            let cache = Cache::builder::<String, i32>(control.to_clock())
+                .storage(storage.clone())
+                .ttl(Duration::from_secs(20))
+                .loader_time_to_refresh(refresh())
+                .event_handler(events.clone())
+                .build();
+            cache.insert("key".to_owned(), 1).await.unwrap();
+            let original = cache.get("key").await.unwrap().unwrap();
+            control.advance(Duration::from_secs(11));
+            storage.fail_when(|operation| matches!(operation, CacheOp::Insert { .. }));
+            assert_eq!(
+                cache
+                    .try_get_or_insert_refresh("key", || async { Ok::<_, std::io::Error>(2) })
+                    .await
+                    .unwrap(),
+                original
+            );
+            completed.next().await.unwrap();
+            assert_eq!(cache.get("key").await.unwrap().unwrap(), original);
+            let outcomes = events.outcomes.lock().unwrap().clone();
+            let errors = outcomes
                 .iter()
-                .any(|(outcome, _, _)| outcome == "cache.insert_rejected")
-        );
+                .filter(|(outcome, _, _)| outcome == "cache.refresh_error")
+                .collect::<Vec<_>>();
+            assert_eq!(errors.len(), 1);
+            assert_ne!(errors[0].1, 0);
+            assert!(!errors[0].2);
+            assert!(
+                outcomes
+                    .iter()
+                    .any(|(outcome, id, fallback)| outcome == "cache.insert_error" && *id == errors[0].1 && !fallback)
+            );
+            storage.clear_failures();
+            cache
+                .try_get_or_insert_refresh("key", || async { Ok::<_, std::io::Error>(3) })
+                .await
+                .unwrap();
+            completed.next().await.unwrap();
+            assert_eq!(*cache.get("key").await.unwrap().unwrap().value(), 3);
+        });
     }
 
     async fn assert_refreshes(cache: Cache<String, String>, control: &ClockControl, completed: &mut mpsc::UnboundedReceiver<()>) {
@@ -260,56 +414,62 @@ mod loader_refresh {
         assert_eq!(cache.get("1").await.unwrap().unwrap().value(), "2");
     }
 
-    #[tokio::test]
-    async fn loader_configuration_survives_fallback_and_transform_composition() {
-        let control = ClockControl::new();
-        let clock = control.to_clock();
-        let (events, mut completed) = events();
-        let builder = || {
-            Cache::builder::<String, String>(clock.clone())
-                .loader_time_to_refresh(refresh())
-                .storage(MockCache::new())
-                .event_handler(events.clone())
-        };
-        let fallback = || Cache::builder::<String, String>(clock.clone()).storage(MockCache::new());
-        assert_refreshes(
-            builder().fallback(fallback()).fallback(fallback()).build(),
-            &control,
-            &mut completed,
-        )
-        .await;
-        let encoder = || TransformEncoder::new(|key: &String| key.parse::<i32>());
-        let codec = || {
-            TransformCodec::new(
-                |value: &String| value.parse::<i32>(),
-                infallible_owned(|value: i32| value.to_string()),
+    #[test]
+    fn loader_configuration_survives_fallback_and_transform_composition() {
+        run_refresh_test(async {
+            let control = ClockControl::new();
+            let clock = control.to_clock();
+            let (events, mut completed) = events();
+            let builder = || {
+                Cache::builder::<String, String>(clock.clone())
+                    .loader_time_to_refresh(refresh())
+                    .storage(MockCache::new())
+                    .event_handler(events.clone())
+            };
+            let fallback = || Cache::builder::<String, String>(clock.clone()).storage(MockCache::new());
+            assert_refreshes(
+                builder().fallback(fallback()).fallback(fallback()).build(),
+                &control,
+                &mut completed,
             )
-        };
-        assert_refreshes(
-            builder()
-                .transform(encoder(), codec())
-                .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
-                .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
-                .build(),
-            &control,
-            &mut completed,
-        )
-        .await;
-        assert_refreshes(
-            builder()
-                .fallback(fallback())
-                .transform(encoder(), codec())
-                .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
-                .build(),
-            &control,
-            &mut completed,
-        )
-        .await;
+            .await;
+            let encoder = || TransformEncoder::new(|key: &String| key.parse::<i32>());
+            let codec = || {
+                TransformCodec::new(
+                    |value: &String| value.parse::<i32>(),
+                    infallible_owned(|value: i32| value.to_string()),
+                )
+            };
+            assert_refreshes(
+                builder()
+                    .transform(encoder(), codec())
+                    .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
+                    .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
+                    .build(),
+                &control,
+                &mut completed,
+            )
+            .await;
+            assert_refreshes(
+                builder()
+                    .fallback(fallback())
+                    .transform(encoder(), codec())
+                    .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
+                    .build(),
+                &control,
+                &mut completed,
+            )
+            .await;
+        });
     }
 
     #[tokio::test]
     async fn unconfigured_companion_and_existing_borrowed_loaders_keep_foreground_behavior() {
-        let cache = Cache::builder::<String, usize>(Clock::new_frozen()).memory().build();
+        let (events, _completed) = events();
+        let cache = Cache::builder::<String, usize>(Clock::new_frozen())
+            .memory()
+            .event_handler(events.clone())
+            .build();
         let borrowed = "borrowed".to_owned();
         assert_eq!(
             *cache
@@ -330,6 +490,16 @@ mod loader_refresh {
         assert_eq!(
             *cache.try_get_or_insert_refresh("owned", unexpected_loader).await.unwrap().value(),
             9
+        );
+        assert_eq!(
+            events
+                .operations
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(operation, _, _)| operation.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cache.try_get_or_insert"; 3]
         );
     }
 }
