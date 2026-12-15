@@ -117,6 +117,22 @@ pub(crate) struct ContainerAttrs {
     pub(crate) deserialize_bounds: Option<Vec<WherePredicate>>,
     pub(crate) expecting: Option<String>,
     pub(crate) transparent: bool,
+    pub(crate) enum_representation: EnumRepresentation,
+}
+
+/// Validates the mutually exclusive Serde enum representation selected by container attributes.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) enum EnumRepresentation {
+    #[default]
+    External,
+    Internal {
+        tag: String,
+    },
+    Adjacent {
+        tag: String,
+        content: String,
+    },
+    Untagged,
 }
 
 fn parse_rename(meta: syn::meta::ParseNestedMeta<'_>, target: &mut Option<String>) -> syn::Result<()> {
@@ -284,6 +300,9 @@ pub(crate) fn parse_variant(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
 
 pub(crate) fn parse_container(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
     let mut result = ContainerAttrs::default();
+    let mut tag = None;
+    let mut content = None;
+    let mut untagged = false;
     for attr in attrs {
         if attr.path().is_ident("multitude") {
             attr.parse_nested_meta(|meta| {
@@ -318,17 +337,26 @@ pub(crate) fn parse_container(attrs: &[Attribute]) -> syn::Result<ContainerAttrs
                         return Err(meta.error("duplicate serde `transparent`"));
                     }
                     result.transparent = true;
-                } else if meta.path.is_ident("tag") || meta.path.is_ident("content") || meta.path.is_ident("untagged") {
-                    return Err(meta.error(
-                        "tagged and untagged serde enums cannot replay buffered Value payloads because `&Value<A>` ties the Deserializer lifetime to its temporary borrow",
-                    ));
+                } else if meta.path.is_ident("tag") {
+                    if tag.is_some() {
+                        return Err(meta.error("duplicate serde `tag`"));
+                    }
+                    tag = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("content") {
+                    if content.is_some() {
+                        return Err(meta.error("duplicate serde `content`"));
+                    }
+                    content = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("untagged") {
+                    if untagged {
+                        return Err(meta.error("duplicate serde `untagged`"));
+                    }
+                    untagged = true;
                 } else if meta.path.is_ident("remote") {
                     return Err(meta.error(
                         "serde `remote` cannot implement the foreign `DeserializeIn` trait for a foreign type under Rust's orphan rules",
                     ));
-                } else if meta.path.is_ident("from")
-                    || meta.path.is_ident("try_from")
-                {
+                } else if meta.path.is_ident("from") || meta.path.is_ident("try_from") {
                     return Err(meta.error("this serde container representation is not supported by `DeserializeIn`"));
                 } else if meta.path.is_ident("bound") {
                     let deserialize = if meta.input.peek(syn::Token![=]) {
@@ -375,6 +403,24 @@ pub(crate) fn parse_container(attrs: &[Attribute]) -> syn::Result<ContainerAttrs
             })?;
         }
     }
+    result.enum_representation = match (tag, content, untagged) {
+        (None, None, false) => EnumRepresentation::External,
+        (Some(tag), None, false) => EnumRepresentation::Internal { tag },
+        (Some(tag), Some(content), false) => EnumRepresentation::Adjacent { tag, content },
+        (None, None, true) => EnumRepresentation::Untagged,
+        (None, Some(_), false) => {
+            return Err(syn::Error::new_spanned(
+                attrs.first().expect("a content attribute caused this validation error"),
+                "serde `content` requires `tag`",
+            ));
+        }
+        (_, _, true) => {
+            return Err(syn::Error::new_spanned(
+                attrs.first().expect("an enum representation attribute caused this conflict"),
+                "serde `untagged` cannot be combined with `tag` or `content`",
+            ));
+        }
+    };
     Ok(result)
 }
 
@@ -444,23 +490,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_transparent_and_rejects_buffered_representations() {
+    fn parses_transparent_container() {
         let transparent: Vec<Attribute> = vec![parse_quote!(#[serde(transparent)])];
         assert!(parse_container(&transparent).unwrap().transparent);
+    }
 
-        for attribute in [
-            parse_quote!(#[serde(untagged)]),
-            parse_quote!(#[serde(tag = "kind")]),
-            parse_quote!(#[serde(tag = "kind", content = "value")]),
-        ] {
-            assert!(
-                parse_container(&[attribute])
-                    .err()
-                    .expect("representation must be rejected")
-                    .to_string()
-                    .contains("temporary borrow")
-            );
-        }
+    #[test]
+    fn rejects_flattened_fields() {
         let flatten: Vec<Attribute> = vec![parse_quote!(#[serde(flatten)])];
         assert!(
             parse_field(&flatten)
@@ -468,6 +504,28 @@ mod tests {
                 .expect("flatten must be rejected")
                 .to_string()
                 .contains("temporary borrow")
+        );
+    }
+
+    #[test]
+    fn parses_enum_representations() {
+        let untagged: Vec<Attribute> = vec![parse_quote!(#[serde(untagged)])];
+        assert_eq!(
+            parse_container(&untagged).unwrap().enum_representation,
+            EnumRepresentation::Untagged
+        );
+        let internal: Vec<Attribute> = vec![parse_quote!(#[serde(tag = "kind")])];
+        assert_eq!(
+            parse_container(&internal).unwrap().enum_representation,
+            EnumRepresentation::Internal { tag: "kind".to_owned() }
+        );
+        let adjacent: Vec<Attribute> = vec![parse_quote!(#[serde(tag = "kind", content = "value")])];
+        assert_eq!(
+            parse_container(&adjacent).unwrap().enum_representation,
+            EnumRepresentation::Adjacent {
+                tag: "kind".to_owned(),
+                content: "value".to_owned()
+            }
         );
     }
 

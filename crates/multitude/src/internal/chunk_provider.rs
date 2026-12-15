@@ -26,9 +26,10 @@ use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk::Chunk;
-use super::constants::{MAX_CHUNK_BYTES, MAX_NORMAL_ALLOC, MIN_CHUNK_BYTES, SizeClass};
 use crate::AllocError;
+use crate::internal::chunk::{Chunk, ChunkAcquisition};
+use crate::internal::chunk_alloc::ReservationGuard;
+use crate::internal::constants::{MAX_CHUNK_BYTES, MAX_NORMAL_ALLOC, MIN_CHUNK_BYTES, SizeClass};
 
 /// Tunable knobs for a [`ChunkProvider`].
 #[derive(Clone, Copy)]
@@ -46,7 +47,6 @@ impl ChunkProviderConfig {
     /// - `max_normal_alloc`: largest single allocation routed through normal
     ///   cache size classes; requests above this bypass the cache as
     ///   one-shot oversized chunks.
-    #[inline]
     pub(crate) fn new(byte_budget: usize, max_normal_alloc: usize) -> Self {
         Self {
             byte_budget,
@@ -55,7 +55,6 @@ impl ChunkProviderConfig {
     }
 
     /// Largest single allocation routed through normal cache size classes.
-    #[inline]
     pub(crate) fn max_normal_alloc(&self) -> usize {
         self.max_normal_alloc
     }
@@ -88,13 +87,11 @@ pub(crate) struct ChunkGenerationStats {
 #[cfg(any(test, feature = "stats"))]
 impl ChunkAllocStats {
     /// Lifetime count of normal-class chunks allocated.
-    #[inline]
     pub(crate) fn normal(&self) -> u64 {
         self.normal
     }
 
     /// Lifetime count of oversized one-shot chunks allocated.
-    #[inline]
     pub(crate) fn oversized(&self) -> u64 {
         self.oversized
     }
@@ -102,22 +99,18 @@ impl ChunkAllocStats {
 
 #[cfg(any(test, feature = "stats"))]
 impl ChunkGenerationStats {
-    #[inline]
     pub(crate) fn normal_allocated(&self) -> u64 {
         self.normal_allocated
     }
 
-    #[inline]
     pub(crate) fn oversized_allocated(&self) -> u64 {
         self.oversized_allocated
     }
 
-    #[inline]
     pub(crate) fn backing_bytes_allocated(&self) -> u64 {
         self.backing_bytes_allocated
     }
 
-    #[inline]
     pub(crate) fn normal_reused(&self) -> u64 {
         self.normal_reused
     }
@@ -320,7 +313,6 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     }
 
     /// Returns the provider's configuration.
-    #[inline]
     pub(crate) fn config(&self) -> ChunkProviderConfig {
         self.config
     }
@@ -328,6 +320,16 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     /// Returns a borrowed handle to the provider's allocator.
     pub(crate) fn allocator(&self) -> &A {
         self.allocator.as_ref()
+    }
+
+    /// Returns the allocator ownership handle used to build new chunks.
+    pub(in crate::internal) fn allocator_handle(&self) -> &Arc<A> {
+        &self.allocator
+    }
+
+    /// Returns this provider's weak cache-return handle for a new chunk.
+    pub(in crate::internal) fn weak_handle(&self) -> Weak<Self> {
+        Weak::clone(&self.weak_self)
     }
 
     /// Acquires a normal-class chunk with at least `min_payload` bytes.
@@ -407,48 +409,46 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
 
     /// Allocates a fresh normal chunk, bypassing the cache.
     fn allocate_fresh(&self, class: SizeClass) -> Result<NonNull<Chunk<A>>, AllocError> {
-        let header = Chunk::<A>::header_size();
         let total = class.bytes();
-        let payload_size = total - header;
         self.reserve_bytes(total)?;
-        match Chunk::<A>::allocate(Arc::clone(&self.allocator), Weak::clone(&self.weak_self), payload_size) {
-            Ok(chunk) => {
-                #[cfg(any(test, feature = "stats"))]
-                {
-                    self.normal_chunks_allocated.fetch_add(1, Ordering::Relaxed);
-                    self.normal_chunks_allocated_since_reset.fetch_add(1, Ordering::Relaxed);
-                    self.record_allocation(total);
-                }
-                Ok(chunk)
-            }
-            Err(e) => {
-                self.release_reservation(total);
-                Err(e)
-            }
+        // The guard refunds ordinary errors and unwinds until the successful
+        // backing allocation becomes part of live provider accounting.
+        let mut reservation = ReservationGuard::new(|| self.release_reservation(total));
+        let chunk = Chunk::<A>::allocate(self, ChunkAcquisition::Normal(class))?;
+        #[cfg(any(test, feature = "stats"))]
+        {
+            self.normal_chunks_allocated.fetch_add(1, Ordering::Relaxed);
+            self.normal_chunks_allocated_since_reset.fetch_add(1, Ordering::Relaxed);
+            self.record_allocation(total);
         }
+        reservation.disarm();
+        Ok(chunk)
     }
 
     /// Routes a refcount-zero chunk back to the cache or deallocates.
     ///
     /// # Safety
     ///
-    /// `chunk` must have refcount zero and the caller must hold the unique
-    /// remaining reference.
+    /// `chunk` must be a uniquely held, zero-reference chunk that originated
+    /// from this provider. This call transfers it to the provider for caching
+    /// or destruction.
     pub(in crate::internal) unsafe fn release(&self, chunk: NonNull<Chunk<A>>) {
         // SAFETY: chunk is live and uniquely owned by caller.
-        let capacity = (*chunk.as_ptr()).capacity();
+        let chunk_ref = chunk.as_ref();
+        let capacity = chunk_ref.capacity();
         let total = Chunk::<A>::footprint(capacity).expect("released chunk's layout was valid when it was allocated");
         #[cfg(any(test, feature = "stats"))]
         {
             // Acquire load pairs with retire on another thread.
-            let wasted = u64::from((*chunk.as_ptr()).wasted_at_retire());
+            let wasted = u64::from(chunk_ref.wasted_at_retire());
             // A zero refund would still write to a counter shared by all chunk releases.
             if wasted != 0 {
                 self.release_wasted_tail(wasted);
             }
         }
-        // Bypass the cache for oversized / non-class totals and below-floor chunks.
-        if !is_cacheable_size(total) || total < SizeClass::new(self.cache_class.load(Ordering::Acquire)).bytes() {
+        // Bypass the cache for one-shot, non-class, and below-floor chunks.
+        if chunk_ref.is_one_shot() || !is_cacheable_size(total) || total < SizeClass::new(self.cache_class.load(Ordering::Acquire)).bytes()
+        {
             Chunk::destroy(chunk);
             self.release_bytes(total);
             return;
@@ -485,7 +485,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         {
             Ok(())
         } else {
-            Err(AllocError::ALLOCATOR_FAILED)
+            Err(AllocError::BUDGET_EXCEEDED)
         }
     }
 
@@ -509,21 +509,17 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         let payload = round_up_to_word_align(min_payload.checked_add(slack).ok_or(AllocError::CAPACITY_OVERFLOW)?)?;
         let total = Chunk::<A>::footprint(payload)?;
         self.reserve_bytes(total)?;
-        match Chunk::<A>::allocate(Arc::clone(&self.allocator), Weak::clone(&self.weak_self), payload) {
-            Ok(chunk) => {
-                #[cfg(any(test, feature = "stats"))]
-                {
-                    self.oversized_chunks_allocated.fetch_add(1, Ordering::Relaxed);
-                    self.oversized_chunks_allocated_since_reset.fetch_add(1, Ordering::Relaxed);
-                    self.record_allocation(total);
-                }
-                Ok(chunk)
-            }
-            Err(e) => {
-                self.release_reservation(total);
-                Err(e)
-            }
+        // The guard refunds ordinary errors and unwinds until allocation succeeds.
+        let mut reservation = ReservationGuard::new(|| self.release_reservation(total));
+        let chunk = Chunk::<A>::allocate(self, ChunkAcquisition::OneShot { payload_size: payload })?;
+        #[cfg(any(test, feature = "stats"))]
+        {
+            self.oversized_chunks_allocated.fetch_add(1, Ordering::Relaxed);
+            self.oversized_chunks_allocated_since_reset.fetch_add(1, Ordering::Relaxed);
+            self.record_allocation(total);
         }
+        reservation.disarm();
+        Ok(chunk)
     }
 
     /// Pops a cached chunk at or above the current class floor,
@@ -623,22 +619,61 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     fn drain_all(&self) {
         // SAFETY: drain runs in Drop with no outstanding mutators; the
         // provider is single-owner at this point, so the Treiber stack is
-        // quiescent. Every cached chunk is uniquely owned by us once popped.
-        unsafe {
-            let mut cur = self.cache.swap(ptr::null_mut(), Ordering::AcqRel);
-            while !cur.is_null() {
-                let fat = Chunk::<A>::header_to_fat(cur);
-                let chunk_nn = NonNull::new_unchecked(fat);
-                let link = Chunk::cache_link(chunk_nn);
-                let next = (*link).load(Ordering::Acquire);
-                let total =
-                    Chunk::<A>::footprint((*chunk_nn.as_ptr()).capacity()).expect("drained chunk's layout was valid when it was allocated");
-                #[cfg(any(test, feature = "stats"))]
-                self.record_cache_remove(total);
-                Chunk::destroy(chunk_nn);
-                self.release_bytes(total);
-                cur = next;
-            }
+        // quiescent.
+        let mut drain = CachedChunkDrain {
+            provider: self,
+            next: self.cache.swap(ptr::null_mut(), Ordering::AcqRel),
+        };
+        while !drain.next.is_null() {
+            // SAFETY: the drain guard owns every remaining uniquely cached
+            // chunk and advances its tail before invoking user deallocation.
+            unsafe { drain.destroy_next() };
+        }
+    }
+}
+
+/// Owns the remaining detached cache tail while provider cleanup runs callbacks.
+///
+/// Advancing before deallocation means a callback panic cannot retry the
+/// interrupted chunk or lose the untouched tail. Normal unwinding drains that
+/// tail without suppressing the original panic.
+struct CachedChunkDrain<'a, A: Allocator + Clone> {
+    provider: &'a ChunkProvider<A>,
+    next: *mut u8,
+}
+
+impl<A: Allocator + Clone> CachedChunkDrain<'_, A> {
+    /// Destroys the head while retaining ownership of every following chunk.
+    ///
+    /// # Safety
+    ///
+    /// `next` must begin an intrusive list of uniquely owned cached chunks
+    /// from `provider`.
+    unsafe fn destroy_next(&mut self) {
+        debug_assert!(!self.next.is_null(), "the drain guard must own a chunk");
+        let current = self.next;
+        // SAFETY: the caller guarantees an initialized cached chunk at `next`.
+        let chunk = unsafe { NonNull::new_unchecked(Chunk::<A>::header_to_fat(current)) };
+        // SAFETY: the cached chunk is uniquely owned by this guard.
+        let link = unsafe { Chunk::cache_link(chunk) };
+        // SAFETY: the link belongs to the live cached chunk.
+        self.next = unsafe { (*link).load(Ordering::Acquire) };
+        let total = Chunk::<A>::footprint(chunk.as_ref().capacity()).expect("drained chunk's layout was valid when it was allocated");
+        #[cfg(any(test, feature = "stats"))]
+        self.provider.record_cache_remove(total);
+        // SAFETY: the guard advanced past this uniquely owned chunk. If the
+        // allocator callback panics, dropping the guard still owns the tail.
+        unsafe { Chunk::destroy(chunk) };
+        self.provider.release_bytes(total);
+    }
+}
+
+impl<A: Allocator + Clone> Drop for CachedChunkDrain<'_, A> {
+    fn drop(&mut self) {
+        while !self.next.is_null() {
+            // SAFETY: this guard retains ownership of every remaining cached
+            // chunk. A second panic follows Rust's normal double-panic rule.
+            unsafe { self.destroy_next() };
         }
     }
 }
@@ -650,7 +685,6 @@ impl<A: Allocator + Clone> Drop for ChunkProvider<A> {
 }
 
 /// Convenience: cache lookup by total allocation size.
-#[inline]
 fn is_cacheable_size(total: usize) -> bool {
     (MIN_CHUNK_BYTES..=MAX_CHUNK_BYTES).contains(&total) && total.is_power_of_two()
 }
@@ -659,7 +693,6 @@ fn is_cacheable_size(total: usize) -> bool {
 /// alignment (`align_of::<usize>()`). Returns `Err(AllocError)` on overflow.
 /// Keeps the usable capacity from falling below `min_payload` after the bump
 /// cursor pays any payload-start alignment skew.
-#[inline]
 fn round_up_to_word_align(min_payload: usize) -> Result<usize, AllocError> {
     let mask = mem::align_of::<usize>() - 1;
     min_payload
@@ -671,7 +704,6 @@ fn round_up_to_word_align(min_payload: usize) -> Result<usize, AllocError> {
 /// Worst-case alignment skew the bump cursor pays at the start of an
 /// oversized chunk's (possibly unaligned) payload. Added to oversized
 /// requests so the first allocation always fits after alignment.
-#[inline]
 // `align - 1` is the exact maximum skew; extra slack is unobservable.
 fn oversized_payload_align_slack() -> usize {
     mem::align_of::<usize>() - 1
@@ -679,7 +711,6 @@ fn oversized_payload_align_slack() -> usize {
 
 /// Wraps the `needed_total > MAX_CHUNK_BYTES` check used by the
 /// `acquire_*` routing gates.
-#[inline]
 fn exceeds_max_chunk_bytes(needed_total: usize) -> bool {
     needed_total > MAX_CHUNK_BYTES
 }

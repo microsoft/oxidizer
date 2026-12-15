@@ -298,7 +298,15 @@ pub(crate) const fn arc_block_align(value_align: usize) -> usize {
 ///
 /// The count is always 4 bytes ([`STRONG_BYTES`]); only the reservation
 /// alignment and the read/write discipline differ.
-pub(crate) trait Strong {
+///
+/// # Safety
+///
+/// `block_align` must be valid for the chunk reservation and at least
+/// `value_align`, so the strong count, metadata, and final typed payload receive
+/// the required alignment. `write_one` must initialize exactly the count
+/// representation expected by this policy within the reserved prefix. It must
+/// not overwrite padding, allocation metadata, or payload storage.
+pub(crate) unsafe trait Strong {
     /// The thin smart-pointer type that adopts allocations made under this
     /// policy: [`Arc`](crate::Arc) for [`AtomicStrong`], [`Rc`](crate::Rc) for
     /// [`LocalStrong`]. Lets the shared allocation helpers return the finished
@@ -352,7 +360,9 @@ pub(crate) enum AtomicStrong {}
 /// Non-atomic, unaligned strong-count policy for [`Rc`](crate::Rc).
 pub(crate) enum LocalStrong {}
 
-impl Strong for AtomicStrong {
+// SAFETY: the block alignment floor matches AtomicU32, and write_one initializes
+// one AtomicU32 count within the aligned STRONG_BYTES prefix.
+unsafe impl Strong for AtomicStrong {
     type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> = crate::Arc<T, A>;
 
     #[inline]
@@ -390,7 +400,9 @@ impl Strong for AtomicStrong {
     }
 }
 
-impl Strong for LocalStrong {
+// SAFETY: identity block alignment preserves the caller's requested alignment,
+// and write_one initializes only one u32 through an unaligned write.
+unsafe impl Strong for LocalStrong {
     type Ptr<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> = crate::Rc<T, A>;
 
     #[inline]

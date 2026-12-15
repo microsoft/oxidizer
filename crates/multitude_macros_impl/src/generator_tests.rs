@@ -2,11 +2,12 @@
 // Licensed under the MIT License.
 
 use super::*;
+use syn::{File, parse_str, parse2 as parse_syn};
 
 fn generated(source: &str) -> TokenStream2 {
-    let input = syn::parse_str::<DeriveInput>(source).unwrap();
+    let input = parse_str::<DeriveInput>(source).unwrap();
     let output = expand(&input, &parse_quote!(::multitude::de)).unwrap();
-    syn::parse2::<syn::File>(output.clone()).unwrap();
+    parse_syn::<File>(output.clone()).unwrap();
     output
 }
 
@@ -154,7 +155,10 @@ fn seed_modes_and_indices() {
     let bounded = bounded_generics(&input, &infos, &ContainerAttrs::default(), &parse_quote!('de), &root, &names);
     let helper = helper_generics(&input.generics, &parse_quote!('__arena), &root, &names);
     for (index, (info, expected)) in infos.iter().zip(expected).enumerate() {
-        assert_eq!(seed(info, &root, &owner, index, &names).to_string(), expected.to_string());
+        assert_eq!(
+            field_seed(info, &root, &owner, index, quote!(self.arena), &names).to_string(),
+            expected.to_string()
+        );
         let definition = custom_seed_definition(
             &input,
             info,

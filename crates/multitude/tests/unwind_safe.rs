@@ -12,6 +12,9 @@ use core::ptr::NonNull;
 use std::panic::catch_unwind;
 
 use allocator_api2::alloc::{Allocator, Global};
+use multitude::strings::{Drain, String};
+#[cfg(feature = "utf16")]
+use multitude::strings::{Utf16Drain, Utf16String};
 use multitude::{Alloc, Arc, Arena, Box, Rc};
 
 fn assert_unwind_safe<T: UnwindSafe>() {}
@@ -80,6 +83,22 @@ fn unwind_safe_bounds_follow_ownership() {
     assert_not_ref_unwind_safe::<Arena<InteriorMutableAllocator>>();
     assert_not_unwind_safe::<Box<u64, InteriorMutableAllocator>>();
     assert_not_ref_unwind_safe::<Box<u64, InteriorMutableAllocator>>();
+}
+
+#[test]
+fn string_and_drain_unwind_safety_contracts_are_stable() {
+    assert_not_unwind_safe::<String<'static, Global>>();
+    assert_ref_unwind_safe::<String<'static, Global>>();
+    assert_not_unwind_safe::<Drain<'static, 'static, Global>>();
+    assert_ref_unwind_safe::<Drain<'static, 'static, Global>>();
+
+    #[cfg(feature = "utf16")]
+    {
+        assert_not_unwind_safe::<Utf16String<'static, Global>>();
+        assert_ref_unwind_safe::<Utf16String<'static, Global>>();
+        assert_not_unwind_safe::<Utf16Drain<'static, 'static, Global>>();
+        assert_ref_unwind_safe::<Utf16Drain<'static, 'static, Global>>();
+    }
 }
 
 #[test]

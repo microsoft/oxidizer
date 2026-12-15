@@ -6,8 +6,8 @@ use core::marker::PhantomData;
 use allocator_api2::alloc::Allocator;
 use serde::de::Deserializer;
 
-use super::DeserializeIn;
 use crate::Arena;
+use crate::de::DeserializeIn;
 
 /// A Serde seed that propagates an arena to a [`DeserializeIn`] value.
 ///
@@ -31,7 +31,7 @@ pub struct DeserializeInSeed<'a, T, A: Allocator + Clone> {
 }
 
 impl<'a, T, A: Allocator + Clone> DeserializeInSeed<'a, T, A> {
-    /// Create a seed backed by `arena`.
+    /// Create a seed for decoding nested values in the same arena.
     ///
     /// ```
     /// use multitude::Arena;

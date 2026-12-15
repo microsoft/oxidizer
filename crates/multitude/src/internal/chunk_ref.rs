@@ -13,7 +13,7 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::chunk::Chunk;
+use crate::internal::chunk::Chunk;
 
 /// Owns a single strong reference on a [`Chunk`]; releases the
 /// ref on drop.
@@ -43,15 +43,17 @@ impl<A: Allocator + Clone> ChunkRef<A> {
     ///
     /// # Safety
     ///
-    /// - `value` must point inside a 64K-aligned `Chunk<A>` and
-    ///   lie within the first `CHUNK_ALIGN` bytes of that chunk's
-    ///   allocation.
+    /// - `value` must point inside a live `Chunk<A>` allocation whose base is
+    ///   `CHUNK_ALIGN`-aligned, and it must lie within the first `CHUNK_ALIGN`
+    ///   bytes of that allocation.
     /// - Caller must own a strong reference on that chunk whose
     ///   ownership is transferred to this `ChunkRef`.
     #[inline]
     pub(crate) unsafe fn from_value_ptr<T: ?Sized>(value: NonNull<T>) -> Self {
-        // SAFETY: caller contract; `header_from_value_ptr` returns a
-        // thin pointer with full chunk provenance via `with_addr`.
+        // SAFETY: the first-tile and aligned-base contract makes address
+        // recovery select the nonnull initialized base of exactly this chunk,
+        // preserving the allocation's provenance. The transferred +1 keeps
+        // that header live through fat-pointer reconstruction.
         unsafe {
             let header = Chunk::<A>::header_from_value_ptr(value.cast::<u8>());
             let chunk_fat = Chunk::<A>::header_to_fat(header.as_ptr());

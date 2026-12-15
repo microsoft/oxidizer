@@ -6,10 +6,8 @@
 #![expect(
     clippy::elidable_lifetime_names,
     clippy::renamed_function_params,
-    clippy::use_self,
     reason = "Serde visitor names describe collection roles, and explicit deserializer lifetimes clarify recursive bounds"
 )]
-
 use alloc::collections::{BTreeMap, BTreeSet, TryReserveError};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -19,9 +17,10 @@ use core::mem::MaybeUninit;
 use core::{fmt, ptr};
 
 use allocator_api2::alloc::Allocator;
+use serde::Deserialize;
 use serde::de::{self, Deserializer, EnumAccess, Error as _, MapAccess, SeqAccess, VariantAccess, Visitor};
 
-use super::{Arena, DeserializeIn, DeserializeInSeed};
+use crate::de::{Arena, DeserializeIn, DeserializeInSeed};
 
 const fn overlong_array_length(length: usize) -> usize {
     length.saturating_add(1)
@@ -42,22 +41,7 @@ impl<'de, T: ?Sized, A: Allocator + Clone> DeserializeIn<'de, A> for PhantomData
     where
         D: Deserializer<'de>,
     {
-        struct PhantomDataVisitor<T: ?Sized>(PhantomData<T>);
-
-        impl<'de, T: ?Sized> Visitor<'de> for PhantomDataVisitor<T> {
-            type Value = PhantomData<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("unit")
-            }
-
-            // #[gamma::skip(fn_value.ok_default, reason = "PhantomData::default returns the same marker")]
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(PhantomData)
-            }
-        }
-
-        deserializer.deserialize_unit_struct("PhantomData", PhantomDataVisitor(PhantomData))
+        Deserialize::deserialize(deserializer)
     }
 }
 
@@ -76,7 +60,7 @@ where
             Err,
         }
 
-        impl<'de> serde::Deserialize<'de> for Field {
+        impl<'de> Deserialize<'de> for Field {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
             where
                 D: Deserializer<'de>,
@@ -350,15 +334,54 @@ where
             marker: PhantomData<fn() -> T>,
         }
 
+        /// Owns the initialized prefix of fixed array storage during sequence decoding.
         struct InitGuard<T, const N: usize> {
+            /// Backing slots whose initialized prefix is owned by this guard.
             values: [MaybeUninit<T>; N],
+            /// Length of the initialized prefix and the next append index.
             initialized: usize,
+        }
+
+        impl<T, const N: usize> InitGuard<T, N> {
+            const fn new() -> Self {
+                Self {
+                    values: [const { MaybeUninit::uninit() }; N],
+                    initialized: 0,
+                }
+            }
+
+            const fn is_full(&self) -> bool {
+                self.initialized == N
+            }
+
+            const fn len(&self) -> usize {
+                self.initialized
+            }
+
+            fn append(&mut self, value: T) {
+                self.values[self.initialized].write(value);
+                self.initialized += 1;
+            }
+
+            fn finish(mut self) -> [T; N] {
+                assert_eq!(
+                    self.initialized, N,
+                    "the array visitor reaches finish only after filling every slot"
+                );
+                let values = (&raw const self.values).cast::<[T; N]>();
+                // Disarm the guard so the returned array exclusively owns every element.
+                self.initialized = 0;
+                // SAFETY: The fullness check and append protocol initialized every
+                // element. `MaybeUninit<T>` has the layout required by the array cast.
+                unsafe { values.read() }
+            }
         }
 
         impl<T, const N: usize> Drop for InitGuard<T, N> {
             fn drop(&mut self) {
                 let initialized = ptr::slice_from_raw_parts_mut(self.values.as_mut_ptr().cast::<T>(), self.initialized);
-                // SAFETY: Only the prefix counted by `initialized` was written.
+                // SAFETY: `MaybeUninit<T>` has the same layout as `T`. Only the
+                // initialized prefix counted by `initialized` was written.
                 // Slice drop glue continues dropping later elements if one panics.
                 unsafe { ptr::drop_in_place(initialized) };
             }
@@ -379,29 +402,21 @@ where
             where
                 S: SeqAccess<'de>,
             {
-                let mut guard = InitGuard {
-                    values: [const { MaybeUninit::uninit() }; N],
-                    initialized: 0,
-                };
+                let mut guard = InitGuard::new();
 
-                while guard.initialized < N {
-                    let index = guard.initialized;
+                while !guard.is_full() {
+                    let index = guard.len();
                     let value = sequence
                         .next_element_seed(DeserializeInSeed::<T, A>::new(self.arena))?
                         .ok_or_else(|| S::Error::invalid_length(index, &self))?;
-                    guard.values[index].write(value);
-                    guard.initialized += 1;
+                    guard.append(value);
                 }
 
                 if sequence.next_element::<de::IgnoredAny>()?.is_some() {
                     return Err(S::Error::invalid_length(overlong_array_length(N), &self));
                 }
 
-                guard.initialized = 0;
-                let values = (&raw const guard.values).cast::<[T; N]>();
-                // SAFETY: Every element was initialized above, and setting the
-                // guard count to zero transferred responsibility to this array.
-                Ok(unsafe { values.read() })
+                Ok(guard.finish())
             }
         }
 

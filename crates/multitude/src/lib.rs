@@ -107,7 +107,7 @@
 //! | **`&mut T` access** | ✅ | ✅ | when uniquely owned | when uniquely owned |
 //! | **Can outlive the arena** | ❌ | ✅ | ✅ | ✅ |
 //! | **Shared strong count** | none | none | non-atomic | atomic |
-//! | **Cross-thread *sharing*** | ❌ | ❌ | ❌ (`!Send`) | ✅ (`T: Send + Sync`) |
+//! | **Cross-thread *sharing*** | ✅ for scoped `&Alloc<T>` when `T: Sync` | ❌ (detached owner) | ❌ (`!Send`) | ✅ (`T: Send + Sync`) |
 //! | **Width (64-bit)** | 1 word (sized); fat ref for DSTs | 8 bytes; 16 for vtable metadata | 8 bytes; 16 for vtable metadata | 8 bytes; 16 for vtable metadata |
 //!
 //! The cheapest option is [`Alloc<T>`](Alloc): an owning handle whose lifetime
@@ -182,10 +182,12 @@
 //! ```
 //!
 //! Although [`Arena`] itself is `!Sync`, it is [`Send`] when its allocator is:
-//! an arena with no outstanding borrows can be moved between threads. Eligible handles can also
-//! be moved independently; an [`Alloc`] remains borrowed from its arena, while
-//! escape-capable smart pointers do not. For cross-thread *sharing* of an
-//! individual value, allocate an [`Arc`] and `.clone()` it across threads.
+//! an arena with no outstanding borrows can be moved between threads. Eligible
+//! handles can also be moved independently; an [`Alloc`] remains borrowed from
+//! its arena, while escape-capable smart pointers do not. A shared `&Alloc<T>`
+//! can be used across threads when `T: Sync` and all uses remain within the
+//! arena borrow. To clone a detached owner for cross-thread sharing, allocate
+//! an [`Arc`] and clone it across threads.
 //!
 //! # Collections
 //!
@@ -468,10 +470,24 @@
 //! |---------|-------------|
 //! | `std` *(default)* | Enables [`std::io::Write`] on [`Vec<u8>`](vec::Vec) for use with `write!`, `std::io::copy`, `serde_json::to_writer`, and similar. Disable for `#![no_std]` environments (the crate still requires `alloc`). |
 //! | `stats` | Enables runtime instrumentation counters returned by `Arena::stats`. Disable for the tightest allocation throughput when you don't need observability. |
-//! | `serde` | Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through [`de::DeserializeIn`] and [`Arena::deserialize`]. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire). |
+#![cfg_attr(
+    feature = "serde",
+    doc = "| `serde` | Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through [`derive@de::DeserializeIn`](de::DeserializeIn) and [`Arena::deserialize`]. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire). |"
+)]
+#![cfg_attr(
+    not(feature = "serde"),
+    doc = "| `serde` | Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through `DeserializeIn` and `Arena::deserialize`. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire). |"
+)]
 //! | `serde_json` | Implies `serde` and adds [`Arena::deserialize_json`] convenience methods with trailing-input checks and optional resource limits. |
 //! | `dst` | Enables the `dst` module for constructing true dynamically-sized types and trait objects in the arena via the `Arena::alloc_dst_*` families. |
-//! | `utf16` | Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, [`Utf16String`](strings::Utf16String), and [`format_utf16!`](strings::format_utf16!)) backed by the [`widestring`](https://crates.io/crates/widestring) crate. Lengths are counted in `u16` elements. |
+#![cfg_attr(
+    feature = "utf16",
+    doc = "| `utf16` | Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, [`Utf16String`](strings::Utf16String), and [`format_utf16!`](strings::format_utf16!)) backed by the [`widestring`](https://crates.io/crates/widestring) crate. Lengths are counted in `u16` elements. |"
+)]
+#![cfg_attr(
+    not(feature = "utf16"),
+    doc = "| `utf16` | Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, `Utf16String`, and `format_utf16!`) backed by the `widestring` crate. Lengths are counted in `u16` elements. |"
+)]
 //! | `zerocopy` | Provides [`ZerocopyView`](zerocopy::ZerocopyView) for safe zero-initialized allocation of types implementing [`zerocopy::FromZeros`](::zerocopy::FromZeros). Access via [`Arena::zerocopy()`]. |
 //! | `bytemuck` | Provides [`BytemuckView`](bytemuck::BytemuckView) for safe zero-initialized allocation of types implementing [`bytemuck::Zeroable`](::bytemuck::Zeroable). Access via [`Arena::bytemuck()`]. |
 //! | `bytes` | Adds [`From`] conversions from [`Arc<[u8]>`](Arc) and [`Arc<str>`](Arc) into [`bytes::Bytes`](::bytes::Bytes), enabling zero-copy integration with the Tokio / Hyper async ecosystem. |

@@ -15,9 +15,8 @@ struct LayoutTrace(Arc<Mutex<BTreeMap<usize, core::alloc::Layout>>>);
 fn chunk_release_transitions_acquire_only_at_zero_and_zero_credits_do_no_rmw() {
     for combined in [false, true] {
         let trace = LayoutTrace::default();
-        let allocator = Arc::new(trace.clone());
         let provider = ChunkProvider::new(trace.clone(), super::super::chunk_provider::ChunkProviderConfig::default());
-        let chunk = Chunk::allocate(allocator, Arc::downgrade(&provider), 32).unwrap();
+        let chunk = Chunk::allocate(&provider, ChunkAcquisition::OneShot { payload_size: 32 }).unwrap();
         // SAFETY: This test exclusively owns the initialized chunk.
         let reference = unsafe { chunk.as_ref() };
         reference.pre_credit_refs(2);
@@ -94,10 +93,8 @@ unsafe impl Allocator for LayoutTrace {
 fn chunk_exact_layout_header_counts_links_and_cleanup() {
     for payload in (0_usize..=16).chain([64, 511]) {
         let trace = LayoutTrace::default();
-        let allocator = Arc::new(trace.clone());
         let provider = ChunkProvider::new(trace.clone(), super::super::chunk_provider::ChunkProviderConfig::default());
-        let chunk = Chunk::allocate(Arc::clone(&allocator), Arc::downgrade(&provider), payload).unwrap();
-        assert_eq!(Arc::strong_count(&allocator), 2);
+        let chunk = Chunk::allocate(&provider, ChunkAcquisition::OneShot { payload_size: payload }).unwrap();
         assert_eq!(Arc::weak_count(&provider), 2);
         assert_eq!(trace.0.lock().unwrap().len(), 1);
         // SAFETY: allocation gave this test the sole reference to a live initialized chunk.
@@ -106,7 +103,7 @@ fn chunk_exact_layout_header_counts_links_and_cleanup() {
         let data = unsafe { &raw const (*chunk.as_ptr()).data };
         let header = data.cast::<u8>() as usize - chunk.cast::<u8>().as_ptr() as usize;
         assert_eq!(Chunk::<LayoutTrace>::header_size(), header);
-        assert_eq!(reference.capacity, payload);
+        assert!(reference.is_one_shot());
         assert_eq!(reference.capacity(), payload);
         assert_eq!(reference.data.len(), payload);
         assert_eq!(reference.ref_count.load(Ordering::Relaxed), 1);
@@ -162,7 +159,6 @@ fn chunk_exact_layout_header_counts_links_and_cleanup() {
         // SAFETY: the count is zero and every test-owned reference has been returned.
         unsafe { Chunk::destroy(chunk) };
         assert!(trace.0.lock().unwrap().is_empty());
-        assert_eq!(Arc::strong_count(&allocator), 1);
         assert_eq!(Arc::weak_count(&provider), 1);
     }
 }

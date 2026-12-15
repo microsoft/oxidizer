@@ -447,6 +447,34 @@ fn deserialize_externally_tagged_enum() {
 }
 
 #[test]
+fn skipped_single_field_variant_uses_serde_unit_payload() {
+    const DEFAULT_SKIPPED: u64 = 37;
+
+    const fn skipped_default() -> u64 {
+        DEFAULT_SKIPPED
+    }
+
+    #[derive(Debug, DeserializeIn, PartialEq, serde::Deserialize, serde::Serialize)]
+    enum SkippedNewtype {
+        Skipped(#[serde(skip, default = "skipped_default")] u64),
+        Active(u64),
+    }
+
+    let encoded = serde_json::to_string(&SkippedNewtype::Skipped(9)).unwrap();
+    assert_eq!(encoded, r#""Skipped""#);
+    assert_eq!(
+        serde_json::from_str::<SkippedNewtype>(&encoded).unwrap(),
+        SkippedNewtype::Skipped(DEFAULT_SKIPPED)
+    );
+
+    let arena = Arena::new();
+    assert_eq!(
+        arena.deserialize_json::<SkippedNewtype, _>(&encoded).unwrap(),
+        SkippedNewtype::Skipped(DEFAULT_SKIPPED)
+    );
+}
+
+#[test]
 fn deserialize_uses_variant_custom_deserializers() {
     let arena = Arena::new();
 
