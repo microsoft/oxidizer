@@ -3,7 +3,6 @@
 
 use std::any::{Any, type_name};
 use std::cell::{Cell, RefCell};
-use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
 use std::marker::PhantomData;
@@ -250,36 +249,6 @@ impl DriverHost {
 
     /// Returns this worker's context of type `C`.
     ///
-    /// The first request for this context type creates its local driver.
-    ///
-    /// # Errors
-    ///
-    /// Returns a driver error if this context type is unavailable because
-    /// initialization failed, the runtime failed, or access overlaps a driver
-    /// operation. It also returns an error when context setup requests another
-    /// context that needs driver initialization on this worker, or when driver
-    /// creation fails. This wrapper supplies options that cannot fail.
-    ///
-    /// # Panics
-    ///
-    /// Panics from the I/O library, context cloning, context relocation,
-    /// diagnostics, and violated host invariants propagate.
-    pub fn context<C>(&self, options: C::ContextOptions) -> Result<C, DriverError>
-    where
-        C: IoContext,
-    {
-        match self.context_with::<C, Infallible>(|| Ok(options)) {
-            Ok(context) => Ok(context),
-            Err(ContextError::Options(error)) => match error {},
-            Err(ContextError::Unavailable) => Err(DriverError::from_message(
-                "I/O context is unavailable because initialization failed",
-            )),
-            Err(ContextError::Driver(error)) => Err(error),
-        }
-    }
-
-    /// Returns this worker's context of type `C`.
-    ///
     /// The request that starts initialization supplies the options provider.
     ///
     /// While the host runs the options provider, a nested request for an
@@ -305,7 +274,7 @@ impl DriverHost {
     ///
     /// Panics from `options_provider`, the I/O library, context cloning,
     /// context relocation, diagnostics, and violated host invariants propagate.
-    pub fn context_with<C, E>(&self, options_provider: impl FnOnce() -> Result<C::ContextOptions, E>) -> Result<C, ContextError<E>>
+    pub fn context<C, E>(&self, options_provider: impl FnOnce() -> Result<C::ContextOptions, E>) -> Result<C, ContextError<E>>
     where
         C: IoContext,
     {
@@ -736,10 +705,10 @@ mod tests {
         });
 
         let error = host
-            .context_with::<TestContext, Infallible>(|| {
+            .context::<TestContext, Infallible>(|| {
                 started_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
-                let error = host.context_with::<NestedTestContext, Infallible>(|| Ok(())).err().unwrap();
+                let error = host.context::<NestedTestContext, Infallible>(|| Ok(())).err().unwrap();
                 nested_errors.lock().unwrap().push(error.to_string());
                 assert!(matches!(error, ContextError::Driver(_)));
                 Ok(())
@@ -759,7 +728,7 @@ mod tests {
         let runtime = IoRuntime::new(Sink::noop());
         let mut host = runtime.clone().driver_host(thread, Waker::noop().clone()).unwrap();
         let unavailable = host
-            .context_with::<TestContext, StdIoError>(|| Err(StdIoError::other("options failed")))
+            .context::<TestContext, StdIoError>(|| Err(StdIoError::other("options failed")))
             .err()
             .unwrap();
         assert!(matches!(unavailable, ContextError::Options(_)));
@@ -780,8 +749,8 @@ mod tests {
         }));
 
         let error = host
-            .context_with::<NestedTestContext, Infallible>(|| {
-                let nested = host.context::<TestContext>(()).err().unwrap();
+            .context::<NestedTestContext, Infallible>(|| {
+                let nested = host.context::<TestContext, Infallible>(|| Ok(())).err().unwrap();
                 assert_eq!(nested.to_string(), "failure before availability check");
                 Ok(())
             })
@@ -799,7 +768,10 @@ mod tests {
         let host = runtime.clone().driver_host(thread, Waker::noop().clone()).unwrap();
 
         let runtime_options = Arc::new(Mutex::new(Some(runtime)));
-        let error = host.context::<RuntimeFailingDriverContext>(runtime_options).err().unwrap();
+        let error = host
+            .context::<RuntimeFailingDriverContext, Infallible>(|| Ok(runtime_options))
+            .err()
+            .unwrap();
 
         assert_eq!(error.to_string(), "driver reported fatal failure");
     }
@@ -815,7 +787,7 @@ mod tests {
         });
 
         let error = host
-            .context_with::<RuntimeFailingRelocateContext, Infallible>(|| Ok(Arc::clone(&state)))
+            .context::<RuntimeFailingRelocateContext, Infallible>(|| Ok(Arc::clone(&state)))
             .err()
             .unwrap();
 
@@ -837,7 +809,9 @@ mod tests {
             clone_released: Condvar::new(),
             driver_calls: AtomicBool::new(false),
         });
-        _ = first_host.context::<BlockingDriverContext>(Arc::clone(&state)).unwrap();
+        _ = first_host
+            .context::<BlockingDriverContext, Infallible>(|| Ok(Arc::clone(&state)))
+            .unwrap();
         state.block_next_clone.store(true, Ordering::Release);
 
         let lookup = std::thread::spawn({
@@ -846,7 +820,7 @@ mod tests {
             move || {
                 let thread = ThreadBuilder::default().build(std::thread::current().id());
                 let host = runtime.driver_host(thread, Waker::noop().clone()).unwrap();
-                host.context::<BlockingDriverContext>(state).err().unwrap()
+                host.context::<BlockingDriverContext, Infallible>(|| Ok(state)).err().unwrap()
             }
         });
         clone_started_rx.recv().unwrap();
@@ -867,10 +841,10 @@ mod tests {
         let host = runtime.driver_host(thread, Waker::noop().clone()).unwrap();
         // The live driver-container borrow is not exposed by the public host.
         let executing = host.drivers.borrow_mut();
-        let error = host.context::<TestContext>(()).err().unwrap();
+        let error = host.context::<TestContext, Infallible>(|| Ok(())).err().unwrap();
         assert_eq!(error.to_string(), "I/O context retrieval cannot overlap driver cycle execution");
         drop(executing);
-        host.context::<TestContext>(()).unwrap();
+        host.context::<TestContext, Infallible>(|| Ok(())).unwrap();
     }
 
     #[test]
@@ -879,7 +853,7 @@ mod tests {
         let runtime = IoRuntime::new(Sink::noop());
         let host = runtime.driver_host(thread, Waker::noop().clone()).unwrap();
         let executing = host.drivers.borrow();
-        let error = host.context::<TestContext>(()).err().unwrap();
+        let error = host.context::<TestContext, Infallible>(|| Ok(())).err().unwrap();
         assert_eq!(error.to_string(), "I/O driver initialization cannot overlap cycle execution");
         assert!(!host.initializing.get());
         drop(executing);
@@ -924,9 +898,9 @@ mod tests {
             runtime: Arc::downgrade(&runtime),
             fail: Arc::clone(&fail),
         };
-        host.context::<FailingClone>(options.clone()).unwrap();
+        host.context::<FailingClone, Infallible>(|| Ok(options.clone())).unwrap();
         fail.store(true, Ordering::Relaxed);
-        let error = host.context::<FailingClone>(options).err().unwrap();
+        let error = host.context::<FailingClone, Infallible>(|| Ok(options)).err().unwrap();
         assert_eq!(error.to_string(), "clone failed");
     }
 }

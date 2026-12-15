@@ -89,7 +89,7 @@ impl RuntimeDriverHost {
         C: IoContext,
         F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
     {
-        let context = self.host.context_with::<C, _>(options_provider).map_err(|error| match error {
+        let context = self.host.context::<C, _>(options_provider).map_err(|error| match error {
             ContextError::Options(error) => Error::new(error),
             ContextError::Unavailable => Error::io_context_unavailable(),
             ContextError::Driver(error) => fail_runtime(&self.dispatcher, error),

@@ -128,7 +128,7 @@ fn benchmark_create(criterion: &mut Criterion) {
             driver_host,
             |(_runtime, host)| {
                 // Borrow the fixture so host shutdown remains outside the timing.
-                black_box(host.context_with::<PrimaryContext, Infallible>(|| Ok(())))
+                black_box(host.context::<PrimaryContext, Infallible>(|| Ok(())))
             },
             BatchSize::SmallInput,
         );
@@ -139,13 +139,13 @@ fn benchmark_create(criterion: &mut Criterion) {
                 let fixture = driver_host();
                 fixture
                     .1
-                    .context_with::<PrimaryContext, Infallible>(|| Ok(()))
+                    .context::<PrimaryContext, Infallible>(|| Ok(()))
                     .expect("primary setup succeeds");
                 fixture
             },
             |(_runtime, host)| {
                 // Borrow the fixture so host shutdown remains outside the timing.
-                black_box(host.context_with::<SecondaryContext, Infallible>(|| Ok(())))
+                black_box(host.context::<SecondaryContext, Infallible>(|| Ok(())))
             },
             BatchSize::SmallInput,
         );
@@ -155,7 +155,7 @@ fn benchmark_create(criterion: &mut Criterion) {
             || {
                 let (runtime, first_host) = driver_host();
                 first_host
-                    .context_with::<PrimaryContext, Infallible>(|| Ok(()))
+                    .context::<PrimaryContext, Infallible>(|| Ok(()))
                     .expect("first worker setup succeeds");
                 let thread = ThreadBuilder::default().build(current().id());
                 let second_host = runtime
@@ -166,7 +166,7 @@ fn benchmark_create(criterion: &mut Criterion) {
             },
             |(_runtime, _first_host, second_host)| {
                 // Borrow the fixture so host shutdown remains outside the timing.
-                black_box(second_host.context_with::<PrimaryContext, Infallible>(|| Ok(())))
+                black_box(second_host.context::<PrimaryContext, Infallible>(|| Ok(())))
             },
             BatchSize::SmallInput,
         );
@@ -176,7 +176,7 @@ fn benchmark_create(criterion: &mut Criterion) {
             driver_host,
             |(_runtime, host)| {
                 // Borrow the fixture so host shutdown remains outside the timing.
-                black_box(host.context_with::<UnavailableContext, _>(|| Err(io::Error::other("unavailable"))))
+                black_box(host.context::<UnavailableContext, _>(|| Err(io::Error::other("unavailable"))))
             },
             BatchSize::SmallInput,
         );

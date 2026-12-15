@@ -21,7 +21,7 @@
 //! driver when that worker first requests the type. Starting initialization
 //! does not claim the primary role.
 //!
-//! [`DriverHost::context_with`] keeps options construction lazy. An options
+//! [`DriverHost::context`] keeps options construction lazy. An options
 //! provider error makes that context type unavailable for the runtime's
 //! lifetime without stopping the runtime. Once the shared context is published,
 //! driver creation failure is fatal because the runtime committed to that I/O

@@ -27,7 +27,7 @@ published. Each [`DriverHost`][__link2] then creates and caches its worker-local
 driver when that worker first requests the type. Starting initialization
 does not claim the primary role.
 
-[`DriverHost::context_with`][__link3] keeps options construction lazy. An options
+[`DriverHost::context`][__link3] keeps options construction lazy. An options
 provider error makes that context type unavailable for the runtime’s
 lifetime without stopping the runtime. Once the shared context is published,
 driver creation failure is fatal because the runtime committed to that I/O
@@ -58,11 +58,11 @@ host.execute_cycle(Duration::ZERO)?;
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_host">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbW61bXjOdAicbiKh587k92OIbD3565AM4esEbHDvpYUwpN45hZIGCbGFydHlfaW9faG9zdGUwLjguMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbeFihEC2X5gobU7EOv6qtW3YbjMv0WXk4esgblbv2mEK-4oNhZIGCbGFydHlfaW9faG9zdGUwLjguMA
  [__link0]: https://docs.rs/arty
  [__link1]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=IoRuntime
  [__link2]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=DriverHost
- [__link3]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=DriverHost::context_with
+ [__link3]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=DriverHost::context
  [__link4]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=ContextError
  [__link5]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=IoRuntime
  [__link6]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=DriverHost
