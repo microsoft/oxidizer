@@ -110,8 +110,8 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: Send + Sync,
     {
-        let s = slice.as_ref();
-        self.impl_alloc_slice_smart_with::<AtomicStrong, T, _>(s.len(), |i| s[i].clone())
+        let slice = slice.as_ref();
+        self.impl_alloc_slice_smart_with::<AtomicStrong, T, _>(slice.len(), |i| slice[i].clone())
     }
 
     /// Allocate a slice of `len` elements in a chunk via `f(i)`.
@@ -119,8 +119,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// # Panics
     ///
     /// Panics if the underlying allocator fails or if the `align_of::<T>()` is at least 32 KiB.
-    /// If `f` panics, already-initialized elements are dropped (drop guard) and the
-    /// panic propagates.
+    /// If `f` panics, already-initialized elements are dropped and the panic
+    /// propagates.
     ///
     /// # Example
     ///
@@ -215,12 +215,10 @@ impl<A: Allocator + Clone> Arena<A> {
         I::IntoIter: ExactSizeIterator,
         A: Send + Sync,
     {
-        let it = iter.into_iter();
-        let len = it.len();
-        self.impl_alloc_slice_smart_iter::<AtomicStrong, T, _>(len, it)
+        let iter = iter.into_iter();
+        let len = iter.len();
+        self.impl_alloc_slice_smart_iter::<AtomicStrong, T, _>(len, iter)
     }
-
-    // ===== `Rc<[T]>` mirror (non-atomic, no Send/Sync bound) =====
 
     /// Copy `slice` into a chunk and return an [`Rc`].
     ///
@@ -299,8 +297,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     #[inline]
     pub fn try_alloc_slice_clone_rc<T: Clone>(&self, slice: impl AsRef<[T]>) -> Result<Rc<[T], A>, AllocError> {
-        let s = slice.as_ref();
-        self.impl_alloc_slice_smart_with::<LocalStrong, T, _>(s.len(), |i| s[i].clone())
+        let slice = slice.as_ref();
+        self.impl_alloc_slice_smart_with::<LocalStrong, T, _>(slice.len(), |i| slice[i].clone())
     }
 
     /// Allocate an [`Rc`] slice of `len` elements initialized by `f(i)`.
@@ -394,28 +392,29 @@ impl<A: Allocator + Clone> Arena<A> {
         I: IntoIterator<Item = T>,
         I::IntoIter: ExactSizeIterator,
     {
-        let it = iter.into_iter();
-        let len = it.len();
-        self.impl_alloc_slice_smart_iter::<LocalStrong, T, _>(len, it)
+        let iter = iter.into_iter();
+        let len = iter.len();
+        self.impl_alloc_slice_smart_iter::<LocalStrong, T, _>(len, iter)
     }
 
-    // ===== shared generic implementations (return a thin payload pointer) =====
-
-    /// Copy path: no element-drop runs, but we take the family's chunk
-    /// refcount and reserve the strong-count prefix. Adopts the finished
-    /// payload into `S`'s smart pointer ([`Arc`] or [`Rc`]).
+    /// Copies a slice into a smart owner selected by `S`.
+    ///
+    /// No element drops run during initialization. The method reserves the
+    /// allocation's strong-count prefix and retains the hosting chunk before
+    /// adopting the payload into [`Arc`] or [`Rc`].
     #[inline]
     fn impl_alloc_slice_smart_copy<S: Strong, T: Copy>(&self, src: &[T]) -> Result<S::Ptr<[T], A>, AllocError> {
         let thin = self.alloc_slice_smart_copy_raw::<S, T>(src)?;
-        // SAFETY: `alloc_slice_smart_copy_raw` returns a thin pointer to a
-        // fully-initialized `[T]` whose chunk prefix holds a strong count of 1
-        // and whose hosting chunk it took a `+1` on; the pointer lies in the
-        // chunk's first tile. That is exactly `S::adopt`'s contract.
+        // SAFETY: `alloc_slice_smart_copy_raw` fully initializes the slice.
+        // The allocation prefix holds an initial strong count of 1, and the
+        // hosting chunk received a separate reference. The pointer lies in
+        // the chunk's first tile. These facts satisfy `S::adopt`.
         Ok(unsafe { S::adopt::<[T], A>(thin) })
     }
 
-    /// Raw copy path returning the thin payload pointer (before adoption into a
-    /// smart pointer). Split out so the single `S::adopt` lives in
+    /// Copies a slice and returns its thin payload pointer.
+    ///
+    /// The caller adopts the pointer. This keeps the sole `S::adopt` call in
     /// [`Self::impl_alloc_slice_smart_copy`].
     #[inline]
     fn alloc_slice_smart_copy_raw<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<u8>, AllocError> {
@@ -434,9 +433,11 @@ impl<A: Allocator + Clone> Arena<A> {
         self.alloc_slice_smart_copy_refill::<S, T>(src, len, payload_bytes)
     }
 
-    /// Cold continuation of [`Self::impl_alloc_slice_smart_copy`]: compute the
-    /// worst-case refill hint, then refill (or fall back to a dedicated
-    /// oversized chunk) and retry until the reservation succeeds or fails.
+    /// Refills or allocates oversized storage for a smart-slice copy.
+    ///
+    /// The helper uses the worst-case refill hint and retries normal
+    /// allocations until one succeeds. Oversized requests use a dedicated
+    /// chunk.
     #[cold]
     #[inline(never)]
     fn alloc_slice_smart_copy_refill<S: Strong, T: Copy>(
@@ -470,21 +471,23 @@ impl<A: Allocator + Clone> Arena<A> {
         }
     }
 
-    /// Closure-fill path: `T::drop` (if any) runs eagerly via
-    /// `drop_in_place::<[T]>` on the smart pointer's last reference. Adopts the
-    /// finished payload into `S`'s smart pointer ([`Arc`] or [`Rc`]).
+    /// Fills a smart slice and returns an owner selected by `S`.
+    ///
+    /// The owner's last release drops `T` values eagerly before adopting the
+    /// payload into [`Arc`] or [`Rc`].
     #[inline]
     fn impl_alloc_slice_smart_with<S: Strong, T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<S::Ptr<[T], A>, AllocError> {
         let thin = self.alloc_slice_smart_with_raw::<S, T, F>(len, f)?;
-        // SAFETY: `alloc_slice_smart_with_raw` returns a thin pointer to a
-        // fully-initialized `[T]` whose chunk prefix holds a strong count of 1
-        // and whose hosting chunk it took a `+1` on; the pointer lies in the
-        // chunk's first tile. That is exactly `S::adopt`'s contract.
+        // SAFETY: `alloc_slice_smart_with_raw` fully initializes the slice.
+        // The allocation prefix holds an initial strong count of 1, and the
+        // hosting chunk received a separate reference. The pointer lies in
+        // the chunk's first tile. These facts satisfy `S::adopt`.
         Ok(unsafe { S::adopt::<[T], A>(thin) })
     }
 
-    /// Raw closure-fill path returning the thin payload pointer (before
-    /// adoption). Split out so the single `S::adopt` lives in
+    /// Fills a slice and returns its thin payload pointer.
+    ///
+    /// The caller adopts the pointer. This keeps the sole `S::adopt` call in
     /// [`Self::impl_alloc_slice_smart_with`].
     #[inline]
     fn alloc_slice_smart_with_raw<S: Strong, T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<NonNull<u8>, AllocError> {
@@ -498,30 +501,29 @@ impl<A: Allocator + Clone> Arena<A> {
         self.alloc_slice_smart_with_refill::<S, T, F>(len, f)
     }
 
-    /// Cold continuation of [`Self::impl_alloc_slice_smart_with`]: compute the
-    /// worst-case refill hint, then refill (or fall back to a dedicated
-    /// oversized chunk) and retry until the reservation succeeds or fails.
+    /// Refills or allocates oversized storage for closure-filled smart slices.
+    ///
+    /// The helper uses the worst-case refill hint and retries normal
+    /// allocations until one succeeds. Oversized requests use a dedicated
+    /// chunk.
     #[cold]
     #[inline(never)]
     fn alloc_slice_smart_with_refill<S: Strong, T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<NonNull<u8>, AllocError> {
         let bytes_needed = worst_case_strong_slice_payload::<S, T>(len);
-        let mut f = Some(f);
         loop {
             if let Some((uninit, chunk_ptr)) = self.try_reserve_arc_slice::<S, T>(len) {
                 let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let f = f.take().expect("with closure taken twice");
                 let slice_ptr = uninit.init_with_ptr(f);
                 let _ = chunk_ref.forget();
                 return Ok(slice_ptr.cast::<u8>());
             }
             if self.is_oversized(bytes_needed) {
-                let fclosure = f.take().expect("with closure taken twice");
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
                     let (ticket, _chunk) = mutator
                         .try_alloc_arc_slice::<S, T>(len)
                         .expect("dedicated oversized chunk sized to fit slice + strong prefix");
                     let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    let slice_ptr = ticket.init_with_ptr(fclosure);
+                    let slice_ptr = ticket.init_with_ptr(f);
                     let _ = chunk_ref.forget();
                     slice_ptr.cast::<u8>()
                 });

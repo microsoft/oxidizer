@@ -4,25 +4,30 @@
 #![expect(clippy::inline_always, reason = "hot bump-allocator helpers must inline into their callers")]
 
 use alloc::sync::Arc as StdArc;
+use core::any::type_name;
 use core::cell::Cell;
 use core::fmt;
+use core::panic::{RefUnwindSafe, UnwindSafe};
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
 use crate::AllocError;
 
-#[cfg(test)]
-mod state_tests;
-use crate::arena_builder::ArenaBuilder;
+use crate::arena_builder::{ArenaBuilder, MIN_MAX_NORMAL_ALLOC};
 #[cfg(any(test, feature = "stats"))]
 use crate::arena_stats::ArenaStats;
-use crate::internal::chunk::Chunk;
+#[cfg(any(test, feature = "bytemuck"))]
+use crate::bytemuck::BytemuckView;
+use crate::internal::chunk::{Chunk, max_bump_extent};
 use crate::internal::chunk_mutator::ChunkMutator;
 use crate::internal::chunk_provider::{ChunkProvider, ChunkProviderConfig};
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::constants::{CHUNK_ALIGN, MAX_NORMAL_ALLOC, SizeClass};
 use crate::internal::current_chunk::CurrentChunk;
+#[cfg(any(test, feature = "zerocopy"))]
+use crate::zerocopy::ZerocopyView;
+use retired_local::RetiredLocalChunks;
 
 /// Surplus of chunk strong refs the arena pre-credits to the
 /// chunk's atomic `ref_count` at install time. The arena tracks
@@ -43,27 +48,6 @@ use crate::internal::current_chunk::CurrentChunk;
 /// chunk retire.
 const LARGE_SHARED_REF_SURPLUS: u32 = 1 << 30;
 
-#[cfg(test)]
-mod align_guard_tests;
-mod alloc_growable;
-#[cfg(any(test, feature = "hashbrown"))]
-mod alloc_hashbrown;
-pub(crate) mod alloc_prefixed;
-mod alloc_slice_arc;
-mod alloc_slice_box;
-mod alloc_slice_ref;
-mod alloc_str;
-mod alloc_uninit;
-#[cfg(any(test, feature = "dst"))]
-mod alloc_unsized;
-#[cfg(any(test, feature = "utf16"))]
-mod alloc_utf16;
-pub(crate) mod alloc_value;
-mod reserve;
-mod retired_local;
-
-use retired_local::RetiredLocalChunks;
-
 /// A flexible bump allocator.
 ///
 /// Allocates large chunks of memory from an underlying allocator and parcels them out
@@ -77,7 +61,7 @@ use retired_local::RetiredLocalChunks;
 /// the normal chunk pool and get their own one-shot chunk sized
 /// exactly to fit the request).
 ///
-/// For non-default configuration — preallocated local/shared capacity,
+/// For non-default configuration — preallocated chunk capacity,
 /// a custom backing allocator, an outstanding-bytes budget, or a
 /// different oversized-allocation cutover — use [`Arena::builder`].
 ///
@@ -91,15 +75,17 @@ use retired_local::RetiredLocalChunks;
 /// assert_eq!(*x, 42);
 /// ```
 pub struct Arena<A: Allocator + Clone = Global> {
-    /// Currently-installed chunk. Always populated — preloaded at
-    /// construction and refilled before every successful allocation.
+    /// Currently-installed chunk. Construction leaves it empty, and normal
+    /// allocation installs a chunk on demand. Reset may rewind an exclusively
+    /// owned chunk or leave the slot empty.
     /// [`CurrentChunk`] encapsulates the `UnsafeCell` access patterns so
     /// the hot path is a plain `self.current.borrow()`.
     ///
     /// A single chunk backs every allocation style. Arena-lifetime
-    /// allocations (the [`Alloc`](crate::Alloc) handles) drop their values
-    /// eagerly; each `Box` or shared `Arc`/`Rc` owner family holds one chunk
-    /// reference and drops its value when its final owner goes away. The two
+    /// allocations (the [`Alloc`](crate::Alloc) handles) run their value
+    /// destructors when dropped unless the caller forgets the handle. Each
+    /// `Box` or shared `Arc`/`Rc` owner family holds one chunk reference and
+    /// drops its value when its final owner goes away. The two
     /// allocation styles coexist in the same chunk.
     current: CurrentChunk<A>,
 
@@ -171,8 +157,8 @@ pub struct Arena<A: Allocator + Clone = Global> {
 // Arena state transitions leave the arena usable when they unwind. The
 // allocator is shared with escaped handles, so it must itself be safe through
 // shared references.
-impl<A: Allocator + Clone + core::panic::RefUnwindSafe> core::panic::RefUnwindSafe for Arena<A> {}
-impl<A: Allocator + Clone + core::panic::RefUnwindSafe> core::panic::UnwindSafe for Arena<A> {}
+impl<A: Allocator + Clone + RefUnwindSafe> RefUnwindSafe for Arena<A> {}
+impl<A: Allocator + Clone + RefUnwindSafe> UnwindSafe for Arena<A> {}
 
 impl Arena<Global> {
     /// Create an empty [`Global`]-backed arena with default configuration.
@@ -197,18 +183,23 @@ impl Arena<Global> {
 
     /// Fallible variant of [`Self::new`].
     ///
+    /// Construction is lazy and does not request backing storage. To receive
+    /// an allocation error during construction, use a capacity-configured
+    /// builder and [`ArenaBuilder::try_build`].
+    ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails while
-    /// preallocating the initial chunks.
+    /// Propagates any error reported during construction.
     ///
     /// # Example
     ///
     /// ```
-    /// let Ok(arena) = multitude::Arena::try_new() else {
-    ///     panic!("allocation failed");
-    /// };
-    /// assert_eq!(*arena.alloc(1), 1);
+    /// fn example() -> Result<(), multitude::AllocError> {
+    ///     let arena = multitude::Arena::try_new()?;
+    ///     assert_eq!(*arena.try_alloc(1)?, 1);
+    ///     Ok(())
+    /// }
+    /// example().unwrap();
     /// ```
     // #[gamma::skip(fn_value.ok_default, tag = "equivalent", reason = "Both paths construct the same lazy Global arena with the default configuration, without allocating a chunk.")]
     #[inline]
@@ -256,10 +247,10 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Create an empty arena backed by `allocator` with default configuration.
     ///
-    /// # Panics
-    ///
-    /// Panics if the backing allocator fails while preallocating the
-    /// initial chunks.
+    /// Construction does not request backing storage; the first normal
+    /// allocation acquires a chunk. To request up-front storage with reported
+    /// allocation failures, configure [`Self::builder_in`] with
+    /// [`ArenaBuilder::with_capacity`] and call [`ArenaBuilder::try_build`].
     ///
     /// # Example
     ///
@@ -279,19 +270,24 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Fallible variant of [`Self::new_in`].
     ///
+    /// Construction is lazy and does not request backing storage. Use
+    /// [`Self::builder_in`] with a nonzero capacity when the first backing
+    /// allocation must be reported by construction.
+    ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails while
-    /// preallocating the initial chunks.
+    /// Propagates any error reported during construction.
     ///
     /// # Example
     ///
     /// ```
     /// use allocator_api2::alloc::Global;
-    /// let Ok(arena) = multitude::Arena::try_new_in(Global) else {
-    ///     panic!("arena construction failed");
-    /// };
-    /// assert_eq!(*arena.alloc(6), 6);
+    /// fn example() -> Result<(), multitude::AllocError> {
+    ///     let arena = multitude::Arena::try_new_in(Global)?;
+    ///     assert_eq!(*arena.try_alloc(6)?, 6);
+    ///     Ok(())
+    /// }
+    /// example().unwrap();
     /// ```
     #[inline]
     pub fn try_new_in(allocator: A) -> Result<Self, AllocError>
@@ -310,6 +306,11 @@ impl<A: Allocator + Clone> Arena<A> {
         reason = "Result return is part of try_from_config's contract; callers propagate the error"
     )]
     pub(crate) fn try_from_config(allocator: A, max_normal_alloc: usize, byte_budget: Option<usize>) -> Result<Self, AllocError> {
+        let upper = max_bump_extent::<A>();
+        assert!(
+            (MIN_MAX_NORMAL_ALLOC..=upper).contains(&max_normal_alloc),
+            "max_normal_alloc must be in [{MIN_MAX_NORMAL_ALLOC}, {upper}], got {max_normal_alloc}",
+        );
         let config = ChunkProviderConfig::new(byte_budget.unwrap_or(usize::MAX), max_normal_alloc);
         let provider = ChunkProvider::new(allocator, config);
         Ok(Self {
@@ -423,20 +424,15 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Reset the arena for a new allocation phase.
     ///
-    /// Retired chunks return their bytes to the chunk cache unless outstanding
-    /// smart pointers keep them alive. A current chunk used only for
-    /// arena-lifetime allocations is retained and rewound in place; a current
-    /// chunk that handed out owning pointers is detached so those owners keep
-    /// their prior-generation values alive.
+    /// Reset releases the arena's references to retired chunks. It rewinds a
+    /// solely owned current chunk and detaches a current chunk that another
+    /// owner still holds. A final release can make a chunk eligible for the
+    /// cache, but other owners can keep its storage alive.
     ///
-    /// Given that this takes `&mut self`, the borrow checker ensures no
-    /// outstanding [`Alloc`](crate::Alloc) handles can still be live — each one
-    /// borrows the arena, and each runs its value's destructor eagerly when
-    /// dropped, so all reference destructors have already run by the time
-    /// `reset` is callable. Outstanding `Arc`/`Rc`/`Box` handles allocated before
-    /// the reset keep their backing chunks alive independently. `reset` itself
-    /// runs no destructors; it is purely a bulk cursor rewind and
-    /// ownership-state transition.
+    /// An [`Alloc`](crate::Alloc) runs its value's destructor when dropped.
+    /// Forgetting that handle skips the destructor. Reset does not inspect
+    /// values or run their destructors; it only changes chunk ownership and
+    /// cursors.
     ///
     /// # Example
     ///
@@ -463,7 +459,7 @@ impl<A: Allocator + Clone> Arena<A> {
 
         // The common local-only generation has no retired chunks to release
         // and no owning pointers to detach.
-        let _ = self.current.borrow().rewind();
+        _ = self.current.borrow().rewind();
         self.current_has_reference.set(false);
         Self::record_reset(self);
     }
@@ -477,7 +473,7 @@ impl<A: Allocator + Clone> Arena<A> {
             // No owning pointer escaped from the current chunk. The exclusive
             // arena borrow also proves every arena-lifetime handle is gone, so
             // retaining the pre-credited mutator and rewinding it is safe.
-            let _ = self.current.borrow().rewind();
+            _ = self.current.borrow().rewind();
         } else {
             let displaced = self.current.replace_mut(ChunkMutator::<A>::empty());
             // Return the unused pre-credited surplus and the mutator's +1 with
@@ -505,9 +501,7 @@ impl<A: Allocator + Clone> Arena<A> {
     #[inline]
     const fn record_reset(_: &Self) {}
 
-    /// Returns a [`ZerocopyView`](crate::zerocopy::ZerocopyView)
-    /// providing safe zero-initialized allocation for types implementing
-    /// [`zerocopy::FromZeros`](::zerocopy::FromZeros).
+    /// Enables zero-initialized allocation for [`zerocopy::FromZeros`](::zerocopy::FromZeros) types.
     ///
     /// # Example
     ///
@@ -523,13 +517,11 @@ impl<A: Allocator + Clone> Arena<A> {
     #[cfg_attr(docsrs, doc(cfg(feature = "zerocopy")))]
     #[inline]
     #[must_use]
-    pub const fn zerocopy(&self) -> crate::zerocopy::ZerocopyView<'_, A> {
-        crate::zerocopy::ZerocopyView::new(self)
+    pub const fn zerocopy(&self) -> ZerocopyView<'_, A> {
+        ZerocopyView::new(self)
     }
 
-    /// Returns a [`BytemuckView`](crate::bytemuck::BytemuckView)
-    /// providing safe zero-initialized allocation for types implementing
-    /// [`bytemuck::Zeroable`](::bytemuck::Zeroable).
+    /// Enables zero-initialized allocation for [`bytemuck::Zeroable`](::bytemuck::Zeroable) types.
     ///
     /// # Example
     ///
@@ -545,8 +537,8 @@ impl<A: Allocator + Clone> Arena<A> {
     #[cfg_attr(docsrs, doc(cfg(feature = "bytemuck")))]
     #[inline]
     #[must_use]
-    pub const fn bytemuck(&self) -> crate::bytemuck::BytemuckView<'_, A> {
-        crate::bytemuck::BytemuckView::new(self)
+    pub const fn bytemuck(&self) -> BytemuckView<'_, A> {
+        BytemuckView::new(self)
     }
 
     /// Borrow the current mutator for a single bump attempt. Used by the hot
@@ -602,7 +594,10 @@ impl<A: Allocator + Clone> Arena<A> {
             cap <= CHUNK_ALIGN,
             "the cap may only be lowered: raising it would let the guards accept alignments no chunk can satisfy"
         );
-        assert!(cap >= 4, "alignment cap must leave room for a non-zero smart-pointer cap");
+        assert!(
+            cap >= 4,
+            "alignment cap must leave room for a valid payload alignment below the smart-pointer cap"
+        );
         self.align_cap.set(cap);
     }
 
@@ -731,10 +726,7 @@ impl<A: Allocator + Clone> Arena<A> {
         min_payload: usize,
         do_alloc: impl FnOnce(&ChunkMutator<A>, NonNull<Chunk<A>>) -> R,
     ) -> Result<R, AllocError> {
-        let chunk = self.provider.acquire_oversized(min_payload)?;
-        // SAFETY: `acquire_oversized` returns a refcount-1 chunk; the `+1`
-        // moves into the temporary mutator.
-        let mutator = unsafe { ChunkMutator::<A>::from_owned(chunk) };
+        let (mutator, chunk) = self.acquire_oversized_shared_mutator(min_payload)?;
         Ok(do_alloc(&mutator, chunk))
     }
 
@@ -772,9 +764,7 @@ impl<A: Allocator + Clone> Arena<A> {
         min_payload: usize,
         do_alloc: impl FnOnce(&ChunkMutator<A>) -> R,
     ) -> Result<R, AllocError> {
-        let chunk = self.provider.acquire_oversized(min_payload)?;
-        // SAFETY: `acquire_oversized` returns a refcount-1 chunk.
-        let mutator = unsafe { ChunkMutator::<A>::from_owned(chunk) };
+        let (mutator, _) = self.acquire_oversized_shared_mutator(min_payload)?;
         let result = do_alloc(&mutator);
         // Retain the mutator (and its `+1`) for the `&Arena` lifetime.
         self.retired_local.push(mutator);
@@ -792,10 +782,8 @@ impl<A: Allocator + Clone> Arena<A> {
     #[cold]
     #[inline(never)]
     fn acquire_oversized_local_mutator(&self, min_payload: usize) -> Result<ChunkMutator<A>, AllocError> {
-        let chunk = self.provider.acquire_oversized(min_payload)?;
-        // SAFETY: `acquire_oversized` returns a refcount-1 chunk; the `+1`
-        // moves into the mutator.
-        Ok(unsafe { ChunkMutator::<A>::from_owned(chunk) })
+        let (mutator, _) = self.acquire_oversized_shared_mutator(min_payload)?;
+        Ok(mutator)
     }
 
     /// Retains an oversized reference mutator obtained from
@@ -899,12 +887,20 @@ impl<A: Allocator + Clone> Drop for Arena<A> {
 
 impl<A: Allocator + Clone> fmt::Debug for Arena<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Arena").finish_non_exhaustive()
+        let full_name = type_name::<Self>();
+        let name = full_name
+            .split('<')
+            .next()
+            .expect("type names are nonempty")
+            .rsplit("::")
+            .next()
+            .expect("type names contain a final identifier");
+        f.debug_struct(name).finish_non_exhaustive()
     }
 }
 
-/// Convert a fallible alloc result to its `Ok` value, panicking on
-/// `Err` with the canonical multitude allocator-failure message.
+/// Converts a fallible allocation result into its value while preserving the
+/// allocation error in panic diagnostics.
 pub(crate) trait ExpectAlloc<T> {
     fn expect_alloc(self) -> T;
 }
@@ -915,10 +911,9 @@ impl<T> ExpectAlloc<T> for Result<T, AllocError> {
     #[cfg_attr(coverage_nightly, coverage(off))]
     fn expect_alloc(self) -> T {
         #[expect(clippy::panic, reason = "documented panic path of the panicking alloc API")]
-        #[expect(clippy::match_wild_err_arm, reason = "documented panic path of the panicking alloc API")]
         match self {
             Ok(v) => v,
-            Err(_) => panic!("multitude: allocator returned AllocError"),
+            Err(error) => panic!("multitude: allocation failed: {error}"),
         }
     }
 }
@@ -943,3 +938,24 @@ pub(crate) use panic_alloc;
 fn expect_alloc<T>(r: Result<T, AllocError>) -> T {
     (r).expect_alloc()
 }
+
+#[cfg(test)]
+mod align_guard_tests;
+mod alloc_growable;
+#[cfg(any(test, feature = "hashbrown"))]
+mod alloc_hashbrown;
+pub(crate) mod alloc_prefixed;
+mod alloc_slice_arc;
+mod alloc_slice_box;
+mod alloc_slice_ref;
+mod alloc_str;
+mod alloc_uninit;
+#[cfg(any(test, feature = "dst"))]
+mod alloc_unsized;
+#[cfg(any(test, feature = "utf16"))]
+mod alloc_utf16;
+pub(crate) mod alloc_value;
+mod reserve;
+mod retired_local;
+#[cfg(test)]
+mod state_tests;

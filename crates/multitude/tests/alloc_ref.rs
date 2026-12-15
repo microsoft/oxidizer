@@ -616,7 +616,7 @@ fn try_alloc_returns_err_on_failing_allocator() {
 }
 
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "multitude: allocation failed:")]
 fn alloc_panics_on_failing_allocator() {
     let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
     let _ = arena.alloc(0_u32);

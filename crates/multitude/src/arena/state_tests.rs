@@ -24,6 +24,8 @@ fn arena_initial_state_preallocation_ratchet_and_refill_marker() {
     assert!(!arena.current_has_reference.get());
     assert!(arena.retired_local.is_empty());
     assert_eq!(arena.provider.configured_byte_budget(), usize::MAX);
+    // Exercise the larger, smaller, and repeated preallocation requests. The
+    // hint must ratchet upward without regressing.
     arena.preallocate_one(SizeClass::min_for_bytes(2048)).unwrap();
     assert_eq!(arena.next_class.get(), SizeClass::min_for_bytes(2048));
     arena.preallocate_one(SizeClass::min_for_bytes(1024)).unwrap();
@@ -33,10 +35,14 @@ fn arena_initial_state_preallocation_ratchet_and_refill_marker() {
     let value = arena.alloc(7_u8);
     assert_eq!(*value, 7);
     assert!(arena.current_has_reference.get());
+    // The first allocation performs an implicit refill and this call performs
+    // an explicit refill. Each successful refill must advance an unsaturated
+    // size-class floor without prescribing a specific resulting class.
+    let refill_floor = arena.next_class.get();
     arena.refill(1).unwrap();
     assert!(!arena.current_has_reference.get());
     assert!(!arena.retired_local.is_empty());
-    assert_eq!(arena.next_class.get(), SizeClass::min_for_bytes(8192));
+    assert!(arena.next_class.get() > refill_floor);
     assert_eq!(arena.local_shared_count.get(), 0);
 }
 

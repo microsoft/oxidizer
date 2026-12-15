@@ -2913,7 +2913,7 @@ mod allocation_and_conversion {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn utf16_string_insert_panics_from_grow_to_at_least() {
         let arena = Arena::builder_in(FailingAllocator::new(1)).build();
         let mut s = Utf16String::from_in("a", &arena);

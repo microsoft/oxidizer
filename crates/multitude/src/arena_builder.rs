@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use core::any::type_name;
 use core::fmt;
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::internal::chunk::max_bump_extent;
 use crate::internal::constants::{MAX_NORMAL_ALLOC, MIN_CHUNK_BYTES, SizeClass};
 use crate::{AllocError, Arena};
 
@@ -145,16 +145,10 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
         }
     }
 
-    /// Validate this builder's configuration. Panics if any knob is
-    /// out of range.
+    /// Validates settings owned by the builder. The arena validates its
+    /// allocator-specific normal-allocation cutoff during construction.
     #[cold]
     fn validate(&self) {
-        let upper = max_bump_extent::<A>();
-        assert!(
-            (MIN_MAX_NORMAL_ALLOC..=upper).contains(&self.max_normal_alloc),
-            "max_normal_alloc must be in [{MIN_MAX_NORMAL_ALLOC}, {upper}], got {}",
-            self.max_normal_alloc,
-        );
         assert!(
             self.capacity == 0 || self.capacity >= MIN_CHUNK_BYTES,
             "with_capacity(bytes) must be either 0 or at least {MIN_CHUNK_BYTES}, got {}",
@@ -202,10 +196,14 @@ impl<A: Allocator + Clone> ArenaBuilder<A> {
     /// # Example
     ///
     /// ```
-    /// let Ok(arena) = multitude::Arena::builder().try_build() else {
-    ///     panic!("arena construction failed");
-    /// };
-    /// assert_eq!(*arena.alloc(2), 2);
+    /// fn example() -> Result<(), multitude::AllocError> {
+    ///     let arena = multitude::Arena::builder()
+    ///         .with_capacity(4096)
+    ///         .try_build()?;
+    ///     assert_eq!(*arena.try_alloc(2)?, 2);
+    ///     Ok(())
+    /// }
+    /// example().unwrap();
     /// ```
     #[cold]
     pub fn try_build(self) -> Result<Arena<A>, AllocError>
@@ -243,7 +241,15 @@ pub(crate) fn resolve_preallocation(capacity: usize) -> Option<(SizeClass, NonZe
 )]
 impl<A: Allocator + Clone> fmt::Debug for ArenaBuilder<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ArenaBuilder")
+        let full_name = type_name::<Self>();
+        let name = full_name
+            .split('<')
+            .next()
+            .expect("type names are nonempty")
+            .rsplit("::")
+            .next()
+            .expect("type names contain a final identifier");
+        f.debug_struct(name)
             .field("max_normal_alloc", &self.max_normal_alloc)
             .field("byte_budget", &self.byte_budget)
             .field("capacity", &self.capacity)

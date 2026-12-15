@@ -20,16 +20,14 @@ use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::thin_dst::{self, Strong};
 use crate::internal::uninit::copy_bytes_nonoverlapping;
 
-/// Byte size of the inline element-count prefix written immediately
-/// before every prefixed-shared payload.
+/// Byte size of the inline element-count prefix.
 pub(in crate::arena) const PREFIX_BYTES: usize = mem::size_of::<usize>();
 
-/// Worst-case byte budget for a thin-pointer smart-slice allocation of
-/// `len` elements of type `T` (used by [`Arc<[T]>`](crate::Arc) /
-/// [`Box<[T]>`](crate::Box) refill hints).
+/// Budgets a length-prefixed [`Box<[T]>`](crate::Box) allocation.
 ///
-/// Includes the length prefix + payload alignment slack + payload
-/// bytes. Saturates at `usize::MAX` on overflow.
+/// The budget includes the length prefix, payload alignment slack, and payload
+/// bytes. Use `worst_case_strong_slice_payload` for strong-counted `Arc<[T]>`
+/// and `Rc<[T]>` allocations. It saturates at `usize::MAX` on overflow.
 #[inline]
 pub(in crate::arena) fn worst_case_thin_slice_payload<T>(len: usize) -> usize {
     let elem_size = mem::size_of::<T>();
@@ -46,8 +44,8 @@ pub(in crate::arena) fn worst_case_thin_slice_payload<T>(len: usize) -> usize {
 impl<A: Allocator + Clone> Arena<A> {
     /// Byte-specialized length-prefixed allocation for `Box<str>`.
     ///
-    /// The reservation is always nonzero (`PREFIX_BYTES + max(len, 1)`), so
-    /// this can bypass generic alignment and ZST probes.
+    /// The one-byte payload floor keeps the returned payload address inside the
+    /// chunk for empty strings, which header recovery requires.
     #[inline(always)]
     pub(in crate::arena) fn impl_alloc_prefixed_shared_bytes(&self, src: &[u8]) -> Result<NonNull<u8>, AllocError> {
         let payload_bytes = src.len().max(1);
@@ -77,11 +75,11 @@ impl<A: Allocator + Clone> Arena<A> {
         }
     }
 
-    /// Reserves `PREFIX_BYTES + max(src.len() * size_of::<T>(),
-    /// align_of::<T>())` bytes in the current chunk, writes the
-    /// length prefix (unaligned) and the payload, bumps the chunk's
-    /// strong refcount by one for the new smart pointer, and returns a
-    /// thin `NonNull<T>` to the first payload element.
+    /// Copies a slice into a length-prefixed smart-pointer reservation.
+    ///
+    /// The helper writes the prefix and payload, takes the chunk reference for
+    /// the new smart pointer, and returns a pointer to the first payload
+    /// element.
     ///
     /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
     /// module docs.
@@ -195,18 +193,23 @@ impl<A: Allocator + Clone> Arena<A> {
     }
 }
 
-/// Worst-case byte budget for a strong-prefixed smart-pointer slice/prefixed
-/// payload of `len` elements, parameterized by the strong-count policy `S`
-/// ([`AtomicStrong`](thin_dst::AtomicStrong) for [`Arc`](crate::Arc),
-/// [`LocalStrong`](thin_dst::LocalStrong) for [`Rc`](crate::Rc)): shared
-/// strong count + slice-length prefix + payload + front alignment slack
-/// (`S::block_align`). Shared by the `Arc`/`Rc` `[T]`, `str`, and `Utf16Str`
-/// allocation paths (and the growable-buffer freeze prefix, which budgets for
-/// the `Arc` layout as the superset). Using `S::block_align` keeps the hint
-/// tight for `Rc`'s sub-4-byte alignments instead of over-budgeting at the
-/// `Arc` 4-byte strong-count floor.
+/// Budgets a strong-counted, length-prefixed slice allocation.
+///
+/// The budget covers the strong count, slice metadata, payload, and front
+/// alignment slack. It serves `Arc`/`Rc` slices, `str`, and the growable-buffer
+/// freeze prefix.
+#[cfg_attr(
+    any(test, feature = "utf16"),
+    doc = "The [`Utf16Str`](crate::strings::Utf16Str) allocator uses this budget when the `utf16` feature is enabled."
+)]
+#[cfg_attr(
+    not(any(test, feature = "utf16")),
+    doc = "The `Utf16Str` allocator uses this budget when the `utf16` feature is enabled."
+)]
+/// `S::block_align` keeps the hint tight for `Rc`'s sub-4-byte alignments
+/// instead of over-budgeting at the `Arc` strong-count floor.
 #[inline]
-pub(crate) fn worst_case_strong_slice_payload<S: thin_dst::Strong, T>(len: usize) -> usize {
+pub(crate) fn worst_case_strong_slice_payload<S: Strong, T>(len: usize) -> usize {
     let align = mem::align_of::<T>();
     let value_bytes = mem::size_of::<T>().saturating_mul(len).max(1);
     thin_dst::strong_prefix_bytes_for(align, mem::size_of::<usize>())
@@ -214,9 +217,7 @@ pub(crate) fn worst_case_strong_slice_payload<S: thin_dst::Strong, T>(len: usize
         .saturating_add(S::block_align(align))
 }
 
-/// Write the length prefix (unaligned `usize`) at `base` and copy
-/// `src` immediately after, returning a thin pointer to the first
-/// payload element.
+/// Writes a length-prefixed payload and returns its first element.
 ///
 /// Shared between the in-arena fast paths and their dedicated-oversized
 /// paths; isolating the unsafe write to one place keeps the call sites

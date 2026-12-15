@@ -2415,7 +2415,7 @@ mod fallible_allocation {
 
     #[cfg(feature = "std")]
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_copy_panics_when_refill_fails() {
         let alloc = common::FailingAllocator::new(1);
         let arena = Arena::new_in(alloc);
@@ -5972,14 +5972,14 @@ mod public_surface_behavior {
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_box(0_u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_box_with_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_box_with(|| 0_u32);
@@ -6163,70 +6163,70 @@ mod public_surface_behavior {
     // shows as covered.
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_arc(0_u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_arc_with_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_arc_with(|| 0_u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_copy_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_copy_arc([0_u8; 4]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_clone_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_clone_arc([1_u32, 2]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_fill_with_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_fill_with_arc::<u32, _>(4, |i| i as u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_fill_iter_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_fill_iter_arc([1_u32, 2, 3]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_str_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_str("hi");
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_str_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_str_arc("hi");
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_str_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_str_box("hi");
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_string_with_capacity_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_string_with_capacity(64);
@@ -7003,7 +7003,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn string_replace_range_panics_from_grow_to_at_least() {
         let arena = Arena::builder_in(FailingAllocator::new(1)).build();
         let mut s = ArenaString::from_in("a", &arena);
@@ -7025,14 +7025,14 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn vec_with_capacity_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let _v: ArenaVec<'_, u8, _> = arena.alloc_vec_with_capacity(8);
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn vec_into_arc_panics_on_shared_allocator_error() {
         let arena = Arena::builder_in(SendFailingAllocator::new(1)).build();
         // Fill most of the first chunk, then split: the tail has no freeze
@@ -7057,7 +7057,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn vec_into_box_panics_on_zst_drop_alloc_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut v = arena.alloc_vec::<DropZst>();

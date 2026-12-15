@@ -635,28 +635,28 @@ mod allocation_layouts {
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_copy_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_slice_copy_box([0_u8; 4]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_clone_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_slice_clone_box([1_u32, 2]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_fill_with_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_slice_fill_with_box::<u32, _>(4, |i| i as u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_fill_iter_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_slice_fill_iter_box([1_u32, 2, 3]);

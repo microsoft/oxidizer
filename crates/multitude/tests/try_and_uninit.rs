@@ -81,7 +81,7 @@ fn try_uninit_family_errors_on_alloc_failure() {
 }
 
 #[test]
-#[should_panic(expected = "AllocError")]
+#[should_panic(expected = "the backing allocator failed to provide memory")]
 fn alloc_uninit_panics_on_alloc_failure() {
     let arena = Arena::new_in(FailingAllocator::new(0));
     let _ = arena.alloc_uninit::<u64>();
@@ -220,7 +220,7 @@ fn vec_try_methods_error_on_alloc_failure() {
 }
 
 #[test]
-#[should_panic(expected = "AllocError")]
+#[should_panic(expected = "the backing allocator failed to provide memory")]
 fn vec_insert_panics_on_alloc_failure() {
     let arena = Arena::new_in(FailingAllocator::new(1));
     let mut v = arena.alloc_vec::<u32>();

@@ -21,14 +21,17 @@ use crate::{Alloc, AllocError};
 impl<A: Allocator + Clone> Arena<A> {
     /// Allocate uninitialized space for a `T`, returning `Alloc<MaybeUninit<T>>`.
     ///
-    /// The arena-lifetime analog of [`Self::alloc_uninit_box`]: write the value
-    /// (e.g. via [`MaybeUninit::write`]) then read it back with
-    /// [`MaybeUninit::assume_init_mut`].
+    /// Write the value after allocation, for example with
+    /// [`MaybeUninit::write`].
     ///
     /// The slot holds `MaybeUninit<T>`, which has no drop glue, so the inner
     /// value's destructor is **never** run, even when the [`Alloc`] is dropped.
-    /// If you need drop-on-drop semantics use [`Self::alloc`] / [`Self::alloc_with`],
-    /// or freeze into a [`Box`](crate::Box) / [`Arc`](crate::Arc) / [`Rc`](crate::Rc).
+    /// If the initialized value must be destroyed with an owner, allocate it
+    /// through [`Self::alloc_uninit_box`], [`Self::alloc_uninit_arc`], or
+    /// [`Self::alloc_uninit_rc`] and fully initialize it before calling the
+    /// owner's `assume_init`. Their fallible variants have the same rule.
+    /// For an initialized arena-bound value, use [`Self::alloc`] or
+    /// [`Self::alloc_with`].
     ///
     /// # Panics
     ///
@@ -40,8 +43,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     /// let arena = multitude::Arena::new();
     /// let mut value = arena.alloc_uninit::<u32>();
-    /// value.write(42);
-    /// assert_eq!(unsafe { value.assume_init_ref() }, &42);
+    /// let initialized = value.write(42);
+    /// assert_eq!(*initialized, 42);
     /// ```
     #[inline]
     pub fn alloc_uninit<T>(&self) -> Alloc<'_, MaybeUninit<T>> {
@@ -62,8 +65,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// let Ok(mut value) = arena.try_alloc_uninit::<u32>() else {
     ///     panic!("allocation failed");
     /// };
-    /// value.write(42);
-    /// assert_eq!(unsafe { value.assume_init_ref() }, &42);
+    /// let initialized = value.write(42);
+    /// assert_eq!(*initialized, 42);
     /// ```
     #[inline]
     pub fn try_alloc_uninit<T>(&self) -> Result<Alloc<'_, MaybeUninit<T>>, AllocError> {
@@ -199,12 +202,15 @@ impl<A: Allocator + Clone> Arena<A> {
 }
 
 impl<A: Allocator + Clone> Arena<A> {
-    /// Allocate uninitialized `T` storage in an arena-backed [`Box`](crate::Box). The caller must
-    /// initialize the value (e.g., via [`MaybeUninit::write`]) before
+    /// Allocates uninitialized `T` storage in an arena-backed [`Box`](crate::Box).
+    ///
+    /// Initialize the value, for example with [`MaybeUninit::write`], before
     /// calling [`Box::<MaybeUninit<T>, A>::assume_init`].
     ///
-    /// Dropping `Box<MaybeUninit<T>>` without `assume_init` is sound and does
-    /// not run `T::drop` (`MaybeUninit<T>` has no drop glue).
+    /// You can safely drop the wrapper without initializing it. Dropping an
+    /// unconverted wrapper does not destroy an already-written `T`; if
+    /// initialization does not transfer ownership through `assume_init`, the
+    /// caller must arrange that cleanup.
     ///
     /// # Panics
     ///
@@ -290,11 +296,11 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Allocate uninitialized `T` storage in an arena-backed [`Arc`](crate::Arc).
     ///
-    /// Dropping `Arc<MaybeUninit<T>>` without `assume_init` is sound
-    /// (`MaybeUninit<T>` has no drop glue); after
-    /// `assume_init`, dropping the last `Arc<T>` runs `T::drop` eagerly
-    /// via `drop_in_place::<T>` (see [`Arc`](crate::Arc)'s per-pointer
-    /// reference counting).
+    /// You can safely drop the owner without initializing it. Dropping an
+    /// unconverted owner does not destroy an already-written `T`; if
+    /// initialization does not transfer ownership through `assume_init`, the
+    /// caller must arrange that cleanup. After conversion, dropping the last
+    /// `Arc<T>` runs `T::drop`.
     ///
     /// # Panics
     ///
@@ -396,11 +402,11 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Allocate `len` uninitialized `T` slots in an arena-backed [`Arc`](crate::Arc).
     ///
-    /// Dropping `Arc<[MaybeUninit<T>]>`
-    /// without `assume_init` is sound (`MaybeUninit<T>` has no drop
-    /// glue); after `assume_init`, dropping the last `Arc<[T]>` runs the
-    /// element destructors eagerly via `drop_in_place::<[T]>` (see
-    /// [`Arc`](crate::Arc)'s per-pointer reference counting).
+    /// You can safely drop the owner without initializing its elements.
+    /// Dropping an unconverted owner does not destroy already-written
+    /// elements; arrange cleanup before dropping it unless ownership is
+    /// transferred through `assume_init`. After conversion, dropping the last
+    /// `Arc<[T]>` runs the element destructors.
     ///
     /// # Panics
     ///
@@ -499,8 +505,6 @@ impl<A: Allocator + Clone> Arena<A> {
     {
         self.try_alloc_slice_fill_with_arc::<MaybeUninit<T>, _>(len, |_| MaybeUninit::zeroed())
     }
-
-    // ===== `Rc<MaybeUninit<T>>` / `Rc<[MaybeUninit<T>]>` mirror =====
 
     /// Allocate uninitialized `T` storage in an arena-backed [`Rc`](crate::Rc). See [`Self::alloc_uninit_arc`].
     ///
@@ -668,8 +672,10 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Allocate `len` uninitialized `T` slots in an arena-backed [`Box`](crate::Box).
     ///
-    /// Dropping `Box<[MaybeUninit<T>]>` without `assume_init` is sound and does
-    /// not run any element destructors (`MaybeUninit<T>` has no drop glue).
+    /// You can safely drop the owner without initializing its elements.
+    /// Dropping an unconverted owner does not destroy already-written
+    /// elements; arrange cleanup before dropping it unless ownership is
+    /// transferred through `assume_init`.
     ///
     /// # Panics
     ///
@@ -755,10 +761,11 @@ impl<A: Allocator + Clone> Arena<A> {
 }
 
 impl<A: Allocator + Clone> Arena<A> {
-    /// Allocate uninitialized `T` storage in a pinned [`Box`](crate::Box). Pair with
-    /// [`Box::assume_init_pin`](crate::Box::assume_init_pin) once
-    /// initialization completes to obtain `Pin<Box<T, A>>` without
-    /// ever moving the value off-arena.
+    /// Allocates uninitialized `T` storage in a pinned [`Box`](crate::Box).
+    ///
+    /// After initialization completes, call
+    /// [`Box::assume_init_pin`](crate::Box::assume_init_pin) to obtain
+    /// `Pin<Box<T, A>>` without moving the value off-arena.
     ///
     /// # Panics
     ///

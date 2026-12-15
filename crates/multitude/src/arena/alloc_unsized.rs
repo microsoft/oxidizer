@@ -4,10 +4,10 @@
 //! DST (unsized) value allocation API on [`Arena`].
 //!
 //! Implements the `alloc_dst_arc`, `alloc_dst_rc`, and `alloc_dst_box`
-//! families under the `dst` Cargo feature. Slice lengths are stored in the
-//! chunk prefix, while trait-object vtable pointers are stored in each
-//! smart-pointer handle. `Arc` and `Rc` run `T`'s destructor eagerly on the
-//! last clone via `drop_in_place::<T>`; `Box` does so in its own `Drop`.
+//! families under the `dst` Cargo feature. The APIs support slice-like and
+//! trait-object metadata when the caller supplies matching metadata.
+//! `Arc` and `Rc` run `T`'s destructor on the last
+//! strong owner via `drop_in_place::<T>`; `Box` does so in its own `Drop`.
 
 use core::alloc::Layout;
 use core::pin::Pin;
@@ -24,12 +24,12 @@ use crate::rc::Rc;
 use crate::{AllocError, SmartPointerPointee};
 
 impl<A: Allocator + Clone> Arena<A> {
-    /// Allocate a possibly-unsized `T` and return an `Arc<T, A>`.
+    /// Initializes a DST in arena storage with shared ownership.
     ///
     /// The closure `init` receives a typed fat pointer to the buffer
     /// (built from `(thin_ptr, metadata)`) and is responsible for
     /// writing a valid `T` through it. `T`'s destructor runs eagerly (via
-    /// `drop_in_place::<T>`) when the last `Arc` clone is dropped.
+    /// `drop_in_place::<T>`) when the last `Arc` owner is dropped.
     ///
     /// For sized `T`, prefer [`Self::alloc_arc`] / [`Self::alloc_arc_with`].
     ///
@@ -38,8 +38,9 @@ impl<A: Allocator + Clone> Arena<A> {
     /// Panics if the backing allocator fails, if `layout.align()` is at least
     /// 32 KiB, or if `init` panics.
     ///
-    /// If `init` panics after initializing resources, this function does not
-    /// run destructors for those partially initialized contents.
+    /// If `init` panics, the arena manages the reserved storage but does not
+    /// drop values that `init` wrote. The initializer must arrange their
+    /// cleanup during unwind when they own resources.
     ///
     /// # Safety
     ///
@@ -97,9 +98,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Panics
     ///
-    /// Panics from the allocator or `init` propagate. If `init` panics after
-    /// initializing resources, this function does not run destructors for
-    /// those partially initialized contents.
+    /// See the panic-cleanup contract in [`Self::alloc_dst_arc`].
     ///
     /// # Safety
     ///
@@ -141,12 +140,12 @@ impl<A: Allocator + Clone> Arena<A> {
         unsafe { self.impl_alloc_dst_arc::<T>(layout, metadata, init) }
     }
 
-    /// Allocate a possibly-unsized `T` and return a [`Box<T, A>`](crate::Box).
-    /// See [`Self::alloc_dst_arc`] for the contract.
+    /// Initializes a DST in arena storage with sole ownership.
     ///
-    /// The resulting [`Box`](crate::Box) is the sole owner, so it runs
-    /// `T`'s destructor when it is dropped (the `Arc` variants run it
-    /// when the last clone is dropped; both are eager).
+    /// The resulting [`Box`](crate::Box) is the sole owner and runs `T`'s
+    /// destructor when dropped. Shared owners run it when their last strong
+    /// owner is dropped. See [`Self::alloc_dst_arc`] for the initialization
+    /// and panic-cleanup contract.
     ///
     /// # Panics
     ///
@@ -195,9 +194,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Panics
     ///
-    /// Panics from the allocator or `init` propagate. If `init` panics after
-    /// initializing resources, this function does not run destructors for
-    /// those partially initialized contents.
+    /// See the panic-cleanup contract in [`Self::alloc_dst_arc`].
     ///
     /// # Safety
     ///
@@ -236,7 +233,7 @@ impl<A: Allocator + Clone> Arena<A> {
         unsafe { self.impl_alloc_dst_box::<T>(layout, metadata, init) }
     }
 
-    /// Allocate a possibly-unsized `T` in an [`Rc<T, A>`](crate::Rc).
+    /// Initializes a DST in arena storage with shared local ownership.
     ///
     /// This is the non-atomic, single-thread sibling of [`Self::alloc_dst_arc`]. `T`
     /// needs no `Send`/`Sync` bound.
@@ -289,9 +286,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Panics
     ///
-    /// Panics from the allocator or `init` propagate. If `init` panics after
-    /// initializing resources, this function does not run destructors for
-    /// those partially initialized contents.
+    /// See the panic-cleanup contract in [`Self::alloc_dst_arc`].
     ///
     /// # Safety
     ///
@@ -400,7 +395,6 @@ impl<A: Allocator + Clone> Arena<A> {
         let total = payload_offset.checked_add(value_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
         // Include alignment slack so the retry fits the chosen chunk.
         let refill_hint = total.saturating_add(layout.align());
-        let mut init = Some(init);
         loop {
             if let Some((reservation, chunk_ptr)) = self.current().try_alloc_with_chunk(
                 total,
@@ -409,7 +403,6 @@ impl<A: Allocator + Clone> Arena<A> {
                     1,
                 ),
             ) {
-                let init = init.take().expect("init taken twice");
                 let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
                 // SAFETY: `reservation` is fresh exclusive storage; metadata
                 // is written before `init` receives the fat payload pointer.
@@ -421,7 +414,6 @@ impl<A: Allocator + Clone> Arena<A> {
                 return Ok(unsafe { Box::from_raw_with_metadata(payload_nn, metadata) });
             }
             if self.is_oversized(refill_hint) {
-                let init = init.take().expect("init taken twice");
                 return self.alloc_oversized_shared_with(refill_hint, |mutator, chunk_ptr| {
                     let (reservation, _chunk) = mutator
                         .try_alloc_with_chunk(
@@ -501,10 +493,8 @@ impl<A: Allocator + Clone> Arena<A> {
         let payload_bytes = layout.size().max(1);
         let refill_hint = worst_case_strong_dst::<S>(payload_bytes, value_align, meta_bytes);
 
-        let mut init = Some(init);
         loop {
             if let Some((value_ptr, chunk_ptr)) = self.current().try_alloc_arc_dst::<S>(payload_bytes, value_align, meta_bytes) {
-                let init = init.take().expect("init taken twice");
                 let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
                 // SAFETY: `value_ptr` is fresh payload storage with a
                 // strong prefix; metadata is written before `init`.
@@ -514,7 +504,6 @@ impl<A: Allocator + Clone> Arena<A> {
             }
 
             if self.is_oversized(refill_hint) {
-                let init = init.take().expect("init taken twice");
                 return self.alloc_oversized_shared_with(refill_hint, |mutator, chunk_ptr| {
                     let (value_ptr, _chunk) = mutator
                         .try_alloc_arc_dst::<S>(payload_bytes, value_align, meta_bytes)
@@ -541,7 +530,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// Typical use: pinning an `Arc<[T]>` whose slice contents must
     /// stay at a fixed address (e.g. for `Pin`-projecting code). Trait objects
-    /// are also supported; their vtable is carried in the returned handle.
+    /// are also supported when the supplied metadata matches the value.
     ///
     /// # Panics
     ///
@@ -733,8 +722,8 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// `Pin` variant of [`Self::alloc_dst_box`].
     ///
-    /// Trait objects are supported; their vtable is carried in the returned
-    /// handle.
+    /// Trait objects are supported when the supplied metadata matches the
+    /// value.
     ///
     /// # Panics
     ///

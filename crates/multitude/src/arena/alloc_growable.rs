@@ -15,8 +15,9 @@ use crate::strings::{FromUtf16Error, String};
 use crate::vec::Vec;
 
 impl<A: Allocator + Clone> Arena<A> {
-    /// Create a new, empty growable [`String`](crate::strings::String) backed by this
-    /// arena. No allocation is performed until the first push.
+    /// Create an empty arena-backed [`String`](crate::strings::String).
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -46,8 +47,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     /// let arena = multitude::Arena::new();
     /// let mut s = arena.alloc_string_with_capacity(64);
-    /// s.push_str("preallocated");
     /// assert!(s.capacity() >= 64);
+    /// s.push_str("preallocated");
     /// ```
     #[must_use]
     #[inline]
@@ -95,9 +96,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf8(b"hello") else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena.alloc_string_from_utf8(b"hello")
+    ///     .expect("valid UTF-8 example input");
     /// assert_eq!(&*value, "hello");
     /// ```
     pub fn alloc_string_from_utf8(&self, bytes: impl AsRef<[u8]>) -> Result<String<'_, A>, core::str::Utf8Error> {
@@ -209,7 +209,9 @@ impl<A: Allocator + Clone> Arena<A> {
     }
 
     /// Decode native-endian UTF-16 `units` into a fresh arena [`String`].
-    /// The arena-bound analog of [`std::string::String::from_utf16`].
+    ///
+    /// This is the arena-bound analog of
+    /// [`std::string::String::from_utf16`].
     ///
     /// # Errors
     ///
@@ -225,9 +227,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf16([0x0041, 0x03A9]) else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena.alloc_string_from_utf16([0x0041, 0x03A9])
+    ///     .expect("valid UTF-16 example input");
     /// assert_eq!(&*value, "AΩ");
     /// ```
     pub fn alloc_string_from_utf16(&self, units: impl AsRef<[u16]>) -> Result<String<'_, A>, core::char::DecodeUtf16Error> {
@@ -284,8 +285,10 @@ impl<A: Allocator + Clone> Arena<A> {
         Ok(out)
     }
 
-    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`String`]. The
-    /// arena-bound analog of [`std::string::String::from_utf16le`].
+    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`String`].
+    ///
+    /// This is the arena-bound analog of
+    /// [`std::string::String::from_utf16le`].
     ///
     /// # Errors
     ///
@@ -301,17 +304,18 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf16le([b'A', 0, b'B', 0]) else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena.alloc_string_from_utf16le([b'A', 0, b'B', 0])
+    ///     .expect("valid little-endian UTF-16 example input");
     /// assert_eq!(&*value, "AB");
     /// ```
     pub fn alloc_string_from_utf16le(&self, bytes: impl AsRef<[u8]>) -> Result<String<'_, A>, FromUtf16Error> {
         self.alloc_string_from_utf16_bytes(bytes.as_ref(), false)
     }
 
-    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`String`]. The
-    /// arena-bound analog of [`std::string::String::from_utf16be`].
+    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`String`].
+    ///
+    /// This is the arena-bound analog of
+    /// [`std::string::String::from_utf16be`].
     ///
     /// # Errors
     ///
@@ -327,16 +331,15 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// ```
     /// let arena = multitude::Arena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf16be([0, b'A', 0, b'B']) else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena.alloc_string_from_utf16be([0, b'A', 0, b'B'])
+    ///     .expect("valid big-endian UTF-16 example input");
     /// assert_eq!(&*value, "AB");
     /// ```
     pub fn alloc_string_from_utf16be(&self, bytes: impl AsRef<[u8]>) -> Result<String<'_, A>, FromUtf16Error> {
         self.alloc_string_from_utf16_bytes(bytes.as_ref(), true)
     }
 
-    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`String`] (lossy).
+    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`String`].
     ///
     /// Odd trailing bytes and unpaired surrogates are replaced with `U+FFFD`. The
     /// arena-bound analog of [`std::string::String::from_utf16le_lossy`].
@@ -376,7 +379,7 @@ impl<A: Allocator + Clone> Arena<A> {
         self.try_alloc_string_from_utf16_bytes_lossy(bytes.as_ref(), false)
     }
 
-    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`String`] (lossy).
+    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`String`].
     ///
     /// Odd trailing bytes and unpaired surrogates are replaced with `U+FFFD`. The
     /// arena-bound analog of [`std::string::String::from_utf16be_lossy`].
@@ -416,15 +419,12 @@ impl<A: Allocator + Clone> Arena<A> {
         self.try_alloc_string_from_utf16_bytes_lossy(bytes.as_ref(), true)
     }
 
-    /// Shared body for the byte-oriented UTF-16 constructors. `big_endian`
-    /// selects the byte order used to assemble each `u16` code unit.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "FromUtf16Error is intentionally opaque; the DecodeUtf16Error carries no extra recoverable detail"
-    )]
+    /// Decodes byte-oriented UTF-16 with the selected byte order.
+    ///
+    /// `big_endian` selects how each pair of bytes becomes a code unit.
     fn alloc_string_from_utf16_bytes(&self, bytes: &[u8], big_endian: bool) -> Result<String<'_, A>, FromUtf16Error> {
         if !bytes.len().is_multiple_of(2) {
-            return Err(FromUtf16Error::new());
+            return Err(FromUtf16Error::odd_byte_length());
         }
         let mut out = self.alloc_string_with_capacity(bytes.len() / 2);
         let units = bytes.as_chunks::<2>().0.iter().map(|&raw| {
@@ -435,18 +435,25 @@ impl<A: Allocator + Clone> Arena<A> {
             }
         });
         for unit in char::decode_utf16(units) {
-            out.push(unit.map_err(|_| FromUtf16Error::new())?);
+            out.push(unit.map_err(|_decode_error| FromUtf16Error::unpaired_surrogate())?);
         }
         Ok(out)
     }
 
-    /// Shared body for the lossy byte-oriented UTF-16 constructors.
+    /// Decodes byte-oriented UTF-16 lossily with the selected byte order.
     fn alloc_string_from_utf16_bytes_lossy(&self, bytes: &[u8], big_endian: bool) -> String<'_, A> {
         self.try_alloc_string_from_utf16_bytes_lossy(bytes, big_endian).expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_string_from_utf16_bytes_lossy`].
     fn try_alloc_string_from_utf16_bytes_lossy(&self, bytes: &[u8], big_endian: bool) -> Result<String<'_, A>, AllocError> {
+        if bytes.is_empty() {
+            return Ok(self.alloc_string());
+        }
+
+        // The extra byte is an initial estimate. It is not guaranteed
+        // capacity because replacement characters can require more UTF-8
+        // bytes than the decoded input.
         let mut out = self.try_alloc_string_with_capacity(bytes.len() / 2 + 1)?;
         let units = bytes.as_chunks::<2>().0.iter().map(|&raw| {
             if big_endian {
@@ -464,8 +471,9 @@ impl<A: Allocator + Clone> Arena<A> {
         Ok(out)
     }
 
-    /// Create a new, empty growable [`Vec`](crate::vec::Vec) backed by this arena.
-    /// No allocation is performed until the first push.
+    /// Create an empty arena-backed [`Vec`](crate::vec::Vec).
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -488,7 +496,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails or if the data alignment is at least 32 KiB.
+    /// Panics if capacity allocation fails.
     /// Use [`Self::try_alloc_vec_with_capacity`] for a fallible variant.
     ///
     /// # Example
@@ -496,10 +504,10 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     /// let arena = multitude::Arena::new();
     /// let mut v = arena.alloc_vec_with_capacity::<u32>(100);
+    /// assert!(v.capacity() >= 100);
     /// for i in 0..50 {
     ///     v.push(i);
     /// }
-    /// assert!(v.capacity() >= 100);
     /// ```
     #[must_use]
     #[inline]
@@ -511,8 +519,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if the data alignment
-    /// is at least 32 KiB.
+    /// Returns [`AllocError`] if capacity allocation fails.
     ///
     /// # Example
     ///

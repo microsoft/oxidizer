@@ -800,7 +800,7 @@ fn utf16_surrogate_boundaries_and_editing() {
     assert_eq!(tail.into_rc_utf16_str().to_string(), "\u{10000}\u{10ffff}zé");
     assert_eq!(
         arena.alloc_string_from_utf16le([0x00, 0xd8]).unwrap_err().to_string(),
-        "invalid UTF-16: odd byte length or unpaired surrogate"
+        "invalid UTF-16: unpaired surrogate"
     );
 }
 

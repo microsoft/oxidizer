@@ -17,8 +17,9 @@ use hashbrown::{DefaultHashBuilder, HashMap, HashSet};
 use super::Arena;
 
 impl<A: Allocator + Clone> Arena<A> {
-    /// Create a new, empty [`hashbrown::HashMap`] backed by this arena. No
-    /// allocation is performed until the first insertion.
+    /// Create an empty arena-backed [`hashbrown::HashMap`].
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -41,8 +42,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     /// let arena = multitude::Arena::new();
     /// let mut map = arena.alloc_hash_map_with_capacity::<u32, u32>(16);
-    /// map.insert(1, 10);
     /// assert!(map.capacity() >= 16);
+    /// map.insert(1, 10);
     /// ```
     #[must_use]
     #[inline]
@@ -50,8 +51,9 @@ impl<A: Allocator + Clone> Arena<A> {
         HashMap::with_capacity_in(capacity, self)
     }
 
-    /// Create a new, empty [`hashbrown::HashSet`] backed by this arena. No
-    /// allocation is performed until the first insertion.
+    /// Create an empty arena-backed [`hashbrown::HashSet`].
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -74,8 +76,8 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     /// let arena = multitude::Arena::new();
     /// let mut set = arena.alloc_set_with_capacity::<u32>(16);
-    /// set.insert(7);
     /// assert!(set.capacity() >= 16);
+    /// set.insert(7);
     /// ```
     #[must_use]
     #[inline]

@@ -89,12 +89,12 @@ impl<A: Allocator + Clone> Arena<A> {
         Some(unsafe { ticket.rebind() })
     }
 
-    /// Try to reserve uninitialized storage for one `T` in the current
-    /// chunk. The returned ticket is consumed by the caller
-    /// before the chunk's refcount is incremented for the smart pointer.
-    /// The chunk pointer is returned alongside the ticket so callers
-    /// can take a +1 refcount on it without re-asserting that the
-    /// current mutator owns a chunk.
+    /// Tries to reserve uninitialized storage for a smart-pointer value.
+    ///
+    /// The caller must acquire a guarded chunk reference before invoking user
+    /// initialization or consuming the ticket. On success, initialization
+    /// transfers that reference to the smart-pointer owner; on unwind, the
+    /// guard releases it.
     #[inline(always)]
     pub(in crate::arena) fn try_reserve_shared<T>(&self) -> Option<(Uninit<'_, T>, NonNull<Chunk<A>>)> {
         let mutator = self.current();

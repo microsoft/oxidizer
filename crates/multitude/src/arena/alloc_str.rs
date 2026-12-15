@@ -42,8 +42,8 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Copy `s` into an arena-backed [`Arc<str, A>`](crate::Arc).
     ///
-    /// `Arc<str, A>` is a thin 8-byte refcounted smart pointer to the UTF-8
-    /// data in the arena. Clone is **O(1)**.
+    /// The ref-counted owner points to UTF-8 data in the arena and supports
+    /// constant-time cloning.
     ///
     /// # Panics
     ///
@@ -66,12 +66,11 @@ impl<A: Allocator + Clone> Arena<A> {
         self.try_alloc_str_arc(s).expect_alloc()
     }
 
-    /// Copy `s` into the arena and return a [`Box<str, A>`](crate::Box) smart pointer.
+    /// Copy `s` into an arena-backed [`Box<str, A>`](crate::Box).
     ///
-    /// `Box<str, A>` is a thin 8-byte owned, mutable string. Compared
-    /// to [`Self::alloc_str_arc`]: the box is `!Clone` (single-owner)
-    /// but supports `&mut str` access and releases its chunk hold the
-    /// moment it is dropped.
+    /// The box uniquely owns the string, supports exclusive string access, and
+    /// releases its chunk hold when dropped. It cannot be cloned like
+    /// [`Self::alloc_str_arc`].
     ///
     /// # Panics
     ///
@@ -239,11 +238,11 @@ impl<A: Allocator + Clone> Arena<A> {
         Ok(unsafe { Alloc::from_mut(slot) })
     }
 
-    /// Closure-free fast path for `alloc_str` / `try_alloc_str`. Mirrors
-    /// `impl_alloc_value`: a `const PANIC: bool` parameter monomorphizes
-    /// the error arm to either `panic_alloc!()` or `?`. Because `u8` has
-    /// no drop, there is no `needs_drop` branch — the body is the
-    /// minimal bump + memcpy + UTF-8 retag.
+    /// Copies a string through the fallible reservation fast path.
+    ///
+    /// The public wrapper chooses how to handle [`AllocError`]. This helper
+    /// either reserves and copies immediately or delegates to the cold refill
+    /// path.
     #[inline(always)]
     fn alloc_str_raw(&self, s: &str) -> Result<&mut str, AllocError> {
         let len = s.len();
@@ -273,8 +272,7 @@ impl<A: Allocator + Clone> Arena<A> {
                     // mutator's borrow; we hand back a raw pointer + len so
                     // the lifetime can be re-attached to `&Arena` once the
                     // mutator is parked in `retired_local`.
-                    let r: &mut str = ticket.init_copy_from_str(s);
-                    NonNull::from(r)
+                    NonNull::from(ticket.init_copy_from_str(s))
                 })?;
                 // SAFETY: chunk retained in `retired_local` for `&self`;
                 // the bytes are valid UTF-8 (copied from `s`).
