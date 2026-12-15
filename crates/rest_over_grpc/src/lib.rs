@@ -345,7 +345,7 @@ pub mod handling {
 #[doc(hidden)]
 pub mod codegen_helpers {
     use base64::Engine as _;
-    pub use http::{HeaderMap, HeaderName, HeaderValue};
+    pub use http::{Extensions, HeaderMap, HeaderName, HeaderValue};
     pub use routerama::codegen_helpers::{InvalidPath, RouteMatch, scan_segments, split_verb, with_scanned_path};
     use serde_json::{Value, json};
 

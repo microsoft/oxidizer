@@ -32,6 +32,25 @@ pub trait Transcode: Sync {
         body: &[u8],
     ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send;
 
+    /// Like [`try_transcode`](Self::try_transcode), but also forwards incoming
+    /// HTTP request [`Extensions`](http::Extensions) to the handler.
+    ///
+    /// The default implementation discards `extensions` and delegates to
+    /// [`try_transcode`](Self::try_transcode). Generated transcoders override
+    /// this method to populate [`Context::request_extensions`](crate::handling::Context::request_extensions)
+    /// (and, via the `tonic` bridge, `tonic::Request::extensions_mut()`).
+    fn try_transcode_with_extensions(
+        &self,
+        method: &str,
+        target: &str,
+        headers: http::HeaderMap,
+        extensions: http::Extensions,
+        body: &[u8],
+    ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
+        let _ = extensions;
+        self.try_transcode(method, target, headers, body)
+    }
+
     /// Transcodes a request, returning a JSON `404` for an unmatched route.
     ///
     /// The runnable [`basic_transcode` example] demonstrates both unary and
@@ -51,6 +70,23 @@ pub trait Transcode: Sync {
                 .unwrap_or_else(|| TranscodeResponse::Unary(HttpResponse::not_found()))
         }
     }
+
+    /// Like [`transcode`](Self::transcode), but also forwards incoming HTTP
+    /// request [`Extensions`](http::Extensions) to the handler.
+    fn transcode_with_extensions(
+        &self,
+        method: &str,
+        target: &str,
+        headers: http::HeaderMap,
+        extensions: http::Extensions,
+        body: &[u8],
+    ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
+        async move {
+            self.try_transcode_with_extensions(method, target, headers, extensions, body)
+                .await
+                .unwrap_or_else(|| TranscodeResponse::Unary(HttpResponse::not_found()))
+        }
+    }
 }
 
 /// Forwards to the wrapped transcoder, so an `Arc`-shared `Transcoder` (cloned
@@ -64,6 +100,17 @@ impl<D: Transcode + Send> Transcode for std::sync::Arc<D> {
         body: &[u8],
     ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
         (**self).try_transcode(method, target, headers, body)
+    }
+
+    fn try_transcode_with_extensions(
+        &self,
+        method: &str,
+        target: &str,
+        headers: http::HeaderMap,
+        extensions: http::Extensions,
+        body: &[u8],
+    ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
+        (**self).try_transcode_with_extensions(method, target, headers, extensions, body)
     }
 }
 
@@ -135,5 +182,57 @@ mod tests {
     fn transcode_forwards_a_matched_streaming_response() {
         let response = futures::executor::block_on(StreamingRoute.transcode("GET", "/x", http::HeaderMap::new(), b""));
         assert_eq!(classify(response), ("streaming", http::StatusCode::OK));
+    }
+
+    #[test]
+    fn arc_and_default_transcode_with_extensions_forward_extensions() {
+        #[derive(Clone)]
+        struct Tag(&'static str);
+
+        struct EchoTag;
+
+        impl Transcode for EchoTag {
+            fn try_transcode(
+                &self,
+                _method: &str,
+                _target: &str,
+                _headers: http::HeaderMap,
+                _body: &[u8],
+            ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
+                core::future::ready(None)
+            }
+
+            fn try_transcode_with_extensions(
+                &self,
+                _method: &str,
+                _target: &str,
+                _headers: http::HeaderMap,
+                extensions: http::Extensions,
+                _body: &[u8],
+            ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
+                let tag = extensions.get::<Tag>().map_or("missing", |t| t.0);
+                core::future::ready(Some(TranscodeResponse::Unary(HttpResponse::ok_json(tag.as_bytes().to_vec()))))
+            }
+        }
+
+        let mut extensions = http::Extensions::new();
+        extensions.insert(Tag("verified"));
+
+        let transcoder = Arc::new(EchoTag);
+        let response =
+            futures::executor::block_on(transcoder.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), extensions, b""));
+        let TranscodeResponse::Unary(unary) = response else {
+            panic!("expected unary response");
+        };
+        assert_eq!(unary.body(), b"verified");
+
+        let missing = futures::executor::block_on(NoRoute.transcode_with_extensions(
+            "GET",
+            "/x",
+            http::HeaderMap::new(),
+            http::Extensions::new(),
+            b"",
+        ));
+        assert_eq!(classify(missing), ("unary", http::StatusCode::NOT_FOUND));
     }
 }

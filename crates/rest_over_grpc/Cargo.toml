@@ -21,6 +21,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_g
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "bytes::bytes::Bytes",
+    "http::extensions::Extensions",
     "http::method::Method",
     "http::header::map::HeaderMap",
     "http::header::name::HeaderName",

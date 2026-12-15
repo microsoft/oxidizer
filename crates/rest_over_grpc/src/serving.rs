@@ -364,7 +364,7 @@ where
     };
     let target = target_of(&parts.uri);
     let response = transcoder
-        .transcode(parts.method.as_str(), target, parts.headers, bytes.as_ref())
+        .transcode_with_extensions(parts.method.as_str(), target, parts.headers, parts.extensions, bytes.as_ref())
         .await;
     transcode_response_into_http(response)
 }

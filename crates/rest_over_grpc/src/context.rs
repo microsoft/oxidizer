@@ -5,7 +5,7 @@
 
 use core::mem;
 
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{Extensions, HeaderMap, HeaderName, HeaderValue};
 
 /// Request and response metadata for one handler invocation.
 ///
@@ -42,9 +42,14 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 #[derive(Clone, Default)]
 pub struct Context {
     request_headers: HeaderMap,
+    request_extensions: Extensions,
     response_headers: HeaderMap,
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "request extensions hold opaque middleware state and are intentionally omitted from Debug"
+)]
 impl core::fmt::Debug for Context {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // HeaderValue::Debug only masks values explicitly marked sensitive.
@@ -75,8 +80,73 @@ impl Context {
     pub fn new(request_headers: HeaderMap) -> Self {
         Self {
             request_headers,
+            request_extensions: Extensions::new(),
             response_headers: HeaderMap::new(),
         }
+    }
+
+    /// Attaches incoming request [`Extensions`] to this context.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use http::{Extensions, HeaderMap};
+    /// use rest_over_grpc::handling::Context;
+    ///
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert(42u32);
+    /// let cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
+    /// assert_eq!(cx.request_extensions().get::<u32>(), Some(&42));
+    /// ```
+    #[must_use]
+    pub fn with_request_extensions(mut self, request_extensions: Extensions) -> Self {
+        self.request_extensions = request_extensions;
+        self
+    }
+
+    /// The incoming request [`Extensions`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use http::{Extensions, HeaderMap};
+    /// use rest_over_grpc::handling::Context;
+    ///
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert("peer-id");
+    /// let cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
+    /// assert_eq!(cx.request_extensions().get::<&str>(), Some(&"peer-id"));
+    /// ```
+    #[must_use]
+    pub const fn request_extensions(&self) -> &Extensions {
+        &self.request_extensions
+    }
+
+    /// Returns the incoming request [`Extensions`] for mutation.
+    pub fn request_extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.request_extensions
+    }
+
+    /// Takes the request [`Extensions`] out of the context, leaving an empty
+    /// map in their place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use http::{Extensions, HeaderMap};
+    /// use rest_over_grpc::handling::Context;
+    ///
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert(7u32);
+    /// let mut cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
+    ///
+    /// let taken = cx.take_request_extensions();
+    /// assert_eq!(taken.get::<u32>(), Some(&7));
+    /// assert!(cx.request_extensions().is_empty());
+    /// ```
+    #[must_use]
+    pub fn take_request_extensions(&mut self) -> Extensions {
+        mem::take(&mut self.request_extensions)
     }
 
     /// The incoming request headers (the request-side gRPC metadata).
@@ -373,5 +443,27 @@ mod tests {
         cx.insert_response_header(header::LOCATION, HeaderValue::from_static("/x"));
         let headers = cx.into_response_headers();
         assert_eq!(headers.get(header::LOCATION).unwrap(), "/x");
+    }
+
+    #[test]
+    fn request_extensions_round_trip_mutate_and_take() {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct PeerId(&'static str);
+
+        let empty = Context::new(HeaderMap::new());
+        assert!(empty.request_extensions().is_empty());
+
+        let mut extensions = Extensions::new();
+        extensions.insert(PeerId("alice"));
+        let mut cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
+        assert_eq!(cx.request_extensions().get::<PeerId>(), Some(&PeerId("alice")));
+
+        cx.request_extensions_mut().insert(99u32);
+        assert_eq!(cx.request_extensions().get::<u32>(), Some(&99));
+
+        let taken = cx.take_request_extensions();
+        assert_eq!(taken.get::<PeerId>(), Some(&PeerId("alice")));
+        assert_eq!(taken.get::<u32>(), Some(&99));
+        assert!(cx.request_extensions().is_empty());
     }
 }
