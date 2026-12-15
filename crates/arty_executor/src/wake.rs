@@ -232,6 +232,7 @@ impl WakeSignal {
     }
 
     pub(crate) fn mark_recorded_poll(&self) {
+        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Only active tasks can be polled, and every active state already sets bit zero.")]
         self.schedule_state.fetch_or(RECORDED_POLL, atomic::Ordering::Relaxed);
     }
 
@@ -451,6 +452,23 @@ mod tests {
         signal.retire();
         drop(task);
         assert!(pool.is_empty());
+    }
+
+    #[test]
+    fn promoting_a_remote_notification_preserves_its_ready_time_and_recorded_poll() {
+        let pool = MultiPool::new();
+        let task = crate::allocate_test_task_in(&pool);
+        let (shared, _receiver) = WakeShared::new(Waker::noop().clone(), thread::current().id());
+        let signal = pin!(WakeSignal::new(shared, task.as_ptr()));
+        signal.mark_recorded_poll();
+
+        assert!(signal.begin_notification(true));
+        assert!(!signal.begin_notification(false));
+        signal.schedule_state.fetch_or(18 << READY_SHIFT, Ordering::Release);
+        assert!(signal.promote_remote_notification());
+        assert!(!signal.promote_remote_notification());
+        assert_eq!(signal.take_ready(), Some(EventTimestamp::from_ticks(17)));
+        assert!(signal.retire());
     }
 
     #[test]

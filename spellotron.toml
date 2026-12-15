@@ -1,0 +1,13 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[files]
+include = ["crates/**/*.rs", "crates/**/README.md"]
+
+[options]
+scope = ["doc-comment", "prose"]
+# Generated READMEs retain Rustdoc macro links that are not filesystem paths.
+markdown-links = false
+
+[vocabulary]
+word-files = [".spelling"]
