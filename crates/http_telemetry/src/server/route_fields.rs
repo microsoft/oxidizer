@@ -10,7 +10,7 @@ use observed::metadata::FieldDescriptor;
 use routerama::RouteTable;
 
 use super::layer::Server;
-use crate::interner::intern;
+use crate::interner::{intern, intern_data_class};
 
 pub(crate) struct RouteFields {
     pub(crate) route_resolver: Arc<dyn RouteTable + Send + Sync>,
@@ -27,7 +27,7 @@ impl RouteFields {
                 .map(|(name, data_class)| RouteParameter {
                     name: name.clone(),
                     descriptor: FieldDescriptor::log_only(intern(&format!("http.route.parameter.{name}"))),
-                    data_class: data_class.clone(),
+                    data_class: intern_data_class(data_class),
                 })
                 .collect(),
         })

@@ -24,8 +24,8 @@ use http_body::{Body, Frame};
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpResponse};
 use http_telemetry::Telemetry;
 use layered::{Execute, Layer, Service};
-use observed::{Sink, Value};
-use ohno::{ErrorExt, Labeled};
+use observed::Value;
+use ohno::Labeled;
 use tick::ClockControl;
 
 const BODY: &str = "http.response.body.content";
@@ -35,8 +35,8 @@ const BODY: &str = "http.response.body.content";
 fn sides(types: &[&'static str], limit: Option<usize>) -> [(Telemetry<Echoing>, Capture); 2] {
     let (server_sink, server_capture) = common::capture_sink();
     let (client_sink, client_capture) = common::capture_sink();
-    let server_layer = server(server_sink).log_response_bodies(types.iter().copied(), PUBLIC).unwrap();
-    let client_layer = client(client_sink).log_response_bodies(types.iter().copied(), PUBLIC).unwrap();
+    let server_layer = server(server_sink).log_response_bodies(common::media_types(types), PUBLIC);
+    let client_layer = client(client_sink).log_response_bodies(common::media_types(types), PUBLIC);
     let (server_layer, client_layer) = match limit {
         Some(limit) => (server_layer.body_size_limit(limit), client_layer.body_size_limit(limit)),
         None => (server_layer, client_layer),
@@ -98,12 +98,10 @@ fn each_processor_redacts_response_bodies_with_its_own_redactor() {
     let (sink, captures) = common::printing_erasing_and_tagging_sink();
     let services = [
         server(sink.clone())
-            .log_response_bodies(["application/json"], SECRET)
-            .unwrap()
+            .log_response_bodies(common::media_types(&["application/json"]), SECRET)
             .layer(Echoing(StatusCode::OK)),
         client(sink)
-            .log_response_bodies(["application/json"], SECRET)
-            .unwrap()
+            .log_response_bodies(common::media_types(&["application/json"]), SECRET)
             .layer(Echoing(StatusCode::OK)),
     ];
 
@@ -418,8 +416,7 @@ fn client_duration_ends_when_handler_returns() {
         };
         let service = Telemetry::client(sink)
             .clock(clock.to_simple_clock())
-            .log_response_bodies(["text/plain"], PUBLIC)
-            .unwrap()
+            .log_response_bodies(common::media_types(&["text/plain"]), PUBLIC)
             .layer(handler);
 
         let body = service
@@ -458,29 +455,4 @@ fn client_body_dropped_during_panic_emits_no_event() {
     .unwrap_err();
 
     assert_eq!((*panic.downcast::<&str>().unwrap(), capture.names()), ("the body panicked", vec![]));
-}
-
-#[test]
-fn invalid_media_type_returns_error() {
-    let messages = |entry: &'static str| {
-        [
-            Telemetry::server(Sink::noop())
-                .log_response_bodies(["application/json", entry], PUBLIC)
-                .unwrap_err()
-                .message(),
-            Telemetry::client(Sink::noop())
-                .log_response_bodies(["application/json", entry], PUBLIC)
-                .unwrap_err()
-                .message(),
-        ]
-    };
-
-    assert_eq!(
-        ["json", "text/*", "*/*"].map(messages),
-        [
-            ["'json' is not a media type", "'json' is not a media type"],
-            ["'text/*' is not a media type", "'text/*' is not a media type"],
-            ["'*/*' is not a media type", "'*/*' is not a media type"]
-        ]
-    );
 }

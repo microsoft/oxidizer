@@ -26,6 +26,7 @@ exclude = true
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
+    "data_privacy_core::data_class::DataClass",
     "data_privacy_core::data_class::IntoDataClass",
     "http::*",
     "http_extensions::*",
@@ -35,6 +36,8 @@ allowed_external_types = [
     "ohno::error_ext::ErrorExt",
     "ohno::error_label::ErrorLabel",
     "routerama::route_table::RouteTable",
+    "serde_core::de::*",
+    "serde_core::ser::*",
     "templated_uri::base_path::BasePath",
     "tick::simple_clock::SimpleClock",
     "tower_layer::Layer",
@@ -43,7 +46,11 @@ allowed_external_types = [
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+serde = ["dep:serde", "data_privacy/serde", "templated_uri/serde"]
+
 [dependencies]
+arc-swap = { workspace = true }
 bytesbuf = { workspace = true, features = ["std"] }
 data_privacy = { workspace = true }
 futures = { workspace = true, features = ["std"] }
@@ -57,6 +64,7 @@ observed = { workspace = true }
 ohno = { workspace = true }
 parking_lot = { workspace = true }
 routerama = { workspace = true }
+serde = { workspace = true, features = ["std", "derive"], optional = true }
 smallvec = { workspace = true }
 templated_uri = { workspace = true }
 tick = { workspace = true }
@@ -64,6 +72,7 @@ tick = { workspace = true }
 [dev-dependencies]
 bytesbuf = { path = "../bytesbuf", features = ["bytes-compat"] }
 criterion = { workspace = true }
+data_privacy = { path = "../data_privacy", features = ["serde"] }
 future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor"] }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
@@ -71,8 +80,16 @@ hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 metabench = { path = "../metabench" }
 observed_testing = { path = "../observed_testing" }
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+templated_uri = { path = "../templated_uri", features = ["serde"] }
 tick = { path = "../tick", features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+
+[[example]]
+name = "http_telemetry_config"
+required-features = ["serde"]
 
 [[bench]]
 name = "http_telemetry_client"

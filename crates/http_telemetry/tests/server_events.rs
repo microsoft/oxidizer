@@ -547,10 +547,8 @@ fn total_events_have_the_fields_of_the_events_they_replace() {
             .dimension("region", "west")
             .request_header_data_classes([(REQUEST_ID, PUBLIC)])
             .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
-            .log_request_bodies(["application/json"], PUBLIC)
-            .unwrap()
-            .log_response_bodies(["application/json"], PUBLIC)
-            .unwrap();
+            .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
+            .log_response_bodies(common::media_types(&["application/json"]), PUBLIC);
         let request = || {
             let mut request = common::with_headers(HeaderValue::from_static("120")).map(|_| common::in_memory(b"{}"));
             *request.method_mut() = Method::from_bytes(b"PURGE").unwrap();
@@ -592,10 +590,8 @@ fn client_complete_severity_but_not_fields_depends_on_status() {
             .dimension("region", "west")
             .request_header_data_classes([(REQUEST_ID, PUBLIC)])
             .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
-            .log_request_bodies(["application/json"], PUBLIC)
-            .unwrap()
-            .log_response_bodies(["application/json"], PUBLIC)
-            .unwrap()
+            .log_request_bodies(common::media_types(&["application/json"]), PUBLIC)
+            .log_response_bodies(common::media_types(&["application/json"]), PUBLIC)
             .layer(Echoing(StatusCode::from_u16(code).unwrap()));
         let mut request = common::with_headers(HeaderValue::from_static("120")).map(|_| common::in_memory(b"{}"));
         request

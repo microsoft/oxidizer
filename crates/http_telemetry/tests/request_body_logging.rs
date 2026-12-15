@@ -28,8 +28,8 @@ use http_body::{Body, Frame};
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpBodyOptions, HttpError, HttpRequest, HttpResponse, RequestHandler};
 use http_telemetry::{Server, Telemetry, TelemetryLayer};
 use layered::{Execute, Layer, Service};
-use observed::{Sink, Value};
-use ohno::{ErrorExt, Labeled};
+use observed::Value;
+use ohno::Labeled;
 use tick::ClockControl;
 
 const BODY: &str = "http.request.body.content";
@@ -38,7 +38,7 @@ static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// A server layer that logs the request bodies of `types`.
 fn logging(types: &[&'static str]) -> impl FnOnce(TelemetryLayer<Server>) -> TelemetryLayer<Server> {
-    move |layer| layer.log_request_bodies(types.iter().copied(), PUBLIC).unwrap()
+    move |layer| layer.log_request_bodies(common::media_types(types), PUBLIC)
 }
 
 /// Sends `request` through a server layer that `configure` sets up, to `handler`, which responds at the first poll.
@@ -62,15 +62,13 @@ fn sides<H: RequestHandler>(types: &[&'static str], handler: impl Fn() -> H) -> 
     [
         (
             server(server_sink)
-                .log_request_bodies(types.iter().copied(), PUBLIC)
-                .unwrap()
+                .log_request_bodies(common::media_types(types), PUBLIC)
                 .layer(handler()),
             server_capture,
         ),
         (
             client(client_sink)
-                .log_request_bodies(types.iter().copied(), PUBLIC)
-                .unwrap()
+                .log_request_bodies(common::media_types(types), PUBLIC)
                 .layer(handler()),
             client_capture,
         ),
@@ -177,12 +175,10 @@ fn each_processor_redacts_request_bodies_with_its_own_redactor() {
     let (sink, captures) = common::printing_erasing_and_tagging_sink();
     let services = [
         server(sink.clone())
-            .log_request_bodies(["application/json"], SECRET)
-            .unwrap()
+            .log_request_bodies(common::media_types(&["application/json"]), SECRET)
             .layer(common::responding(StatusCode::OK)),
         client(sink)
-            .log_request_bodies(["application/json"], SECRET)
-            .unwrap()
+            .log_request_bodies(common::media_types(&["application/json"]), SECRET)
             .layer(common::responding(StatusCode::OK)),
     ];
 
@@ -253,19 +249,6 @@ fn body_read_before_middleware_logs_empty_text() {
         .map(|(_body, capture)| capture.single().log(BODY).cloned());
 
     assert_eq!(logged, [Some(Value::from("")), Some(Value::from(""))]);
-}
-
-#[test]
-fn invalid_media_type_returns_error() {
-    let errors = [
-        Telemetry::server(Sink::noop()).log_request_bodies(["json"], PUBLIC).unwrap_err(),
-        Telemetry::client(Sink::noop()).log_request_bodies(["json"], PUBLIC).unwrap_err(),
-    ];
-
-    assert_eq!(
-        errors.map(|error| error.message()),
-        ["'json' is not a media type", "'json' is not a media type"]
-    );
 }
 
 #[test]

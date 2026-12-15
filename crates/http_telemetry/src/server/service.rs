@@ -4,7 +4,6 @@
 //! The request path of the server middleware.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
 
 use futures::FutureExt;
 use futures::future::Either;
@@ -22,10 +21,16 @@ use crate::drop_guard::TelemetryDropGuard;
 use crate::header_fields::RequestAndResponseHeaders;
 use crate::request_body::RequestBodyBuffer;
 use crate::shared::{OTHER, known_scheme};
+use crate::telemetry::LayerOptions;
 
 impl<T: RequestHandler> Telemetry<T> {
     /// The [`execute`](layered::Service::execute) of a server middleware.
-    pub(crate) fn execute_server(&self, server: &Arc<Server>, mut input: HttpRequest) -> impl Future<Output = Result<HttpResponse>> + Send {
+    pub(crate) fn execute_server(
+        &self,
+        options: &LayerOptions<Server>,
+        mut input: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse>> + Send {
+        let server = options.load();
         if server.excluded_paths.contains(input.uri().path()) {
             return Either::Left(self.inner.execute(input));
         }
@@ -45,10 +50,15 @@ impl<T: RequestHandler> Telemetry<T> {
             None => (None, None),
         };
 
+        let headers = RequestAndResponseHeaders::new(
+            server.request_header_fields.as_ref(),
+            server.response_header_fields.as_ref(),
+            input.headers(),
+        );
         let mut guard = TelemetryDropGuard::new(
             ServerRequest {
                 sink: self.sink.clone(),
-                server: Arc::clone(server),
+                server: server.into_owned(),
                 method: input.method().clone(),
                 version: input.version(),
                 scheme,
@@ -57,11 +67,7 @@ impl<T: RequestHandler> Telemetry<T> {
                     None => input.headers().get(HOST).cloned().map(UriAuthority::Host),
                 },
                 path_and_query: input.uri().path_and_query().cloned(),
-                headers: RequestAndResponseHeaders::new(
-                    server.request_header_fields.as_ref(),
-                    server.response_header_fields.as_ref(),
-                    input.headers(),
-                ),
+                headers,
                 request_body_buffer: RequestBodyBuffer::NotLogged,
                 response_body_buffer: None,
             },
@@ -69,8 +75,9 @@ impl<T: RequestHandler> Telemetry<T> {
             &self.clock,
         );
         guard.request.add_active_request(1);
-        if server.request_body_media_types.matches(input.headers()) {
-            guard.request.request_body_buffer = RequestBodyBuffer::new(&mut input, server.body_size_limit);
+        let request = &mut guard.request;
+        if request.server.request_body_media_types.matches(input.headers()) {
+            request.request_body_buffer = RequestBodyBuffer::new(&mut input, request.server.body_size_limit);
         }
         // The middleware resumes each panic that it catches and never polls the handler again, so the
         // handler does not need to be unwind safe. The handler can panic in the call too, because
@@ -85,11 +92,12 @@ impl<T: RequestHandler> Telemetry<T> {
         Either::Right(async move {
             match AssertUnwindSafe(response).catch_unwind().await {
                 Ok(Ok(response)) => {
-                    if let Some(headers) = &mut guard.request.headers {
-                        headers.set_response(server.response_header_fields.as_ref(), response.headers());
+                    let request = &mut guard.request;
+                    if let Some(headers) = &mut request.headers {
+                        headers.set_response(request.server.response_header_fields.as_ref(), response.headers());
                     }
-                    if server.response_body_media_types.matches(response.headers()) {
-                        guard.request.response_body_buffer = Some(BodyBuffer::new(server.body_size_limit));
+                    if request.server.response_body_media_types.matches(response.headers()) {
+                        request.response_body_buffer = Some(BodyBuffer::new(request.server.body_size_limit));
                     }
                     Ok(emit_when_body_ends(guard, response))
                 }

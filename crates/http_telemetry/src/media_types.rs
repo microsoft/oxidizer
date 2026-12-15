@@ -3,11 +3,14 @@
 
 //! The media types whose bodies the layer logs.
 
+use std::fmt;
 use std::sync::Arc;
 
 use http::HeaderMap;
 use http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use http_headers::headers::{MediaRange, MediaRangeKind};
+
+use crate::interner::intern;
 
 /// A configured media type is not valid.
 #[ohno::error]
@@ -16,21 +19,57 @@ pub struct MediaTypeError {
     entry: String,
 }
 
+/// A media type whose bodies a layer logs, such as `application/json`.
+///
+/// It names one type and one subtype, so `json` and `text/*` are not media types. It keeps no parameters, so
+/// `application/json; charset=utf-8` gives the media type `application/json`. With the feature `serde`, it is written
+/// and read as text, and text that is not a media type fails to load.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MediaType(MediaRange<'static>);
+
+impl MediaType {
+    /// Creates the media type that `text` names, such as `application/json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `text` is not a media type, such as `json` or `text/*`.
+    pub fn new(text: impl AsRef<str>) -> Result<Self, MediaTypeError> {
+        let text = text.as_ref();
+        media_range(text)
+            .filter(|range| range.kind() == MediaRangeKind::Exact)
+            .and_then(|range| media_range(intern(&range.to_string())))
+            .map(Self)
+            .ok_or_else(|| MediaTypeError::new(text))
+    }
+}
+
+impl fmt::Display for MediaType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+#[cfg(any(feature = "serde", test))]
+impl serde::Serialize for MediaType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+#[cfg(any(feature = "serde", test))]
+impl<'de> serde::Deserialize<'de> for MediaType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(<String as serde::Deserialize>::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
 /// The media types whose bodies the layer logs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MediaTypes(Arc<[MediaRange<'static>]>);
 
 impl MediaTypes {
-    pub(crate) fn parse(entries: impl IntoIterator<Item = &'static str>) -> Result<Self, MediaTypeError> {
-        entries
-            .into_iter()
-            .map(|entry| {
-                media_range(entry)
-                    .filter(|range| range.kind() == MediaRangeKind::Exact)
-                    .ok_or_else(|| MediaTypeError::new(entry))
-            })
-            .collect::<Result<_, MediaTypeError>>()
-            .map(Self)
+    pub(crate) fn new(media_types: impl IntoIterator<Item = MediaType>) -> Self {
+        Self(media_types.into_iter().map(|media_type| media_type.0).collect())
     }
 
     /// Whether the types cover the `Content-Type` of `headers`, and `headers` name no content coding other than
@@ -69,4 +108,21 @@ fn media_range(text: &str) -> Option<MediaRange<'_>> {
     let essence = text.split_once(';').map_or(text, |(essence, _)| essence);
     // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "The characters to trim are a set, so their order is not observable.")]
     MediaRange::parse(essence.trim_matches([' ', '\t'])).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interner::is_interned;
+
+    #[test]
+    fn new_keeps_only_the_type_and_the_subtype_of_valid_text() {
+        MediaType::new("application/x-kept; charset=utf-8").unwrap();
+        MediaType::new("x-rejected").unwrap_err();
+
+        assert_eq!(
+            ["application/x-kept", "application/x-kept; charset=utf-8", "x-rejected"].map(is_interned),
+            [true, false, false]
+        );
+    }
 }

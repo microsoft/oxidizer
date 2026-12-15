@@ -26,7 +26,7 @@ use http::header::{CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version};
 use http_body::{Body, Frame, SizeHint};
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, HttpResponse, RequestHandler};
-use http_telemetry::{Client, Server, Telemetry, TelemetryLayer};
+use http_telemetry::{Client, MediaType, Server, Telemetry, TelemetryLayer};
 use layered::{Execute, Service};
 use observed::metadata::{EventDescription, FieldDescriptor, InstrumentKind};
 use observed::processing::{EventProcessor, EventView, FieldValueFn};
@@ -53,6 +53,11 @@ pub(crate) const PUBLIC: DataClass = DataClass::new("test", "public");
 
 /// A data class whose values [`public_engine`] erases.
 pub(crate) const SECRET: DataClass = DataClass::new("test", "secret");
+
+/// The media types that `texts` name.
+pub(crate) fn media_types(texts: &[&str]) -> Vec<MediaType> {
+    texts.iter().map(|text| MediaType::new(text).unwrap()).collect()
+}
 
 /// A redaction engine that prints the values of [`PUBLIC`] unchanged, and erases the values of every other class.
 pub(crate) fn public_engine() -> RedactionEngine {
@@ -289,6 +294,13 @@ pub(crate) fn sink_with(capture: &Capture) -> Sink {
 /// A sink that captures every event except the deltas of `http.server.active_requests`.
 pub(crate) fn capture_sink() -> (Sink, Capture) {
     let capture = Capture::new(|name| name != ACTIVE);
+    (sink_with(&capture), capture)
+}
+
+/// A sink that captures every event except the deltas of `http.server.active_requests`, and writes each classified
+/// value with its data class, as [`tagging_engine`] does.
+pub(crate) fn tagging_capture_sink() -> (Sink, Capture) {
+    let capture = Capture::with_engine(|name| name != ACTIVE, tagging_engine());
     (sink_with(&capture), capture)
 }
 
