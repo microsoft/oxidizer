@@ -316,6 +316,61 @@ fn registry_write_failures_rebind_and_publish_only_in_the_fallback() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn a_failed_descriptor_cleanup_does_not_mask_a_denied_write() {
+    for (operation, denied) in [
+        (IoOperation::WriteDescriptor, libc::EACCES),
+        (IoOperation::PublishDescriptor, libc::EROFS),
+    ] {
+        let (io, control) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let original = test_descriptor(&io);
+        let path = directory.path().join(original.file_name());
+        control.fail_next(operation, io::Error::from_raw_os_error(denied));
+        control.fail_next(IoOperation::RemoveDescriptor, io::Error::from_raw_os_error(libc::EROFS));
+
+        let (temporary, descriptor, _listener, published) = bind_and_publish(&io, directory, original.clone(), |current| {
+            drop(Listener::bind(&io, &original).unwrap());
+            Directory::open(&io, current.path().parent().unwrap(), current.owner()).map(Some)
+        })
+        .unwrap();
+
+        assert_eq!(control.file_bytes(&path), None);
+        assert_ne!(published, path);
+        assert_eq!(published, temporary.path().join(original.file_name()));
+        assert_eq!(MonitorDescriptor::read_file(&io, &published).unwrap(), descriptor);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_denied_cleanup_alone_does_not_trigger_a_retry() {
+    let (io, control) = MonitorIo::new_mocked();
+    let directory = Directory::current(&io).unwrap();
+    let descriptor = test_descriptor(&io);
+    let path = directory.path().join(descriptor.file_name());
+    let temporary = path.with_extension("monitor.tmp");
+    control.fail_next(IoOperation::PublishDescriptor, io::Error::from_raw_os_error(libc::EIO));
+    control.fail_next(IoOperation::RemoveDescriptor, io::Error::from_raw_os_error(libc::EROFS));
+
+    let error = bind_and_publish(&io, directory, descriptor, |_| panic!("only cleanup was denied")).unwrap_err();
+    let StartupFailure::Protocol(seismograph_protocol::Error::Registry { path: failed, source }) = error else {
+        panic!("both failures must remain in the registry error");
+    };
+    assert_eq!(failed, temporary);
+    assert_eq!(
+        source.to_string(),
+        format!(
+            "Seismograph monitor registry {}: {}; descriptor cleanup failed: Seismograph monitor registry {}: {}",
+            path.display(),
+            io::Error::from_raw_os_error(libc::EIO),
+            temporary.display(),
+            io::Error::from_raw_os_error(libc::EROFS),
+        )
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn unrelated_failures_never_select_another_directory() {
     for (operation, source) in [
         (IoOperation::Bind, io::Error::from_raw_os_error(libc::EADDRINUSE)),

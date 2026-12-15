@@ -1038,8 +1038,17 @@ pub(crate) enum StartupFailure {
 #[cfg(unix)]
 impl StartupFailure {
     fn registry_write_denied(&self) -> bool {
-        let (Self::Bind(source) | Self::Protocol(seismograph_protocol::Error::Registry { source, .. })) = self else {
-            return false;
+        let source = match self {
+            Self::Bind(source) => source,
+            Self::Protocol(seismograph_protocol::Error::Registry { source, .. }) => {
+                // If descriptor cleanup also failed, its source is the original publication error.
+                let failure = source.get_ref().and_then(|details| details.source());
+                match failure.and_then(|error| error.downcast_ref::<seismograph_protocol::Error>()) {
+                    Some(seismograph_protocol::Error::Registry { source: write, .. }) => write,
+                    _ => source,
+                }
+            }
+            _ => return false,
         };
         // An owner or identity mismatch also reports PermissionDenied, but is not an OS write failure.
         source.raw_os_error().is_some() && matches!(source.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem)
