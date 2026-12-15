@@ -9,7 +9,7 @@ use observed::Sink;
 
 /// Configuration used to create a [`MioContext`](crate::MioContext).
 ///
-/// [`Default::default`] installs the no-op [`Sink::noop`](observed::Sink::noop).
+/// [`Default::default`] installs the no-op [`Sink::noop`](https://docs.rs/observed/latest/observed/struct.Sink.html#method.noop).
 /// The options implement [`UnwindSafe`](std::panic::UnwindSafe) and
 /// [`RefUnwindSafe`](std::panic::RefUnwindSafe).
 ///
@@ -36,9 +36,9 @@ impl std::panic::UnwindSafe for MioOptions {}
 impl std::panic::RefUnwindSafe for MioOptions {}
 
 impl MioOptions {
-    /// Sets the [`Sink`](observed::Sink) for driver lifecycle and failure events.
+    /// Sets the [`Sink`](https://docs.rs/observed/latest/observed/struct.Sink.html) for driver lifecycle and failure events.
     ///
-    /// The default is [`Sink::noop`](observed::Sink::noop). Successful
+    /// The default is [`Sink::noop`](https://docs.rs/observed/latest/observed/struct.Sink.html#method.noop). Successful
     /// registrations, readiness notifications, polls, and I/O operations do
     /// not emit steady-state events.
     ///

@@ -5,7 +5,7 @@
 //!
 //! These tests exercise both
 //! `Context::io().context::<MioContext>(&MioOptions::default())` and direct
-//! `MioDriver::execute_cycle` usage. They verify that callers retain Mio socket
+//! `Driver::execute_cycle` usage. They verify that callers retain Mio socket
 //! ownership through `Registered<S>` and use readiness hints to drive
 //! nonblocking try-then-wait loops. The operating-system I/O tests stay disabled
 //! under Miri because Mio depends on native readiness APIs.

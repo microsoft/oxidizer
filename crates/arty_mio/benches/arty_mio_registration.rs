@@ -20,7 +20,7 @@ use std::task::Waker;
 use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, Registered};
+use arty_mio::{MioContext, MioOptions, Registered};
 use criterion::Criterion;
 use mio::event::Source;
 use mio::net::UdpSocket;
@@ -29,6 +29,8 @@ use observed::Sink;
 use observed_testing::{TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
+
+type MioDriver = <MioContext as IoContext>::Driver;
 
 const REGISTER_PRIMARY_GROUP: &str = "arty_mio_registration/register/primary";
 const REGISTER_SECONDARY_GROUP: &str = "arty_mio_registration/register/secondary";

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Adapts a native [`mio::Waker`] to [`std::task::Wake`].
+//! Adapts a native [`mio::Waker`](https://docs.rs/mio/latest/mio/struct.Waker.html) to [`std::task::Wake`].
 //!
 //! [`PollWake`] exposes explicit shutdown deactivation while retaining the
 //! public `Wake` contract. Creation returns a separate `Arc<mio::Waker>` so a
@@ -26,7 +26,7 @@ use crate::worker::DRIVER_WAKE_TOKEN;
 /// not run user callbacks, so the mutex cannot be poisoned by those operations.
 const LOCK_INVARIANT: &str = "every lock path reads or takes the stored native waker without user callbacks, so these operations cannot poison the mutex or invalidate its slot";
 
-/// Adapts a native [`Waker`] to the task [`Wake`] contract.
+/// Adapts a native [`Waker`](https://docs.rs/mio/latest/mio/struct.Waker.html) to the task [`Wake`] contract.
 ///
 /// Arty's driver waker can interrupt a blocked Mio poll through
 /// [`DRIVER_WAKE_TOKEN`], and shutdown can deactivate future wake attempts.
@@ -60,7 +60,7 @@ impl PollWake {
 
     /// Creates the native wake endpoint.
     ///
-    /// This `coverage(off)` wrapper isolates [`Waker::new`] failures that depend
+    /// This `coverage(off)` wrapper isolates [`Waker::new`](https://docs.rs/mio/latest/mio/struct.Waker.html#method.new) failures that depend
     /// on the operating system and cannot be injected deterministically in unit
     /// tests. It binds the endpoint to [`DRIVER_WAKE_TOKEN`].
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -71,7 +71,7 @@ impl PollWake {
     /// Wakes the native poll endpoint when the adapter remains active.
     ///
     /// This becomes a no-op after [`Self::deactivate`]. Errors from
-    /// [`Waker::wake`] are discarded because poll wakeups are best-effort
+    /// [`Waker::wake`](https://docs.rs/mio/latest/mio/struct.Waker.html#method.wake) are discarded because poll wakeups are best-effort
     /// interrupts; shutdown or an already-signaled poller needs no propagated
     /// error from a `Wake` callback.
     pub(super) fn wake_poll(&self) {

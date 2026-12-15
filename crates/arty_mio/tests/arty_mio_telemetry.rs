@@ -19,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
@@ -27,6 +27,8 @@ use observed::Value;
 use observed_testing::{CapturedEvent, MockProcessor, TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
+
+type MioDriver = <MioContext as IoContext>::Driver;
 
 /// Verifies that `arty.mio.driver.started` and `arty.mio.driver.stopped` emit
 /// once per role with `io.driver.role` and `outcome = "succeeded"`.

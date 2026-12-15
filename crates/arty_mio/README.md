@@ -24,34 +24,33 @@ not provide DNS, framing, TLS, retry policy, or completion-based I/O.
 ## Core types
 
 * [`MioContext`][__link1] is a cloneable, thread-aware
-  [`IoContext`][__link2]. New registrations prefer the
-  calling Arty worker and otherwise use the context’s retained attachment.
-  Relocation changes only where later registrations attach.
+  [`IoContext`][__link2]. It constructs Arty’s worker I/O driver.
+  New registrations prefer the calling Arty worker and otherwise use the
+  context’s retained attachment. Relocation changes only where later
+  registrations attach.
 * [`MioOptions`][__link3] configures context creation. It can install an
   [`observed::Sink`][__link4] for driver lifecycle and failure telemetry. The default
   sink is a no-op, and successful steady-state operations emit no telemetry.
 * [`Registered`][__link5] owns a registered source, exposes its driver-scoped
   [`mio::Token`][__link6], provides shared and exclusive source access, and tracks
   read and write readiness independently.
-* [`MioDriver`][__link7] is the Arty worker I/O driver constructed through
-  [`arty_io_core::IoContext`][__link8].
-* [`RegisterError`][__link9] represents registration failure, while
-  [`RegistrationClosed`][__link10] represents closure after driver shutdown.
+* [`RegisterError`][__link7] represents registration failure, while
+  [`RegistrationClosed`][__link8] represents closure after driver shutdown.
 
-Register the desired [`mio::Interest`][__link11], attempt nonblocking I/O, and poll for
-readiness after [`std::io::ErrorKind::WouldBlock`][__link12] before retrying. Readiness
+Register the desired [`mio::Interest`][__link9], attempt nonblocking I/O, and poll for
+readiness after [`std::io::ErrorKind::WouldBlock`][__link10] before retrying. Readiness
 is a progress hint: wakeups can be spurious, and retries can still observe
 `WouldBlock`. Repeated notifications coalesce into at most one pending hint
 per direction. Read and write waiters remain independent.
 
-Custom [`mio::event::Source`][__link13] registration and rollback callbacks
+Custom [`mio::event::Source`][__link11] registration and rollback callbacks
 run synchronously on the registering thread. Drop-time deregistration, when
 required, runs synchronously on the dropping thread. These callbacks must
 finish without waiting for progress from the owning worker, readiness
 dispatch, later shutdown steps, or synchronous shutdown or drop of the same
 driver. Shutdown waits for callbacks that are already in progress, closes
 fresh source access, and permits at most one readiness hint recorded before
-closure to be consumed per direction. The [`Registered`][__link14] value retains
+closure to be consumed per direction. The [`Registered`][__link12] value retains
 source ownership until it is dropped.
 
 ## Examples
@@ -99,19 +98,17 @@ async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1BzRJFc97pcb85x5c-fCxTUbI3SZg49o-m8bDEvZsnXGVhthZISCbGFydHlfaW9fY29yZWUwLjUuMYJoYXJ0eV9taW9lMC4xLjCCY21pb2UxLjIuNIJob2JzZXJ2ZWRmMC4zMi4w
- [__link0]: https://docs.rs/mio/1.2.4/mio/?search=event::Source
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbEw2ySF5dOIkbPQE_s7T_g_MbU1lVx7ijxesb3nRKsr0WChxhZIGCaGFydHlfbWlvZTAuMS4w
+ [__link0]: https://docs.rs/mio/latest/mio/event/trait.Source.html
  [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
- [__link10]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegistrationClosed
- [__link11]: https://docs.rs/mio/1.2.4/mio/?search=Interest
- [__link12]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
- [__link13]: https://docs.rs/mio/1.2.4/mio/?search=event::Source
- [__link14]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
- [__link2]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
+ [__link10]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
+ [__link11]: https://docs.rs/mio/latest/mio/event/trait.Source.html
+ [__link12]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
+ [__link2]: https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html
  [__link3]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
- [__link4]: https://docs.rs/observed/0.32.0/observed/?search=Sink
+ [__link4]: https://docs.rs/observed/latest/observed/struct.Sink.html
  [__link5]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
- [__link6]: https://docs.rs/mio/1.2.4/mio/?search=Token
- [__link7]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioDriver
- [__link8]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
- [__link9]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegisterError
+ [__link6]: https://docs.rs/mio/latest/mio/struct.Token.html
+ [__link7]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegisterError
+ [__link8]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegistrationClosed
+ [__link9]: https://docs.rs/mio/latest/mio/struct.Interest.html

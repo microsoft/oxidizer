@@ -27,13 +27,15 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, RegisterError, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, RegisterError, Registered, RegistrationClosed};
 use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
+
+type MioDriver = <MioContext as IoContext>::Driver;
 
 assert_impl_all!(MioContext: Clone, Send, Sync, ThreadAware);
 assert_impl_all!(MioContext: UnwindSafe, RefUnwindSafe);

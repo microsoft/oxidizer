@@ -21,13 +21,15 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
 use criterion::Criterion;
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
+
+type MioDriver = <MioContext as IoContext>::Driver;
 
 const READ_GROUP: &str = "arty_mio_readiness/poll_read_ready";
 const WRITE_GROUP: &str = "arty_mio_readiness/poll_write_ready";

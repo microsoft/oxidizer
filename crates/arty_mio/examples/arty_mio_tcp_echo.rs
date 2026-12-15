@@ -4,9 +4,9 @@
 //! Demonstrates an end-to-end loopback TCP echo transfer through `arty_mio` on a
 //! single-worker Arty runtime.
 //!
-//! The example obtains a [`MioContext`] through
+//! The example obtains a `MioContext` through
 //! `Context::io().context::<MioContext>(&MioOptions::default())`, registers a
-//! caller-owned nonblocking [`TcpStream`] with read and write interest, and
+//! caller-owned nonblocking [`TcpStream`](https://docs.rs/mio/latest/mio/net/struct.TcpStream.html) with read and write interest, and
 //! confirms that the nonblocking connect has completed. It then uses
 //! `Registered::source_mut`, `Registered::poll_read_ready`, and
 //! `Registered::poll_write_ready` in direct try-then-wait I/O loops. Finally, it

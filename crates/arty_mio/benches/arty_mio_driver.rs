@@ -24,13 +24,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
 use criterion::{Criterion, Throughput};
 use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
+
+type MioDriver = <MioContext as IoContext>::Driver;
 
 const WAKER_PRIMARY_GROUP: &str = "arty_mio_driver/waker/primary";
 const WAKER_SECONDARY_GROUP: &str = "arty_mio_driver/waker/secondary";

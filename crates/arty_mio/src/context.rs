@@ -19,10 +19,11 @@ use mio::event::Source;
 use performables::arc::Arc;
 use thread_aware_core::{Thread, ThreadAware};
 
+use crate::driver::MioDriver;
 use crate::error::ContextNotAttached;
 use crate::registration::register;
 use crate::worker::{ContextState, WorkerState};
-use crate::{MioDriver, MioOptions, RegisterError, Registered, telemetry};
+use crate::{MioOptions, RegisterError, Registered, telemetry};
 
 /// A cloneable, thread-aware I/O context for registering Mio sources.
 ///
@@ -31,17 +32,18 @@ use crate::{MioDriver, MioOptions, RegisterError, Registered, telemetry};
 /// uses the driver's retained attachment instead. Selecting a calling worker's
 /// driver does not replace that retained attachment.
 ///
-/// [`ThreadAware::relocate`] makes a best-effort, nonblocking attempt to retain
+/// [`ThreadAware::relocate`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html#tymethod.relocate) makes a best-effort, nonblocking attempt to retain
 /// the destination worker's driver. If no such driver is observed, the previous
 /// attachment remains available. Relocation affects only subsequent
 /// registrations; each existing [`Registered`] handle stays bound to the worker
 /// that registered it.
 ///
-/// This type implements [`IoContext`](arty_io_core::IoContext),
-/// [`ThreadAware`](thread_aware_core::ThreadAware),
+/// This type implements [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html),
+/// [`ThreadAware`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html),
 /// [`UnwindSafe`](std::panic::UnwindSafe), and
 /// [`RefUnwindSafe`](std::panic::RefUnwindSafe). Configure it with
-/// [`MioOptions`]; the resulting [`MioDriver`] integrates with the Arty worker.
+/// [`MioOptions`]; the resulting worker I/O driver integrates through
+/// [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html).
 ///
 /// # Examples
 ///
@@ -81,11 +83,11 @@ impl fmt::Debug for MioContext {
 impl MioContext {
     /// Takes ownership of a Mio source and registers it for readiness.
     ///
-    /// Use [`Interest::READABLE`] for read readiness,
-    /// [`Interest::WRITABLE`] for write readiness, or both. Polling later does
+    /// Use [`Interest::READABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.READABLE) for read readiness,
+    /// [`Interest::WRITABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.WRITABLE) for write readiness, or both. Polling later does
     /// not add interests to an existing registration.
     ///
-    /// [`Source::register`] and any rollback [`Source::deregister`] call run
+    /// [`Source::register`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.register) and any rollback [`Source::deregister`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.deregister) call run
     /// synchronously on the registering thread. Drop-time deregistration runs
     /// synchronously on the dropping thread. These callbacks, including custom
     /// source callbacks, must finish without waiting for progress from the

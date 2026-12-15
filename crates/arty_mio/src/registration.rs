@@ -56,7 +56,7 @@ const READ_SIGNALS: u8 = READABLE | ERROR | READ_CLOSED | WRITE_CLOSED | PRIORIT
 /// establish writable progress.
 const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | LIO;
 
-/// Owns a registered Mio [`Source`] and observes readiness from one Arty worker.
+/// Owns a registered Mio [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) and observes readiness from one Arty worker.
 ///
 /// [`MioContext::register`](crate::MioContext::register) creates this handle.
 /// The caller owns all protocol I/O, framing, retries, and cancellation, and
@@ -73,7 +73,7 @@ const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | 
 /// readiness hints and eventually return [`RegistrationClosed`] after shutdown
 /// consumes any pre-closure signal.
 ///
-/// Custom [`Source::register`] and [`Source::deregister`] implementations must
+/// Custom [`Source::register`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.register) and [`Source::deregister`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.deregister) implementations must
 /// complete without depending on progress from the owning worker, readiness
 /// dispatch, later shutdown steps, or synchronous shutdown or drop of the
 /// same driver.
@@ -160,7 +160,7 @@ where
         }
     }
 
-    /// Returns the [`Token`] assigned by the owning driver.
+    /// Returns the [`Token`](https://docs.rs/mio/latest/mio/struct.Token.html) assigned by the owning driver.
     ///
     /// The token identifies this registration uniquely within that driver and
     /// is never reused by that driver. It is not a runtime-wide identifier.
@@ -222,7 +222,7 @@ where
     ///
     /// Call this after a nonblocking read returns
     /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). The registration must
-    /// include [`Interest::READABLE`]; polling does not
+    /// include [`Interest::READABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.READABLE); polling does not
     /// add interests.
     ///
     /// Readiness is only a progress hint, so a retry can still return
@@ -260,7 +260,7 @@ where
     /// Call this after a nonblocking write returns
     /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), or after starting a
     /// nonblocking connection. The registration must include
-    /// [`Interest::WRITABLE`]; polling does not add
+    /// [`Interest::WRITABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.WRITABLE); polling does not add
     /// interests. After a connection becomes writable, inspect its socket
     /// status to determine whether the connection completed or failed.
     ///

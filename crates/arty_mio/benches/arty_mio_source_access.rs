@@ -16,12 +16,14 @@ use std::io::{self, IoSlice};
 use std::task::Waker;
 
 use arty_io_core::{DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, Registered};
+use arty_mio::{MioContext, MioOptions, Registered};
 use criterion::Criterion;
 use mio::event::Source;
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
+
+type MioDriver = <MioContext as IoContext>::Driver;
 
 const READ_GROUP: &str = "arty_mio/source_access/read";
 const WRITE_GROUP: &str = "arty_mio/source_access/write";

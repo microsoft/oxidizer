@@ -3,7 +3,7 @@
 
 //! Runs secondary-role polling on a dedicated helper thread.
 //!
-//! The helper owns blocking [`Poll::poll`] and transfers bounded event batches
+//! The helper owns blocking [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll) and transfers bounded event batches
 //! to [`SecondaryDriver`] through [`SecondaryShared`] and [`SecondaryState`].
 //! The design uses explicit `paused` backpressure, retains the first startup or
 //! runtime failure, keeps an independent shutdown waker alive after
@@ -54,7 +54,7 @@ pub(super) struct SecondaryDriver {
     pub(super) shared: Arc<SecondaryShared>,
     /// Consumes and joins the helper thread during shutdown.
     thread: Option<JoinHandle<()>>,
-    /// Remains available to interrupt a blocked [`Poll::poll`] after the public
+    /// Remains available to interrupt a blocked [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll) after the public
     /// [`PollWake`] has been deactivated.
     shutdown_waker: StdArc<Waker>,
     /// Reuses storage for one [`EVENT_DISPATCH_BUDGET`] worker-side drain.
@@ -161,7 +161,7 @@ impl SecondaryDriver {
     ///
     /// [`SecondaryShared::set_shutdown`] latches shutdown and broadcasts to
     /// `Condvar` waiters; the independent shutdown waker then interrupts any
-    /// blocked [`Poll::poll`].
+    /// blocked [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll).
     ///
     /// Ref: `docs/implementation.md`, "Secondary startup and shutdown
     /// choreography".
@@ -198,7 +198,7 @@ impl SecondaryDriver {
     }
 }
 
-/// Native [`PollWake`], independent [`Waker`], and cloned [`Registry`] resources
+/// Native [`PollWake`], independent [`Waker`](https://docs.rs/mio/latest/mio/struct.Waker.html), and cloned [`Registry`](https://docs.rs/mio/latest/mio/struct.Registry.html) resources
 /// transferred from the helper when startup completes.
 pub(super) type Started = (StdArc<PollWake>, StdArc<Waker>, Registry);
 
@@ -210,7 +210,7 @@ pub(super) type StartedResult = Result<Started, SecondaryCreationError>;
 ///
 /// [`start_secondary`] completes startup and returns the helper-owned poll and
 /// shutdown waker. Creation or channel-send failure exits early. The loop
-/// pre-allocates [`Events`] with [`EVENT_CAPACITY`], waits for worker attachment,
+/// pre-allocates [`Events`](https://docs.rs/mio/latest/mio/event/struct.Events.html) with [`EVENT_CAPACITY`], waits for worker attachment,
 /// stops on shutdown, polls indefinitely, filters [`DRIVER_WAKE_TOKEN`], appends
 /// readiness to `SecondaryState::events`, sets `paused`, wakes the owner, and
 /// waits for the worker to resume it. Any loop failure is retained through
@@ -421,7 +421,7 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
 /// Creates the helper poll endpoint behind `coverage(off)`.
 ///
 /// Operating-system poll creation failures cannot be injected deterministically
-/// in unit tests. See [`Poll::new`].
+/// in unit tests. See [`Poll::new`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.new).
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn new_poll() -> io::Result<Poll> {
     Poll::new()
@@ -430,7 +430,7 @@ fn new_poll() -> io::Result<Poll> {
 /// Clones the helper registry behind `coverage(off)`.
 ///
 /// Operating-system registry duplication failures cannot be injected
-/// deterministically in unit tests. See [`Registry::try_clone`].
+/// deterministically in unit tests. See [`Registry::try_clone`](https://docs.rs/mio/latest/mio/struct.Registry.html#method.try_clone).
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn clone_registry(registry: &Registry) -> io::Result<Registry> {
     registry.try_clone()

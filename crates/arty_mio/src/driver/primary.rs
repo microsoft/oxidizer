@@ -4,7 +4,7 @@
 //! Implements primary-role polling on the Arty worker thread.
 //!
 //! [`PrimaryDriver`] performs a bounded, single-pass dispatch for
-//! [`DriverRole::Primary`][arty_io_core::DriverRole::Primary]. This module also
+//! [`DriverRole::Primary`](https://docs.rs/arty_io_core/latest/arty_io_core/enum.DriverRole.html#variant.Primary). This module also
 //! provides [`collect_batch`], [`poll_timeout`], and [`poll_with`]; the
 //! secondary helper reuses the native poll-error policy. The
 //! [`EVENT_DISPATCH_BUDGET`] bounds native collection and dispatch.
@@ -25,7 +25,7 @@ use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
 /// Polls Mio and dispatches bounded readiness batches on a primary worker.
 ///
-/// This driver owns its [`Poll`] exclusively and reuses scratch storage to
+/// This driver owns its [`Poll`](https://docs.rs/mio/latest/mio/struct.Poll.html) exclusively and reuses scratch storage to
 /// avoid a per-cycle allocation and a separate pending queue.
 ///
 /// Ref: `docs/implementation.md`, "Primary driver cycle".
@@ -60,7 +60,7 @@ impl PrimaryDriver {
     /// Runs one primary cycle with the native poll operation and batch collector.
     ///
     /// This entry point delegates the cycle state machine to
-    /// [`Self::execute_cycle_with`], using [`Poll::poll`] and [`collect_batch`].
+    /// [`Self::execute_cycle_with`], using [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll) and [`collect_batch`].
     pub(super) fn execute_cycle(&mut self, worker: &Arc<WorkerState>, max_wait: Duration) -> Result<(), WorkerFailure> {
         self.execute_cycle_with(worker, max_wait, |poll, events, batch, timeout| {
             // #[gamma::skip(call_result.default, reason = "Filling the entire native OS poll buffer in one syscall is not deterministically reproducible in a unit test; collect_batch full-buffer detection and execute_cycle_with owner waking are tested directly.")]
@@ -120,7 +120,7 @@ impl PrimaryDriver {
 ///
 /// The function filters [`DRIVER_WAKE_TOKEN`] so internal driver interrupts do
 /// not enter registration dispatch. It measures capacity with the unfiltered
-/// [`Events`] iteration count, which preserves kernel queue-pressure detection
+/// [`Events`](https://docs.rs/mio/latest/mio/event/struct.Events.html) iteration count, which preserves kernel queue-pressure detection
 /// even when some returned events are driver wakeups.
 ///
 /// Ref: `docs/implementation.md`, "Primary driver cycle".
@@ -130,7 +130,7 @@ pub(super) fn collect_batch(events: &Events, batch: &mut Vec<Event>) -> bool {
     events.iter().count() == events.capacity()
 }
 
-/// Converts Arty's wait budget to the timeout accepted by [`Poll::poll`].
+/// Converts Arty's wait budget to the timeout accepted by [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll).
 ///
 /// [`Duration::MAX`] requests an indefinite Mio wait; every finite duration is
 /// forwarded unchanged.
