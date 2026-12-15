@@ -193,9 +193,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             }
         }
         if unsafe { chunk.as_ref() }.is_one_shot() || !cacheable(total) || total < SizeClass::new(self.cache_class.get()).bytes() {
+            let refund = ReservationGuard::new(|| self.release_bytes(total));
             // SAFETY: the chunk is uniquely owned at zero references.
             unsafe { LocalChunk::destroy(chunk) };
-            self.release_bytes(total);
+            drop(refund);
             return;
         }
         // SAFETY: the chunk is uniquely owned and ready for an intrusive link.
@@ -306,9 +307,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
                     unsafe { LocalChunk::set_next(chunk, survivors) };
                     survivors = chunk.cast::<u8>().as_ptr();
                 } else {
+                    let refund = ReservationGuard::new(|| self.release_bytes(total));
                     // SAFETY: the evicted zero-reference chunk is uniquely owned.
                     unsafe { LocalChunk::destroy(chunk) };
-                    self.release_bytes(total);
+                    drop(refund);
                     destroyed = true;
                 }
             }
@@ -343,9 +345,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             if total >= minimum {
                 return Some(chunk);
             }
+            let refund = ReservationGuard::new(|| self.release_bytes(total));
             // SAFETY: the below-floor entry is exclusively owned after pop.
             unsafe { LocalChunk::destroy(chunk) };
-            self.release_bytes(total);
+            drop(refund);
         }
     }
 
@@ -463,9 +466,10 @@ impl<A: Allocator + Clone> LocalCacheDrainGuard<'_, A> {
                 .expect("cached local chunk retains a valid allocation layout");
             #[cfg(any(test, feature = "stats"))]
             self.provider.record_cache_remove(total);
+            let refund = ReservationGuard::new(|| self.provider.release_bytes(total));
             // SAFETY: the guard exclusively owns this zero-reference chunk.
             unsafe { LocalChunk::destroy(chunk) };
-            self.provider.release_bytes(total);
+            drop(refund);
         }
     }
 }
@@ -629,6 +633,35 @@ mod tests {
             provider.release(second);
         }
         assert_eq!(provider.bytes_allocated(), 0);
+    }
+
+    #[test]
+    fn one_shot_deallocation_panic_refunds_budget() {
+        let panic_next = Rc::new(Cell::new(true));
+        let live_allocations = Rc::new(Cell::new(0));
+        let allocator = PanicOnceDeallocator {
+            panic_next,
+            live_allocations: Rc::clone(&live_allocations),
+        };
+        let payload = 8192;
+        let worst_case = payload + mem::align_of::<[u8; 8192]>();
+        let rounded_payload = worst_case.next_multiple_of(mem::align_of::<usize>());
+        let budget = LocalChunk::<PanicOnceDeallocator>::footprint(rounded_payload).unwrap();
+        let arena = crate::LocalArena::builder_in(allocator)
+            .max_normal_alloc(4096)
+            .byte_budget(budget)
+            .build();
+        let owner = arena.try_alloc_box([0_u8; 8192]).unwrap();
+        assert_eq!(arena.stats().total_bytes_allocated, budget as u64);
+
+        let result = catch_unwind(AssertUnwindSafe(|| drop(owner)));
+        assert!(result.is_err());
+        assert_eq!(live_allocations.get(), 0);
+        assert_eq!(arena.stats().total_bytes_allocated, 0);
+
+        let replacement = arena.try_alloc_box([0_u8; 8192]).unwrap();
+        assert_eq!(arena.stats().total_bytes_allocated, budget as u64);
+        drop(replacement);
     }
 
     #[test]

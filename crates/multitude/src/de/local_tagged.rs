@@ -158,19 +158,29 @@ impl<'de> LocalTaggedContent<'de> {
                 let mut content_value = None;
                 let mut saw_non_string_key = false;
                 for (key, value) in entries {
-                    match key.as_str() {
-                        Some(name) if name == tag => {
+                    match (key.as_str(), key.as_field_index()) {
+                        (Some(name), _) if name == tag => {
                             if tag_value.replace(value).is_some() {
                                 return Err(E::duplicate_field(tag));
                             }
                         }
-                        Some(name) if name == content => {
+                        (_, Some(0)) => {
+                            if tag_value.replace(value).is_some() {
+                                return Err(E::duplicate_field(tag));
+                            }
+                        }
+                        (Some(name), _) if name == content => {
                             if content_value.replace(value).is_some() {
                                 return Err(E::duplicate_field(content));
                             }
                         }
-                        Some(name) if deny_unknown => return Err(E::custom(format_args!("unknown field `{name}`"))),
-                        _ if deny_unknown => saw_non_string_key = true,
+                        (_, Some(1)) => {
+                            if content_value.replace(value).is_some() {
+                                return Err(E::duplicate_field(content));
+                            }
+                        }
+                        (Some(name), _) if deny_unknown => return Err(E::custom(format_args!("unknown field `{name}`"))),
+                        (None, None) if deny_unknown => saw_non_string_key = true,
                         _ => {}
                     }
                 }
@@ -225,6 +235,15 @@ impl<'de> LocalTaggedContent<'de> {
             Self::Str(value) => Some(value),
             Self::ByteBuf(value) => core::str::from_utf8(value).ok(),
             Self::Bytes(value) => core::str::from_utf8(value).ok(),
+            _ => None,
+        }
+    }
+
+    /// Returns the Serde sequence-style index carried by an unsigned key.
+    fn as_field_index(&self) -> Option<u8> {
+        match self {
+            Self::U8(0) | Self::U16(0) | Self::U32(0) | Self::U64(0) | Self::U128(0) => Some(0),
+            Self::U8(1) | Self::U16(1) | Self::U32(1) | Self::U64(1) | Self::U128(1) => Some(1),
             _ => None,
         }
     }
@@ -613,7 +632,7 @@ where
     }
 }
 
-/// Deserializer for a captured map key with format-style numeric parsing.
+/// Deserializer for a captured map key with format-style scalar parsing.
 struct LocalTaggedKeyDeserializer<'de, E> {
     content: LocalTaggedContent<'de>,
     marker: PhantomData<fn() -> E>,
@@ -628,6 +647,31 @@ impl<'de, E> LocalTaggedKeyDeserializer<'de, E> {
     }
 }
 
+/// Parses the string form used by a JSON deserializer for numeric map keys.
+fn parse_key_number<E, T>(value: &str) -> Result<T, E>
+where
+    E: de::Error,
+    T: core::str::FromStr,
+    T::Err: fmt::Display,
+{
+    if !matches!(value.as_bytes().first(), Some(b'0'..=b'9' | b'-')) {
+        return Err(E::custom("numeric map key must start with a digit or `-`"));
+    }
+    value.parse().map_err(E::custom)
+}
+
+/// Parses the string form used by a JSON deserializer for boolean map keys.
+fn parse_key_bool<E>(value: &str) -> Result<bool, E>
+where
+    E: de::Error,
+{
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(E::custom("boolean map key must be `true` or `false`")),
+    }
+}
+
 macro_rules! deserialize_key_number {
     ($method:ident, $visit:ident, $ty:ty) => {
         fn $method<V>(self, visitor: V) -> Result<V::Value, E>
@@ -635,15 +679,15 @@ macro_rules! deserialize_key_number {
             V: Visitor<'de>,
         {
             match self.content {
-                LocalTaggedContent::String(value) => visitor.$visit(value.parse::<$ty>().map_err(E::custom)?),
-                LocalTaggedContent::Str(value) => visitor.$visit(value.parse::<$ty>().map_err(E::custom)?),
+                LocalTaggedContent::String(value) => visitor.$visit(parse_key_number::<E, $ty>(&value)?),
+                LocalTaggedContent::Str(value) => visitor.$visit(parse_key_number::<E, $ty>(value)?),
                 LocalTaggedContent::ByteBuf(value) => {
                     let value = core::str::from_utf8(&value).map_err(E::custom)?;
-                    visitor.$visit(value.parse::<$ty>().map_err(E::custom)?)
+                    visitor.$visit(parse_key_number::<E, $ty>(value)?)
                 }
                 LocalTaggedContent::Bytes(value) => {
                     let value = core::str::from_utf8(value).map_err(E::custom)?;
-                    visitor.$visit(value.parse::<$ty>().map_err(E::custom)?)
+                    visitor.$visit(parse_key_number::<E, $ty>(value)?)
                 }
                 content => Deserializer::$method(content.into_deserializer::<E>(), visitor),
             }
@@ -664,6 +708,25 @@ where
         Deserializer::deserialize_any(self.content.into_deserializer::<E>(), visitor)
     }
 
+    fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::String(value) => visitor.visit_bool(parse_key_bool::<E>(&value)?),
+            LocalTaggedContent::Str(value) => visitor.visit_bool(parse_key_bool::<E>(value)?),
+            LocalTaggedContent::ByteBuf(value) => {
+                let value = core::str::from_utf8(&value).map_err(E::custom)?;
+                visitor.visit_bool(parse_key_bool::<E>(value)?)
+            }
+            LocalTaggedContent::Bytes(value) => {
+                let value = core::str::from_utf8(value).map_err(E::custom)?;
+                visitor.visit_bool(parse_key_bool::<E>(value)?)
+            }
+            content => Deserializer::deserialize_bool(content.into_deserializer::<E>(), visitor),
+        }
+    }
+
     deserialize_key_number!(deserialize_i8, visit_i8, i8);
     deserialize_key_number!(deserialize_i16, visit_i16, i16);
     deserialize_key_number!(deserialize_i32, visit_i32, i32);
@@ -678,7 +741,7 @@ where
     deserialize_key_number!(deserialize_f64, visit_f64, f64);
 
     serde::forward_to_deserialize_any! {
-        bool char str string
+        char str string
         bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
         map struct enum identifier ignored_any
     }

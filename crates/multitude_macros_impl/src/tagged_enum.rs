@@ -29,12 +29,14 @@ fn tagged_variant_decode(
     names: &InternalNames,
     internally_tagged: bool,
     adjacent_content: Option<&str>,
+    untagged: bool,
 ) -> syn::Result<(TokenStream2, TokenStream2)> {
     let serde = &names.serde;
     let enum_name = &input.ident;
     let variant = &info.variant.ident;
     let fields = fields_info(&info.variant.fields, info.attrs.rename_all.or(container.rename_all_fields))?;
     let mut definitions = TokenStream2::new();
+    let custom_variant_seed = custom_variant_seed_definition(input, info, index, root, target, de, arena, bounded, helper, visitor, names);
 
     // The adjacent path supplies a deserializer for present and absent content
     // alike. The internal-unit path instead inspects raw captured content.
@@ -63,15 +65,13 @@ fn tagged_variant_decode(
                 quote!(__payload),
             )
         }
-    } else if internally_tagged && matches!(info.variant.fields, Fields::Unit) {
+    } else if internally_tagged && matches!(info.variant.fields, Fields::Unit) && custom_variant_seed.is_none() {
         (TokenStream2::new(), quote!(__payload))
     } else {
         (TokenStream2::new(), quote!(__payload.into_deserializer::<__D::Error>()))
     };
 
-    let decode = if let Some((definition, _)) =
-        custom_variant_seed_definition(input, info, index, root, target, de, arena, bounded, helper, visitor, names)
-    {
+    let decode = if let Some((definition, _)) = custom_variant_seed {
         definitions.extend(definition);
         let seed_name = format_ident!("{visitor}Variant{index}Seed");
         let seed = quote!(#seed_name { arena, marker: ::core::marker::PhantomData });
@@ -109,6 +109,7 @@ fn tagged_variant_decode(
                     helper,
                     &payload_visitor,
                     names,
+                    untagged,
                 ));
                 quote! {
                     #serde::Deserializer::deserialize_unit_struct(
@@ -133,6 +134,7 @@ fn tagged_variant_decode(
                     helper,
                     &payload_visitor,
                     names,
+                    false,
                 ));
                 quote! {
                     #serde::Deserializer::deserialize_unit_struct(
@@ -272,6 +274,7 @@ pub(super) fn local_tagged_enum_tokens(
             names,
             internally_tagged,
             container.content(),
+            untagged,
         )?;
         payload_definitions.extend(definitions);
         if untagged {

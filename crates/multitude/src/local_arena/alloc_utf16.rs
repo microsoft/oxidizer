@@ -128,12 +128,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// `Utf16Str` reinterprets it (its metadata is the `u16` length).
     #[inline]
     fn impl_alloc_utf16_str_smart(&self, units: &[u16]) -> Result<LocalRc<Utf16Str, A>, AllocError> {
-        let thin = self.alloc_strong_prefixed_copy::<u16>(units)?;
+        let payload = self.alloc_strong_prefixed_copy::<u16>(units)?;
         // SAFETY: `alloc_strong_prefixed_copy` fully initializes a
         // length-prefixed `[u16]` payload. Its allocation prefix holds an
         // initial strong count of one, and a separate reference retains the
         // hosting local chunk. `Utf16Str` and `[u16]` share this layout.
-        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
+        Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Copy `s` into the arena and return a `LocalBox<Utf16Str>`.
@@ -177,13 +177,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// # }
     /// ```
     pub fn try_alloc_utf16_str_box(&self, s: impl AsRef<widestring::Utf16Str>) -> Result<LocalBox<Utf16Str, A>, AllocError> {
-        self.impl_alloc_prefixed_shared::<u16>(s.as_ref().as_slice()).map(|ptr|
+        self.impl_alloc_prefixed_shared::<u16>(s.as_ref().as_slice()).map(|payload|
             // SAFETY: `impl_alloc_prefixed_shared::<u16>` returns a thin payload
             // pointer to UTF-16 units copied into the arena, with the element
             // count written into the metadata prefix and a fresh chunk `+1`
             // adopted. `Utf16Str` and `[u16]` share that length-prefixed layout,
             // so `LocalBox::from_raw` reconstructs an owning `LocalBox<Utf16Str>`.
-            unsafe { LocalBox::<Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
+            unsafe { LocalBox::<Utf16Str, A>::from_raw(payload) })
     }
 
     /// Transcode `s` from UTF-8 to UTF-16 and return a [`LocalRc<Utf16Str>`](LocalRc).
@@ -277,7 +277,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // metadata prefix and adopts a fresh chunk `+1`. `Utf16Str` and
             // `[u16]` share that length-prefixed layout, so `LocalBox::from_raw`
             // reconstructs an owning `LocalBox<Utf16Str>`.
-            unsafe { LocalBox::<Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
+            unsafe { LocalBox::<Utf16Str, A>::from_raw(ptr) })
     }
 
     /// Create a new, empty growable [`LocalUtf16String`](crate::strings::LocalUtf16String) backed by this arena.
@@ -352,7 +352,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// by one for the new smart pointer, writes the prefix and
     /// in-place-transcoded `u16`s, and returns a thin `NonNull<u16>` to
     /// the first payload element.
-    fn impl_alloc_utf16_prefixed_from_str(&self, s: &str) -> Result<NonNull<u16>, AllocError> {
+    fn impl_alloc_utf16_prefixed_from_str(&self, s: &str) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         // Precompute the exact UTF-16 length; it cannot exceed `s.len()`.
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Each UTF16 unit count is bounded by the corresponding UTF8 byte count, so every partial sum is bounded by the valid str length")]
         let exact = s
@@ -363,7 +363,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             loop {
                 if let Some((uninit, chunk_ptr)) = self.current().try_alloc_with_chunk(total, elem_align) {
                     let reservation = SmartReservation::from_current(uninit, self, chunk_ptr);
-                    let payload = reservation.init_with(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact));
+                    let payload = reservation.init_payload(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact));
                     return Ok(payload);
                 }
                 if self.is_oversized(total) {
@@ -379,7 +379,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                                 )
                                 .expect("dedicated oversized chunk sized to fit utf-16 payload");
                             SmartReservation::from_oversized(base, mutator)
-                                .init_with(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact))
+                                .init_payload(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact))
                         },
                     );
                 }
@@ -400,19 +400,19 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// allocation and adopt it into `S`'s thin UTF-16 string smart pointer.
     #[inline]
     fn impl_alloc_utf16_prefixed_from_str_rc(&self, s: &str) -> Result<LocalRc<Utf16Str, A>, AllocError> {
-        let thin = self.alloc_utf16_prefixed_from_str_raw(s)?;
+        let payload = self.alloc_utf16_prefixed_from_str_raw(s)?;
         // SAFETY: `alloc_utf16_prefixed_from_str_raw` fully initializes the
         // length-prefixed `[u16]` payload. Its allocation prefix holds an
         // initial strong count of one, and a separate reference retains the
         // hosting local chunk. `Utf16Str` shares the `[u16]` layout.
-        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
+        Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Raw UTF-8→UTF-16 transcode returning the thin `u16` payload pointer
     /// (before adoption). Split out so the single `S::adopt` lives in
     /// [`Self::impl_alloc_utf16_prefixed_from_str_rc`].
     #[inline]
-    fn alloc_utf16_prefixed_from_str_raw(&self, s: &str) -> Result<NonNull<u16>, AllocError> {
+    fn alloc_utf16_prefixed_from_str_raw(&self, s: &str) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         // The exact UTF-16 length cannot exceed `s.len()`.
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Each UTF16 unit count is bounded by the corresponding UTF8 byte count, so every partial sum is bounded by the valid str length")]
         let exact = s
@@ -422,8 +422,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         let bytes_needed = super::alloc_prefixed::worst_case_strong_slice_payload::<LocalStrong, u16>(exact);
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<u16>(exact) {
-                let payload = reservation.init_with(|ticket| ticket.init_from_iter_ptr(s.encode_utf16()));
-                return Ok(payload.cast::<u16>());
+                return Ok(reservation.init_payload(|ticket| ticket.init_from_iter_ptr(s.encode_utf16())));
             }
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
@@ -431,8 +430,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                         .try_alloc_strong_prefixed_slice::<LocalStrong, u16>(exact)
                         .expect("dedicated oversized chunk sized to fit utf-16 LocalRc payload");
                     let reservation = SmartReservation::from_oversized(ticket, mutator);
-                    let payload = reservation.init_with(|ticket| ticket.init_from_iter_ptr(s.encode_utf16()));
-                    payload.cast::<u16>()
+                    reservation.init_payload(|ticket| ticket.init_from_iter_ptr(s.encode_utf16()))
                 });
             }
             self.refill(bytes_needed)?;

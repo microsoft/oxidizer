@@ -220,7 +220,11 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
     #[inline]
     fn try_alloc_before_commit(&self, size: usize, align: usize, before_commit: impl FnOnce()) -> Option<InChunk<u8>> {
         debug_assert!(align.is_power_of_two(), "align must be a power of two");
-        debug_assert!(size.checked_add(align).is_some(), "size + align overflows usize");
+        // `size + align` is the conservative reservation width used by
+        // callers to size refill requests. Reject overflow as a reservation
+        // miss instead of letting the debug-only assertion turn a fallible
+        // allocation into a panic.
+        size.checked_add(align)?;
         let cur = self.bump.get();
         let cur_addr = cur.as_ptr() as usize;
         let limit_addr = self.end.get().as_ptr() as usize;

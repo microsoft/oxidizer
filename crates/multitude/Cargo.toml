@@ -163,10 +163,6 @@ name = "local_collections"
 required-features = ["bytemuck", "hashbrown", "serde", "stats", "utf16", "zerocopy", "dst"]
 
 [[test]]
-name = "local_serde"
-required-features = ["serde_json", "utf16"]
-
-[[test]]
 name = "alloc_ref"
 required-features = ["stats"]
 
@@ -254,7 +250,7 @@ required-features = ["dst"]
 
 [[test]]
 name = "serde"
-required-features = ["serde"]
+required-features = ["serde_json"]
 
 [[test]]
 name = "serialization_coverage"

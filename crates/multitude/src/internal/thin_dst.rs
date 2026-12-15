@@ -27,6 +27,9 @@ use core::sync::atomic::AtomicU32;
 use allocator_api2::alloc::Allocator;
 use ptr_meta::{DynMetadata, Pointee};
 
+use crate::internal::chunk_ref::ChunkRef;
+use crate::internal::local_chunk::LocalChunk;
+
 /// A thin payload pointer known to originate from a `LocalChunk<A>`.
 ///
 /// Local owner adoption accepts this wrapper instead of a bare payload so the
@@ -48,6 +51,17 @@ impl<A: Allocator + Clone> LocalPayload<A> {
             pointer,
             allocator: PhantomData,
         }
+    }
+
+    /// Tags a payload while the typed reservation still proves its local
+    /// chunk family.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must belong to the live chunk retained by `chunk_ref`.
+    pub(crate) unsafe fn from_chunk_ref(pointer: NonNull<u8>, _chunk_ref: &ChunkRef<A, LocalChunk<A>>) -> Self {
+        // SAFETY: the caller supplies the typed chunk ownership proof.
+        unsafe { Self::new(pointer) }
     }
 
     /// Returns the tagged thin payload.

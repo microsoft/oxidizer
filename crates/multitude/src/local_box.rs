@@ -139,8 +139,10 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     }
 
     /// Returns the thin chunk pointer (see [`crate::LocalRc::thin_ptr`]).
-    pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
-        self.ptr
+    pub(crate) fn thin_ptr(&self) -> LocalPayload<A> {
+        // SAFETY: `self` owns one reference to the exact local chunk family
+        // tagged by `A`, and keeps it live for the returned payload.
+        unsafe { LocalPayload::new(self.ptr) }
     }
 
     /// Convert this uniquely-owned value into a pinned box.
@@ -196,12 +198,12 @@ impl<T, A: Allocator + Clone> LocalBox<T, A> {
         F: FnOnce(*const T) -> *const U,
     {
         let metadata = crate::coerce::unsize_metadata(this.ptr, coercion);
-        let payload = this.ptr;
+        let payload = this.thin_ptr();
         mem::forget(this);
         // SAFETY: the compiler-checked coercion produced `metadata` for the
         // initialized `T` at `payload`; ownership of the chunk reference moved
         // from `this` to the returned handle.
-        unsafe { LocalBox::from_raw_with_metadata(LocalPayload::new(payload), metadata) }
+        unsafe { LocalBox::from_raw_with_metadata(payload, metadata) }
     }
 }
 
@@ -269,14 +271,14 @@ impl<T, A: Allocator + Clone> LocalBox<MaybeUninit<T>, A> {
     #[must_use]
     #[inline]
     pub unsafe fn assume_init(self) -> LocalBox<T, A> {
-        let thin = self.ptr;
+        let thin = self.thin_ptr();
         mem::forget(self);
         // SAFETY: the caller guarantees the `MaybeUninit<T>` holds an
         // initialized, valid `T`. For sized `T`, `MaybeUninit<T>` and `T` share
         // the same chunk layout (no prefix), so the thin pointer (whose chunk
         // `+1` is transferred via `mem::forget(self)`) reconstructs a valid
         // `LocalBox<T>`.
-        unsafe { LocalBox::from_raw(LocalPayload::new(thin)) }
+        unsafe { LocalBox::from_raw(thin) }
     }
 
     /// Convert an initialized pinned `LocalBox<MaybeUninit<T>, A>` into `Pin<LocalBox<T, A>>`.
@@ -341,14 +343,14 @@ impl<T, A: Allocator + Clone> LocalBox<[MaybeUninit<T>], A> {
     #[must_use]
     #[inline]
     pub unsafe fn assume_init(self) -> LocalBox<[T], A> {
-        let thin = self.ptr;
+        let thin = self.thin_ptr();
         mem::forget(self);
         // SAFETY: the caller guarantees every element is an initialized, valid
         // `T`. `[MaybeUninit<T>]` and `[T]` share the same chunk prefix layout
         // (slice length as `usize`), so the length stored there already matches
         // the new fat pointer's metadata, and the thin pointer (whose chunk `+1`
         // is transferred via `mem::forget(self)`) reconstructs a valid `LocalBox<[T]>`.
-        unsafe { LocalBox::from_raw(LocalPayload::new(thin)) }
+        unsafe { LocalBox::from_raw(thin) }
     }
 
     /// Pinned-slice variant of [`Self::assume_init_pin`]. The slice's

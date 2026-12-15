@@ -235,13 +235,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
         let len = src.len();
         // Precompute byte size so the reservation helper skips checked_mul.
         let payload_bytes = mem::size_of_val(src);
-        let ptr = self.reserve_slice_box::<T>(len, payload_bytes, |uninit| uninit.init_copy_from_slice_ptr(src))?;
+        let payload = self.reserve_slice_box::<T>(len, payload_bytes, |uninit| uninit.init_copy_from_slice_ptr(src))?;
         // SAFETY: `reserve_slice_box` wrote the length prefix, initialized the
         // payload from `src`, and retained a fresh reference on the hosting
         // local chunk. The smart-pointer alignment check places this
         // allocation in the chunk's first tile, so masking recovers that
         // chunk. `LocalBox::from_raw` adopts the fresh reference.
-        Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
+        Ok(unsafe { LocalBox::from_raw(payload) })
     }
 
     /// Fills a boxed arena allocation with a closure.
@@ -252,13 +252,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
         check_slice_box_layout::<T, _>(self, len)?;
         // Check overflow before the refill loop.
         let payload_bytes = mem::size_of::<T>().checked_mul(len).ok_or(AllocError::CAPACITY_OVERFLOW)?;
-        let ptr = self.reserve_slice_box::<T>(len, payload_bytes, |uninit| uninit.init_with_ptr(f))?;
+        let payload = self.reserve_slice_box::<T>(len, payload_bytes, |uninit| uninit.init_with_ptr(f))?;
         // SAFETY: `reserve_slice_box` wrote the length prefix, initialized all
         // `len` elements, and retained a fresh reference on the hosting
         // `LocalChunk`. The smart-pointer alignment check places this
         // allocation in the chunk's first tile, so `LocalBox::from_raw` can
         // recover that chunk.
-        Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
+        Ok(unsafe { LocalBox::from_raw(payload) })
     }
 
     /// LocalBox: iter-fill path (delegates to `_with`).
@@ -286,7 +286,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         len: usize,
         payload_bytes: usize,
         init: impl FnOnce(Uninit<'_, [T]>) -> NonNull<[T]>,
-    ) -> Result<NonNull<[T]>, AllocError> {
+    ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         debug_assert_eq!(payload_bytes, mem::size_of::<T>().wrapping_mul(len));
         // Width budget includes prefix + payload alignment slack +
         // payload bytes.
@@ -295,8 +295,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // SAFETY: `payload_bytes == size_of::<T>() * len` per caller contract.
             let reserved = unsafe { self.try_reserve_shared_slice_with_size::<T>(len, payload_bytes) };
             if let Some(reservation) = reserved {
-                let base = reservation.init_with(init);
-                return Ok(base);
+                return Ok(reservation.init_payload(init));
             }
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
@@ -304,7 +303,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                         .try_alloc_uninit_slice_prefixed::<T>(len)
                         .expect("dedicated oversized chunk sized to fit slice");
                     let reservation = SmartReservation::from_oversized(ticket, mutator);
-                    reservation.init_with(init)
+                    reservation.init_payload(init)
                 });
             }
             self.refill(bytes_needed)?;

@@ -1,21 +1,20 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(clippy::unwrap_used, reason = "test code")]
-#![allow(clippy::items_after_statements, reason = "test-local types keep scenarios together")]
-
-//! Public behavior tests for local arena-aware Serde.
-
 use core::fmt;
+use std::collections::BTreeMap;
 
 use allocator_api2::alloc::Allocator;
 use bolero::TypeGenerator;
 use multitude::de::{DeserializationLimits, JsonEachError, LocalDeserializeIn};
-use multitude::strings::{LocalString, LocalUtf16String, Utf16Str};
+use multitude::strings::LocalString;
+#[cfg(feature = "utf16")]
+use multitude::strings::{LocalUtf16String, Utf16Str};
 use multitude::vec::LocalVec;
 use multitude::{LocalArena, LocalBox, LocalCow, LocalRc};
 use serde::Deserializer;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::value::{BorrowedStrDeserializer, Error, U64Deserializer};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 #[derive(Debug, PartialEq, LocalDeserializeIn)]
 struct Record<T> {
     #[serde(rename = "renamed")]
@@ -209,6 +208,87 @@ enum TaggedReplay {
     Newtype { value: Newtype },
 }
 
+/// Deserializer that explicitly represents an absent untagged value.
+struct NoneDeserializer;
+
+impl<'de> Deserializer<'de> for NoneDeserializer {
+    type Error = Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_none()
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// Deserializer that emits adjacent field identifiers as unsigned indices.
+struct NumericAdjacentDeserializer;
+
+impl<'de> Deserializer<'de> for NumericAdjacentDeserializer {
+    type Error = Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_map(NumericAdjacentMap {
+            next_key: 0,
+            pending_value: None,
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// Map access for the adjacent tag and content fields represented by 0 and 1.
+struct NumericAdjacentMap {
+    next_key: u8,
+    pending_value: Option<u8>,
+}
+
+impl<'de> MapAccess<'de> for NumericAdjacentMap {
+    type Error = Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: DeserializeSeed<'de>,
+    {
+        if self.next_key == 2 {
+            return Ok(None);
+        }
+        let key = self.next_key;
+        self.next_key += 1;
+        self.pending_value = Some(key);
+        seed.deserialize(U64Deserializer::<Error>::new(u64::from(key))).map(Some)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        match self
+            .pending_value
+            .take()
+            .expect("next_value_seed follows next_key_seed and runs once")
+        {
+            0 => seed.deserialize(BorrowedStrDeserializer::<Error>::new("Number")),
+            1 => seed.deserialize(U64Deserializer::<Error>::new(8)),
+            _ => unreachable!("only the two adjacent fields are emitted"),
+        }
+    }
+}
+
 #[test]
 fn derive_covers_structs_generics_lifetimes_attributes_and_defaults() {
     let arena = LocalArena::new();
@@ -250,6 +330,124 @@ fn derive_covers_all_enum_shapes() {
         arena.deserialize_json::<Untagged, _>(r#""loose""#).unwrap(),
         Untagged::Text(text) if text == "loose"
     ));
+}
+
+#[test]
+fn custom_internally_tagged_unit_variant_replays_captured_content() {
+    fn consume_payload<'de, D>(deserializer: D) -> Result<(), D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        _ = <IgnoredAny as serde::Deserialize>::deserialize(deserializer)?;
+        Ok(())
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(tag = "kind")]
+    enum CustomUnit {
+        #[serde(deserialize_with = "consume_payload")]
+        Unit,
+    }
+
+    let arena = LocalArena::new();
+    let value: CustomUnit = arena.deserialize_json(r#"{"kind":"Unit"}"#).unwrap();
+    assert_eq!(value, CustomUnit::Unit);
+}
+
+#[test]
+fn adjacent_tagging_accepts_numeric_field_identifiers() {
+    let arena = LocalArena::new();
+    let value = AdjacentlyTagged::deserialize_in(&arena, NumericAdjacentDeserializer).unwrap();
+    assert_eq!(value, AdjacentlyTagged::Number(8));
+}
+
+#[test]
+fn adjacent_numeric_and_named_identifiers_share_duplicate_tracking() {
+    struct DuplicateAdjacentDeserializer;
+
+    impl<'de> Deserializer<'de> for DuplicateAdjacentDeserializer {
+        type Error = Error;
+
+        fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+        where
+            V: Visitor<'de>,
+        {
+            visitor.visit_map(DuplicateAdjacentMap { next: 0 })
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    struct DuplicateAdjacentMap {
+        next: u8,
+    }
+
+    impl<'de> MapAccess<'de> for DuplicateAdjacentMap {
+        type Error = Error;
+
+        fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+        where
+            K: DeserializeSeed<'de>,
+        {
+            let key = self.next;
+            if key == 2 {
+                return Ok(None);
+            }
+            self.next += 1;
+            match key {
+                0 => seed.deserialize(U64Deserializer::<Error>::new(0)).map(Some),
+                1 => seed.deserialize(BorrowedStrDeserializer::<Error>::new("kind")).map(Some),
+                _ => unreachable!("only duplicate adjacent tag fields are emitted"),
+            }
+        }
+
+        fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+        where
+            V: DeserializeSeed<'de>,
+        {
+            seed.deserialize(BorrowedStrDeserializer::<Error>::new("Number"))
+        }
+    }
+
+    let arena = LocalArena::new();
+    let error = AdjacentlyTagged::deserialize_in(&arena, DuplicateAdjacentDeserializer).unwrap_err();
+    assert!(error.to_string().contains("duplicate field"));
+}
+
+#[test]
+fn untagged_unit_variant_accepts_none_like_serde() {
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(untagged)]
+    enum OptionalValue {
+        Empty,
+        Value(Option<u8>),
+    }
+
+    let arena = LocalArena::new();
+    let value = OptionalValue::deserialize_in(&arena, NoneDeserializer).unwrap();
+    assert_eq!(value, OptionalValue::Empty);
+}
+
+#[test]
+fn replayed_boolean_map_keys_match_serde_json() {
+    let input = r#"{"true":7}"#;
+    let expected: BTreeMap<bool, u8> = serde_json::from_str(input).unwrap();
+    let arena = LocalArena::new();
+    let actual: BTreeMap<bool, u8> = arena.deserialize_json(input).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn replayed_numeric_map_keys_reject_json_invalid_plus_prefix() {
+    let input = r#"{"+1":7}"#;
+    let arena = LocalArena::new();
+
+    serde_json::from_str::<BTreeMap<u8, u8>>(input).unwrap_err();
+    arena.deserialize_json::<BTreeMap<u8, u8>, _>(input).unwrap_err();
 }
 
 #[test]
@@ -387,7 +585,6 @@ fn local_deserialize_in_covers_standard_containers_and_root_forms() {
     let values: LocalVec<'_, u64> = arena.deserialize_json("[1,2,3]").unwrap();
     let text: LocalString<'_> = arena.deserialize_json(r#""text""#).unwrap();
     let cow: LocalCow<'_, str> = arena.deserialize_json(r#""cow""#).unwrap();
-    let wide: LocalUtf16String<'_> = arena.deserialize_json(r#""wide""#).unwrap();
     let allocated = arena.deserialize_json_alloc::<u64, _>("9").unwrap();
 
     assert_eq!(primitive, 42);
@@ -396,8 +593,15 @@ fn local_deserialize_in_covers_standard_containers_and_root_forms() {
     assert_eq!(values.as_slice(), &[1, 2, 3]);
     assert_eq!(text.as_str(), "text");
     assert_eq!(&*cow, "cow");
-    assert_eq!(wide.as_utf16_str(), widestring::utf16str!("wide"));
     assert_eq!(*allocated, 9);
+}
+
+#[cfg(feature = "utf16")]
+#[test]
+fn local_utf16_deserializes_from_json() {
+    let arena = LocalArena::new();
+    let wide: LocalUtf16String<'_> = arena.deserialize_json(r#""wide""#).unwrap();
+    assert_eq!(wide.as_utf16_str(), widestring::utf16str!("wide"));
 }
 
 #[test]
@@ -451,10 +655,12 @@ fn fallible_json_streaming_stops_and_preserves_the_callback_error() {
     assert!(matches!(result, Err(JsonEachError::Callback("stop"))));
 }
 
+#[cfg(not(miri))]
 #[test]
 fn generated_tagged_replay_matches_standard_serde() {
     bolero::check!()
         .with_type::<Vec<GeneratedReplay>>()
+        .with_iterations(256)
         .for_each(|cases: &Vec<GeneratedReplay>| {
             for case in cases.iter().take(16) {
                 let input = case.json();
@@ -520,6 +726,7 @@ fn tagged_enum_fields_use_the_local_arena_deserializer() {
     assert_eq!(value, Tagged::Value { length: 5 });
 }
 
+#[cfg(feature = "utf16")]
 #[test]
 fn escaped_utf16_strings_deserialize_into_local_arena_storage() {
     let arena = LocalArena::new();

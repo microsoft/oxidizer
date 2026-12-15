@@ -124,13 +124,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// `[u8]` slice (length prefix and bytes), then reinterpreted as `str`.
     #[inline]
     fn impl_alloc_str_smart(&self, s: &str) -> Result<LocalRc<str, A>, AllocError> {
-        let thin = self.alloc_strong_prefixed_copy(s.as_bytes())?;
+        let payload = self.alloc_strong_prefixed_copy(s.as_bytes())?;
         // SAFETY: `alloc_strong_prefixed_copy` returns a pointer to a fully
         // initialized length-prefixed UTF-8 byte payload. Its allocation prefix
         // holds an initial strong count of one, and a separate reference keeps
         // the hosting local chunk alive. `str` and `[u8]` use the same payload
         // layout, so `LocalRc::from_raw` may reconstruct the string owner.
-        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
+        Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Fallible variant of [`Self::alloc_str_box`].
@@ -160,7 +160,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // written into the metadata prefix and a fresh chunk `+1` adopted.
             // `str` and `[u8]` share that length-prefixed layout, so
             // `LocalBox::from_raw` reconstructs an owning `LocalBox<str>`.
-            unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr)) })
+            unsafe { LocalBox::from_raw(ptr) })
     }
 
     /// Adopting wrapper over [`Self::alloc_str_raw`]: copies `s` into a fresh

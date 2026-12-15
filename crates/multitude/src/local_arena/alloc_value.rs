@@ -11,7 +11,7 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use crate::internal::chunk_ref::ChunkRef;
+use crate::internal::chunk_ref::{ChunkRef, SmartSlotReservation, initialize_smart_slot};
 use crate::internal::local_chunk::LocalChunk;
 use crate::internal::thin_dst;
 use crate::internal::thin_dst::LocalStrong;
@@ -629,7 +629,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // eagerly in its own `Drop` and adopts that +1 via
         // `LocalBox::from_raw`.
         self.impl_alloc_smart_with::<T, F>(f)
-            .map(|ptr| unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
+            .map(|payload| unsafe { LocalBox::from_raw(payload) })
     }
 
     /// Shared fast-path body for the `alloc_rc` family.
@@ -640,19 +640,19 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// reaches zero.
     #[inline(always)]
     fn impl_alloc_smart_prefixed_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<LocalRc<T, A>, AllocError> {
-        let thin = self.alloc_smart_prefixed_with_raw::<T, F>(f)?;
+        let payload = self.alloc_smart_prefixed_with_raw::<T, F>(f)?;
         // SAFETY: `alloc_smart_prefixed_with_raw` returns a thin pointer to a
         // freshly-written `T` whose allocation prefix holds a strong count of 1 and
         // whose hosting chunk it took a `+1` on; the pointer lies in the chunk's
         // first tile. That is exactly `S::adopt`'s contract.
-        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
+        Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Raw scalar smart allocation returning the thin payload pointer (before
     /// adoption). Split out so the single `S::adopt` lives in
     /// [`Self::impl_alloc_smart_prefixed_with`].
     #[inline(always)]
-    fn alloc_smart_prefixed_with_raw<T, F: FnOnce() -> T>(&self, f: F) -> Result<NonNull<u8>, AllocError> {
+    fn alloc_smart_prefixed_with_raw<T, F: FnOnce() -> T>(&self, f: F) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
@@ -660,10 +660,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_value::<T>() {
                 let f = f.take().expect("closure taken twice");
-                let ptr = init_smart_slot::<T, A, _>(reservation, f);
+                let ptr = initialize_smart_slot(reservation, f);
                 // The strong prefix was written (count = 1) and the chunk holds
                 // a fresh +1 for this smart-pointer family.
-                return Ok(ptr.cast::<u8>());
+                return Ok(ptr);
             }
             let wcp = worst_case_strong_payload::<LocalStrong, T>();
             if self.is_oversized(wcp) {
@@ -684,7 +684,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// chunk, which would break the header-recovery mask used by the
     /// smart pointers' `Drop` impls.
     #[inline(always)]
-    fn impl_alloc_smart_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<NonNull<T>, AllocError> {
+    fn impl_alloc_smart_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
@@ -703,7 +703,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 continue;
             }
             if let Some(reservation) = self.try_reserve_shared::<T>() {
-                return Ok(init_smart_slot::<T, A, F>(reservation, f));
+                return Ok(initialize_smart_slot(reservation, f));
             }
             let wcp = worst_case_payload::<T>();
             if self.is_oversized(wcp) {
@@ -716,13 +716,17 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Cold oversized-`LocalBox` fallback for [`Self::impl_alloc_smart_with`].
     #[cold]
     #[inline(never)]
-    fn alloc_oversized_smart_with<T, F: FnOnce() -> T>(&self, wcp: usize, f: F) -> Result<NonNull<T>, AllocError> {
+    fn alloc_oversized_smart_with<T, F: FnOnce() -> T>(
+        &self,
+        wcp: usize,
+        f: F,
+    ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         let (mutator, _chunk_ptr) = self.acquire_oversized_shared_mutator(wcp)?;
         let ticket = mutator
             .try_alloc_uninit::<T>()
             .expect("dedicated oversized chunk sized to fit one value");
         let reservation = SmartReservation::from_oversized(ticket, &mutator);
-        let ptr = init_smart_slot::<T, A, F>(reservation, f);
+        let ptr = initialize_smart_slot(reservation, f);
         // `mutator` drops here, releasing its `+1`. The smart-pointer
         // `chunk_ref` taken above owns the surviving `+1`.
         drop(mutator);
@@ -732,29 +736,34 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Cold oversized fallback for [`Self::impl_alloc_smart_prefixed_with`].
     #[cold]
     #[inline(never)]
-    fn alloc_oversized_smart_prefixed_with<T, F: FnOnce() -> T>(&self, wcp: usize, f: F) -> Result<NonNull<u8>, AllocError> {
+    fn alloc_oversized_smart_prefixed_with<T, F: FnOnce() -> T>(
+        &self,
+        wcp: usize,
+        f: F,
+    ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         let (mutator, _chunk_ptr) = self.acquire_oversized_shared_mutator(wcp)?;
         let (ticket, _chunk) = mutator
             .try_alloc_strong_prefixed_value::<LocalStrong, T>()
             .expect("dedicated oversized chunk sized to fit one smart value + strong prefix");
         let reservation = SmartReservation::from_oversized(ticket, &mutator);
-        let ptr = init_smart_slot::<T, A, F>(reservation, f);
+        let ptr = initialize_smart_slot(reservation, f);
         drop(mutator);
         // The strong prefix was written (count = 1) and the chunk holds a fresh
         // +1 for this smart-pointer family.
-        Ok(ptr.cast::<u8>())
+        Ok(ptr)
     }
 }
 
-/// Writes the value produced by `f` into a `LocalBox` or `LocalRc` reservation.
-/// Factored out of the normal and oversized allocation paths so every
-/// closure-panic path runs the chunk-reference release guard.
-#[inline(always)]
-fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(reservation: SmartReservation<Uninit<'_, T>, A>, f: F) -> NonNull<T> {
-    reservation.init_with(|uninit| {
-        let value = f();
-        uninit.init_raw(value)
-    })
+impl<T, A: Allocator + Clone> SmartSlotReservation<T, A, LocalChunk<A>> for SmartReservation<Uninit<'_, T>, A> {
+    type Output = crate::internal::thin_dst::LocalPayload<A>;
+
+    #[inline(always)]
+    fn initialize<F: FnOnce() -> T>(self, initialize: F) -> Self::Output {
+        self.init_payload(|uninit| {
+            let value = initialize();
+            uninit.init_raw(value)
+        })
+    }
 }
 
 /// Acquires one strong reference on a caller-owned live local chunk and guards it.

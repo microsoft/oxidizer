@@ -470,14 +470,21 @@ The headline feature is **zero-copy freeze**. Every freezable buffer
 reserves the full shared-slice freeze prefix (`[strong][pad][len]`) in front
 of its payload at allocation time. The bit pattern is suitable for
 `Arc<[T]>` and `Rc<[T]>`; `Box<[T]>` uses the length and ignores the
-strong field. Freezing into any of those owners then:
+strong field. `Arena` freezing into any of those owners then:
 
 1. recovers the hosting chunk by the 64 KiB mask;
-2. adopts the family's chunk refcount (from the pre-credited surplus if
-   the buffer is still in the current chunk, otherwise a plain atomic bump);
+2. adopts the shared family's chunk refcount, using the pre-credited surplus
+   if the buffer is still in the current chunk and otherwise a plain atomic
+   bump;
 3. writes the final length into the reserved slot; and
 4. `mem::forget`s the builder, transferring element ownership to the smart
    pointer.
+
+For `LocalVec`, the first step uses the same mask. `freeze_acquire_chunk_ref`
+then performs a checked increment of the hosting chunk's local refcount. The
+increment works for both the current chunk and a chunk retained for an escaped
+owner. Local freeze then writes the length and transfers the buffer without
+an atomic operation.
 
 No allocation, no element copy. The freeze also returns unused tail
 capacity to the arena when it can.
@@ -488,6 +495,9 @@ capacity to the arena when it can.
   their elements into an owning allocation.
 - A zero-copy `split_off` tail whose base points mid-chunk has no prefix
   and moves its elements.
+- The local `drain_freeze` path drains the builder into a fresh allocation
+  and then drops the builder. Its old capacity can be reclaimed only when
+  the arena can still rewind that allocation.
 - Any other buffer without a freeze prefix uses the same move fallback.
 - An over-aligned smart-pointer destination (`T` alignment ≥ 32 KiB) is
   unsupported: a fallible freeze reports `AllocError`, and an infallible

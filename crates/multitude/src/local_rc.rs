@@ -199,8 +199,10 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     }
 
     /// Returns the thin chunk pointer (see [`crate::LocalRc::thin_ptr`]).
-    pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
-        self.ptr
+    pub(crate) fn thin_ptr(&self) -> LocalPayload<A> {
+        // SAFETY: `self` owns the required local chunk reference and keeps the
+        // payload live while the tag is used for an ownership transfer.
+        unsafe { LocalPayload::new(self.ptr) }
     }
 
     /// Pins a freshly-created owner before any ordinary alias can escape.
@@ -292,12 +294,12 @@ impl<T, A: Allocator + Clone> LocalRc<T, A> {
         F: FnOnce(*const T) -> *const U,
     {
         let metadata = crate::coerce::unsize_metadata(this.ptr, coercion);
-        let payload = this.ptr;
+        let payload = this.thin_ptr();
         mem::forget(this);
         // SAFETY: the coercion produced the vtable for the initialized value at
         // `payload`; the consumed handle's strong and chunk references transfer to
         // the returned handle.
-        unsafe { LocalRc::from_raw_with_metadata(LocalPayload::new(payload), metadata) }
+        unsafe { LocalRc::from_raw_with_metadata(payload, metadata) }
     }
 
     /// Converts this pinned owner into a pinned trait-object owner.
@@ -346,13 +348,13 @@ impl<T, A: Allocator + Clone> LocalRc<MaybeUninit<T>, A> {
     #[inline]
     #[must_use]
     pub unsafe fn assume_init(self) -> LocalRc<T, A> {
-        let thin = self.ptr;
+        let thin = self.thin_ptr();
         mem::forget(self);
         // SAFETY: the caller guarantees the `MaybeUninit<T>` holds an
         // initialized, valid `T`. `MaybeUninit<T>` and `T` share the same
         // strong-prefix chunk layout, so the thin pointer (whose chunk `+1` is
         // transferred via `mem::forget(self)`) reconstructs a valid `LocalRc<T>`.
-        unsafe { LocalRc::from_raw(LocalPayload::new(thin)) }
+        unsafe { LocalRc::from_raw(thin) }
     }
 }
 
@@ -380,13 +382,13 @@ impl<T, A: Allocator + Clone> LocalRc<[MaybeUninit<T>], A> {
     #[inline]
     #[must_use]
     pub unsafe fn assume_init(self) -> LocalRc<[T], A> {
-        let thin = self.ptr;
+        let thin = self.thin_ptr();
         mem::forget(self);
         // SAFETY: the caller guarantees every element is an initialized, valid
         // `T`. `[MaybeUninit<T>]` and `[T]` share the same strong-prefix chunk
         // layout and length metadata, so the thin pointer (whose chunk `+1` is
         // transferred via `mem::forget(self)`) reconstructs a valid `LocalRc<[T]>`.
-        unsafe { LocalRc::from_raw(LocalPayload::new(thin)) }
+        unsafe { LocalRc::from_raw(thin) }
     }
 }
 
@@ -499,7 +501,7 @@ mod tests {
         let arena = LocalArena::new();
         let rc = arena.alloc_rc(0xABCD_u32);
         // SAFETY: `rc` keeps the value and its strong-count prefix live.
-        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr(), mem::align_of::<u32>()) };
+        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr().into_raw(), mem::align_of::<u32>()) };
         // SAFETY: unaligned, single-thread access.
         unsafe { ptr::write_unaligned(strong, MAX_STRONG_REFCOUNT - 1) };
         #[expect(clippy::redundant_clone, reason = "exercising the overflow guard at the threshold is the point")]
@@ -516,7 +518,7 @@ mod tests {
         let arena = LocalArena::new();
         let rc = arena.alloc_rc(0xABCD_u32);
         // SAFETY: `rc` keeps the value and its strong-count prefix live.
-        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr(), mem::align_of::<u32>()) };
+        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr().into_raw(), mem::align_of::<u32>()) };
         // SAFETY: unaligned, single-thread access.
         unsafe { ptr::write_unaligned(strong, MAX_STRONG_REFCOUNT) };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -534,7 +536,7 @@ mod tests {
         let arena = LocalArena::new();
         let rc = arena.alloc_rc(0xABCD_u32);
         // SAFETY: `rc` keeps the value and its strong-count prefix live.
-        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr(), mem::align_of::<u32>()) };
+        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr().into_raw(), mem::align_of::<u32>()) };
         // SAFETY: unaligned, single-thread access.
         unsafe { ptr::write_unaligned(strong, u32::MAX) };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

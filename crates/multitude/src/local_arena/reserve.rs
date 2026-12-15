@@ -15,7 +15,7 @@ use crate::LocalArena;
 use crate::internal::chunk_mutator::ChunkMutator;
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::local_chunk::LocalChunk;
-use crate::internal::thin_dst::LocalStrong;
+use crate::internal::thin_dst::{LocalPayload, LocalStrong};
 use crate::internal::uninit::Uninit;
 use crate::local_arena::alloc_value::acquire_chunk_ref_from_mutator;
 
@@ -46,14 +46,18 @@ impl<R, A: Allocator + Clone> SmartReservation<R, A> {
         }
     }
 
-    /// Initializes the ticket and transfers the chunk reference on success.
+    /// Initializes a local payload and tags it while `chunk_ref` still
+    /// provides the typed proof of its chunk family.
     #[inline]
-    pub(in crate::local_arena) fn init_with<T>(self, initialize: impl FnOnce(R) -> T) -> T {
+    pub(in crate::local_arena) fn init_payload<T: ?Sized>(self, initialize: impl FnOnce(R) -> NonNull<T>) -> LocalPayload<A> {
         let Self { ticket, chunk_ref } = self;
-        let result = initialize(ticket);
-        // Hand the reference retained by this reservation to the new owner.
-        _ = chunk_ref.forget();
-        result
+        chunk_ref.initialize_and_transfer(|chunk_ref| {
+            let result = initialize(ticket);
+            // SAFETY: successful initialization produced `result` in the
+            // reservation's chunk, and `chunk_ref` remains live until after
+            // the family tag is created.
+            unsafe { LocalPayload::from_chunk_ref(result.cast::<u8>(), chunk_ref) }
+        })
     }
 }
 

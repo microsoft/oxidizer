@@ -8,7 +8,6 @@
 //! for their generic trait implementations.
 
 use core::mem::ManuallyDrop;
-use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
@@ -44,12 +43,12 @@ impl<A: Allocator + Clone> From<LocalRc<str, A>> for LocalRc<[u8], A> {
     /// Reuses the string's UTF-8 bytes without copying.
     fn from(s: LocalRc<str, A>) -> Self {
         let s = ManuallyDrop::new(s);
-        let thin: NonNull<u8> = s.thin_ptr();
+        let thin = s.thin_ptr();
         // SAFETY: `str` and `[u8]` share layout and metadata (the `usize` byte
         // length) and the non-atomic strong-count prefix; `ManuallyDrop`
         // transfers the chunk `+1` to the new `LocalRc<[u8]>` and `thin_ptr` keeps
         // chunk-wide provenance.
-        unsafe { Self::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) }
+        unsafe { Self::from_raw(thin) }
     }
 }
 
@@ -85,12 +84,12 @@ impl<A: Allocator + Clone> From<LocalBox<str, A>> for LocalBox<[u8], A> {
     /// Reuses the string's UTF-8 bytes without copying. **O(1)**.
     fn from(s: LocalBox<str, A>) -> Self {
         let s = ManuallyDrop::new(s);
-        let thin: NonNull<u8> = s.thin_ptr();
+        let thin = s.thin_ptr();
         // SAFETY: `str` and `[u8]` share layout and metadata (the `usize` byte
         // length); `LocalBox` carries no strong count. `ManuallyDrop` transfers the
         // chunk `+1` to the new `LocalBox<[u8]>` and `thin_ptr` keeps chunk-wide
         // provenance.
-        unsafe { Self::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) }
+        unsafe { Self::from_raw(thin) }
     }
 }
 

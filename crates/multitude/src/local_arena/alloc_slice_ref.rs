@@ -631,4 +631,11 @@ mod allocation_boundary_tests {
         check::<u128>();
         check::<[u8; 65]>();
     }
+
+    #[test]
+    fn fallible_maximum_byte_slice_reports_capacity_overflow() {
+        let arena = LocalArena::new();
+        let error = arena.try_alloc_slice_fill_with::<u8, _>(usize::MAX, |_| 0).unwrap_err();
+        assert_eq!(error, AllocError::CAPACITY_OVERFLOW);
+    }
 }

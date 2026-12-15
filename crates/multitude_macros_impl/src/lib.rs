@@ -1058,6 +1058,7 @@ fn unit_visitor(
     helper: &Generics,
     visitor: &Ident,
     names: &InternalNames,
+    accept_none: bool,
 ) -> TokenStream2 {
     let serde = &names.serde;
     let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
@@ -1066,6 +1067,16 @@ fn unit_visitor(
     let visitor_args = visitor_type_args(input, arena, names);
     let target = original_type(input);
     let expecting = container.expecting.as_deref().unwrap_or("a unit value");
+    let visit_none = accept_none.then(|| {
+        quote! {
+            fn visit_none<__E>(self) -> ::core::result::Result<Self::Value, __E>
+            where
+                __E: #serde::de::Error,
+            {
+                ::core::result::Result::Ok(#constructor)
+            }
+        }
+    });
     quote! {
         #definition
         impl #impl_params #serde::de::Visitor<#de> for #visitor #visitor_args #where_clause {
@@ -1081,6 +1092,8 @@ fn unit_visitor(
             {
                 ::core::result::Result::Ok(#constructor)
             }
+
+            #visit_none
         }
     }
 }
@@ -1356,6 +1369,7 @@ fn struct_tokens(
                 helper,
                 visitor,
                 names,
+                false,
             ),
             quote!(#serde::Deserializer::deserialize_unit_struct(deserializer, #type_name, #visitor_value)),
         ),

@@ -9,6 +9,11 @@
 
 mod common;
 
+/// Public behavior tests for local arena-aware Serde.
+mod local_serde {
+    include!("serde/local_serde.rs");
+}
+
 use multitude::Arena;
 
 #[test]

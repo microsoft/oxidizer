@@ -40,3 +40,33 @@ macro_rules! __multitude_format_utf16 {
         __multitude_buf
     }};
 }
+
+#[cfg(test)]
+mod tests {
+    use core::ops::Deref;
+
+    use crate::Arena;
+
+    /// Verifies macro dispatch through a wrapper without making wrapper
+    /// allocation methods part of the macro contract.
+    struct ArenaWrapper<'a>(&'a Arena);
+
+    impl Deref for ArenaWrapper<'_> {
+        type Target = Arena;
+
+        fn deref(&self) -> &Self::Target {
+            self.0
+        }
+    }
+
+    #[test]
+    fn formats_directly_and_through_deref() {
+        let arena = Arena::new();
+        let direct = crate::strings::format_utf16!(in &arena, "direct {}", 7);
+        assert_eq!(direct.to_string(), "direct 7");
+
+        let wrapped = ArenaWrapper(&arena);
+        let indirect = crate::strings::format_utf16!(in &wrapped, "wrapped {}", 9);
+        assert_eq!(indirect.to_string(), "wrapped 9");
+    }
+}

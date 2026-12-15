@@ -282,12 +282,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 let reservation = SmartReservation::from_current(reservation, self, chunk_ptr);
                 // SAFETY: the wrapped reservation is fresh exclusive storage;
                 // metadata is written before `init` receives the fat payload.
-                let payload_nn = reservation.init_with(|reservation| unsafe {
+                let payload = reservation.init_payload(|reservation| unsafe {
                     write_dst_prefix_and_init::<T>(reservation.as_non_null(), payload_offset, meta_bytes, metadata, init)
                 });
                 // SAFETY: `payload_nn` references initialized `T`; the
                 // hosting chunk holds the new `LocalBox`'s +1.
-                return Ok(unsafe { LocalBox::from_raw_with_metadata(crate::internal::thin_dst::LocalPayload::new(payload_nn), metadata) });
+                return Ok(unsafe { LocalBox::from_raw_with_metadata(payload, metadata) });
             }
             if self.is_oversized(refill_hint) {
                 return self.alloc_oversized_shared_with(refill_hint, |mutator, _chunk_ptr| {
@@ -303,14 +303,14 @@ impl<A: Allocator + Clone> LocalArena<A> {
                     let reservation = SmartReservation::from_oversized(reservation, mutator);
                     // SAFETY: the wrapped reservation is fresh exclusive
                     // storage; metadata is written before `init`.
-                    let payload_nn = reservation.init_with(|reservation| unsafe {
+                    let payload = reservation.init_payload(|reservation| unsafe {
                         write_dst_prefix_and_init::<T>(reservation.as_non_null(), payload_offset, meta_bytes, metadata, init)
                     });
                     // SAFETY: `payload_nn` references the now-initialized `T`;
                     // the oversized chunk holds the new `LocalBox`'s `+1` (forgotten
                     // above), so `LocalBox::from_raw_with_metadata` adopts sole
                     // ownership.
-                    unsafe { LocalBox::from_raw_with_metadata(crate::internal::thin_dst::LocalPayload::new(payload_nn), metadata) }
+                    unsafe { LocalBox::from_raw_with_metadata(payload, metadata) }
                 });
             }
             self.refill(refill_hint)?;
@@ -334,12 +334,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ) -> Result<LocalRc<T, A>, AllocError> {
         // SAFETY: forwarded to the raw helper, which shares this method's
         // contract on `layout` / `metadata` / `init`.
-        let thin = unsafe { self.alloc_dst_smart_raw::<T>(layout, metadata, init) }?;
+        let payload = unsafe { self.alloc_dst_smart_raw::<T>(layout, metadata, init) }?;
         // SAFETY: `alloc_dst_smart_raw` returns a thin pointer to a
         // fully-initialized `T` with a `LocalStrong` count of 1, and whose
         // hosting chunk it took a `+1` on. The supplied metadata describes that
         // value.
-        Ok(unsafe { LocalRc::from_raw_with_metadata(crate::internal::thin_dst::LocalPayload::new(thin), metadata) })
+        Ok(unsafe { LocalRc::from_raw_with_metadata(payload, metadata) })
     }
 
     /// Raw DST smart allocation returning the thin payload pointer (before
@@ -354,7 +354,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         layout: Layout,
         metadata: T::Metadata,
         init: impl FnOnce(*mut T),
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         if self.rejects_smart_ptr_align(layout.align()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
@@ -375,9 +375,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 let reservation = SmartReservation::from_current(value_ptr, self, chunk_ptr);
                 // SAFETY: the wrapped value pointer is fresh payload storage
                 // with a strong prefix; metadata is written before `init`.
-                let payload_nn =
-                    reservation.init_with(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) });
-                return Ok(payload_nn);
+                let payload =
+                    reservation.init_payload(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) });
+                return Ok(payload);
             }
 
             if self.is_oversized(refill_hint) {
@@ -389,7 +389,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                     // SAFETY: `value_ptr` is fresh payload storage with a strong
                     // prefix from the dedicated oversized chunk; the DST metadata
                     // is written before `init` populates the value.
-                    reservation.init_with(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) })
+                    reservation.init_payload(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) })
                 });
             }
             self.refill(refill_hint)?;

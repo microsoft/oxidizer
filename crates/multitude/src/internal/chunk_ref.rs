@@ -15,6 +15,30 @@ use allocator_api2::alloc::Allocator;
 use crate::internal::chunk::Chunk;
 use crate::internal::chunk_ops::ChunkOps;
 
+/// Family-specific smart-slot reservation that initializes a value and
+/// transfers its guarded chunk reference only after successful initialization.
+pub(crate) trait SmartSlotReservation<T, A: Allocator + Clone, C: ?Sized + ChunkOps<A>> {
+    /// Result handed to the family-specific owner adoption path.
+    type Output;
+
+    /// Initializes the slot and transfers the guarded chunk reference on
+    /// success.
+    fn initialize<F: FnOnce() -> T>(self, initialize: F) -> Self::Output;
+}
+
+/// Initializes a smart slot through a reservation selected by its chunk
+/// family. Chunk acquisition and owner adoption remain at the caller.
+#[inline]
+pub(crate) fn initialize_smart_slot<T, A, C, R, F>(reservation: R, initialize: F) -> R::Output
+where
+    A: Allocator + Clone,
+    C: ?Sized + ChunkOps<A>,
+    R: SmartSlotReservation<T, A, C>,
+    F: FnOnce() -> T,
+{
+    reservation.initialize(initialize)
+}
+
 /// Owns a strong reference on a chunk selected by `C`; releases it on drop.
 pub(crate) struct ChunkRef<A: Allocator + Clone, C: ?Sized + ChunkOps<A> = Chunk<A>> {
     chunk: NonNull<C>,
@@ -70,6 +94,17 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkRef<A, C> {
         let chunk = self.chunk;
         mem::forget(self);
         chunk
+    }
+
+    /// Runs slot initialization while guarding the owned chunk reference.
+    ///
+    /// The reference transfers to the initialized owner only after
+    /// `initialize` returns normally. Unwind releases it through [`Drop`].
+    #[inline]
+    pub(crate) fn initialize_and_transfer<T>(self, initialize: impl FnOnce(&Self) -> T) -> T {
+        let result = initialize(&self);
+        _ = self.forget();
+        result
     }
 }
 

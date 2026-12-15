@@ -7,7 +7,6 @@
 
 use core::mem;
 use core::pin::Pin;
-use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
@@ -325,12 +324,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// hosting local chunk.
     #[inline]
     fn impl_alloc_slice_smart_copy<T: Copy>(&self, src: &[T]) -> Result<LocalRc<[T], A>, AllocError> {
-        let thin = self.alloc_slice_smart_copy_raw::<T>(src)?;
+        let payload = self.alloc_slice_smart_copy_raw::<T>(src)?;
         // SAFETY: `alloc_slice_smart_copy_raw` fully initializes the slice.
         // The allocation prefix holds an initial strong count of one, and the
         // hosting local chunk received a separate reference. The pointer lies
         // in the chunk's first tile, satisfying `LocalRc::from_raw`.
-        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
+        Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Copies a slice and returns its thin payload pointer.
@@ -338,9 +337,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// The caller adopts the pointer. This keeps the sole `LocalRc::from_raw`
     /// call in [`Self::impl_alloc_slice_smart_copy`].
     #[inline]
-    fn alloc_slice_smart_copy_raw<T: Copy>(&self, src: &[T]) -> Result<NonNull<u8>, AllocError> {
+    fn alloc_slice_smart_copy_raw<T: Copy>(&self, src: &[T]) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         check_slice_rc_layout::<T, _>(self)?;
-        self.alloc_strong_prefixed_copy::<T>(src).map(NonNull::cast::<u8>)
+        self.alloc_strong_prefixed_copy::<T>(src)
     }
 
     /// Fills a `LocalRc` slice.
@@ -348,12 +347,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// The last owner drops `T` values before adopting the payload.
     #[inline]
     fn impl_alloc_slice_smart_with<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<LocalRc<[T], A>, AllocError> {
-        let thin = self.alloc_slice_smart_with_raw::<T, F>(len, f)?;
+        let payload = self.alloc_slice_smart_with_raw::<T, F>(len, f)?;
         // SAFETY: `alloc_slice_smart_with_raw` fully initializes the slice.
         // The allocation prefix holds an initial strong count of one, and the
         // hosting local chunk received a separate reference. The pointer lies
         // in the chunk's first tile, satisfying `LocalRc::from_raw`.
-        Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
+        Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Fills a slice and returns its thin payload pointer.
@@ -361,11 +360,14 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// The caller adopts the pointer. This keeps the sole `LocalRc::from_raw`
     /// call in [`Self::impl_alloc_slice_smart_with`].
     #[inline]
-    fn alloc_slice_smart_with_raw<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<NonNull<u8>, AllocError> {
+    fn alloc_slice_smart_with_raw<T, F: FnMut(usize) -> T>(
+        &self,
+        len: usize,
+        f: F,
+    ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         check_slice_rc_layout::<T, _>(self)?;
         if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<T>(len) {
-            let slice_ptr = reservation.init_with(|ticket| ticket.init_with_ptr(f));
-            return Ok(slice_ptr.cast::<u8>());
+            return Ok(reservation.init_payload(|ticket| ticket.init_with_ptr(f)));
         }
         self.alloc_slice_smart_with_refill::<T, F>(len, f)
     }
@@ -373,12 +375,15 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Refills or allocates oversized storage for closure-filled smart slices.
     #[cold]
     #[inline(never)]
-    fn alloc_slice_smart_with_refill<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<NonNull<u8>, AllocError> {
+    fn alloc_slice_smart_with_refill<T, F: FnMut(usize) -> T>(
+        &self,
+        len: usize,
+        f: F,
+    ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         let bytes_needed = worst_case_strong_slice_payload::<LocalStrong, T>(len);
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<T>(len) {
-                let slice_ptr = reservation.init_with(|ticket| ticket.init_with_ptr(f));
-                return Ok(slice_ptr.cast::<u8>());
+                return Ok(reservation.init_payload(|ticket| ticket.init_with_ptr(f)));
             }
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
@@ -386,8 +391,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                         .try_alloc_strong_prefixed_slice::<LocalStrong, T>(len)
                         .expect("dedicated oversized chunk sized to fit slice + strong prefix");
                     let reservation = SmartReservation::from_oversized(ticket, mutator);
-                    let slice_ptr = reservation.init_with(|ticket| ticket.init_with_ptr(f));
-                    slice_ptr.cast::<u8>()
+                    reservation.init_payload(|ticket| ticket.init_with_ptr(f))
                 });
             }
             self.refill(bytes_needed)?;

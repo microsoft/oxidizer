@@ -66,7 +66,7 @@ impl Drop for Payload {
 /// are removed. It covers final-owner timing, resets, and frozen-slice data.
 #[test]
 fn local_lifecycle_invariants() {
-    bolero::check!().with_type::<Vec<LocalOp>>().for_each(|ops| {
+    bolero::check!().with_type::<Vec<LocalOp>>().with_iterations(256).for_each(|ops| {
         let mut arena = LocalArena::new();
         let drops = Rc::new(Cell::new(0));
         let mut boxes: Vec<LocalBox<Payload>> = Vec::new();

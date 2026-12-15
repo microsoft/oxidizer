@@ -11,7 +11,7 @@ use core::ops::Deref;
 use allocator_api2::alloc::Allocator;
 
 use crate::strings::{LocalString, String};
-#[cfg(feature = "utf16")]
+#[cfg(any(test, feature = "utf16"))]
 use crate::strings::{LocalUtf16String, Utf16String};
 use crate::vec::{LocalVec, Vec};
 use crate::{Arena, LocalArena};
@@ -31,7 +31,7 @@ pub trait MacroArena<'a>: sealed::Sealed {
     type String;
 
     /// UTF-16 string type produced for the selected arena family.
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     type Utf16String;
 
     /// Allocates an empty vector through the selected arena family.
@@ -55,7 +55,7 @@ pub trait MacroArena<'a>: sealed::Sealed {
     fn alloc_string(&'a self) -> Self::String;
 
     /// Allocates an empty UTF-16 string through the selected arena family.
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     #[doc(hidden)]
     fn alloc_utf16_string(&'a self) -> Self::Utf16String;
 }
@@ -66,7 +66,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for Arena<A> {
     where
         T: 'a;
     type String = String<'a, A>;
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     type Utf16String = Utf16String<'a, A>;
 
     fn alloc_vec<T>(&'a self) -> Self::Vec<T>
@@ -93,7 +93,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for Arena<A> {
         self.alloc_string()
     }
 
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     fn alloc_utf16_string(&'a self) -> Self::Utf16String {
         self.alloc_utf16_string()
     }
@@ -105,7 +105,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for LocalArena<A> {
     where
         T: 'a;
     type String = LocalString<'a, A>;
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     type Utf16String = LocalUtf16String<'a, A>;
 
     fn alloc_vec<T>(&'a self) -> Self::Vec<T>
@@ -132,7 +132,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for LocalArena<A> {
         self.alloc_string()
     }
 
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     fn alloc_utf16_string(&'a self) -> Self::Utf16String {
         self.alloc_utf16_string()
     }
@@ -152,7 +152,7 @@ where
         Self: 'a,
         U: 'a;
     type String = <T::Target as MacroArena<'a>>::String;
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     type Utf16String = <T::Target as MacroArena<'a>>::Utf16String;
 
     fn alloc_vec<U>(&'a self) -> Self::Vec<U>
@@ -177,7 +177,7 @@ where
         <T::Target as MacroArena<'a>>::alloc_string(&**self)
     }
 
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     fn alloc_utf16_string(&'a self) -> Self::Utf16String {
         <T::Target as MacroArena<'a>>::alloc_utf16_string(&**self)
     }

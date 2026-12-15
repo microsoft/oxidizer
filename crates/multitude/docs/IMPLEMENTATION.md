@@ -36,8 +36,10 @@ allocator.
 `retired_local` is empty and the current chunk has reference count one, no
 escaped owner or arena-lifetime borrow remains. The reset path can rewind that
 chunk in place and avoid cache churn and a new backing allocation. Any escaped
-owner makes the current chunk shared; reset detaches it so the owner continues
-to protect its data. Retired chunks are released in the normal cache path.
+owner prevents rewinding its own backing chunk. If the arena has rolled over,
+that chunk may differ from the current chunk. Reset detaches a non-rewindable
+chunk so each escaped owner continues to protect its data. Retired chunks are
+released in the normal cache path.
 
 ## Smart-pointer family separation
 
@@ -94,7 +96,7 @@ never access local chunk state.
 | Unique owner | `box.rs` | `local_box.rs` | Equivalent public conversion and ownership surface |
 | Shared owner | `rc.rs` and `arc.rs` | `local_rc.rs` | `Arc` is an intentional local-family exclusion |
 | Borrowed or owned | `cow.rs` | `local_cow.rs` | Local ownership uses `LocalBox` |
-| Vectors | `vec/` | `vec/local/` | `ArenaBuf` and `thin_dst` are shared internals |
+| Vectors | `vec/` | `vec/local/` | `ArenaBuf` and `thin_dst` are shared internals; see the [shared and local freeze comparison](DESIGN.md#growable-collections-and-zero-copy-freeze) |
 | Strings | `strings/` | `strings/local/` | The `vec!`, `format!`, and `format_utf16!` macros support both allocation families |
 | Integrations | `bytemuck.rs`, `zerocopy.rs`, `allocator_impl.rs`, `de/` | `local_bytemuck.rs`, `local_zerocopy.rs`, local allocator branches, `de/local*` | Keep feature gates, allocation limits, and serde behavior aligned |
 | Derives | `DeserializeIn` | `LocalDeserializeIn` | Both enter through `multitude_macros_impl`; enum representation support intentionally differs as documented above |
