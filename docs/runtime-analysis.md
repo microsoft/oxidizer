@@ -135,11 +135,14 @@ The following package-level exclusions are intentional:
   `seismograph_rallocator` is platform-independent, as is its separate
   allocation-event projection. Neither requires the native allocator backend
   to run under Miri.
-  Its custom-global-allocator allocation-count fixture runs natively and under
-  `cargo careful`, not Miri. The separate native-schema integration tests retain
-  borrowed encoding and error-path coverage under Miri. This avoids exercising
-  Windows `System` allocation-header bookkeeping through the counting wrapper
-  during interpreter test-harness teardown.
+  Its custom-global-allocator allocation-count fixture (`borrowed_allocator`)
+  and pure-safe native codec bounds and provenance integration suite (`native`)
+  run natively and under `cargo careful`, not Miri. `seismograph_rallocator`
+  retains borrowed encoding, snapshot, event, publication-control, and
+  error-path coverage under Miri in its unit tests and remaining integration
+  suites. This avoids exercising Windows `System` allocation-header bookkeeping
+  through the counting wrapper during interpreter test-harness teardown and
+  avoids duplicating pure-safe codec bounds sweeps under Miri.
   The schema truncation regression retains every byte prefix natively and under
   `cargo careful`. Miri checks the complete wire header, each owner header, and
   the final eight bytes before every owner boundary instead of repeating the
@@ -163,10 +166,17 @@ The following package-level exclusions are intentional:
   careful` retain the production two-second duration. Mocked monitor I/O
   tests use larger chunk sizes under Miri and skip 64-KiB descriptor size
   rejection checks that duplicate smaller framing tests.
-- `arty` and `arty_executor` retain full runtime, relocation, hook, panic,
-  and lifecycle coverage under Miri. High-cardinality spawn loops and
-  worker-bootstrap sweeps use smaller counts and timeouts under Miri while
-  keeping every state transition and cross-thread handoff active.
+- `arty` and `arty_executor` retain unit-test and core integration Miri
+  coverage across scheduling, spawning, scoped destruction, cancellation,
+  waker lifetimes, stop races, thread teardown, timers, worker wait guards,
+  and `io::cycles`. Pure-safe high-level integration suites
+  (`behavior_contracts`, `construction`, `join_failures`, `relocation`,
+  `runtime_contracts`, `runtime_hooks`, `test_macro`, `worker_pool`,
+  `io::{external, failures, registration}`, and high-level `panic` policy and
+  diagnostic modules) run natively and under `cargo careful`, not Miri.
+  High-cardinality spawn loops and worker-bootstrap sweeps use smaller counts
+  and timeouts under Miri while keeping state transitions and cross-thread
+  handoffs active.
 - `bytesbuf` retains full unsafe buffer and view coverage under Miri; high-cardinality
   multi-span hashing matrices use representative lengths and segment sizes.
 - `observed_destination_core` retains formatting and write-error propagation
