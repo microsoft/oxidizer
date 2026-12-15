@@ -32,7 +32,9 @@ pub enum ContextError<E> {
     Options(E),
     /// This context type is unavailable because initialization failed.
     Unavailable,
-    /// Context or worker-local driver setup failed.
+    /// Setup failed because the runtime already failed, the request overlapped
+    /// driver cycle execution or nested during initialization, or worker-local
+    /// driver creation failed.
     Driver(DriverError),
 }
 

@@ -58,7 +58,7 @@ host.execute_cycle(Duration::ZERO)?;
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_host">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbeFihEC2X5gobU7EOv6qtW3YbjMv0WXk4esgblbv2mEK-4oNhZIGCbGFydHlfaW9faG9zdGUwLjguMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbeFihEC2X5gobU7EOv6qtW3YbjMv0WXk4esgblbv2mEK-4oNhZIGCbGFydHlfaW9faG9zdGUwLjguMA
  [__link0]: https://docs.rs/arty
  [__link1]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=IoRuntime
  [__link2]: https://docs.rs/arty_io_host/0.8.0/arty_io_host/?search=DriverHost

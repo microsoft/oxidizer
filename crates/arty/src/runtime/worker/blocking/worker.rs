@@ -125,7 +125,6 @@ impl JoinableThreadPool {
         }
     }
 
-    // #[gamma::skip(fn_value.unit, parameter.default_shadow, relational.lt_to_gt, tag = "timeout", reason = "Mutations that prevent the blocking pool from starting the required worker threads make thread teardown wait forever for work that cannot run.")]
     fn add_threads(&mut self, thread_count: usize, attachment_mode: AttachmentMode) {
         for worker_index in self.workers.len()..thread_count {
             let receiver = std::sync::Arc::clone(&self.receiver);

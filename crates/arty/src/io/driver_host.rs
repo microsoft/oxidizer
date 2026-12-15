@@ -91,7 +91,7 @@ impl RuntimeDriverHost {
     {
         let context = self.host.context::<C, _>(options_provider).map_err(|error| match error {
             ContextError::Options(error) => Error::new(error),
-            ContextError::Unavailable => Error::io_context_unavailable(),
+            ContextError::Unavailable => runtime_error(&self.dispatcher).unwrap_or_else(Error::io_context_unavailable),
             ContextError::Driver(error) => fail_runtime(&self.dispatcher, error),
         })?;
         runtime_error(&self.dispatcher).map_or(Ok(context), Err)
@@ -306,5 +306,27 @@ mod tests {
         let error = RuntimeDriverHost::execute_cycle_current(Duration::ZERO).unwrap_err();
 
         assert_eq!(error.source().unwrap().to_string(), "cycle failed");
+    }
+
+    #[test]
+    fn unavailable_context_returns_existing_runtime_failure() {
+        let (runtime, thread, _host) = host();
+        let unavailable = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || {
+            Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+        });
+        let ContextLookup::Resolved(result) = unavailable else {
+            panic!("matching host lookup returned the options provider");
+        };
+        assert_eq!(result.unwrap_err().to_string(), "options failed");
+
+        RuntimeDriverHost::with_current(&runtime, &thread, |host| {
+            host.dispatcher.stop(Error::worker_panicked().into_shutdown_cause());
+        });
+
+        let error = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(false));
+        let ContextLookup::Resolved(Err(error)) = error else {
+            panic!("unavailable context should return the existing runtime failure");
+        };
+        assert_eq!(error.to_string(), "a runtime worker panicked");
     }
 }

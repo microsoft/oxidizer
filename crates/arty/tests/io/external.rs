@@ -79,15 +79,16 @@ fn provider_panic_from_non_worker_thread_returns_error_and_stops_runtime() {
     let runtime = runtime(1);
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
 
-    let failed = thread::spawn(move || {
+    let error = thread::spawn(move || {
         cx.io()
             .context::<TestContext<ExternalConstructionFailure>>(|| panic!("external options provider failed"))
-            .is_err()
+            .unwrap_err()
     })
     .join()
     .unwrap();
 
-    assert!(failed);
+    assert_eq!(error.to_string(), "a runtime worker panicked");
+    assert!(!error.to_string().contains("external options provider failed"));
     assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
 }
 

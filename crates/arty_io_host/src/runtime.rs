@@ -173,6 +173,8 @@ impl IoRuntime {
                 });
             }
             SlotPhase::Uninitialized => state.phase = SlotPhase::Initializing,
+            // `wait_while` exits while initializing only after `state.failed`
+            // becomes set, which returned above. Only unavailable can reach here.
             SlotPhase::Initializing | SlotPhase::Unavailable => return Err(ContextError::Unavailable),
         }
         drop(state);
@@ -407,10 +409,11 @@ struct SlotState {
 /// Serializes construction and publication of one runtime context type.
 ///
 /// One attempt moves a slot from `Uninitialized` through `Initializing`.
-/// Options construction, callback execution, and context publication do not
-/// run under the slot lock. Successful publication moves the slot to `Ready`
-/// and claims the first published role as primary. An abandoned attempt closes
-/// the slot as `Unavailable` and wakes its waiters.
+/// Options construction and user callbacks run outside the locks. Publication
+/// runs under the registry lock and then the slot state lock. Successful
+/// publication moves the slot to `Ready` and claims the first published role as
+/// primary. An abandoned attempt closes the slot as `Unavailable` and wakes
+/// its waiters.
 ///
 /// Registry and slot state can be locked together only in registry-then-slot
 /// order. Publication and fatal failure therefore observe one consistent
@@ -666,7 +669,7 @@ mod tests {
 
     /// Coordinates one clone panic followed by a successful waiting clone.
     struct BlockingPanicCloneState {
-        started: mpsc::SyncSender<()>,
+        started: mpsc::Sender<()>,
         released: Mutex<bool>,
         released_changed: Condvar,
         did_panic: std::sync::atomic::AtomicBool,
@@ -1244,8 +1247,8 @@ mod tests {
 
     #[test]
     fn registered_context_waiter_receives_clone_after_borrowing_clone_panics() {
-        let (clone_started_tx, clone_started_rx) = mpsc::sync_channel(1);
-        let (wait_started_tx, wait_started_rx) = mpsc::sync_channel(1);
+        let (clone_started_tx, clone_started_rx) = mpsc::channel();
+        let (wait_started_tx, wait_started_rx) = mpsc::channel();
         let state = Arc::new(BlockingPanicCloneState {
             started: clone_started_tx,
             released: Mutex::new(false),

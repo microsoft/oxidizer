@@ -162,7 +162,15 @@ impl Io {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
         let access = Box::new(move |_: &Context| {
+            // Record the worker panic before closing `result_tx` so a waiting
+            // external caller observes the worker panic rather than a closed
+            // channel, without treating discarded queued commands as panics.
+            let result_tx = scopeguard::guard(result_tx, |result_tx| {
+                _ = io.dispatcher.core().fail(Error::worker_panicked());
+                drop(result_tx);
+            });
             let result = RuntimeDriverHost::context_current_assigned(&io.runtime, &io.thread, options_provider);
+            let result_tx = scopeguard::ScopeGuard::into_inner(result_tx);
             _ = result_tx.send(result);
         });
         self.dispatcher.access_io(worker, access)?;
