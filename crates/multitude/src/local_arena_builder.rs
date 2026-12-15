@@ -6,12 +6,10 @@ use core::marker::PhantomData;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::internal::constants::{MAX_NORMAL_ALLOC, MIN_CHUNK_BYTES, SizeClass};
+use crate::arena_builder::{MIN_MAX_NORMAL_ALLOC, resolve_preallocation};
+use crate::internal::constants::{MAX_NORMAL_ALLOC, MIN_CHUNK_BYTES};
 use crate::internal::local_chunk::max_bump_extent;
 use crate::{AllocError, LocalArena};
-
-/// Minimum value accepted for the `max_normal_alloc` knob.
-const MIN_MAX_NORMAL_ALLOC: usize = 4096;
 
 /// Fluent builder for [`LocalArena`].
 ///
@@ -22,7 +20,8 @@ const MIN_MAX_NORMAL_ALLOC: usize = 4096;
 ///
 /// ```
 /// let builder: multitude::LocalArenaBuilder = multitude::LocalArena::builder();
-/// assert!(format!("{builder:?}").contains("LocalArenaBuilder"));
+/// let arena = builder.build();
+/// assert_eq!(*arena.alloc(1_u8), 1);
 /// ```
 pub struct LocalArenaBuilder<A: Allocator + Clone = Global> {
     allocator: A,
@@ -30,6 +29,7 @@ pub struct LocalArenaBuilder<A: Allocator + Clone = Global> {
     byte_budget: Option<usize>,
     capacity: usize,
     _phantom: PhantomData<A>,
+    /// Keeps even `LocalArenaBuilder<Global>` neither `Send` nor `Sync`.
     _local: PhantomData<alloc::rc::Rc<()>>,
 }
 
@@ -71,8 +71,11 @@ impl<A: Allocator + Clone> LocalArenaBuilder<A> {
     /// # Example
     ///
     /// ```
-    /// let builder = multitude::LocalArena::builder().max_normal_alloc(8 * 1024);
-    /// assert!(format!("{builder:?}").contains("8192"));
+    /// let arena = multitude::LocalArena::builder()
+    ///     .max_normal_alloc(8 * 1024)
+    ///     .build();
+    /// let values = arena.alloc_slice_fill_with_box(9 * 1024, |_| 0_u8);
+    /// assert_eq!(values.len(), 9 * 1024);
     /// ```
     #[must_use]
     #[inline]
@@ -101,10 +104,11 @@ impl<A: Allocator + Clone> LocalArenaBuilder<A> {
         self
     }
 
-    /// Preallocate `bytes` bytes of total chunk allocation up front
-    /// (header + payload), warming the arena's chunk cache. `bytes` must be
-    /// `0` or at least 512. One capacity knob covers references and smart
-    /// pointers alike.
+    /// Sets the arena's preallocation target.
+    ///
+    /// The target counts total chunk bytes, including headers, and warms the
+    /// chunk cache during construction. It must be `0` or at least 512 bytes.
+    /// One capacity knob covers references and smart pointers alike.
     ///
     /// # Example
     ///
@@ -119,8 +123,7 @@ impl<A: Allocator + Clone> LocalArenaBuilder<A> {
         self
     }
 
-    /// Replace the backing allocator. Returns a builder over the new
-    /// allocator type with all other settings preserved.
+    /// Replaces the backing allocator without changing the other settings.
     ///
     /// # Example
     ///
@@ -159,19 +162,6 @@ impl<A: Allocator + Clone> LocalArenaBuilder<A> {
             "with_capacity(bytes) must be either 0 or at least {MIN_CHUNK_BYTES}, got {}",
             self.capacity,
         );
-    }
-
-    /// Resolve a desired preallocation `capacity` (total chunk-allocation
-    /// bytes) into a `(target_class, chunk_count)` pair.
-    fn resolve_capacity(capacity: usize) -> Option<(SizeClass, usize)> {
-        // #[gamma::skip(cond.always_false, literal.int_increment, reason = "The builder validates capacity as zero or at least MIN_CHUNK_BYTES; resolving zero to Some with count zero still preallocates no chunks")]
-        if capacity == 0 {
-            return None;
-        }
-        let target_class = SizeClass::min_for_bytes(capacity).min(SizeClass::MAX);
-        let class_total = target_class.bytes();
-        let count = capacity.div_ceil(class_total);
-        Some((target_class, count))
     }
 
     /// Consume this builder and produce a configured [`LocalArena`].
@@ -225,11 +215,11 @@ impl<A: Allocator + Clone> LocalArenaBuilder<A> {
         A: 'static,
     {
         self.validate();
-        let capacity = Self::resolve_capacity(self.capacity);
+        let capacity = resolve_preallocation(self.capacity);
         // #[gamma::skip(try.propagate_to_unwrap, reason = "try_from_config only constructs provider and empty state and unconditionally returns Ok; preallocation errors below still propagate")]
         let arena = LocalArena::try_from_config(self.allocator, self.max_normal_alloc, self.byte_budget)?;
-        if let Some((class, n)) = capacity {
-            for _ in 0..n {
+        if let Some((class, count)) = capacity {
+            for _ in 0..count.get() {
                 arena.preallocate_one(class)?;
             }
         }

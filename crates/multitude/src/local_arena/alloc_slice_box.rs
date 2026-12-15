@@ -7,15 +7,15 @@
 
 use core::mem;
 use core::pin::Pin;
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::alloc_prefixed::worst_case_thin_slice_payload;
-use super::alloc_value::acquire_chunk_ref;
-use super::{ExpectAlloc, LocalArena};
-use crate::AllocError;
-use crate::local_box::LocalBox;
+use crate::internal::uninit::Uninit;
+use crate::local_arena::ExpectAlloc;
+use crate::local_arena::alloc_prefixed::worst_case_thin_slice_payload;
+use crate::local_arena::reserve::SmartReservation;
+use crate::{AllocError, LocalArena, LocalBox};
 
 impl<A: Allocator + Clone> LocalArena<A> {
     /// Copy `slice` into the arena and return a [`LocalBox<[T], A>`](crate::LocalBox).
@@ -36,9 +36,11 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_copy_box([1, 2, 3]);
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_slice_copy_box<T: Copy>(&self, slice: impl AsRef<[T]>) -> LocalBox<[T], A> {
-        let s = slice.as_ref();
-        (self.impl_alloc_slice_box_copy::<T>(s)).expect_alloc()
+        let slice = slice.as_ref();
+        (self.impl_alloc_slice_box_copy::<T>(slice)).expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_slice_copy_box`].
@@ -57,6 +59,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_copy_box<T: Copy>(&self, slice: impl AsRef<[T]>) -> Result<LocalBox<[T], A>, AllocError> {
         self.impl_alloc_slice_box_copy::<T>(slice.as_ref())
     }
@@ -78,9 +81,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_clone_box([String::from("a"), String::from("b")]);
     /// assert_eq!(&*value, &[String::from("a"), String::from("b")]);
     /// ```
+    #[inline]
     pub fn alloc_slice_clone_box<T: Clone>(&self, slice: impl AsRef<[T]>) -> LocalBox<[T], A> {
-        let s = slice.as_ref();
-        (self.impl_alloc_slice_box_with::<T, _>(s.len(), |i| s[i].clone())).expect_alloc()
+        let slice = slice.as_ref();
+        (self.impl_alloc_slice_box_with::<T, _>(slice.len(), |i| slice[i].clone())).expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_slice_clone_box`].
@@ -104,9 +108,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[String::from("a"), String::from("b")]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_clone_box<T: Clone>(&self, slice: impl AsRef<[T]>) -> Result<LocalBox<[T], A>, AllocError> {
-        let s = slice.as_ref();
-        self.impl_alloc_slice_box_with::<T, _>(s.len(), |i| s[i].clone())
+        let slice = slice.as_ref();
+        self.impl_alloc_slice_box_with::<T, _>(slice.len(), |i| slice[i].clone())
     }
 
     /// Allocate a slice of `len` elements, with element `i` produced by `f(i)`.
@@ -118,8 +123,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Panics if the underlying allocator fails or if the `align_of::<T>()` is at least 32 KiB.
     /// Use [`Self::try_alloc_slice_fill_with_box`] for a fallible variant.
     ///
-    /// If `f` panics, already-initialized elements are dropped (drop guard) and the
-    /// panic propagates.
+    /// If `f` panics, already-initialized elements are dropped and the panic
+    /// propagates.
     ///
     /// # Example
     ///
@@ -128,6 +133,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_fill_with_box(3, |i| i + 1);
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[inline]
     pub fn alloc_slice_fill_with_box<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> LocalBox<[T], A> {
         (self.impl_alloc_slice_box_with::<T, F>(len, f)).expect_alloc()
     }
@@ -153,6 +159,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_fill_with_box<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<LocalBox<[T], A>, AllocError> {
         self.impl_alloc_slice_box_with::<T, F>(len, f)
     }
@@ -176,14 +183,15 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_fill_iter_box([3, 1, 4]);
     /// assert_eq!(&*value, &[3, 1, 4]);
     /// ```
+    #[inline]
     pub fn alloc_slice_fill_iter_box<T, I>(&self, iter: I) -> LocalBox<[T], A>
     where
         I: IntoIterator<Item = T>,
         I::IntoIter: ExactSizeIterator,
     {
-        let it = iter.into_iter();
-        let len = it.len();
-        (self.impl_alloc_slice_box_iter::<T, _>(len, it)).expect_alloc()
+        let iter = iter.into_iter();
+        let len = iter.len();
+        (self.impl_alloc_slice_box_iter::<T, _>(len, iter)).expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_slice_fill_iter_box`].
@@ -207,60 +215,54 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[3, 1, 4]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_fill_iter_box<T, I>(&self, iter: I) -> Result<LocalBox<[T], A>, AllocError>
     where
         I: IntoIterator<Item = T>,
         I::IntoIter: ExactSizeIterator,
     {
-        let it = iter.into_iter();
-        let len = it.len();
-        self.impl_alloc_slice_box_iter::<T, _>(len, it)
+        let iter = iter.into_iter();
+        let len = iter.len();
+        self.impl_alloc_slice_box_iter::<T, _>(len, iter)
     }
 
-    /// LocalBox: `LocalBox::drop` runs `drop_in_place` on the slice eagerly. Copy fast path.
+    /// Copies a slice into a boxed arena allocation.
+    ///
+    /// `LocalBox::drop` drops the slice eagerly.
+    #[inline]
     fn impl_alloc_slice_box_copy<T: Copy>(&self, src: &[T]) -> Result<LocalBox<[T], A>, AllocError> {
         check_slice_box_layout::<T, _>(self, src.len())?;
         let len = src.len();
         // Precompute byte size so the reservation helper skips checked_mul.
         let payload_bytes = mem::size_of_val(src);
-        let ptr = self.reserve_slice_box::<T>(len, payload_bytes, |slot_ptr| {
-            // SAFETY: `slot_ptr` is the reservation start; `len` elements
-            // of `T` fit by construction.
-            unsafe { ptr::copy_nonoverlapping(src.as_ptr(), slot_ptr, len) };
-        })?;
-        // SAFETY: `ptr` points to `len` initialized `T`s in a shared
-        // chunk with a fresh +1; `LocalBox::from_raw` adopts that +1.
+        let ptr = self.reserve_slice_box::<T>(len, payload_bytes, |uninit| uninit.init_copy_from_slice_ptr(src))?;
+        // SAFETY: `reserve_slice_box` wrote the length prefix, initialized the
+        // payload from `src`, and retained a fresh reference on the hosting
+        // local chunk. The smart-pointer alignment check places this
+        // allocation in the chunk's first tile, so masking recovers that
+        // chunk. `LocalBox::from_raw` adopts the fresh reference.
         Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
-    /// LocalBox: with-closure fill path. Uses an `InitGuard`-equivalent loop
-    /// so a panicking `f` drops the already-initialized prefix.
-    fn impl_alloc_slice_box_with<T, F: FnMut(usize) -> T>(&self, len: usize, mut f: F) -> Result<LocalBox<[T], A>, AllocError> {
+    /// Fills a boxed arena allocation with a closure.
+    ///
+    /// The reservation ticket drops any initialized prefix if `f` panics.
+    #[inline]
+    fn impl_alloc_slice_box_with<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<LocalBox<[T], A>, AllocError> {
         check_slice_box_layout::<T, _>(self, len)?;
         // Check overflow before the refill loop.
         let payload_bytes = mem::size_of::<T>().checked_mul(len).ok_or(AllocError::CAPACITY_OVERFLOW)?;
-        let ptr = self.reserve_slice_box::<T>(len, payload_bytes, |slot_ptr| {
-            // SAFETY: `slot_ptr` is the reservation start; we init `len` slots
-            // with panic-safe rollback via `InitGuard`.
-            unsafe {
-                let mut guard = InitGuard {
-                    dst: slot_ptr,
-                    initialized: 0,
-                };
-                while guard.initialized < len {
-                    slot_ptr.add(guard.initialized).write(f(guard.initialized));
-                    guard.initialized += 1;
-                }
-                mem::forget(guard);
-            }
-        })?;
-        // SAFETY: `reserve_slice_box` returned a payload pointer to `len`
-        // now-initialized `T`s in a shared chunk carrying a fresh `+1`;
-        // `LocalBox::from_raw` adopts that `+1` and reconstructs an owning `LocalBox<[T]>`.
+        let ptr = self.reserve_slice_box::<T>(len, payload_bytes, |uninit| uninit.init_with_ptr(f))?;
+        // SAFETY: `reserve_slice_box` wrote the length prefix, initialized all
+        // `len` elements, and retained a fresh reference on the hosting
+        // `LocalChunk`. The smart-pointer alignment check places this
+        // allocation in the chunk's first tile, so `LocalBox::from_raw` can
+        // recover that chunk.
         Ok(unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
     /// LocalBox: iter-fill path (delegates to `_with`).
+    #[inline]
     fn impl_alloc_slice_box_iter<T, I: Iterator<Item = T>>(&self, len: usize, mut iter: I) -> Result<LocalBox<[T], A>, AllocError> {
         self.impl_alloc_slice_box_with::<T, _>(len, move |_| {
             iter.next()
@@ -268,42 +270,41 @@ impl<A: Allocator + Clone> LocalArena<A> {
         })
     }
 
-    /// Reserve `len` `T` slots (with precomputed `payload_bytes ==
-    /// size_of::<T>() * len`) in the current chunk, bump the
-    /// chunk's strong refcount, call `init(slot_ptr)`, and return the
-    /// base pointer on success. On allocator failure, refills and
-    /// retries; on `init` panic, the refcount bump is released via
-    /// `ChunkRef::Drop` (reservation is leaked in-chunk).
-    fn reserve_slice_box<T>(&self, len: usize, payload_bytes: usize, init: impl FnOnce(*mut T)) -> Result<NonNull<T>, AllocError> {
+    /// Reserve and initialize storage for a boxed slice.
+    ///
+    /// `payload_bytes` must equal `size_of::<T>() * len`. A reservation miss
+    /// in the current chunk triggers a refill and retry for normal allocations.
+    /// Oversized allocations use a dedicated chunk. Backing allocation errors
+    /// return to the caller.
+    ///
+    /// If initialization panics, the temporary chunk reference is released.
+    /// Space reserved in the current chunk is not rolled back and remains
+    /// managed with that chunk.
+    #[inline]
+    fn reserve_slice_box<T>(
+        &self,
+        len: usize,
+        payload_bytes: usize,
+        init: impl FnOnce(Uninit<'_, [T]>) -> NonNull<[T]>,
+    ) -> Result<NonNull<[T]>, AllocError> {
         debug_assert_eq!(payload_bytes, mem::size_of::<T>().wrapping_mul(len));
         // Width budget includes prefix + payload alignment slack +
         // payload bytes.
         let bytes_needed = worst_case_thin_slice_payload::<T>(len);
-        let mut init = Some(init);
         loop {
             // SAFETY: `payload_bytes == size_of::<T>() * len` per caller contract.
             let reserved = unsafe { self.try_reserve_shared_slice_with_size::<T>(len, payload_bytes) };
-            if let Some((uninit, chunk_ptr)) = reserved {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let (base, _len) = uninit.into_raw_buffer();
-                // Run the init under the chunk_ref's Drop guard: a panic
-                // releases the +1 so the chunk is not leaked.
-                let init = init.take().expect("reserve_slice_box init taken twice");
-                init(base.as_ptr());
-                let _ = chunk_ref.forget();
+            if let Some(reservation) = reserved {
+                let base = reservation.init_with(init);
                 return Ok(base);
             }
             if self.is_oversized(bytes_needed) {
-                let init_owned = init.take().expect("reserve_slice_box init taken twice");
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let ticket = mutator
                         .try_alloc_uninit_slice_prefixed::<T>(len)
                         .expect("dedicated oversized chunk sized to fit slice");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    let (base, _len) = ticket.into_raw_buffer();
-                    init_owned(base.as_ptr());
-                    let _ = chunk_ref.forget();
-                    base
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    reservation.init_with(init)
                 });
             }
             self.refill(bytes_needed)?;
@@ -328,6 +329,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_fill_with_box_pin(3, |i| i + 1);
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_slice_fill_with_box_pin<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Pin<LocalBox<[T], A>>
     where
         A: 'static,
@@ -350,6 +353,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_fill_with_box_pin<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<Pin<LocalBox<[T], A>>, AllocError>
     where
         A: 'static,
@@ -358,29 +362,15 @@ impl<A: Allocator + Clone> LocalArena<A> {
     }
 }
 
-/// Up-front check for `LocalBox<[T]>`: reject alignments that break
-/// smart-pointer header recovery. Slice length is full-width in the
-/// chunk prefix.
+/// Checks the boxed-slice alignment.
+///
+/// The slice length uses a full-width prefix and over-alignment would prevent
+/// smart-pointer header recovery.
+#[inline]
 // #[gamma::skip(parameter.default_shadow, reason = "Only element alignment is checked; the unused length is stored at full width in the allocation prefix")]
 fn check_slice_box_layout<T, A: Allocator + Clone>(arena: &LocalArena<A>, _len: usize) -> Result<(), AllocError> {
     if arena.rejects_smart_ptr_align(mem::align_of::<T>()) {
         return Err(AllocError::ALIGNMENT_TOO_LARGE);
     }
     Ok(())
-}
-
-/// Drop guard for partially initialized boxed slices.
-struct InitGuard<T> {
-    dst: *mut T,
-    initialized: usize,
-}
-
-impl<T> Drop for InitGuard<T> {
-    fn drop(&mut self) {
-        // SAFETY: `dst[..initialized]` were written by successful producer
-        // calls; no other reference to those slots exists.
-        unsafe {
-            ptr::drop_in_place(ptr::slice_from_raw_parts_mut(self.dst, self.initialized));
-        }
-    }
 }

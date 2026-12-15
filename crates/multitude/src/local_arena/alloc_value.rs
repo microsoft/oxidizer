@@ -11,15 +11,14 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::{ExpectAlloc, LocalArena};
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::local_chunk::LocalChunk;
 use crate::internal::thin_dst;
 use crate::internal::thin_dst::LocalStrong;
 use crate::internal::uninit::Uninit;
-use crate::local_box::LocalBox;
-use crate::local_rc::LocalRc;
-use crate::{Alloc, AllocError};
+use crate::local_arena::ExpectAlloc;
+use crate::local_arena::reserve::SmartReservation;
+use crate::{Alloc, AllocError, LocalArena, LocalBox, LocalRc};
 
 /// Worst-case bytes consumed by a single value allocation of type `T` in
 /// a chunk: value bytes + alignment padding.
@@ -143,7 +142,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// assert_eq!(*value, 12);
     /// ```
     pub fn try_alloc_rc_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<LocalRc<T, A>, AllocError> {
-        self.impl_alloc_smart_prefixed_with::<LocalStrong, T, F>(f)
+        self.impl_alloc_smart_prefixed_with::<T, F>(f)
     }
 
     /// Allocate `value` and return an owned, mutable [`LocalBox`] smart pointer.
@@ -190,22 +189,18 @@ impl<A: Allocator + Clone> LocalArena<A> {
         self.impl_alloc_box_with::<T, _>(move || value)
     }
 
-    /// Allocate the result of `f` in the arena and return an owned, mutable [`LocalBox`].
+    /// Moves a closure-produced value into arena storage before returning a
+    /// mutable [`LocalBox`].
     ///
     /// `Drop` runs `T::drop` immediately when the smart pointer is dropped.
     ///
     /// # Panics
     ///
-    /// Panics if the underlying allocator fails or if the `align_of::<T>()` is at least 32 KiB.
-    /// Use [`Self::try_alloc_box_with`] for a fallible variant.
-    ///
-    /// ## Closure-panic safety
-    ///
-    /// If `f` panics, an internal panic guard releases the protective
-    /// `+1` refcount taken before `f` ran. No destructor is queued, so
-    /// `T::drop` does not run on the partially-constructed value. The
-    /// reserved bump bytes leak in-chunk until the chunk is reset or
-    /// reclaimed; the chunk's refcount is *not* leaked.
+    /// Panics if the underlying allocator fails or if the scalar alignment
+    /// rule described by [`Self::alloc`] rejects `T`. A panic from `f`
+    /// propagates without returning an owner, and the arena does not promise
+    /// to undo storage reserved before it. Use [`Self::try_alloc_box_with`] for
+    /// a fallible variant.
     ///
     /// # Example
     ///
@@ -230,9 +225,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// # Panics
     ///
-    /// Propagates panics from `f`. See
-    /// [`alloc_box_with`](Self::alloc_box_with) for closure-panic
-    /// reservation/refcount semantics.
+    /// Propagates panics from `f`; no owner is returned.
     ///
     /// # Example
     ///
@@ -448,15 +441,22 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// returned handle to the arena's lifetime.
     ///
     /// The returned [`Alloc<T>`](Alloc) dereferences to `T` and runs `T`'s
-    /// destructor **eagerly** when it is dropped — never deferred to arena
-    /// reset or teardown. (For an escapable, refcounted owner that can outlive
-    /// the arena, use [`Self::alloc_box`] instead.)
+    /// destructor when dropped. Forgetting the handle skips its destructor;
+    /// reset and arena teardown do not run it. For an escapable, refcounted
+    /// owner that can outlive the arena, use [`Self::alloc_box`] instead.
     ///
-    /// The chunk that hosts the value is "pinned" until arena reset or drop.
+    /// The arena keeps the value's backing chunk alive until reset or drop.
     /// Other allocations in the same chunk follow normal per-chunk reclamation
     /// rules and may extend its life past the arena via escape-capable smart
     /// pointers. The value's memory is reclaimed in bulk at [`Self::reset`] or
     /// arena drop, regardless of when the [`Alloc`] handle is dropped.
+    ///
+    /// # Scalar alignment
+    ///
+    /// Scalar `Alloc` values and detached `LocalBox` or `LocalRc` owners reject
+    /// alignments at or above the arena's smart-pointer alignment limit. The
+    /// limit keeps a payload within the chunk region used to recover its
+    /// header.
     ///
     /// # Panics
     ///
@@ -480,14 +480,14 @@ impl<A: Allocator + Clone> LocalArena<A> {
 
     /// Fallible variant of [`Self::alloc`].
     ///
-    /// Returns [`AllocError`] instead of panicking if the backing
-    /// allocator cannot satisfy the request. The supplied `value` is
-    /// dropped on failure. See [`Self::alloc`] for full semantics.
+    /// Returns [`AllocError`] instead of panicking if allocation fails. The
+    /// supplied value is dropped on failure. See [`Self::alloc`] for the shared
+    /// scalar alignment rule and full semantics.
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator cannot satisfy
-    /// the request.
+    /// Returns [`AllocError`] if the backing allocator fails or the scalar
+    /// alignment rule described by [`Self::alloc`] rejects the type.
     ///
     /// # Example
     ///
@@ -510,11 +510,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// # Panics
     ///
-    /// Panics if the underlying allocator fails or if the `align_of::<T>()` is at least 32 KiB.
+    /// Panics if the underlying allocator fails or if [`Self::alloc`]'s scalar
+    /// alignment rule rejects `T`.
     /// Use [`Self::try_alloc_with`] for a fallible variant.
     ///
-    /// If `f` panics, the reservation is leaked in-chunk (no refcount bumped)
-    /// but the chunk itself reclaims normally.
+    /// Propagates a panic from `f`; no value is returned. The arena does not
+    /// promise to undo storage reserved before the panic.
     ///
     /// # Example
     ///
@@ -620,6 +621,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// Delegates to [`Self::impl_alloc_smart_with`] and wraps the
     /// resulting value pointer in a [`LocalBox`].
+    #[inline(always)]
     fn impl_alloc_box_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<LocalBox<T, A>, AllocError> {
         // SAFETY: `impl_alloc_smart_with` returns a `NonNull<T>` to a
         // freshly-written `T` whose containing chunk has just been
@@ -630,17 +632,17 @@ impl<A: Allocator + Clone> LocalArena<A> {
             .map(|ptr| unsafe { LocalBox::from_raw(crate::internal::thin_dst::LocalPayload::new(ptr.cast::<u8>())) })
     }
 
-    /// Shared fast-path body for the `alloc_rc` family,
-    /// parameterized by the [`Strong`](thin_dst::Strong) count policy.
+    /// Shared fast-path body for the `alloc_rc` family.
     ///
     /// Unlike [`LocalBox`], a [`LocalRc`](crate::LocalRc) reserves a local strong
-    /// reference count in the chunk prefix (initialized to `1`), takes one chunk
-    /// refcount for the whole family, and runs `T::drop` eagerly when the strong
-    /// count reaches zero.
-    fn impl_alloc_smart_prefixed_with<S: thin_dst::Strong, T, F: FnOnce() -> T>(&self, f: F) -> Result<LocalRc<T, A>, AllocError> {
-        let thin = self.alloc_smart_prefixed_with_raw::<S, T, F>(f)?;
+    /// reference count in the allocation prefix (initialized to `1`), takes one
+    /// chunk reference for the owner, and runs `T::drop` when the strong count
+    /// reaches zero.
+    #[inline(always)]
+    fn impl_alloc_smart_prefixed_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<LocalRc<T, A>, AllocError> {
+        let thin = self.alloc_smart_prefixed_with_raw::<T, F>(f)?;
         // SAFETY: `alloc_smart_prefixed_with_raw` returns a thin pointer to a
-        // freshly-written `T` whose chunk prefix holds a strong count of 1 and
+        // freshly-written `T` whose allocation prefix holds a strong count of 1 and
         // whose hosting chunk it took a `+1` on; the pointer lies in the chunk's
         // first tile. That is exactly `S::adopt`'s contract.
         Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin)) })
@@ -649,24 +651,24 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Raw scalar smart allocation returning the thin payload pointer (before
     /// adoption). Split out so the single `S::adopt` lives in
     /// [`Self::impl_alloc_smart_prefixed_with`].
-    fn alloc_smart_prefixed_with_raw<S: thin_dst::Strong, T, F: FnOnce() -> T>(&self, f: F) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn alloc_smart_prefixed_with_raw<T, F: FnOnce() -> T>(&self, f: F) -> Result<NonNull<u8>, AllocError> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
         let mut f = Some(f);
         loop {
-            if let Some((uninit, chunk_ptr)) = self.try_reserve_arc_value::<S, T>() {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
+            if let Some(reservation) = self.try_reserve_strong_prefixed_value::<T>() {
                 let f = f.take().expect("closure taken twice");
-                let ptr = init_smart_slot::<T, A, _>(uninit, chunk_ref, f);
+                let ptr = init_smart_slot::<T, A, _>(reservation, f);
                 // The strong prefix was written (count = 1) and the chunk holds
                 // a fresh +1 for this smart-pointer family.
                 return Ok(ptr.cast::<u8>());
             }
-            let wcp = worst_case_strong_payload::<S, T>();
+            let wcp = worst_case_strong_payload::<LocalStrong, T>();
             if self.is_oversized(wcp) {
                 let f = f.take().expect("closure taken twice");
-                return self.alloc_oversized_smart_prefixed_with::<S, T, F>(wcp, f);
+                return self.alloc_oversized_smart_prefixed_with::<T, F>(wcp, f);
             }
             self.refill(wcp)?;
         }
@@ -681,6 +683,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// values cannot live inside the first [`CHUNK_ALIGN`] bytes of a
     /// chunk, which would break the header-recovery mask used by the
     /// smart pointers' `Drop` impls.
+    #[inline(always)]
     fn impl_alloc_smart_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<NonNull<T>, AllocError> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
@@ -699,9 +702,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 self.refill(hint)?;
                 continue;
             }
-            if let Some((uninit, chunk_ptr)) = self.try_reserve_shared::<T>() {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                return Ok(init_smart_slot::<T, A, F>(uninit, chunk_ref, f));
+            if let Some(reservation) = self.try_reserve_shared::<T>() {
+                return Ok(init_smart_slot::<T, A, F>(reservation, f));
             }
             let wcp = worst_case_payload::<T>();
             if self.is_oversized(wcp) {
@@ -713,13 +715,14 @@ impl<A: Allocator + Clone> LocalArena<A> {
 
     /// Cold oversized-`LocalBox` fallback for [`Self::impl_alloc_smart_with`].
     #[cold]
+    #[inline(never)]
     fn alloc_oversized_smart_with<T, F: FnOnce() -> T>(&self, wcp: usize, f: F) -> Result<NonNull<T>, AllocError> {
-        let (mutator, chunk_ptr) = self.acquire_oversized_shared_mutator(wcp)?;
+        let (mutator, _chunk_ptr) = self.acquire_oversized_shared_mutator(wcp)?;
         let ticket = mutator
             .try_alloc_uninit::<T>()
             .expect("dedicated oversized chunk sized to fit one value");
-        let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-        let ptr = init_smart_slot::<T, A, F>(ticket, chunk_ref, f);
+        let reservation = SmartReservation::from_oversized(ticket, &mutator);
+        let ptr = init_smart_slot::<T, A, F>(reservation, f);
         // `mutator` drops here, releasing its `+1`. The smart-pointer
         // `chunk_ref` taken above owns the surviving `+1`.
         drop(mutator);
@@ -728,17 +731,14 @@ impl<A: Allocator + Clone> LocalArena<A> {
 
     /// Cold oversized fallback for [`Self::impl_alloc_smart_prefixed_with`].
     #[cold]
-    fn alloc_oversized_smart_prefixed_with<S: thin_dst::Strong, T, F: FnOnce() -> T>(
-        &self,
-        wcp: usize,
-        f: F,
-    ) -> Result<NonNull<u8>, AllocError> {
-        let (mutator, chunk_ptr) = self.acquire_oversized_shared_mutator(wcp)?;
+    #[inline(never)]
+    fn alloc_oversized_smart_prefixed_with<T, F: FnOnce() -> T>(&self, wcp: usize, f: F) -> Result<NonNull<u8>, AllocError> {
+        let (mutator, _chunk_ptr) = self.acquire_oversized_shared_mutator(wcp)?;
         let (ticket, _chunk) = mutator
-            .try_alloc_arc_value::<S, T>()
+            .try_alloc_strong_prefixed_value::<LocalStrong, T>()
             .expect("dedicated oversized chunk sized to fit one smart value + strong prefix");
-        let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-        let ptr = init_smart_slot::<T, A, F>(ticket, chunk_ref, f);
+        let reservation = SmartReservation::from_oversized(ticket, &mutator);
+        let ptr = init_smart_slot::<T, A, F>(reservation, f);
         drop(mutator);
         // The strong prefix was written (count = 1) and the chunk holds a fresh
         // +1 for this smart-pointer family.
@@ -749,29 +749,38 @@ impl<A: Allocator + Clone> LocalArena<A> {
 /// Writes the value produced by `f` into a `LocalBox` or `LocalRc` reservation.
 /// Factored out of the normal and oversized allocation paths so every
 /// closure-panic path runs the chunk-reference release guard.
-fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(
-    uninit: Uninit<'_, T>,
-    chunk_ref: ChunkRef<A, LocalChunk<A>>,
-    f: F,
-) -> NonNull<T> {
-    let value = f();
-    let _ = chunk_ref.forget();
-    uninit.init_raw(value)
+#[inline(always)]
+fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(reservation: SmartReservation<Uninit<'_, T>, A>, f: F) -> NonNull<T> {
+    reservation.init_with(|uninit| {
+        let value = f();
+        uninit.init_raw(value)
+    })
 }
 
-/// Bumps the strong refcount on `chunk_ptr` and returns a
-/// [`ChunkRef`](crate::internal::chunk_ref::ChunkRef) that owns the
-/// fresh +1. Shared by [`LocalArena::init_box_slot`] and
-/// [`LocalArena::init_rc_slot`] so the unsafe `inc_ref`/`adopt` pair lives
-/// in one place.
+/// Acquires one strong reference on a caller-owned live local chunk and guards it.
+#[inline(always)]
+pub(crate) fn acquire_chunk_ref_from_mutator<A: Allocator + Clone>(
+    mutator: &crate::internal::chunk_mutator::ChunkMutator<A, LocalChunk<A>>,
+) -> ChunkRef<A, LocalChunk<A>> {
+    let chunk_ptr = mutator
+        .chunk_ptr()
+        .expect("an oversized smart-pointer reservation requires a live chunk owner");
+    acquire_chunk_ref::<A>(chunk_ptr)
+}
+
+/// Acquires one strong reference on a live chunk identified by its pointer.
+///
+/// Prefer [`acquire_chunk_ref_from_mutator`] for allocations held by a
+/// [`ChunkMutator`](crate::internal::chunk_mutator::ChunkMutator).
+///
+/// The caller must keep an owner of `chunk_ptr` live across the increment and
+/// guard adoption. Existing raw-pointer users are confined to paths that prove
+/// this owner requirement at their call sites.
+#[inline(always)]
 pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<LocalChunk<A>>) -> ChunkRef<A, LocalChunk<A>> {
-    // SAFETY: `chunk_ptr` belongs to the currently installed local-chunk
-    // mutator and the arena holds a +1 on it for the duration of
-    // `&self`; we bump for the soon-to-be smart pointer and adopt
-    // that +1 into a `ChunkRef`. If the value-init closure panics,
-    // the `ChunkRef` releases the bump during unwinding (the
-    // reservation is leaked in-chunk per the documented panic
-    // semantics of the `alloc_box_with` / `alloc_arc_with` family).
+    // SAFETY: The caller keeps a live owner of this local chunk across the
+    // increment. This helper adopts the fresh reference into a guard, which
+    // releases it during unwind and transfers it to the owner on success.
     unsafe {
         chunk_ptr.as_ref().inc_ref();
         ChunkRef::<A, LocalChunk<A>>::adopt(chunk_ptr)

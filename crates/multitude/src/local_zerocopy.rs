@@ -1,11 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    clippy::empty_line_after_doc_comments,
-    clippy::must_use_candidate,
-    reason = "the local view mirrors the established ZerocopyView API"
-)]
+#![allow(clippy::must_use_candidate, reason = "the local view mirrors the established ZerocopyView API")]
 
 //! Safe zero-initialized arena allocations for `zerocopy::FromZeros` types.
 //!
@@ -34,7 +30,7 @@
 use allocator_api2::alloc::{Allocator, Global};
 use zerocopy::FromZeros;
 
-use crate::AllocError;
+use crate::{Alloc, AllocError, LocalArena, LocalBox, LocalRc};
 
 /// Zero-cost view over an [`LocalArena`](crate::LocalArena) for safe zero-initialized allocation.
 ///
@@ -54,12 +50,12 @@ use crate::AllocError;
 /// ```
 #[derive(Debug)]
 pub struct LocalZerocopyView<'a, A: Allocator + Clone = Global> {
-    arena: &'a crate::LocalArena<A>,
+    arena: &'a LocalArena<A>,
 }
 
 impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// Construct a new view over the given arena.
-    pub(crate) const fn new(arena: &'a crate::LocalArena<A>) -> Self {
+    pub(crate) const fn new(arena: &'a LocalArena<A>) -> Self {
         Self { arena }
     }
 
@@ -82,7 +78,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of
     /// 32 KiB or greater.
-    pub fn alloc<T: FromZeros>(&self) -> crate::Alloc<'a, T> {
+    pub fn alloc<T: FromZeros>(&self) -> Alloc<'a, T> {
         self.arena
             .try_alloc_with::<T, _>(T::new_zeroed)
             .expect("zerocopy: arena allocation failed")
@@ -106,7 +102,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # #[cfg(not(feature = "zerocopy"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc<T: FromZeros>(&self) -> Result<crate::Alloc<'a, T>, AllocError> {
+    pub fn try_alloc<T: FromZeros>(&self) -> Result<Alloc<'a, T>, AllocError> {
         self.arena.try_alloc_with::<T, _>(T::new_zeroed)
     }
 
@@ -126,7 +122,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 64 KiB or greater.
-    pub fn alloc_slice<T: FromZeros>(&self, len: usize) -> crate::Alloc<'a, [T]> {
+    pub fn alloc_slice<T: FromZeros>(&self, len: usize) -> Alloc<'a, [T]> {
         self.arena
             .try_alloc_slice_fill_with(len, |_| T::new_zeroed())
             .expect("zerocopy: arena allocation failed")
@@ -150,11 +146,11 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # #[cfg(not(feature = "zerocopy"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_slice<T: FromZeros>(&self, len: usize) -> Result<crate::Alloc<'a, [T]>, AllocError> {
+    pub fn try_alloc_slice<T: FromZeros>(&self, len: usize) -> Result<Alloc<'a, [T]>, AllocError> {
         self.arena.try_alloc_slice_fill_with(len, |_| T::new_zeroed())
     }
 
-    /// Allocate a zero-initialized `T` and return a [`LocalBox<T, A>`](crate::LocalBox).
+    /// Allocates a zero-initialized value in a detached box.
     ///
     /// ```
     /// # #[cfg(feature = "zerocopy")]
@@ -170,7 +166,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
-    pub fn alloc_box<T: FromZeros>(&self) -> crate::LocalBox<T, A> {
+    pub fn alloc_box<T: FromZeros>(&self) -> LocalBox<T, A> {
         self.arena
             .try_alloc_box_with::<T, _>(T::new_zeroed)
             .expect("zerocopy: arena allocation failed")
@@ -194,11 +190,11 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # #[cfg(not(feature = "zerocopy"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_box<T: FromZeros>(&self) -> Result<crate::LocalBox<T, A>, AllocError> {
+    pub fn try_alloc_box<T: FromZeros>(&self) -> Result<LocalBox<T, A>, AllocError> {
         self.arena.try_alloc_box_with::<T, _>(T::new_zeroed)
     }
 
-    /// Allocate a zero-initialized `T` and return an [`LocalRc<T, A>`](crate::LocalRc).
+    /// Allocates a zero-initialized value with shared ownership.
     ///
     /// ```
     /// # #[cfg(feature = "zerocopy")]
@@ -214,7 +210,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
-    pub fn alloc_rc<T: FromZeros>(&self) -> crate::LocalRc<T, A> {
+    pub fn alloc_rc<T: FromZeros>(&self) -> LocalRc<T, A> {
         self.arena
             .try_alloc_rc_with::<T, _>(T::new_zeroed)
             .expect("zerocopy: arena allocation failed")
@@ -237,11 +233,11 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # #[cfg(not(feature = "zerocopy"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_rc<T: FromZeros>(&self) -> Result<crate::LocalRc<T, A>, AllocError> {
+    pub fn try_alloc_rc<T: FromZeros>(&self) -> Result<LocalRc<T, A>, AllocError> {
         self.arena.try_alloc_rc_with::<T, _>(T::new_zeroed)
     }
 
-    /// Allocate a zero-initialized slice of `T` and return an [`LocalRc<[T], A>`](crate::LocalRc).
+    /// Allocates a zero-initialized slice with shared ownership.
     ///
     /// ```
     /// # #[cfg(feature = "zerocopy")]
@@ -257,7 +253,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
-    pub fn alloc_slice_rc<T: FromZeros>(&self, len: usize) -> crate::LocalRc<[T], A> {
+    pub fn alloc_slice_rc<T: FromZeros>(&self, len: usize) -> LocalRc<[T], A> {
         self.arena
             .try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
             .expect("zerocopy: arena allocation failed")
@@ -280,11 +276,11 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # #[cfg(not(feature = "zerocopy"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_slice_rc<T: FromZeros>(&self, len: usize) -> Result<crate::LocalRc<[T], A>, AllocError> {
+    pub fn try_alloc_slice_rc<T: FromZeros>(&self, len: usize) -> Result<LocalRc<[T], A>, AllocError> {
         self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
     }
 
-    /// Allocate a zero-initialized slice of `T` and return a [`LocalBox<[T], A>`](crate::LocalBox).
+    /// Allocates a zero-initialized slice in a detached box.
     ///
     /// ```
     /// # #[cfg(feature = "zerocopy")]
@@ -299,8 +295,10 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
-    pub fn alloc_slice_box<T: FromZeros>(&self, len: usize) -> crate::LocalBox<[T], A> {
+    /// Panics if the backing allocator fails, the requested length produces an
+    /// unrepresentable allocation layout, or `T` requires alignment of 32 KiB
+    /// or greater.
+    pub fn alloc_slice_box<T: FromZeros>(&self, len: usize) -> LocalBox<[T], A> {
         self.arena
             .try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
             .expect("zerocopy: arena allocation failed")
@@ -310,8 +308,9 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if `T` requires alignment
-    /// >= 32 KiB (smart-pointer paths cap alignment at half the chunk alignment).
+    /// Returns [`AllocError`] if the backing allocator fails, the requested
+    /// length produces an unrepresentable allocation layout, or `T` requires
+    /// alignment of 32 KiB or greater.
     ///
     /// ```
     /// # #[cfg(feature = "zerocopy")]
@@ -324,7 +323,7 @@ impl<'a, A: Allocator + Clone> LocalZerocopyView<'a, A> {
     /// # #[cfg(not(feature = "zerocopy"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_slice_box<T: FromZeros>(&self, len: usize) -> Result<crate::LocalBox<[T], A>, AllocError> {
+    pub fn try_alloc_slice_box<T: FromZeros>(&self, len: usize) -> Result<LocalBox<[T], A>, AllocError> {
         self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
     }
 }

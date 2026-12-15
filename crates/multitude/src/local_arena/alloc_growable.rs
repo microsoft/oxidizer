@@ -8,15 +8,15 @@
 
 use allocator_api2::alloc::Allocator;
 
-use super::LocalArena;
-use crate::AllocError;
-use crate::arena::ExpectAlloc;
+use crate::local_arena::ExpectAlloc;
 use crate::strings::{FromUtf16Error, LocalString};
 use crate::vec::LocalVec;
+use crate::{AllocError, LocalArena};
 
 impl<A: Allocator + Clone> LocalArena<A> {
-    /// Create a new, empty growable [`LocalString`](crate::strings::LocalString) backed by this
-    /// arena. No allocation is performed until the first push.
+    /// Create an empty arena-backed [`LocalString`](crate::strings::LocalString).
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -26,6 +26,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// s.push_str("hello");
     /// assert_eq!(&*s, "hello");
     /// ```
+    #[must_use]
+    #[inline]
     pub const fn alloc_string(&self) -> LocalString<'_, A> {
         LocalString::new_in(self)
     }
@@ -44,9 +46,11 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     /// let arena = multitude::LocalArena::new();
     /// let mut s = arena.alloc_string_with_capacity(64);
-    /// s.push_str("preallocated");
     /// assert!(s.capacity() >= 64);
+    /// s.push_str("preallocated");
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_string_with_capacity(&self, cap: usize) -> LocalString<'_, A> {
         LocalString::with_capacity_in(cap, self)
     }
@@ -66,6 +70,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert!(value.capacity() >= 16);
     /// ```
+    #[inline]
     pub fn try_alloc_string_with_capacity(&self, cap: usize) -> Result<LocalString<'_, A>, AllocError> {
         LocalString::try_with_capacity_in(cap, self)
     }
@@ -90,9 +95,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// ```
     /// let arena = multitude::LocalArena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf8(b"hello") else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena
+    ///     .alloc_string_from_utf8(b"hello")
+    ///     .expect("valid UTF-8 example input");
     /// assert_eq!(&*value, "hello");
     /// ```
     pub fn alloc_string_from_utf8(&self, bytes: impl AsRef<[u8]>) -> Result<LocalString<'_, A>, core::str::Utf8Error> {
@@ -116,6 +121,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_string_from_utf8_lossy(b"a\xFFb");
     /// assert_eq!(&*value, "a\u{FFFD}b");
     /// ```
+    #[must_use]
     pub fn alloc_string_from_utf8_lossy(&self, bytes: impl AsRef<[u8]>) -> LocalString<'_, A> {
         self.try_alloc_string_from_utf8_lossy(bytes).expect_alloc()
     }
@@ -170,6 +176,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = unsafe { arena.alloc_string_from_utf8_unchecked(b"valid") };
     /// assert_eq!(&*value, "valid");
     /// ```
+    #[must_use]
     pub unsafe fn alloc_string_from_utf8_unchecked(&self, bytes: impl AsRef<[u8]>) -> LocalString<'_, A> {
         // SAFETY: the caller guarantees `bytes` is valid UTF-8.
         unsafe { self.try_alloc_string_from_utf8_unchecked(bytes) }.expect_alloc()
@@ -202,7 +209,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     }
 
     /// Decode native-endian UTF-16 `units` into a fresh arena [`LocalString`].
-    /// The arena-bound analog of [`std::string::String::from_utf16`].
+    ///
+    /// This is the arena-bound analog of
+    /// [`std::string::String::from_utf16`].
     ///
     /// # Errors
     ///
@@ -218,9 +227,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// ```
     /// let arena = multitude::LocalArena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf16([0x0041, 0x03A9]) else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena
+    ///     .alloc_string_from_utf16([0x0041, 0x03A9])
+    ///     .expect("valid UTF-16 example input");
     /// assert_eq!(&*value, "AΩ");
     /// ```
     pub fn alloc_string_from_utf16(&self, units: impl AsRef<[u16]>) -> Result<LocalString<'_, A>, core::char::DecodeUtf16Error> {
@@ -248,6 +257,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_string_from_utf16_lossy([0x0041, 0xD800]);
     /// assert_eq!(&*value, "A\u{FFFD}");
     /// ```
+    #[must_use]
     pub fn alloc_string_from_utf16_lossy(&self, units: impl AsRef<[u16]>) -> LocalString<'_, A> {
         self.try_alloc_string_from_utf16_lossy(units).expect_alloc()
     }
@@ -276,8 +286,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(out)
     }
 
-    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`LocalString`]. The
-    /// arena-bound analog of [`std::string::String::from_utf16le`].
+    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`LocalString`].
+    ///
+    /// This is the arena-bound analog of
+    /// [`std::string::String::from_utf16le`].
     ///
     /// # Errors
     ///
@@ -293,17 +305,19 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// ```
     /// let arena = multitude::LocalArena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf16le([b'A', 0, b'B', 0]) else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena
+    ///     .alloc_string_from_utf16le([b'A', 0, b'B', 0])
+    ///     .expect("valid little-endian UTF-16 example input");
     /// assert_eq!(&*value, "AB");
     /// ```
     pub fn alloc_string_from_utf16le(&self, bytes: impl AsRef<[u8]>) -> Result<LocalString<'_, A>, FromUtf16Error> {
         self.alloc_string_from_utf16_bytes(bytes.as_ref(), false)
     }
 
-    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`LocalString`]. The
-    /// arena-bound analog of [`std::string::String::from_utf16be`].
+    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`LocalString`].
+    ///
+    /// This is the arena-bound analog of
+    /// [`std::string::String::from_utf16be`].
     ///
     /// # Errors
     ///
@@ -319,16 +333,16 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// ```
     /// let arena = multitude::LocalArena::new();
-    /// let Ok(value) = arena.alloc_string_from_utf16be([0, b'A', 0, b'B']) else {
-    ///     panic!("allocation failed");
-    /// };
+    /// let value = arena
+    ///     .alloc_string_from_utf16be([0, b'A', 0, b'B'])
+    ///     .expect("valid big-endian UTF-16 example input");
     /// assert_eq!(&*value, "AB");
     /// ```
     pub fn alloc_string_from_utf16be(&self, bytes: impl AsRef<[u8]>) -> Result<LocalString<'_, A>, FromUtf16Error> {
         self.alloc_string_from_utf16_bytes(bytes.as_ref(), true)
     }
 
-    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`LocalString`] (lossy).
+    /// Decode little-endian UTF-16 `bytes` into a fresh arena [`LocalString`].
     ///
     /// Odd trailing bytes and unpaired surrogates are replaced with `U+FFFD`. The
     /// arena-bound analog of [`std::string::String::from_utf16le_lossy`].
@@ -344,6 +358,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_string_from_utf16le_lossy([b'A', 0, 0]);
     /// assert_eq!(&*value, "A\u{FFFD}");
     /// ```
+    #[must_use]
     pub fn alloc_string_from_utf16le_lossy(&self, bytes: impl AsRef<[u8]>) -> LocalString<'_, A> {
         self.alloc_string_from_utf16_bytes_lossy(bytes.as_ref(), false)
     }
@@ -367,7 +382,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         self.try_alloc_string_from_utf16_bytes_lossy(bytes.as_ref(), false)
     }
 
-    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`LocalString`] (lossy).
+    /// Decode big-endian UTF-16 `bytes` into a fresh arena [`LocalString`].
     ///
     /// Odd trailing bytes and unpaired surrogates are replaced with `U+FFFD`. The
     /// arena-bound analog of [`std::string::String::from_utf16be_lossy`].
@@ -383,6 +398,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_string_from_utf16be_lossy([0, b'A', 0]);
     /// assert_eq!(&*value, "A\u{FFFD}");
     /// ```
+    #[must_use]
     pub fn alloc_string_from_utf16be_lossy(&self, bytes: impl AsRef<[u8]>) -> LocalString<'_, A> {
         self.alloc_string_from_utf16_bytes_lossy(bytes.as_ref(), true)
     }
@@ -406,12 +422,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
         self.try_alloc_string_from_utf16_bytes_lossy(bytes.as_ref(), true)
     }
 
-    /// Shared body for the byte-oriented UTF-16 constructors. `big_endian`
-    /// selects the byte order used to assemble each `u16` code unit.
-    #[allow(
-        clippy::map_err_ignore,
-        reason = "FromUtf16Error is intentionally opaque; the DecodeUtf16Error carries no extra recoverable detail"
-    )]
+    /// Decodes byte-oriented UTF-16 with the selected byte order.
+    ///
+    /// `big_endian` selects how each pair of bytes becomes a code unit.
     fn alloc_string_from_utf16_bytes(&self, bytes: &[u8], big_endian: bool) -> Result<LocalString<'_, A>, FromUtf16Error> {
         if !bytes.len().is_multiple_of(2) {
             return Err(FromUtf16Error::odd_byte_length());
@@ -425,18 +438,25 @@ impl<A: Allocator + Clone> LocalArena<A> {
             }
         });
         for unit in char::decode_utf16(units) {
-            out.push(unit.map_err(|_| FromUtf16Error::unpaired_surrogate())?);
+            out.push(unit.map_err(|_decode_error| FromUtf16Error::unpaired_surrogate())?);
         }
         Ok(out)
     }
 
-    /// Shared body for the lossy byte-oriented UTF-16 constructors.
+    /// Decodes byte-oriented UTF-16 lossily with the selected byte order.
     fn alloc_string_from_utf16_bytes_lossy(&self, bytes: &[u8], big_endian: bool) -> LocalString<'_, A> {
         self.try_alloc_string_from_utf16_bytes_lossy(bytes, big_endian).expect_alloc()
     }
 
     /// Fallible variant of [`Self::alloc_string_from_utf16_bytes_lossy`].
     fn try_alloc_string_from_utf16_bytes_lossy(&self, bytes: &[u8], big_endian: bool) -> Result<LocalString<'_, A>, AllocError> {
+        if bytes.is_empty() {
+            return Ok(self.alloc_string());
+        }
+
+        // The extra byte is an initial estimate. It is not guaranteed
+        // capacity because replacement characters can require more UTF-8
+        // bytes than the decoded input.
         let mut out = self.try_alloc_string_with_capacity(bytes.len() / 2 + 1)?;
         let units = bytes.as_chunks::<2>().0.iter().map(|&raw| {
             if big_endian {
@@ -454,8 +474,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(out)
     }
 
-    /// Create a new, empty growable [`LocalVec`](crate::vec::LocalVec) backed by this arena.
-    /// No allocation is performed until the first push.
+    /// Create an empty arena-backed [`LocalVec`](crate::vec::LocalVec).
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -466,6 +487,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// v.push(2);
     /// assert_eq!(v.as_slice(), &[1, 2]);
     /// ```
+    #[must_use]
+    #[inline]
     pub const fn alloc_vec<T>(&self) -> LocalVec<'_, T, A> {
         LocalVec::new_in(self)
     }
@@ -476,7 +499,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails or if the data alignment is at least 32 KiB.
+    /// Panics if capacity allocation fails.
     /// Use [`Self::try_alloc_vec_with_capacity`] for a fallible variant.
     ///
     /// # Example
@@ -484,11 +507,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     /// let arena = multitude::LocalArena::new();
     /// let mut v = arena.alloc_vec_with_capacity::<u32>(100);
+    /// assert!(v.capacity() >= 100);
     /// for i in 0..50 {
     ///     v.push(i);
     /// }
-    /// assert!(v.capacity() >= 100);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_vec_with_capacity<T>(&self, cap: usize) -> LocalVec<'_, T, A> {
         LocalVec::with_capacity_in(cap, self)
     }
@@ -497,8 +522,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if the data alignment
-    /// is at least 32 KiB.
+    /// Returns [`AllocError`] if capacity allocation fails.
     ///
     /// # Example
     ///
@@ -509,6 +533,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert!(value.capacity() >= 8);
     /// ```
+    #[inline]
     pub fn try_alloc_vec_with_capacity<T>(&self, cap: usize) -> Result<LocalVec<'_, T, A>, AllocError> {
         LocalVec::try_with_capacity_in(cap, self)
     }

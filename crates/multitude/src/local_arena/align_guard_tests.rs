@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Every allocation entry point rejects a type aligned at or above the
-//! arena's cap.
+//! arena's cap. The chunk cap preserves mask-based chunk-header recovery;
+//! the stricter smart-pointer cap preserves recovery for detached owners.
 //!
 //! Smart pointers recover their chunk header by masking the value
 //! pointer's offset within its chunk tile. A value aligned at or above
@@ -45,6 +46,8 @@ fn set_align_cap_rejects_raising_the_cap() {
 #[test]
 #[should_panic(expected = "alignment cap must leave room")]
 fn set_align_cap_rejects_a_degenerate_cap() {
+    // The minimum smart-pointer cap is derived from this floor. Lowering the
+    // cap to one would leave no alignment for allocation prefixes.
     LocalArena::new().set_align_cap(1);
 }
 

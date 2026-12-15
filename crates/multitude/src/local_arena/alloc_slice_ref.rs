@@ -5,59 +5,23 @@
 //!
 //! Public docs live on [`LocalArena`] itself.
 //!
-//! # Specialization strategy
-//!
-//! `alloc_slice_copy` / `try_alloc_slice_copy` and `alloc_slice_clone` /
-//! `try_alloc_slice_clone` each dispatch into a shared `#[inline(always)]`
-//! helper. The common reservation path stays inline while refill and oversized
-//! allocation continuations stay out of line.
+//! Shared `Result`-returning helpers keep ordinary reservation paths inline.
+//! Cold refill and oversized allocation continuations stay out of line.
 
-use core::hint::assert_unchecked;
 use core::mem;
+use core::num::NonZero;
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::{ExpectAlloc, LocalArena};
-use crate::{Alloc, AllocError};
+use crate::local_arena::ExpectAlloc;
+use crate::{Alloc, AllocError, LocalArena};
 
-#[cfg(test)]
-mod allocation_boundary_tests {
-    use super::*;
-
-    #[test]
-    fn slice_cold_helpers_refill_before_returning_none() {
-        let copy = LocalArena::new();
-        assert!(copy.refill_or_alloc_oversized_slice_copy(&[1_u8, 2, 3]).unwrap().is_none());
-        assert!(copy.current().try_alloc_bytes(1).is_some());
-        let clone = LocalArena::new();
-        assert!(clone.refill_or_alloc_oversized_slice_clone(&[1_u8, 2, 3]).unwrap().is_none());
-        assert!(clone.current().try_alloc_bytes(1).is_some());
-    }
-
-    fn check<T>() {
-        for len in [0, 1, 2, 7, 64, usize::MAX / mem::size_of::<T>().max(1), usize::MAX] {
-            let expected = (mem::size_of::<T>() as u128) * (len as u128) + (mem::align_of::<T>() as u128);
-            assert_eq!(worst_case_slice_payload::<T>(len), usize::try_from(expected).unwrap_or(usize::MAX));
-        }
-    }
-
-    #[test]
-    fn exact_reference_slice_hint_boundaries() {
-        check::<()>();
-        check::<u8>();
-        check::<u16>();
-        check::<u64>();
-        check::<u128>();
-        check::<[u8; 65]>();
-    }
-}
-
-/// Reject over-aligned slice element types early. Simple-reference
-/// slices return a plain `&mut [T]` (no header-recovery mask), so they
-/// can use the full chunk and only reject alignments that no single
-/// chunk could satisfy. This is a looser cap than the smart-pointer
-/// slice paths, which need [`LocalArena::smart_ptr_align_cap`].
+/// Rejects element alignments that no arena chunk can satisfy.
+///
+/// Borrowed slices do not need smart-pointer header recovery, so they allow
+/// the full chunk alignment range.
+#[inline(always)]
 fn reject_over_aligned<T, A: Allocator + Clone>(arena: &LocalArena<A>) -> Result<(), AllocError> {
     if arena.rejects_chunk_align(mem::align_of::<T>()) {
         return Err(AllocError::ALIGNMENT_TOO_LARGE);
@@ -65,9 +29,11 @@ fn reject_over_aligned<T, A: Allocator + Clone>(arena: &LocalArena<A>) -> Result
     Ok(())
 }
 
-/// Worst-case payload bytes for a slice allocation of `len` `T`s: value
-/// bytes + alignment padding. Saturates at `usize::MAX` on overflow — the
-/// refill path then fails the allocator on the impossibly large request.
+/// Computes the worst-case payload size for a borrowed slice.
+///
+/// The result includes value bytes and alignment padding. Overflow saturates
+/// so the allocator reports the impossibly large request.
+#[inline]
 fn worst_case_slice_payload<T>(len: usize) -> usize {
     let value_bytes = mem::size_of::<T>().saturating_mul(len);
     value_bytes.saturating_add(mem::align_of::<T>())
@@ -82,6 +48,7 @@ fn worst_case_slice_payload<T>(len: usize) -> usize {
 /// recovery). For a plain `&mut [T]` there is no header recovery, and
 /// Rust permits a zero-length slice to alias a well-aligned dangling
 /// pointer.
+#[inline(always)]
 fn empty_slice<'a, T>() -> &'a mut [T] {
     // SAFETY: `NonNull::<T>::dangling()` is well-aligned and non-null;
     // an empty `&mut [T]` is well-defined regardless of the pointer
@@ -103,19 +70,11 @@ unsafe fn adopt_slice_with_len<T>(slot: &mut [T], len: usize) -> Alloc<'_, [T]> 
     unsafe { Alloc::from_mut(core::slice::from_raw_parts_mut(ptr, len)) }
 }
 
-/// Records the caller invariant that `len` is non-zero.
-// #[gamma::skip(fn_value.unit, reason = "This helper supplies only an optimizer assumption; every caller has already returned for zero length")]
-fn assume_nonzero_len(len: usize) {
-    // SAFETY: callers handle `len == 0` via an early return before this.
-    // #[gamma::skip(relational.gt_to_ge, reason = "Weakening a known-true nonzero-length assumption does not change valid executions")]
-    unsafe { assert_unchecked(len > 0) };
-}
-
 impl<A: Allocator + Clone> LocalArena<A> {
     /// Bump-allocate a copy of `slice` (element-by-element `Copy`) into the arena.
     ///
-    /// Returns an owning [`Alloc<[T]>`](Alloc) whose lifetime is tied to
-    /// `&self`. Like [`Self::alloc`] but for slices of `T: Copy`.
+    /// Returns an owning [`Alloc<[T]>`](Alloc). Like [`Self::alloc`] but for
+    /// slices of `T: Copy`.
     ///
     /// # Panics
     ///
@@ -129,6 +88,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_copy([1, 2, 3]);
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_slice_copy<T: Copy>(&self, slice: impl AsRef<[T]>) -> Alloc<'_, [T]> {
         self.impl_alloc_slice_copy::<T>(slice.as_ref()).expect_alloc()
     }
@@ -149,22 +110,23 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[2, 4]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_copy<T: Copy>(&self, slice: impl AsRef<[T]>) -> Result<Alloc<'_, [T]>, AllocError> {
         self.impl_alloc_slice_copy::<T>(slice.as_ref())
     }
 
     /// Bump-allocate a slice and fill it with values pulled from `f`.
     ///
-    /// Returns an owning [`Alloc<[T]>`](Alloc) whose lifetime is tied to
-    /// `&self`. The slice's elements are dropped when the [`Alloc`] is dropped.
+    /// Returns an owning [`Alloc<[T]>`](Alloc). The slice's elements are
+    /// dropped when the [`Alloc`] is dropped.
     ///
     /// # Panics
     ///
     /// Panics if the underlying allocator fails or if `align_of::<T>()` is at least 64 KiB.
     /// Use [`Self::try_alloc_slice_fill_with`] for a fallible variant.
     ///
-    /// If `f` panics, already-initialized elements are dropped (drop guard) and the
-    /// panic propagates.
+    /// If `f` panics, already-initialized elements are dropped and the panic
+    /// propagates.
     ///
     /// # Example
     ///
@@ -173,6 +135,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_fill_with(3, |i| i * 2);
     /// assert_eq!(&*value, &[0, 2, 4]);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_slice_fill_with<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Alloc<'_, [T]> {
         self.impl_alloc_slice_fill_with::<T, F>(len, f).expect_alloc()
     }
@@ -197,13 +161,14 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_fill_with<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<Alloc<'_, [T]>, AllocError> {
         self.impl_alloc_slice_fill_with::<T, F>(len, f)
     }
 
     /// Bump-allocate a slice by cloning each element of `slice` into the arena.
     ///
-    /// Returns an owning [`Alloc<[T]>`](Alloc) whose lifetime is tied to `&self`.
+    /// Returns an owning [`Alloc<[T]>`](Alloc).
     ///
     /// # Panics
     ///
@@ -220,6 +185,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_clone([String::from("a"), String::from("b")]);
     /// assert_eq!(value[1], "b");
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_slice_clone<T: Clone>(&self, slice: impl AsRef<[T]>) -> Alloc<'_, [T]> {
         self.impl_alloc_slice_clone::<T>(slice.as_ref()).expect_alloc()
     }
@@ -245,14 +212,15 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(value[0], "x");
     /// ```
+    #[inline]
     pub fn try_alloc_slice_clone<T: Clone>(&self, slice: impl AsRef<[T]>) -> Result<Alloc<'_, [T]>, AllocError> {
         self.impl_alloc_slice_clone::<T>(slice.as_ref())
     }
 
     /// Bump-allocate a slice and fill it with values pulled from `iter`.
     ///
-    /// Returns an owning [`Alloc<[T]>`](Alloc) whose lifetime is tied to
-    /// `&self`. The slice's elements are dropped when the [`Alloc`] is dropped.
+    /// Returns an owning [`Alloc<[T]>`](Alloc). The slice's elements are
+    /// dropped when the [`Alloc`] is dropped.
     ///
     /// # Panics
     ///
@@ -269,6 +237,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let value = arena.alloc_slice_fill_iter([1, 2, 3]);
     /// assert_eq!(&*value, &[1, 2, 3]);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_slice_fill_iter<T, I>(&self, iter: I) -> Alloc<'_, [T]>
     where
         I: IntoIterator<Item = T>,
@@ -298,6 +268,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// };
     /// assert_eq!(&*value, &[3, 2, 1]);
     /// ```
+    #[inline]
     pub fn try_alloc_slice_fill_iter<T, I>(&self, iter: I) -> Result<Alloc<'_, [T]>, AllocError>
     where
         I: IntoIterator<Item = T>,
@@ -306,8 +277,11 @@ impl<A: Allocator + Clone> LocalArena<A> {
         self.impl_alloc_slice_fill_iter::<T, I::IntoIter>(iter.into_iter())
     }
 
-    /// Adopting wrapper over [`Self::alloc_slice_copy_raw`]: writes the slice
-    /// into a fresh arena slot and takes ownership of it in an [`Alloc`].
+    /// Copies a slice and adopts it into an [`Alloc`].
+    ///
+    /// The raw helper writes a fresh arena slot before this wrapper takes
+    /// ownership.
+    #[inline(always)]
     fn impl_alloc_slice_copy<T: Copy>(&self, src: &[T]) -> Result<Alloc<'_, [T]>, AllocError> {
         let len = src.len();
         let slot = self.alloc_slice_copy_raw::<T>(src)?;
@@ -316,45 +290,42 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(unsafe { adopt_slice_with_len(slot, len) })
     }
 
-    /// Raw allocation path shared by `alloc_slice_copy` and
-    /// `try_alloc_slice_copy`. `T: Copy` requires no drop entry.
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc at the public boundary"
-    )]
+    /// Allocates a copied borrowed slice.
+    ///
+    /// The fallible public wrappers share this fast path. `T: Copy` requires
+    /// no drop entry; refill failures return as [`AllocError`].
+    #[inline(always)]
     fn alloc_slice_copy_raw<T: Copy>(&self, src: &[T]) -> Result<&mut [T], AllocError> {
         reject_over_aligned::<T, _>(self)?;
-        let len = src.len();
-        if len == 0 {
+        let Some(len) = NonZero::new(src.len()) else {
             return Ok(empty_slice::<T>());
-        }
-        // #[gamma::skip(call_result.default, reason = "The optimizer assumption still executes and its result is unit")]
-        // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "The preceding zero-length return already proves the optimizer assumption")]
-        assume_nonzero_len(len);
+        };
         // A live slice has a representable byte size.
         let size = mem::size_of_val(src);
         loop {
-            // SAFETY: `size` is `size_of_val(src)` computed from the same
-            // `len` and element type.
-            if let Some(u) = unsafe { self.try_reserve_local_slice_with_size::<T>(len, size) } {
+            if let Some(u) = self.try_reserve_local_slice_with_size::<T>(len.get(), size) {
                 return Ok(u.init_copy_from_slice(src));
             }
-            if let Some(slice) = self.refill_or_alloc_oversized_slice_copy::<T>(src)? {
+            if let Some(slice) = self.refill_or_alloc_oversized_slice_copy::<T>(src, len)? {
                 return Ok(slice);
             }
         }
     }
 
-    /// Refills the current chunk and returns `Ok(None)` for a retry, or
-    /// returns a slice allocated from a dedicated oversized chunk.
+    /// Refills or allocates oversized storage for a slice copy.
+    ///
+    /// A normal refill returns `Ok(None)` for a caller retry. Oversized input
+    /// returns the dedicated allocation immediately.
     #[cold]
+    #[inline(never)]
     // Skipped because removing the refill side effect makes the caller's retry
     // loop infinite.
-    fn refill_or_alloc_oversized_slice_copy<T: Copy>(&self, src: &[T]) -> Result<Option<&mut [T]>, AllocError> {
-        let refill_hint = worst_case_slice_payload::<T>(src.len());
+    fn refill_or_alloc_oversized_slice_copy<T: Copy>(&self, src: &[T], len: NonZero<usize>) -> Result<Option<&mut [T]>, AllocError> {
+        debug_assert_eq!(src.len(), len.get());
+        let refill_hint = worst_case_slice_payload::<T>(len.get());
         if self.is_oversized(refill_hint) {
             return Ok(
-                // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
+                // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "Returning None discards the completed dedicated allocation, and the caller retries without making space in the current chunk")]
                 Some(self.alloc_oversized_slice_copy::<T>(refill_hint, src)?),
             );
         }
@@ -362,9 +333,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(None)
     }
 
-    /// Out-of-line oversized fallback for [`Self::alloc_slice_copy_raw`].
+    /// Allocates a copied slice in a dedicated oversized chunk.
     #[cold]
-    #[allow(
+    #[inline(never)]
+    #[expect(
         clippy::mut_from_ref,
         reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc at the public boundary"
     )]
@@ -379,8 +351,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(unsafe { ptr.as_mut() })
     }
 
-    /// Adopting wrapper over [`Self::alloc_slice_clone_raw`]: clones the slice
-    /// into a fresh arena slot and takes ownership of it in an [`Alloc`].
+    /// Clones a slice and adopts it into an [`Alloc`].
+    #[inline(always)]
     fn impl_alloc_slice_clone<T: Clone>(&self, src: &[T]) -> Result<Alloc<'_, [T]>, AllocError> {
         let len = src.len();
         let slot = self.alloc_slice_clone_raw::<T>(src)?;
@@ -389,53 +361,47 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(unsafe { adopt_slice_with_len(slot, len) })
     }
 
-    /// Closure-free fast path for `alloc_slice_clone` /
-    /// `try_alloc_slice_clone`. `PANIC` monomorphizes the error arm.
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc at the public boundary"
-    )]
+    /// Allocates a cloned borrowed slice.
+    ///
+    /// The fallible public wrappers share this `Result`-returning fast path.
+    /// Reservation misses continue through the cold refill helper.
+    #[inline(always)]
     fn alloc_slice_clone_raw<T: Clone>(&self, src: &[T]) -> Result<&mut [T], AllocError> {
         reject_over_aligned::<T, _>(self)?;
-        let len = src.len();
-        if len == 0 {
+        let Some(len) = NonZero::new(src.len()) else {
             return Ok(empty_slice::<T>());
-        }
-        // See `alloc_slice_copy_raw`.
-        // #[gamma::skip(call_result.default, reason = "The optimizer assumption still executes and its result is unit")]
-        // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "The preceding zero-length return already proves the optimizer assumption")]
-        assume_nonzero_len(len);
+        };
         // See `alloc_slice_copy_raw`. Hoisted byte size lets the reservation
         // skip the `checked_mul` overflow guard.
         let size = mem::size_of_val(src);
         loop {
-            // SAFETY: `size` is the checked `T * len` byte count prepared
-            // by this clone path.
-            if let Some(u) = unsafe { self.try_reserve_local_slice_with_size::<T>(len, size) } {
+            if let Some(u) = self.try_reserve_local_slice_with_size::<T>(len.get(), size) {
                 return Ok(u.init_clone_from_slice(src));
             }
-            if let Some(slice) = self.refill_or_alloc_oversized_slice_clone::<T>(src)? {
+            if let Some(slice) = self.refill_or_alloc_oversized_slice_clone::<T>(src, len)? {
                 return Ok(slice);
             }
         }
     }
 
-    /// Cold fall-back for [`Self::alloc_slice_clone_raw`]. See
-    /// [`Self::refill_or_alloc_oversized_slice_copy`] for the rationale
-    /// behind the split.
+    /// Refills or allocates oversized storage for a slice clone.
+    ///
+    /// See [`Self::refill_or_alloc_oversized_slice_copy`] for the split
+    /// between normal refill and dedicated oversized allocation.
     #[cold]
-    #[allow(
+    #[inline(never)]
+    #[expect(
         clippy::mut_from_ref,
         reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc at the public boundary"
     )]
     // Skipped because returning without refilling makes the retry loop infinite.
-    fn refill_or_alloc_oversized_slice_clone<T: Clone>(&self, src: &[T]) -> Result<Option<&mut [T]>, AllocError> {
-        let len = src.len();
-        let refill_hint = worst_case_slice_payload::<T>(len);
+    fn refill_or_alloc_oversized_slice_clone<T: Clone>(&self, src: &[T], len: NonZero<usize>) -> Result<Option<&mut [T]>, AllocError> {
+        debug_assert_eq!(src.len(), len.get());
+        let refill_hint = worst_case_slice_payload::<T>(len.get());
         if self.is_oversized(refill_hint) {
             let mut ptr = self.alloc_oversized_local_with(refill_hint, |mutator| {
                 let ticket = mutator
-                    .try_alloc_uninit_slice::<T>(len)
+                    .try_alloc_uninit_slice::<T>(len.get())
                     .expect("dedicated oversized chunk sized to fit slice");
                 ticket.init_with_ptr(|i| src[i].clone())
             })?;
@@ -446,8 +412,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(None)
     }
 
-    /// Adopting wrapper over [`Self::alloc_slice_fill_with_raw`]: fills a fresh
-    /// arena slot from `f` and takes ownership of it in an [`Alloc`].
+    /// Fills a slice and adopts it into an [`Alloc`].
+    #[inline(always)]
     fn impl_alloc_slice_fill_with<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<Alloc<'_, [T]>, AllocError> {
         let slot = self.alloc_slice_fill_with_raw::<T, F>(len, f)?;
         // SAFETY: `alloc_slice_fill_with_raw` initialized exactly `len`
@@ -455,46 +421,47 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(unsafe { adopt_slice_with_len(slot, len) })
     }
 
-    /// Closure-bearing fast path for `alloc_slice_fill_with` /
-    /// `try_alloc_slice_fill_with`. Keeping the refill continuation out of
-    /// line avoids materializing closure state on the common path.
+    /// Allocates a closure-filled borrowed slice.
+    ///
+    /// The refill continuation stays out of line so the common path does not
+    /// materialize closure state.
+    #[inline(always)]
     fn alloc_slice_fill_with_raw<T, F: FnMut(usize) -> T>(&self, len: usize, f: F) -> Result<&mut [T], AllocError> {
         reject_over_aligned::<T, _>(self)?;
-        if len == 0 {
+        let Some(len) = NonZero::new(len) else {
             return Ok(empty_slice::<T>());
-        }
-        // See `alloc_slice_copy_raw`.
-        // #[gamma::skip(call_result.default, reason = "The optimizer assumption still executes and its result is unit")]
-        // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "The preceding zero-length return already proves the optimizer assumption")]
-        assume_nonzero_len(len);
-        let refill_hint = worst_case_slice_payload::<T>(len);
-        if let Some(u) = self.try_reserve_local_slice::<T>(len) {
+        };
+        let refill_hint = worst_case_slice_payload::<T>(len.get());
+        if let Some(u) = self.try_reserve_local_slice::<T>(len.get()) {
             return Ok(u.init_with(f));
         }
         self.alloc_slice_fill_with_refill(len, refill_hint, f)
     }
 
-    /// Cold refill path for [`Self::alloc_slice_fill_with_raw`].
+    /// Refills storage for a closure-filled borrowed slice.
     #[cold]
-    #[allow(
+    #[inline(never)]
+    #[expect(
         clippy::mut_from_ref,
         reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc by impl_alloc_slice_fill_with"
     )]
     // Skipped because removing the refill side effect makes the retry loop
     // infinite.
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    fn alloc_slice_fill_with_refill<T, F: FnMut(usize) -> T>(&self, len: usize, refill_hint: usize, f: F) -> Result<&mut [T], AllocError> {
-        let mut f = Some(f);
+    fn alloc_slice_fill_with_refill<T, F: FnMut(usize) -> T>(
+        &self,
+        len: NonZero<usize>,
+        refill_hint: usize,
+        f: F,
+    ) -> Result<&mut [T], AllocError> {
         loop {
-            if let Some(u) = self.try_reserve_local_slice::<T>(len) {
-                let f = f.take().expect("with closure taken twice");
+            if let Some(u) = self.try_reserve_local_slice::<T>(len.get()) {
                 return Ok(u.init_with(f));
             }
             if self.is_oversized(refill_hint) {
-                let f = f.take().expect("with closure taken twice");
                 let mut ptr = self.alloc_oversized_local_with(refill_hint, |mutator| {
                     let ticket = mutator
-                        .try_alloc_uninit_slice::<T>(len)
+                        .try_alloc_uninit_slice::<T>(len.get())
                         .expect("dedicated oversized chunk sized to fit slice");
                     ticket.init_with_ptr(f)
                 })?;
@@ -505,8 +472,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
         }
     }
 
-    /// Adopting wrapper over [`Self::alloc_slice_fill_iter_raw`]: fills a fresh
-    /// arena slot from `iter` and takes ownership of it in an [`Alloc`].
+    /// Fills a slice from an iterator and adopts it into an [`Alloc`].
+    #[inline(always)]
     fn impl_alloc_slice_fill_iter<T, I: ExactSizeIterator<Item = T>>(&self, iter: I) -> Result<Alloc<'_, [T]>, AllocError> {
         reject_over_aligned::<T, _>(self)?;
         let len = iter.len();
@@ -516,33 +483,31 @@ impl<A: Allocator + Clone> LocalArena<A> {
         Ok(unsafe { adopt_slice_with_len(slot, len) })
     }
 
-    /// Iterator-bearing fast path for `alloc_slice_fill_iter` /
-    /// `try_alloc_slice_fill_iter`. The iterator length is sampled once
-    /// via [`ExactSizeIterator::len`] before this helper. Keeping the refill
-    /// continuation out of line avoids materializing iterator state on the
-    /// common path. The iterator is consumed only on success arms that return.
+    /// Allocates an iterator-filled borrowed slice.
+    ///
+    /// The caller samples the iterator length once before this helper. The
+    /// refill continuation stays out of line, and the iterator is consumed
+    /// only on successful arms that return.
+    #[inline(always)]
     fn alloc_slice_fill_iter_raw<T, I: Iterator<Item = T>>(&self, len: usize, iter: I) -> Result<&mut [T], AllocError> {
-        if len == 0 {
+        let Some(len) = NonZero::new(len) else {
             // Drop the iterator without consuming it: the contract is
             // "fill `len` slots from the iterator", so a zero-length
             // fill consumes nothing.
             drop(iter);
             return Ok(empty_slice::<T>());
-        }
-        // See `alloc_slice_copy_raw`.
-        // #[gamma::skip(call_result.default, reason = "The optimizer assumption still executes and its result is unit")]
-        // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "The preceding zero-length return already proves the optimizer assumption")]
-        assume_nonzero_len(len);
-        let refill_hint = worst_case_slice_payload::<T>(len);
-        if let Some(u) = self.try_reserve_local_slice::<T>(len) {
+        };
+        let refill_hint = worst_case_slice_payload::<T>(len.get());
+        if let Some(u) = self.try_reserve_local_slice::<T>(len.get()) {
             return Ok(u.init_from_iter(iter));
         }
         self.alloc_slice_fill_iter_refill(len, refill_hint, iter)
     }
 
-    /// Cold refill path for [`Self::alloc_slice_fill_iter_raw`].
+    /// Refills storage for an iterator-filled borrowed slice.
     #[cold]
-    #[allow(
+    #[inline(never)]
+    #[expect(
         clippy::mut_from_ref,
         reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc by impl_alloc_slice_fill_iter"
     )]
@@ -551,18 +516,18 @@ impl<A: Allocator + Clone> LocalArena<A> {
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     fn alloc_slice_fill_iter_refill<T, I: Iterator<Item = T>>(
         &self,
-        len: usize,
+        len: NonZero<usize>,
         refill_hint: usize,
         iter: I,
     ) -> Result<&mut [T], AllocError> {
         loop {
-            if let Some(u) = self.try_reserve_local_slice::<T>(len) {
+            if let Some(u) = self.try_reserve_local_slice::<T>(len.get()) {
                 return Ok(u.init_from_iter(iter));
             }
             if self.is_oversized(refill_hint) {
                 let mut ptr = self.alloc_oversized_local_with(refill_hint, |mutator| {
                     let ticket = mutator
-                        .try_alloc_uninit_slice::<T>(len)
+                        .try_alloc_uninit_slice::<T>(len.get())
                         .expect("dedicated oversized chunk sized to fit slice");
                     ticket.init_from_iter_ptr(iter)
                 })?;
@@ -576,10 +541,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZero;
+
     use super::{Alloc, LocalArena};
 
     #[test]
-    fn fill_iter_raw_uses_existing_chunk() {
+    fn fill_iter_raw_preserves_order_in_a_primed_arena() {
         let arena = LocalArena::new();
         let _prime = arena.alloc(0_u8);
 
@@ -590,13 +557,78 @@ mod tests {
 
     #[test]
     fn oversized_clone_returns_the_initialized_slice_in_one_attempt() {
+        // The inline String headers alone exceed this normal-allocation limit,
+        // regardless of the separately owned string contents.
         let arena = LocalArena::builder().max_normal_alloc(4096).build();
         let input = alloc::vec![alloc::string::String::from("first"); 512];
 
-        let slice = arena.refill_or_alloc_oversized_slice_clone(&input).unwrap().unwrap();
+        let slice = arena
+            .refill_or_alloc_oversized_slice_clone(&input, NonZero::new(input.len()).unwrap())
+            .unwrap()
+            .unwrap();
         // SAFETY: the helper returns a fresh slice of initialized elements with no other owner.
         let slice = unsafe { Alloc::from_mut(slice) };
 
         assert_eq!(&*slice, input.as_slice());
+    }
+
+    #[test]
+    fn oversized_copy_returns_the_initialized_slice_in_one_attempt() {
+        // The payload and alignment padding exceed the smallest supported
+        // normal-allocation limit.
+        let arena = LocalArena::builder().max_normal_alloc(4096).build();
+        let input = alloc::vec![7_u8; 4096];
+
+        let slice = arena
+            .refill_or_alloc_oversized_slice_copy(&input, NonZero::new(input.len()).unwrap())
+            .unwrap()
+            .unwrap();
+        // SAFETY: the helper returns a fresh slice of initialized elements with no other owner.
+        let slice = unsafe { Alloc::from_mut(slice) };
+
+        assert_eq!(&*slice, input.as_slice());
+    }
+}
+
+#[cfg(test)]
+mod allocation_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn slice_cold_helpers_refill_before_returning_none() {
+        let copy = LocalArena::new();
+        let copy_input = [1_u8, 2, 3];
+        assert!(
+            copy.refill_or_alloc_oversized_slice_copy(&copy_input, NonZero::new(copy_input.len()).unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(copy.current().try_alloc_bytes(1).is_some());
+        let clone = LocalArena::new();
+        let clone_input = [1_u8, 2, 3];
+        assert!(
+            clone
+                .refill_or_alloc_oversized_slice_clone(&clone_input, NonZero::new(clone_input.len()).unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(clone.current().try_alloc_bytes(1).is_some());
+    }
+
+    fn check<T>() {
+        for len in [0, 1, 2, 7, 64, usize::MAX / mem::size_of::<T>().max(1), usize::MAX] {
+            let expected = (mem::size_of::<T>() as u128) * (len as u128) + (mem::align_of::<T>() as u128);
+            assert_eq!(worst_case_slice_payload::<T>(len), usize::try_from(expected).unwrap_or(usize::MAX));
+        }
+    }
+
+    #[test]
+    fn exact_reference_slice_hint_boundaries() {
+        check::<()>();
+        check::<u8>();
+        check::<u16>();
+        check::<u64>();
+        check::<u128>();
+        check::<[u8; 65]>();
     }
 }

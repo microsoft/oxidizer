@@ -11,22 +11,28 @@ use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::local_chunk::LocalChunk;
 use crate::local_arena::alloc_value::acquire_chunk_ref;
 
-/// `&LocalArena<A>` is the allocator handle: cheap to copy and backed by
-/// chunks. `allocate` bumps the chunk refcount; `deallocate`
-/// releases it.
+/// `&LocalArena<A>` is the allocator handle.
+///
+/// Every nonempty returned block retains exactly one chunk reference. In-place
+/// resize keeps that reference, replacement resize transfers responsibility
+/// to the replacement, and matching deallocation releases it. Zero-sized
+/// results use dangling pointers and retain no chunk reference.
 ///
 /// # Safety
 ///
-/// `deallocate` must get a pointer returned by `allocate` on the same
-/// arena. The chunk-header mask would misidentify a foreign pointer.
-// SAFETY: the chunk refcount keeps each allocation alive until the
-// matching `deallocate`.
+/// `deallocate` and resize operations require a live block from this arena and
+/// a layout that fits that block. A returned block from a successful resize
+/// is valid input to the next operation; the old block is valid only if the
+/// resize did not consume it.
+// SAFETY: nonempty blocks from allocation and resize retain one local chunk
+// reference that deallocation can recover and release. Zero-sized blocks
+// retain none and are rejected before header recovery.
 unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         // Route through the chunk path so the returned pointer can
         // outlive the current mutator borrow via a per-allocation +1 refcount.
         // Reject alignments at/above the smart-pointer ceiling (as `alloc_box` /
-        // `alloc_arc` do): the header-from-mask helper requires the value to lie
+        // `alloc_rc` do): the header-from-mask helper requires the value to lie
         // strictly inside the first `CHUNK_ALIGN` bytes of the chunk.
         if self.rejects_smart_ptr_align(layout.align()) {
             return Err(AllocError);
@@ -44,9 +50,9 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         loop {
             if let Some((slot, chunk_ptr)) = self.current().try_alloc_with_chunk(layout.size(), layout.align()) {
                 let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let ptr = slot.as_non_null();
-                let _ = chunk_ref.forget();
-                return Ok(NonNull::slice_from_raw_parts(ptr, layout.size()));
+                let slot = slot.as_non_null();
+                _ = chunk_ref.forget();
+                return Ok(NonNull::slice_from_raw_parts(slot, layout.size()));
             }
             if self.is_oversized(refill_hint) {
                 return self
@@ -55,9 +61,9 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
                             .try_alloc_with_chunk(layout.size(), layout.align())
                             .expect("dedicated oversized chunk sized to fit allocation + alignment slack");
                         let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                        let ptr = slot.as_non_null();
-                        let _ = chunk_ref.forget();
-                        NonNull::slice_from_raw_parts(ptr, layout.size())
+                        let slot = slot.as_non_null();
+                        _ = chunk_ref.forget();
+                        NonNull::slice_from_raw_parts(slot, layout.size())
                     })
                     .map_err(Into::into);
             }
@@ -71,19 +77,20 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         if layout.size() == 0 {
             return;
         }
-        // SAFETY: caller guarantees `ptr` was returned by `Self::allocate`
-        // on the same arena, so it is hosted in a `Chunk<A>` we hold
-        // a +1 strong reference on. `ChunkRef::from_value_ptr` adopts that
-        // +1 and releases it on drop.
+        // SAFETY: the caller guarantees this nonempty block is live, comes
+        // from this arena, and fits `layout`. It therefore retained exactly one
+        // `LocalChunk` reference through allocation or resize, which this
+        // adopts and releases. Zero-sized blocks returned before header
+        // recovery.
         let _ref: ChunkRef<A, LocalChunk<A>> = unsafe { ChunkRef::from_value_ptr(ptr) };
     }
 
     unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        // The most recent allocation in the current chunk can grow by simply
-        // advancing the bump cursor. A stricter new alignment could invalidate
-        // the existing pointer; a looser one is skipped conservatively to keep
-        // this fast path simple.
-        if new_layout.align() == old_layout.align()
+        // A pointer aligned for the old layout also satisfies a weaker
+        // alignment. A nonempty old block is required because a dangling
+        // zero-sized pointer does not identify a retained chunk.
+        if old_layout.size() != 0
+            && new_layout.align() <= old_layout.align()
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
         {
             return Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()));
@@ -95,10 +102,11 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         let new = self.allocate(new_layout)?;
         // #[gamma::skip(cond.always_true, reason = "The added zero-sized u8 copy has valid aligned nonnull pointers and copies no bytes")]
         if old_layout.size() != 0 {
-            // SAFETY: the old allocation is initialized for
-            // `old_layout.size()` bytes, and the grow contract guarantees the
-            // new allocation is at least that large. The allocations do not
-            // overlap.
+            // SAFETY: the live old block is valid for the copied length under
+            // the caller's fitting `old_layout`. The fresh block is writable
+            // for that length and disjoint from the old block. The raw copy
+            // preserves potentially uninitialized bytes; an initialized-byte
+            // view would be invalid here.
             unsafe {
                 ptr::copy_nonoverlapping(ptr.as_ptr(), new.cast::<u8>().as_ptr(), old_layout.size());
             }
@@ -109,7 +117,8 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
     }
 
     unsafe fn grow_zeroed(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        if new_layout.align() == old_layout.align()
+        if old_layout.size() != 0
+            && new_layout.align() <= old_layout.align()
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
         {
             // SAFETY: successful in-place growth extended this allocation
@@ -124,8 +133,11 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         }
 
         let new = self.allocate_zeroed(new_layout)?;
-        // SAFETY: the grow contract guarantees the new block is at least as
-        // large as the old block; the allocations do not overlap.
+        // SAFETY: the live old block is valid for the copied length under the
+        // caller's fitting `old_layout`. The fresh zeroed block is writable
+        // for that length and disjoint. The raw copy preserves the old bytes'
+        // initialization state and initializes no bytes in the prefix as a
+        // replacement for that copy.
         unsafe {
             ptr::copy_nonoverlapping(ptr.as_ptr(), new.cast::<u8>().as_ptr(), old_layout.size());
             self.deallocate(ptr, old_layout);
@@ -137,7 +149,7 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         // Keeping a larger bump block is legal: `new_layout` fits it, and
         // deallocation does not require the original size. Avoiding a fresh
         // allocation also avoids abandoning both the old and copied blocks.
-        if new_layout.size() != 0 && new_layout.align() == old_layout.align() {
+        if new_layout.size() != 0 && new_layout.align() <= old_layout.align() {
             return Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()));
         }
 
@@ -158,9 +170,10 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
 
 /// `allocator-api2` 0.2 compatibility for arena-backed collections such as
 /// `hashbrown`.
-// SAFETY: forwards to the 0.4 `Allocator` impl; the 0.2 and 0.4 trait contracts
-// are identical, and the only version-specific type (`AllocError`) is a
-// zero-payload marker.
+// SAFETY: forwards under the same live-block and fitting-layout contract. The
+// 0.4 implementation proves that every returned nonempty block retains one
+// local chunk reference and zero-sized blocks retain none. Only the zero-payload
+// `AllocError` type differs between versions.
 unsafe impl<A: Allocator + Clone> allocator_api2_02::alloc::Allocator for &LocalArena<A> {
     #[inline]
     #[expect(clippy::map_err_ignore, reason = "AllocError carries no payload; only the variant is bridged")]
@@ -170,12 +183,8 @@ unsafe impl<A: Allocator + Clone> allocator_api2_02::alloc::Allocator for &Local
 
     #[inline]
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-        if layout.size() == 0 {
-            return;
-        }
-        // SAFETY: the 0.2 caller upholds the same pointer and arena ownership
-        // contract as the 0.4 implementation.
-        let _ref: ChunkRef<A, LocalChunk<A>> = unsafe { ChunkRef::from_value_ptr(ptr) };
+        // SAFETY: forwarded to the 0.4 impl under the same contract.
+        unsafe { <&LocalArena<A> as Allocator>::deallocate(self, ptr, layout) };
     }
 
     #[inline]
@@ -292,35 +301,35 @@ mod tests {
 
     #[test]
     fn in_place_zeroed_growth_does_not_overwrite_initialized_spare_bytes() {
-        use allocator_api2::alloc::Allocator;
-
         let arena = LocalArena::new();
         let handle = &arena;
         let old_layout = Layout::from_size_align(8, 1).unwrap();
-        let old = Allocator::allocate(&handle, old_layout).unwrap().cast::<u8>();
-        // SAFETY: the exclusively owned allocation contains eight writable bytes.
-        unsafe { old.as_ptr().write_bytes(0x71, 8) };
+        let old = CurrentAllocator::allocate(&handle, old_layout).unwrap().cast::<u8>();
+        // SAFETY: the exclusively owned allocation is writable for
+        // `old_layout.size()` bytes.
+        unsafe { old.as_ptr().write_bytes(0x71, old_layout.size()) };
         let spare = arena.current().try_alloc_bytes(24).unwrap().init_copy_from_slice(&[0xa7; 24]);
         let spare_pointer = spare.as_ptr();
         assert_eq!(spare_pointer.addr(), old.as_ptr().addr() + 8);
         assert!(arena.current().try_reclaim_tail(spare_pointer.addr() + 24, 24));
         let grown_layout = Layout::from_size_align(16, 1).unwrap();
         // SAFETY: old is live with old_layout, and grown_layout extends it with unchanged alignment.
-        let grown = unsafe { Allocator::grow_zeroed(&handle, old, old_layout, grown_layout) }.unwrap();
+        let grown = unsafe { CurrentAllocator::grow_zeroed(&handle, old, old_layout, grown_layout) }.unwrap();
         assert_eq!(grown.cast::<u8>(), old);
-        // SAFETY: grow_zeroed retains the old eight bytes and initializes the newly exposed eight bytes.
-        let initialized = unsafe { core::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), 16) };
+        // SAFETY: the grown slice covers the preserved `old_layout` prefix and
+        // the extension that `grow_zeroed` initialized.
+        let initialized = unsafe { core::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), grown_layout.size()) };
         assert_eq!(initialized, [&[0x71; 8][..], &[0; 8]].concat());
-        // SAFETY: these sixteen bytes were initialized in the still-live backing chunk and lie beyond the grown allocation.
+        // SAFETY: this tail lies wholly in initialized, still-live backing
+        // storage after the grown region.
         let untouched = unsafe { core::slice::from_raw_parts(spare_pointer.wrapping_add(8), 16) };
         assert_eq!(untouched, [0xa7; 16]);
         // SAFETY: the grown allocation remains live with its exact returned layout.
-        unsafe { Allocator::deallocate(&handle, grown.cast(), grown_layout) };
+        unsafe { CurrentAllocator::deallocate(&handle, grown.cast(), grown_layout) };
     }
 
-    // Exercises the complete `allocator-api2` 0.2 interface directly.
     #[test]
-    fn arena_backs_legacy_allocator_api2() {
+    fn legacy_allocator_grow_preserves_allocation() {
         let arena = LocalArena::new();
         let handle: &LocalArena = &arena;
         let layout = Layout::from_size_align(64, 8).unwrap();
@@ -330,7 +339,12 @@ mod tests {
         let p = unsafe { LegacyAllocator::grow(&handle, p.cast::<u8>(), layout, new_layout) }.expect("legacy grow");
         // SAFETY: `p` came from `grow` with `new_layout`.
         unsafe { LegacyAllocator::deallocate(&handle, p.cast::<u8>(), new_layout) };
+    }
 
+    #[test]
+    fn legacy_allocator_zeroed_growth_preserves_bytes_through_shrink() {
+        let arena = LocalArena::new();
+        let handle: &LocalArena = &arena;
         let old_layout = Layout::from_size_align(8, 8).unwrap();
         let p = LegacyAllocator::allocate(&handle, old_layout).expect("legacy allocate for zeroed growth");
         // SAFETY: `p` addresses the eight bytes returned above.
@@ -353,7 +367,13 @@ mod tests {
         assert_eq!(bytes, &[0xA5; 8]);
         // SAFETY: `p` came from `shrink` with `shrunk_layout`.
         unsafe { LegacyAllocator::deallocate(&handle, p.cast::<u8>(), shrunk_layout) };
+    }
 
+    #[test]
+    fn legacy_allocator_shrink_to_zero_size() {
+        let arena = LocalArena::new();
+        let handle: &LocalArena = &arena;
+        let old_layout = Layout::from_size_align(8, 8).unwrap();
         let p = LegacyAllocator::allocate(&handle, old_layout).expect("legacy allocate for zero-sized shrink");
         let empty_layout = Layout::from_size_align(0, old_layout.align()).unwrap();
         // SAFETY: `p` came from `allocate` with `old_layout`, and an empty
@@ -362,8 +382,12 @@ mod tests {
         assert_eq!(p.len(), 0);
         // SAFETY: `p` came from `shrink` with `empty_layout`.
         unsafe { LegacyAllocator::deallocate(&handle, p.cast::<u8>(), empty_layout) };
+    }
 
-        // Unsupported alignment remains a recoverable allocator error.
+    #[test]
+    fn legacy_allocator_rejects_unsupported_alignment() {
+        let arena = LocalArena::new();
+        let handle: &LocalArena = &arena;
         let over_aligned = Layout::from_size_align(8, arena.smart_ptr_align_cap()).unwrap();
         LegacyAllocator::allocate(&handle, over_aligned).expect_err("over-aligned request must be rejected");
     }

@@ -31,9 +31,23 @@
 //! | Atomic shared owner | [`Arc<T>`](Arc) | not provided |
 //! | Growable UTF-8 text | [`strings::String`] | [`strings::LocalString`] |
 //! | Growable vector | [`vec::Vec`] | [`vec::LocalVec`] |
-//! | UTF-16 text (`utf16` feature) | `strings::Utf16String` | `strings::LocalUtf16String` |
+#![cfg_attr(
+    any(test, feature = "utf16"),
+    doc = "| UTF-16 text (`utf16` feature) | [`strings::Utf16String`] | [`strings::LocalUtf16String`] |"
+)]
+#![cfg_attr(
+    not(any(test, feature = "utf16")),
+    doc = "| UTF-16 text (`utf16` feature) | `strings::Utf16String` | `strings::LocalUtf16String` |"
+)]
 //! | Borrowed or owned value | [`Cow`] | [`LocalCow`] |
-//! | Arena-aware Serde derive (`serde` feature) | `de::DeserializeIn` | `de::LocalDeserializeIn` |
+#![cfg_attr(
+    any(test, feature = "serde"),
+    doc = "| Arena-aware Serde derive (`serde` feature) | [`de::DeserializeIn`](derive@de::DeserializeIn) | [`de::LocalDeserializeIn`](derive@de::LocalDeserializeIn) |"
+)]
+#![cfg_attr(
+    not(any(test, feature = "serde")),
+    doc = "| Arena-aware Serde derive (`serde` feature) | `de::DeserializeIn` | `de::LocalDeserializeIn` |"
+)]
 //!
 //! Import arena-aware conversion and collection traits explicitly. For
 //! example, use `use multitude::IntoIn as _;` or
@@ -47,9 +61,8 @@
 //! and carries no chunk synchronization state of its own. It inherits `Send` and
 //! `Sync` from `T`; `LocalArena::alloc` can therefore return a thread-mobile
 //! handle even though the named `Local*` types cannot move between threads.
-//! `LocalArena` never permits an `Arc`: moving or sharing an atomic owner would
-//! not make a single-thread chunk provider or its non-atomic chunk counters
-//! thread-safe.
+//! Unlike [`Arena`], `LocalArena` does not provide a chunk-backed
+//! `multitude::Arc` owner. It can still store a `std::sync::Arc` as a value.
 //! The `bytes` and `bytesbuf` integrations are also exclusive to `Arena`.
 //!
 //! Convenience constructors such as [`Arena::new`] and [`LocalArena::new`] use
@@ -63,9 +76,9 @@
 //! use multitude::LocalArena;
 //!
 //! let arena = LocalArena::new();
-//! let value = arena.alloc_rc(std::rc::Rc::new(42));
+//! let value = arena.alloc_rc(42);
 //! let clone = value.clone();
-//! assert_eq!(**clone, 42);
+//! assert_eq!(*clone, 42);
 //! ```
 //!
 //! See the complete [`local_arena`](https://github.com/microsoft/oxidizer/blob/main/crates/multitude/examples/local_arena.rs)

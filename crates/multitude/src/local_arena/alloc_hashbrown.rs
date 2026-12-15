@@ -14,11 +14,12 @@ use core::hash::Hash;
 use allocator_api2::alloc::Allocator;
 use hashbrown::{DefaultHashBuilder, HashMap, HashSet};
 
-use super::LocalArena;
+use crate::LocalArena;
 
 impl<A: Allocator + Clone> LocalArena<A> {
-    /// Create a new, empty [`hashbrown::HashMap`] backed by this arena. No
-    /// allocation is performed until the first insertion.
+    /// Create an empty arena-backed [`hashbrown::HashMap`].
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -28,6 +29,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// map.insert(1, "one");
     /// assert_eq!(map.get(&1), Some(&"one"));
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_hash_map<K, V>(&self) -> HashMap<K, V, DefaultHashBuilder, &Self> {
         HashMap::new_in(self)
     }
@@ -39,15 +42,18 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     /// let arena = multitude::LocalArena::new();
     /// let mut map = arena.alloc_hash_map_with_capacity::<u32, u32>(16);
-    /// map.insert(1, 10);
     /// assert!(map.capacity() >= 16);
+    /// map.insert(1, 10);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_hash_map_with_capacity<K, V>(&self, capacity: usize) -> HashMap<K, V, DefaultHashBuilder, &Self> {
         HashMap::with_capacity_in(capacity, self)
     }
 
-    /// Create a new, empty [`hashbrown::HashSet`] backed by this arena. No
-    /// allocation is performed until the first insertion.
+    /// Create an empty arena-backed [`hashbrown::HashSet`].
+    ///
+    /// Construction performs no allocation.
     ///
     /// # Example
     ///
@@ -57,6 +63,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// set.insert(7);
     /// assert!(set.contains(&7));
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_set<T: Hash + Eq>(&self) -> HashSet<T, DefaultHashBuilder, &Self> {
         HashSet::new_in(self)
     }
@@ -68,9 +76,11 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     /// let arena = multitude::LocalArena::new();
     /// let mut set = arena.alloc_set_with_capacity::<u32>(16);
-    /// set.insert(7);
     /// assert!(set.capacity() >= 16);
+    /// set.insert(7);
     /// ```
+    #[must_use]
+    #[inline]
     pub fn alloc_set_with_capacity<T: Hash + Eq>(&self, capacity: usize) -> HashSet<T, DefaultHashBuilder, &Self> {
         HashSet::with_capacity_in(capacity, self)
     }

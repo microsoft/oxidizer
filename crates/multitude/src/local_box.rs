@@ -13,6 +13,8 @@ use core::pin::Pin;
 use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::{Serialize, Serializer};
 
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::local_chunk::LocalChunk;
@@ -51,13 +53,12 @@ use crate::{Coercion, HandleMetadata, SmartPointerPointee};
 ///
 /// ```
 /// use core::cell::RefCell;
-/// use std::rc::Rc;
 ///
 /// use multitude::LocalArena;
 ///
 /// let b = {
 ///     let arena = LocalArena::new();
-///     arena.alloc_box(Rc::new(RefCell::new(vec![1, 2, 3])))
+///     arena.alloc_box(RefCell::new(vec![1, 2, 3]))
 /// };
 /// b.borrow_mut().push(4);
 /// assert_eq!(&*b.borrow(), &[1, 2, 3, 4]);
@@ -103,16 +104,16 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     /// # Safety
     ///
     /// - `thin` must reference the payload of a fully-initialized `T`
-    ///   whose storage was bump-allocated from a `LocalChunk<A>`, with any
+    ///   whose storage was bump-allocated from a [`LocalChunk<A>`], with any
     ///   allocation-resident metadata initialized. Handle-resident metadata
     ///   must instead be supplied through [`Self::from_raw_with_metadata`].
-    /// - The caller must have just acquired a +1 refcount on that
-    ///   chunk in the new `LocalBox`'s name. The returned `LocalBox` takes
-    ///   ownership of that +1 and releases it in [`Drop`].
+    /// - The caller must own one chunk reference for the returned `LocalBox`.
+    ///   Ownership-preserving conversions may transfer an existing reference
+    ///   rather than acquire a new one. The returned handle releases that
+    ///   reference in [`Drop`].
     /// - `thin` must lie within the first `CHUNK_ALIGN` bytes of the
     ///   chunk's allocation so the header-from-mask helper recovers
     ///   the chunk address correctly.
-    #[inline]
     pub(crate) unsafe fn from_raw(thin: LocalPayload<A>) -> Self {
         let thin = thin.into_raw();
         Self {
@@ -128,7 +129,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     ///
     /// `thin` and `metadata` must describe the same initialized `T`, and the
     /// allocation must carry the chunk reference required by [`Self::from_raw`].
-    #[inline]
     pub(crate) unsafe fn from_raw_with_metadata(thin: LocalPayload<A>, metadata: T::Metadata) -> Self {
         let thin = thin.into_raw();
         Self {
@@ -139,7 +139,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalBox<T, A> {
     }
 
     /// Returns the thin chunk pointer (see [`crate::LocalRc::thin_ptr`]).
-    #[inline]
     pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
         self.ptr
     }
@@ -182,9 +181,14 @@ impl<T, A: Allocator + Clone> LocalBox<T, A> {
     ///
     /// The value is neither moved nor reallocated. See [`coerce!`](crate::coerce!)
     /// for the supported trait-object targets.
-    ///
-    /// Custom trait objects must implement [`ptr_meta::Pointee`], normally via
-    /// `#[multitude::dst::pointee]` with the `dst` feature enabled.
+    #[cfg_attr(
+        any(test, feature = "dst"),
+        doc = "Custom trait objects must implement [`ptr_meta::Pointee`], normally via [`#[multitude::dst::pointee]`](crate::dst::pointee)."
+    )]
+    #[cfg_attr(
+        not(any(test, feature = "dst")),
+        doc = "Custom trait objects must implement [`ptr_meta::Pointee`], normally via `#[multitude::dst::pointee]` with the `dst` feature enabled."
+    )]
     #[must_use]
     pub fn unsize<U, F>(this: Self, coercion: Coercion<T, U, F>) -> LocalBox<U, A>
     where
@@ -231,14 +235,14 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
 }
 
 #[cfg(any(test, feature = "serde"))]
-impl<T, A, M> serde::Serialize for LocalBox<T, A, M>
+impl<T, A, M> Serialize for LocalBox<T, A, M>
 where
-    T: ?Sized + SmartPointerPointee + serde::Serialize,
+    T: ?Sized + SmartPointerPointee + Serialize,
     A: Allocator + Clone,
     M: HandleMetadata<T>,
 {
     #[inline]
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (**self).serialize(serializer)
     }
 }
@@ -308,8 +312,8 @@ impl<T, A: Allocator + Clone> LocalBox<MaybeUninit<T>, A> {
         // cast (nothing moves). The caller's `assume_init` contract (the
         // `MaybeUninit<T>` holds a valid `T`) is forwarded unchanged.
         unsafe {
-            let inner: Self = Pin::into_inner_unchecked(this);
-            LocalBox::into_pin(inner.assume_init())
+            let this: Self = Pin::into_inner_unchecked(this);
+            LocalBox::into_pin(this.assume_init())
         }
     }
 }
@@ -376,8 +380,8 @@ impl<T, A: Allocator + Clone> LocalBox<[MaybeUninit<T>], A> {
         // the cast (nothing moves). The caller's slice `assume_init` contract
         // (every element is a valid `T`) is forwarded unchanged.
         unsafe {
-            let inner: Self = Pin::into_inner_unchecked(this);
-            LocalBox::into_pin(inner.assume_init())
+            let this: Self = Pin::into_inner_unchecked(this);
+            LocalBox::into_pin(this.assume_init())
         }
     }
 }
@@ -447,8 +451,7 @@ impl<I: ExactSizeIterator + ?Sized + SmartPointerPointee, A: Allocator + Clone> 
 impl<I: FusedIterator + ?Sized + SmartPointerPointee, A: Allocator + Clone> FusedIterator for LocalBox<I, A> {}
 
 impl<'a, T, A: Allocator + Clone> From<LocalVec<'a, T, A>> for LocalBox<[T], A> {
-    /// Freeze a [`LocalVec`](crate::vec::LocalVec) into an immutable
-    /// [`LocalBox<[T], A>`](crate::LocalBox). Mirrors `std`'s `From<LocalVec<T>> for LocalBox<[T]>`.
+    /// Freezes the vector into a fixed-length owned boxed slice.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
     /// rare edge cases where it falls back to an **O(n)** element move.

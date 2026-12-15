@@ -6,6 +6,8 @@
 //! This module is a macro-expansion detail. It is not part of the public API
 //! and external code must not use it.
 
+use core::ops::Deref;
+
 use allocator_api2::alloc::Allocator;
 
 use crate::strings::{LocalString, String};
@@ -138,9 +140,12 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for LocalArena<A> {
 
 impl<'a, T> MacroArena<'a> for T
 where
-    T: core::ops::Deref + ?Sized,
+    T: Deref + ?Sized,
     T::Target: MacroArena<'a>,
 {
+    // Macro dispatch follows the dereference target. Qualified calls prevent a
+    // same-named inherent method on the wrapper from selecting a different
+    // arena family or allocation operation.
     type Vec<U>
         = <T::Target as MacroArena<'a>>::Vec<U>
     where
@@ -179,6 +184,8 @@ where
 }
 
 mod sealed {
+    use core::ops::Deref;
+
     use allocator_api2::alloc::Allocator;
 
     use crate::{Arena, LocalArena};
@@ -188,5 +195,5 @@ mod sealed {
 
     impl<A: Allocator + Clone> Sealed for Arena<A> {}
     impl<A: Allocator + Clone> Sealed for LocalArena<A> {}
-    impl<T: core::ops::Deref + ?Sized> Sealed for T where T::Target: Sealed {}
+    impl<T: Deref + ?Sized> Sealed for T where T::Target: Sealed {}
 }

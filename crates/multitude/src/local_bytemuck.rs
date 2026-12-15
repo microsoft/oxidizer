@@ -1,11 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    clippy::empty_line_after_doc_comments,
-    clippy::must_use_candidate,
-    reason = "the local view mirrors the established BytemuckView API"
-)]
+#![allow(clippy::must_use_candidate, reason = "the local view mirrors the established BytemuckView API")]
 
 //! Safe zero-initialized arena allocations for `bytemuck::Zeroable` types.
 //!
@@ -37,7 +33,7 @@
 use allocator_api2::alloc::{Allocator, Global};
 use bytemuck::Zeroable;
 
-use crate::AllocError;
+use crate::{Alloc, AllocError, LocalArena, LocalBox, LocalRc};
 
 /// Zero-cost view over an [`LocalArena`](crate::LocalArena) for safe zero-initialized allocation.
 ///
@@ -57,12 +53,12 @@ use crate::AllocError;
 /// ```
 #[derive(Debug)]
 pub struct LocalBytemuckView<'a, A: Allocator + Clone = Global> {
-    arena: &'a crate::LocalArena<A>,
+    arena: &'a LocalArena<A>,
 }
 
 impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// Construct a new view over the given arena.
-    pub(crate) const fn new(arena: &'a crate::LocalArena<A>) -> Self {
+    pub(crate) const fn new(arena: &'a LocalArena<A>) -> Self {
         Self { arena }
     }
 
@@ -85,7 +81,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of
     /// 32 KiB or greater.
-    pub fn alloc<T: Zeroable>(&self) -> crate::Alloc<'a, T> {
+    pub fn alloc<T: Zeroable>(&self) -> Alloc<'a, T> {
         self.arena
             .try_alloc_with::<T, _>(T::zeroed)
             .expect("bytemuck: arena allocation failed")
@@ -109,7 +105,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # #[cfg(not(feature = "bytemuck"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc<T: Zeroable>(&self) -> Result<crate::Alloc<'a, T>, AllocError> {
+    pub fn try_alloc<T: Zeroable>(&self) -> Result<Alloc<'a, T>, AllocError> {
         self.arena.try_alloc_with::<T, _>(T::zeroed)
     }
 
@@ -129,7 +125,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 64 KiB or greater.
-    pub fn alloc_slice<T: Zeroable>(&self, len: usize) -> crate::Alloc<'a, [T]> {
+    pub fn alloc_slice<T: Zeroable>(&self, len: usize) -> Alloc<'a, [T]> {
         self.arena
             .try_alloc_slice_fill_with(len, |_| T::zeroed())
             .expect("bytemuck: arena allocation failed")
@@ -153,11 +149,11 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # #[cfg(not(feature = "bytemuck"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_slice<T: Zeroable>(&self, len: usize) -> Result<crate::Alloc<'a, [T]>, AllocError> {
+    pub fn try_alloc_slice<T: Zeroable>(&self, len: usize) -> Result<Alloc<'a, [T]>, AllocError> {
         self.arena.try_alloc_slice_fill_with(len, |_| T::zeroed())
     }
 
-    /// Allocate a zero-initialized `T` and return a [`LocalBox<T, A>`](crate::LocalBox).
+    /// Allocates a zero-initialized value in a detached box.
     ///
     /// ```
     /// # #[cfg(feature = "bytemuck")]
@@ -173,7 +169,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
-    pub fn alloc_box<T: Zeroable>(&self) -> crate::LocalBox<T, A> {
+    pub fn alloc_box<T: Zeroable>(&self) -> LocalBox<T, A> {
         self.arena
             .try_alloc_box_with::<T, _>(T::zeroed)
             .expect("bytemuck: arena allocation failed")
@@ -197,11 +193,11 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # #[cfg(not(feature = "bytemuck"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_box<T: Zeroable>(&self) -> Result<crate::LocalBox<T, A>, AllocError> {
+    pub fn try_alloc_box<T: Zeroable>(&self) -> Result<LocalBox<T, A>, AllocError> {
         self.arena.try_alloc_box_with::<T, _>(T::zeroed)
     }
 
-    /// Allocate a zero-initialized `T` and return an [`LocalRc<T, A>`](crate::LocalRc).
+    /// Allocates a zero-initialized value with shared ownership.
     ///
     /// ```
     /// # #[cfg(feature = "bytemuck")]
@@ -217,7 +213,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
-    pub fn alloc_rc<T: Zeroable>(&self) -> crate::LocalRc<T, A> {
+    pub fn alloc_rc<T: Zeroable>(&self) -> LocalRc<T, A> {
         self.arena
             .try_alloc_rc_with::<T, _>(T::zeroed)
             .expect("bytemuck: arena allocation failed")
@@ -240,11 +236,11 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # #[cfg(not(feature = "bytemuck"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_rc<T: Zeroable>(&self) -> Result<crate::LocalRc<T, A>, AllocError> {
+    pub fn try_alloc_rc<T: Zeroable>(&self) -> Result<LocalRc<T, A>, AllocError> {
         self.arena.try_alloc_rc_with::<T, _>(T::zeroed)
     }
 
-    /// Allocate a zero-initialized slice of `T` and return an [`LocalRc<[T], A>`](crate::LocalRc).
+    /// Allocates a zero-initialized slice with shared ownership.
     ///
     /// ```
     /// # #[cfg(feature = "bytemuck")]
@@ -260,7 +256,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
-    pub fn alloc_slice_rc<T: Zeroable>(&self, len: usize) -> crate::LocalRc<[T], A> {
+    pub fn alloc_slice_rc<T: Zeroable>(&self, len: usize) -> LocalRc<[T], A> {
         self.arena
             .try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::zeroed())
             .expect("bytemuck: arena allocation failed")
@@ -283,11 +279,11 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # #[cfg(not(feature = "bytemuck"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_slice_rc<T: Zeroable>(&self, len: usize) -> Result<crate::LocalRc<[T], A>, AllocError> {
+    pub fn try_alloc_slice_rc<T: Zeroable>(&self, len: usize) -> Result<LocalRc<[T], A>, AllocError> {
         self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::zeroed())
     }
 
-    /// Allocate a zero-initialized slice of `T` and return a [`LocalBox<[T], A>`](crate::LocalBox).
+    /// Allocates a zero-initialized slice in a detached box.
     ///
     /// ```
     /// # #[cfg(feature = "bytemuck")]
@@ -302,8 +298,10 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
-    pub fn alloc_slice_box<T: Zeroable>(&self, len: usize) -> crate::LocalBox<[T], A> {
+    /// Panics if the backing allocator fails, the requested length produces an
+    /// unrepresentable allocation layout, or `T` requires alignment of 32 KiB
+    /// or greater.
+    pub fn alloc_slice_box<T: Zeroable>(&self, len: usize) -> LocalBox<[T], A> {
         self.arena
             .try_alloc_slice_fill_with_box::<T, _>(len, |_| T::zeroed())
             .expect("bytemuck: arena allocation failed")
@@ -313,8 +311,9 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if `T` requires alignment
-    /// >= 32 KiB (smart-pointer paths cap alignment at half the chunk alignment).
+    /// Returns [`AllocError`] if the backing allocator fails, the requested
+    /// length produces an unrepresentable allocation layout, or `T` requires
+    /// alignment of 32 KiB or greater.
     ///
     /// ```
     /// # #[cfg(feature = "bytemuck")]
@@ -327,7 +326,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # #[cfg(not(feature = "bytemuck"))]
     /// # fn main() {}
     /// ```
-    pub fn try_alloc_slice_box<T: Zeroable>(&self, len: usize) -> Result<crate::LocalBox<[T], A>, AllocError> {
+    pub fn try_alloc_slice_box<T: Zeroable>(&self, len: usize) -> Result<LocalBox<[T], A>, AllocError> {
         self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::zeroed())
     }
 }

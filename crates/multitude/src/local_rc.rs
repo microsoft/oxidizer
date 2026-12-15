@@ -10,6 +10,8 @@ use core::pin::Pin;
 use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::{Serialize, Serializer};
 
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::constants::refcount_overflow_abort;
@@ -19,9 +21,11 @@ use crate::thin_smart_ptr_common::impl_thin_smart_ptr_common;
 use crate::vec::LocalVec;
 use crate::{Coercion, HandleMetadata, SmartPointerPointee};
 
-/// Strong-count saturation threshold. Cloning past this aborts the
-/// process, mirroring `std::rc::LocalRc`'s `MAX_REFCOUNT` guard (using the
-/// `u32` strong counter's half-range instead of `isize::MAX`).
+/// Strong-count saturation threshold.
+///
+/// The threshold implements Multitude's reference-count overflow policy (see
+/// `docs/DESIGN.md`, "Reference count overflow") and intentionally matches
+/// [`Rc`](crate::Rc).
 const MAX_STRONG_REFCOUNT: u32 = u32::MAX >> 1;
 
 /// A single-thread, non-atomic smart pointer to an arena-backed `T`.
@@ -53,13 +57,12 @@ const MAX_STRONG_REFCOUNT: u32 = u32::MAX >> 1;
 ///
 /// ```
 /// use core::cell::RefCell;
-/// use std::rc::Rc;
 ///
 /// use multitude::LocalArena;
 ///
 /// let shared = {
 ///     let arena = LocalArena::new();
-///     arena.alloc_rc(Rc::new(RefCell::new(5_u32)))
+///     arena.alloc_rc(RefCell::new(5_u32))
 /// };
 /// let clone = shared.clone();
 /// *clone.borrow_mut() = 8;
@@ -159,16 +162,17 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     /// # Safety
     ///
     /// - `thin` must reference the payload of a fully-initialized `T` whose
-    ///   storage was bump-allocated from a `LocalChunk<A>`
+    ///   storage was bump-allocated from a [`LocalChunk<A>`]
     ///   via the [`LocalStrong`](crate::internal::thin_dst::LocalStrong) allocator
     ///   path: a non-atomic `u32` strong count and any allocation-resident
     ///   metadata must already be initialized in the chunk prefix.
     ///   Handle-resident metadata must instead be supplied through
     ///   [`Self::from_raw_with_metadata`].
-    /// - The caller must have just acquired a +1 refcount on that chunk for the
-    ///   new `LocalRc` family, and the strong count must account for this handle.
+    /// - The caller must own one chunk reference for the returned `LocalRc`,
+    ///   and the strong count must account for this handle. An
+    ///   ownership-preserving conversion may transfer an existing reference
+    ///   rather than acquire a new one.
     /// - `thin` must lie within the first `CHUNK_ALIGN` bytes of the chunk.
-    #[inline]
     pub(crate) unsafe fn from_raw(thin: LocalPayload<A>) -> Self {
         let thin = thin.into_raw();
         Self {
@@ -185,7 +189,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     /// `thin` and `metadata` must describe the same initialized `T`, and the
     /// allocation must carry the strong-count and chunk references required by
     /// [`Self::from_raw`].
-    #[inline]
     pub(crate) unsafe fn from_raw_with_metadata(thin: LocalPayload<A>, metadata: T::Metadata) -> Self {
         let thin = thin.into_raw();
         Self {
@@ -196,7 +199,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     }
 
     /// Returns the thin chunk pointer (see [`crate::LocalRc::thin_ptr`]).
-    #[inline]
     pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
         self.ptr
     }
@@ -206,9 +208,14 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> LocalRc<T, A> {
     /// # Safety
     ///
     /// No unpinned alias to this allocation may exist or be created.
-    #[inline]
     pub(crate) unsafe fn pin_fresh(this: Self) -> Pin<Self> {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: the caller guarantees that no unpinned alias exists or can
+        // be created. `LocalRc::get_mut` can expose the pointee only through an
+        // exclusive unpinned owner; moving the handle moves only this handle
+        // metadata and leaves the chunk-resident pointee stationary; final
+        // drop destroys the pointee in place. `unsize_pin` re-pins the owner
+        // before it escapes. Any API that weakens one of these facts requires
+        // revisiting this pin construction.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -307,8 +314,8 @@ impl<T, A: Allocator + Clone> LocalRc<T, A> {
         // changes pointer metadata without moving the allocation, and the
         // resulting owner is re-pinned before it can escape.
         unsafe {
-            let owner = Pin::into_inner_unchecked(this);
-            LocalRc::pin_fresh(Self::unsize(owner, coercion))
+            let this = Pin::into_inner_unchecked(this);
+            LocalRc::pin_fresh(Self::unsize(this, coercion))
         }
     }
 }
@@ -322,9 +329,10 @@ impl<T, A: Allocator + Clone> LocalRc<MaybeUninit<T>, A> {
     ///
     /// The `MaybeUninit<T>` must contain a fully-initialized, valid `T`.
     ///
-    /// If this allocation has clones, every clone must be converted before
-    /// the last handle drops, or a converted `LocalRc<T>` must be the last handle.
-    /// Otherwise the last `LocalRc<MaybeUninit<T>>` drops no `T` and leaks it.
+    /// This conversion leaves other handles unchanged. To destroy `T`, a
+    /// converted `LocalRc<T>` must be the last handle to drop. If an
+    /// unconverted `LocalRc<MaybeUninit<T>>` drops last, the value is not
+    /// destroyed.
     ///
     /// ```
     /// use multitude::{LocalArena, LocalRc};
@@ -355,10 +363,10 @@ impl<T, A: Allocator + Clone> LocalRc<[MaybeUninit<T>], A> {
     ///
     /// Every element of the slice must contain a fully-initialized, valid `T`.
     ///
-    /// If this allocation has clones, every clone must be converted before
-    /// the last handle drops, or a converted `LocalRc<[T]>` must be the last
-    /// handle. Otherwise the last `LocalRc<[MaybeUninit<T>]>` drops no elements
-    /// and leaks them.
+    /// This conversion leaves other handles unchanged. To destroy the
+    /// elements, a converted `LocalRc<[T]>` must be the last handle to drop.
+    /// If an unconverted `LocalRc<[MaybeUninit<T>]>` drops last, the elements
+    /// are not destroyed.
     ///
     /// ```
     /// use multitude::{LocalArena, LocalRc};
@@ -382,8 +390,7 @@ impl<T, A: Allocator + Clone> LocalRc<[MaybeUninit<T>], A> {
     }
 }
 
-/// Saturation guard for [`LocalRc::clone`]: aborts the process when the strong count
-/// would overflow, mirroring `std::rc::LocalRc`.
+/// Aborts after the strong count would cross Multitude's saturation threshold.
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[inline(never)]
 #[cold]
@@ -392,7 +399,6 @@ fn strong_overflow_abort() -> ! {
 }
 
 impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>> Clone for LocalRc<T, A, M> {
-    #[inline]
     fn clone(&self) -> Self {
         let value_align = mem::align_of_val::<T>(&**self);
         // SAFETY: `self` keeps the value (and its strong-count prefix) alive, so
@@ -401,20 +407,12 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // SAFETY: non-atomic, single-thread; the slot may be unaligned, so use
         // unaligned load/store. `LocalRc` is `!Send`/`!Sync`, so no other thread can
         // race this read-modify-write.
-        //
-        // Store before the cold saturation check so backends can combine the
-        // unaligned load, increment, and store into one memory update where
-        // the architecture supports it.
         unsafe {
             let next = ptr::read_unaligned(strong).wrapping_add(1);
-            ptr::write_unaligned(strong, next);
             if next == 0 || next > MAX_STRONG_REFCOUNT {
-                // Tests model process abort as a catchable panic, so restore
-                // the count before unwinding. Production never returns.
-                #[cfg(test)]
-                ptr::write_unaligned(strong, next.wrapping_sub(1));
                 strong_overflow_abort();
             }
+            ptr::write_unaligned(strong, next);
         }
         Self {
             ptr: self.ptr,
@@ -425,7 +423,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
 }
 
 impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>> Drop for LocalRc<T, A, M> {
-    #[inline]
     fn drop(&mut self) {
         let value_align = mem::align_of_val::<T>(&**self);
         // SAFETY: the value (and its strong-count prefix) is still live while
@@ -467,14 +464,14 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
 }
 
 #[cfg(any(test, feature = "serde"))]
-impl<T, A, M> serde::Serialize for LocalRc<T, A, M>
+impl<T, A, M> Serialize for LocalRc<T, A, M>
 where
-    T: ?Sized + SmartPointerPointee + serde::Serialize,
+    T: ?Sized + SmartPointerPointee + Serialize,
     A: Allocator + Clone,
     M: HandleMetadata<T>,
 {
     #[inline]
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (**self).serialize(serializer)
     }
 }
@@ -482,13 +479,71 @@ where
 // The non-atomic strong count makes `LocalRc` intentionally `!Send` and `!Sync`.
 
 impl<'a, T, A: Allocator + Clone> From<LocalVec<'a, T, A>> for LocalRc<[T], A> {
-    /// Freeze a [`LocalVec`](crate::vec::LocalVec) into an immutable
-    /// [`LocalRc<[T], A>`](crate::LocalRc). Mirrors `std`'s `From<LocalVec<T>> for LocalRc<[T]>`.
+    /// Freezes the vector into a fixed-length reference-counted slice.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
     /// rare edge cases where it falls back to an **O(n)** element move.
     #[inline]
     fn from(v: LocalVec<'a, T, A>) -> Self {
         v.into_rc_slice()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalArena;
+
+    #[test]
+    fn clone_below_max_refcount_threshold_does_not_abort() {
+        let arena = LocalArena::new();
+        let rc = arena.alloc_rc(0xABCD_u32);
+        // SAFETY: `rc` keeps the value and its strong-count prefix live.
+        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr(), mem::align_of::<u32>()) };
+        // SAFETY: unaligned, single-thread access.
+        unsafe { ptr::write_unaligned(strong, MAX_STRONG_REFCOUNT - 1) };
+        #[expect(clippy::redundant_clone, reason = "exercising the overflow guard at the threshold is the point")]
+        let clone = rc.clone();
+        assert_eq!(*clone, 0xABCD);
+        // Restore the true live-handle count so the two drops tear down cleanly.
+        // SAFETY: `strong` points at `rc`'s live, single-thread strong-count
+        // prefix; the unaligned write restores the true live-handle count (2).
+        unsafe { ptr::write_unaligned(strong, 2) };
+    }
+
+    #[test]
+    fn clone_at_max_refcount_threshold_preserves_count() {
+        let arena = LocalArena::new();
+        let rc = arena.alloc_rc(0xABCD_u32);
+        // SAFETY: `rc` keeps the value and its strong-count prefix live.
+        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr(), mem::align_of::<u32>()) };
+        // SAFETY: unaligned, single-thread access.
+        unsafe { ptr::write_unaligned(strong, MAX_STRONG_REFCOUNT) };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _clone = rc.clone();
+        }));
+        let _panic = result.expect_err("clone at the threshold must panic");
+        // SAFETY: unaligned, single-thread access while `rc` keeps the prefix live.
+        assert_eq!(unsafe { ptr::read_unaligned(strong) }, MAX_STRONG_REFCOUNT);
+        // SAFETY: restore the real live-handle count before teardown.
+        unsafe { ptr::write_unaligned(strong, 1) };
+    }
+
+    #[test]
+    fn clone_at_u32_max_preserves_count() {
+        let arena = LocalArena::new();
+        let rc = arena.alloc_rc(0xABCD_u32);
+        // SAFETY: `rc` keeps the value and its strong-count prefix live.
+        let strong = unsafe { thin_dst::local_strong_ptr::<u32>(rc.thin_ptr(), mem::align_of::<u32>()) };
+        // SAFETY: unaligned, single-thread access.
+        unsafe { ptr::write_unaligned(strong, u32::MAX) };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _clone = rc.clone();
+        }));
+        let _panic = result.expect_err("clone at u32::MAX must panic");
+        // SAFETY: unaligned, single-thread access while `rc` keeps the prefix live.
+        assert_eq!(unsafe { ptr::read_unaligned(strong) }, u32::MAX);
+        // SAFETY: restore the real live-handle count before teardown.
+        unsafe { ptr::write_unaligned(strong, 1) };
     }
 }

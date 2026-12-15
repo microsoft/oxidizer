@@ -2,18 +2,17 @@
 // Licensed under the MIT License.
 //! `&str` allocation API on [`LocalArena`].
 //!
-//! `LocalBox<str, A>` and `LocalRc<str, A>` use a length-prefixed
-//! payload (`[usize len][utf8 bytes]`, prefix unaligned — see
-//! [`super::alloc_prefixed`]) and have thin 8-byte handles on 64-bit targets.
-//! `LocalRc` additionally places a shared strong count before the length.
+//! `LocalBox<str, A>` and `LocalRc<str, A>` use a length-prefixed payload.
+//!
+//! The layout stores `[usize len][utf8 bytes]`; `LocalRc` also places its
+//! strong count before the length. See [`super::alloc_prefixed`].
 
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
-use super::{ExpectAlloc, LocalArena};
-use crate::internal::thin_dst::{LocalStrong, Strong};
-use crate::{Alloc, AllocError, LocalBox, LocalRc};
+use crate::local_arena::ExpectAlloc;
+use crate::{Alloc, AllocError, LocalArena, LocalBox, LocalRc};
 
 impl<A: Allocator + Clone> LocalArena<A> {
     /// Bump-allocate a copy of `s` and return an owning string handle.
@@ -40,10 +39,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
 
     /// Copy `s` into the arena and return a [`LocalBox<str, A>`](crate::LocalBox) smart pointer.
     ///
-    /// `LocalBox<str, A>` is a thin 8-byte owned, mutable string. Compared
-    /// to [`Self::alloc_str_rc`]: the box is `!Clone` (single-owner)
-    /// but supports `&mut str` access and releases its chunk hold the
-    /// moment it is dropped.
+    /// The box uniquely owns the string, supports exclusive string access, and
+    /// releases its chunk hold when dropped. It cannot be cloned like
+    /// [`Self::alloc_str_rc`].
     ///
     /// # Panics
     ///
@@ -118,20 +116,20 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// assert_eq!(&*value, "local");
     /// ```
     pub fn try_alloc_str_rc(&self, s: impl AsRef<str>) -> Result<LocalRc<str, A>, AllocError> {
-        self.impl_alloc_str_smart::<LocalStrong>(s.as_ref())
+        self.impl_alloc_str_smart(s.as_ref())
     }
 
     /// Copy `s` into a strong-prefixed chunk allocation and adopt the payload
     /// into a [`LocalRc<str>`]. The payload is laid out exactly like an
     /// `[u8]` slice (length prefix and bytes), then reinterpreted as `str`.
-    fn impl_alloc_str_smart<S: Strong>(&self, s: &str) -> Result<LocalRc<str, A>, AllocError> {
-        let thin = self.impl_alloc_prefixed_shared_arc::<S, u8>(s.as_bytes())?;
-        // SAFETY: `impl_alloc_prefixed_shared_arc` returns a thin pointer to a
-        // `len`-prefixed UTF-8 byte payload whose chunk prefix holds a strong
-        // count of 1 and whose chunk it took a `+1` on, all within the chunk's
-        // first tile. `str` and `[u8]` share that storage layout, so adopting it
-        // as `LocalRc<str, A>` (which reads the byte length as the `str`
-        // metadata) is sound — exactly `S::adopt`'s contract.
+    #[inline]
+    fn impl_alloc_str_smart(&self, s: &str) -> Result<LocalRc<str, A>, AllocError> {
+        let thin = self.alloc_strong_prefixed_copy(s.as_bytes())?;
+        // SAFETY: `alloc_strong_prefixed_copy` returns a pointer to a fully
+        // initialized length-prefixed UTF-8 byte payload. Its allocation prefix
+        // holds an initial strong count of one, and a separate reference keeps
+        // the hosting local chunk alive. `str` and `[u8]` use the same payload
+        // layout, so `LocalRc::from_raw` may reconstruct the string owner.
         Ok(unsafe { LocalRc::from_raw(crate::internal::thin_dst::LocalPayload::new(thin.cast::<u8>())) })
     }
 
@@ -154,9 +152,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         self.try_alloc_str_box_ref(s.as_ref())
     }
 
-    // Forced inlining removes this adapter from every arena-backed string
-    // field; the ECS refresh benchmark measures 506,550 fewer instructions
-    // (1.33%) than leaving it out of line.
+    #[inline]
     pub(crate) fn try_alloc_str_box_ref(&self, s: &str) -> Result<LocalBox<str, A>, AllocError> {
         self.impl_alloc_prefixed_shared_bytes(s.as_bytes()).map(|ptr|
             // SAFETY: `impl_alloc_prefixed_shared_bytes` returns a thin payload
@@ -205,12 +201,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
             if self.is_oversized(len) {
                 let ptr = self.alloc_oversized_local_with(len, |mutator| {
                     let ticket = mutator.try_alloc_bytes(len).expect("dedicated oversized chunk sized to fit string");
-                    // `init_copy_from_str` returns `&mut str` bound to the
-                    // mutator's borrow; we hand back a raw pointer + len so
-                    // the lifetime can be re-attached to `&LocalArena` once the
-                    // mutator is parked in `retired_local`.
-                    let r: &mut str = ticket.init_copy_from_str(s);
-                    NonNull::from(r)
+                    // `init_copy_from_str` returns a reference bound to the
+                    // mutator. Retain its pointer until the mutator is parked
+                    // in `retired_local`, then reattach the arena lifetime.
+                    NonNull::from(ticket.init_copy_from_str(s))
                 })?;
                 // SAFETY: chunk retained in `retired_local` for `&self`;
                 // the bytes are valid UTF-8 (copied from `s`).
