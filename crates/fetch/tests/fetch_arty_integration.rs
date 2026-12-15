@@ -1,7 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Public behavior for the Arty runtime integration.
+//! Verifies the public API behavior of the `fetch` Arty runtime integration.
+//!
+//! The suite covers `ArtyDeps` trait bounds, the `HttpClient::builder_arty` and
+//! `HttpClient::new_arty` construction paths, end-to-end HTTP/1.1 requests over the Arty
+//! transport, and emitted client telemetry events and dimensions.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -91,24 +95,34 @@ async fn arty_transport_sends_request_and_emits_client_telemetry(context: Contex
     }
 }
 
-/// Serves one scripted request while preserving the test's original panic during cleanup.
+/// Serves one scripted HTTP/1.1 request on an OS-assigned loopback port.
+///
+/// The background worker coordinates shutdown on `Drop` without hiding an earlier test panic.
 struct LoopbackServer {
     address: SocketAddr,
+    /// Shares worker and `Drop` cleanup state under the invariant guarded by [`LoopbackState`].
     state: Arc<Mutex<LoopbackState>>,
-    /// Present until the test checks the server's normal completion.
+    /// Keeps the background worker until `join` or `Drop` consumes it so it is joined at most once.
     thread: Option<JoinHandle<()>>,
 }
 
-/// Coordinates cleanup between the server worker and its test-owned guard.
+/// Shares cleanup state between `serve_one` and [`LoopbackServer::drop`] under a `Mutex`.
+///
+/// Holding the lock prevents the worker from storing a socket or starting a read after `Drop`
+/// sets `stopped`. This ensures that `Drop` either shuts down an active socket or wakes `accept`
+/// cleanly.
 struct LoopbackState {
-    /// Prevents a peer accepted during cleanup from starting another request read.
+    /// Stops a worker that wakes from `accept` during cleanup from beginning a request read.
     stopped: bool,
-    /// Lets fallback cleanup wake a worker already blocked on request input.
+    /// Holds a clone of the accepted client socket so `Drop` can interrupt a request read.
     connection: Option<TcpStream>,
 }
 
 impl LoopbackServer {
-    /// Starts a one-shot server for the supplied request and response.
+    /// Binds a TCP listener on `127.0.0.1:0` and starts a background worker.
+    ///
+    /// The worker expects one request starting with `expected_request_line` and replies with
+    /// `response`.
     fn start(expected_request_line: &'static [u8], response: &'static [u8]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -128,12 +142,12 @@ impl LoopbackServer {
         }
     }
 
-    /// Returns the listener endpoint used by the client.
+    /// Returns the bound loopback endpoint for the test client.
     fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// Checks that the server completed without panicking.
+    /// Waits for the worker to finish and propagates any server panic.
     fn join(mut self) {
         let thread = self.thread.take();
         thread.unwrap().join().unwrap();
@@ -171,9 +185,17 @@ impl Drop for LoopbackServer {
     }
 }
 
-/// Serves one HTTP request, relying on the watchdog timeout only for unexpected cleanup delays.
+/// Accepts one TCP connection and reads through the HTTP header terminator (`\r\n\r\n`).
+///
+/// The worker verifies that the request starts with `expected_request_line`, writes and flushes
+/// `response`, and exits.
+///
+/// The socket read timeout is a last-chance watchdog for unexpected cleanup delays, not a normal
+/// request deadline.
 fn serve_one(listener: &TcpListener, state: &Mutex<LoopbackState>, expected_request_line: &[u8], response: &[u8]) {
-    /// Clears the test socket clone when the worker exits or unwinds.
+    /// Clears the shared socket clone when `serve_one` returns or unwinds.
+    ///
+    /// This keeps [`LoopbackServer::drop`] from shutting down a stale socket clone.
     struct ClearConnection<'a> {
         state: &'a Mutex<LoopbackState>,
     }
@@ -218,7 +240,9 @@ fn serve_one(listener: &TcpListener, state: &Mutex<LoopbackState>, expected_requ
     stream.flush().unwrap();
 }
 
-/// Returns the value of one captured event field as text.
+/// Looks up the dimension named `key` on `event` and formats its value as text.
+///
+/// Returns `None` when the dimension is absent.
 fn event_field(event: &CapturedEvent, key: &str) -> Option<String> {
     event
         .dimensions()

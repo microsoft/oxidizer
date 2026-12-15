@@ -3,30 +3,29 @@
 
 //! Telemetry emitted by the [`fetch`](crate) crate.
 //!
-//! `fetch` emits [request telemetry](#request-telemetry), the
-//! [resilience telemetry](#resilience-telemetry) of its resilience layers, and
-//! [connection telemetry](#connection-telemetry) for its bundled Hyper
-//! transports for Arty and Tokio, as `observed` events through the sink of its
-//! dependencies. A custom transport gets the same sink in
+//! `fetch` emits [request telemetry](#request-telemetry), [resilience telemetry](#resilience-telemetry)
+//! for its resilience layers, and [connection telemetry](#connection-telemetry) for its bundled
+//! Hyper transports for both Arty and Tokio as `observed` events through the sink provided in its
+//! dependencies. A custom transport receives the same sink through
 //! [`CustomContext::sink`](crate::custom::CustomContext::sink).
 //!
 //! # Client attributes
 //!
-//! Every client has three attributes: its runtime, its transport and its name.
-//! Every request event, and every connection event of a bundled Hyper
-//! transport, has them as fields. The metrics that these events record have
-//! them as attributes:
+//! Every client has three attributes: runtime, transport, and name. They are present as fields on
+//! every request event and every connection event from a bundled Hyper transport. Metrics emitted
+//! by those events record the same values as attributes:
 //!
 //! | Key | Description | Sample value |
 //! |-----|-------------|--------------|
-//! | `fetch.runtime` | Identifies the async runtime the client is built for | `"arty"` |
+//! | `fetch.runtime` | Identifies the async runtime the client is built for | `"arty"` (or `"tokio"`) |
 //! | `fetch.transport` | Identifies the transport handler the client dispatches through | `"hyper"` |
 //! | `http.client.name` | Identifies the client. [`HttpClientBuilder::name`](crate::HttpClientBuilder::name) sets it. The default is `"http_client"`. | `"crates_api_client"` |
 //!
-//! The bundled Hyper transports report `"arty"` or `"tokio"` as the runtime and `"hyper"` as the
-//! transport. Fake clients report `"fake"` for both values. A custom transport reports the names
-//! passed to [`custom::create_builder`](crate::custom::create_builder). A transport gets the three
-//! values in [`CustomContext`](crate::custom::CustomContext), for its own events.
+//! Bundled Hyper transports report `"arty"` for Arty or `"tokio"` for Tokio as `fetch.runtime`, and
+//! they report `"hyper"` as `fetch.transport`. Fake clients report `"fake"` for both
+//! `fetch.runtime` and `fetch.transport`. Custom transports report the names passed to
+//! [`custom::create_builder`](crate::custom::create_builder). Transports receive all three
+//! attributes in [`CustomContext`](crate::custom::CustomContext) for their own events.
 //!
 //! # Request telemetry
 //!
@@ -63,8 +62,8 @@
 //! | `http.client.connection.abandoned` | Warn | `server connection abandoned` | The connection setup is dropped before its result, for example because an outer timeout passed | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.closed` | Debug | `connection closed` | A connection is closed (the underlying stream is dropped) | [`http.client.connection.duration`](#httpclientconnectionduration) |
 //!
-//! The bundled Hyper transport emits no `http.client.connection.abandoned` or
-//! `http.client.connection.closed` event while the thread panics.
+//! Bundled Hyper transports do not emit `http.client.connection.abandoned` or
+//! `http.client.connection.closed` events while the thread is unwinding from a panic.
 //!
 //! The events have these fields:
 //!

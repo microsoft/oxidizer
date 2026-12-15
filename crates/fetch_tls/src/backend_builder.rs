@@ -66,14 +66,30 @@ impl TlsBackendBuilder {
         self
     }
 
-    /// Sets the rustls crypto provider without selecting a default verifier.
+    /// Sets the default rustls [`CryptoProvider`](::rustls::crypto::CryptoProvider) without setting a
+    /// default server certificate verifier.
     ///
-    /// This method lets callers provide the provider before they determine
-    /// whether they need to construct a platform certificate verifier. A
-    /// previously configured verifier is discarded because it may depend on
-    /// the replaced provider.
+    /// This replaces any previously configured rustls crypto provider and clears any default
+    /// server certificate verifier configured by an earlier [`configure_rustls`](Self::configure_rustls)
+    /// call.
     ///
-    /// If no default backend is selected, this method selects rustls.
+    /// Because this method does not set a default verifier, building rustls options — or automatic
+    /// options when rustls is the default backend — with [`build_backend`](Self::build_backend)
+    /// requires either the [`TlsOptions`] to supply a verifier through
+    /// [`TlsOptionsBuilder::server_certificate_verifier`](crate::TlsOptionsBuilder::server_certificate_verifier)
+    /// or a subsequent [`configure_rustls`](Self::configure_rustls) call to supply one. Otherwise,
+    /// [`build_backend`](Self::build_backend) returns [`BackendError`].
+    ///
+    /// If this builder has no default backend, this method selects rustls. If a default backend is
+    /// already selected, this method preserves it.
+    #[cfg_attr(
+        any(feature = "native-tls", test),
+        doc = "Call [`defaults_to_native_tls`](Self::defaults_to_native_tls) afterward to select native TLS as the default backend instead."
+    )]
+    #[cfg_attr(
+        not(any(feature = "native-tls", test)),
+        doc = "With the `native-tls` feature enabled, call `defaults_to_native_tls` afterward to select native TLS as the default backend instead."
+    )]
     #[cfg(any(feature = "rustls", test))]
     #[must_use]
     pub fn configure_rustls_crypto_provider(mut self, crypto_provider: std::sync::Arc<::rustls::crypto::CryptoProvider>) -> Self {

@@ -37,9 +37,10 @@
 //! performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 //! retries run above that handler.
 //!
-//! - Tokio and Arty each have a bundled transport integrated with that runtime's scheduler and I/O
-//!   services. Fetch's bundled Arty transport runs without Tokio or a compatibility layer. A
-//!   custom transport can use any other runtime and I/O implementation.
+//! - Tokio and Arty each have a bundled transport integrated directly with the runtime's scheduler
+//!   and I/O services. The bundled Arty transport runs natively on Arty without Tokio or a Tokio
+//!   compatibility layer. A custom transport can integrate any other async runtime and I/O
+//!   implementation.
 //! - A transport implements [`RequestHandler`]. It can use the bundled hyper transport, a custom
 //!   client, or another client such as [`reqwest`](https://docs.rs/reqwest/).
 //!
@@ -76,8 +77,8 @@
 //!
 //! # Getting Started
 //!
-//! This client has bundled integrations for Tokio and Arty. Other runtimes can
-//! use a custom transport through the [`custom`] module.
+//! `fetch` ships bundled integrations for Tokio and Arty. Other runtimes can use a custom transport
+//! through the [`custom`] module.
 //!
 //! ## Tokio
 //!
@@ -100,14 +101,18 @@
 //! }
 //! # }
 //! ```
-//!
-//! `new_tokio` is a convenience constructor for examples and demos. Production services should use
-//! [`HttpClient::builder_tokio`] with [`TokioDeps::new`](tokio::TokioDeps::new) and
-//! application-owned dependencies.
+#![cfg_attr(
+    any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
+    doc = "[`HttpClient::new_tokio`] is a convenience constructor for examples and demos. It creates an instance-local `GlobalPool` memory provider and selects the no-op `Sink::noop()` telemetry sink. Production services should use [`HttpClient::builder_tokio`] with [`TokioDeps::new`](tokio::TokioDeps::new) and application-owned dependencies."
+)]
+#![cfg_attr(
+    not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
+    doc = "`HttpClient::new_tokio` is a convenience constructor for examples and demos. It creates an instance-local `GlobalPool` memory provider and selects the no-op `Sink::noop()` telemetry sink. Production services should use `HttpClient::builder_tokio` with `TokioDeps::new` and application-owned dependencies. These APIs require the `tokio` feature and a TLS backend (`rustls` or `native-tls`)."
+)]
 //!
 //! ## Arty
 //!
-//! Fetch's bundled Arty transport uses Arty's scheduler and I/O services directly, without Tokio or
+//! `fetch`'s bundled Arty transport uses Arty's scheduler and I/O services directly, without Tokio or
 //! a compatibility layer. Enable the `arty` feature and a TLS backend described in
 //! [TLS Support](#tls-support). Arty applications can create a client from the task context:
 //!
@@ -132,14 +137,12 @@
 //! `ohno`'s `app-err` feature in the application dependency.
 #![cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`] and converting from `&Context` are convenience paths for examples and demos."
+    doc = "[`HttpClient::new_arty`] and converting directly from `&Context` are convenience paths for examples and demos that create an instance-local `GlobalPool` memory provider and select the no-op `Sink::noop()` telemetry sink. Production services should use the application-owned dependency pattern below."
 )]
 #![cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` and converting from `&Context` are convenience paths for examples and demos. They require `arty` and a TLS backend."
+    doc = "`HttpClient::new_arty` and converting directly from `&Context` are convenience paths for examples and demos that create an instance-local `GlobalPool` memory provider and select the no-op `Sink::noop()` telemetry sink. These APIs require the `arty` feature and a TLS backend. Production services should use the application-owned dependency pattern below."
 )]
-//! They select instance-local memory and no-op telemetry. Production services supply
-//! application-owned memory and telemetry:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
@@ -745,7 +748,7 @@
 //! - Validates host names and certificate expiration.
 //! - Applies TLS security policies.
 //!
-//! Each TLS backend works with both bundled runtime integrations:
+//! Each TLS backend works with both bundled runtime integrations, Tokio and Arty:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
@@ -788,9 +791,15 @@
 //! fetch = { version = "*", features = ["native-tls", "arty"] }
 //! ```
 //!
-//! If both backends are enabled, use
-//! [`TlsOptions::builder_rustls()`](tls::TlsOptions::builder_rustls) or
-//! `TlsOptions::builder_native_tls()` to select a backend for each client.
+//! If both backends are enabled:
+#![cfg_attr(
+    all(any(feature = "rustls", test), any(feature = "native-tls", test)),
+    doc = "Use [`TlsOptions::builder_rustls`](tls::TlsOptions::builder_rustls) or [`TlsOptions::builder_native_tls`](tls::TlsOptions::builder_native_tls) to select a backend for each client."
+)]
+#![cfg_attr(
+    not(all(any(feature = "rustls", test), any(feature = "native-tls", test))),
+    doc = "Use `TlsOptions::builder_rustls` or `TlsOptions::builder_native_tls` to select a backend for each client. These builders are available when the `rustls` and `native-tls` features are enabled."
+)]
 //!
 //! # Automatic Response Decompression
 //!
@@ -849,10 +858,15 @@
 //!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
 //!   TLS feature even when the client permits HTTP.
 //!
-//! - `arty` enables the Arty runtime integration. Combine it with `rustls`, `native-tls`, or the
-//!   `tls` alias to provide `HttpClient::builder_arty`, `HttpClient::new_arty`, and related APIs.
-//!   The bundled transport requires a TLS feature even when the client permits HTTP. Fetch's Arty
-//!   transport does not require Tokio.
+//! - `arty` enables the Arty runtime integration, running directly on Arty without Tokio.
+#![cfg_attr(
+    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
+    doc = "  Combining `arty` with `rustls`, `native-tls`, or the `tls` alias exposes [`HttpClient::builder_arty`], [`HttpClient::new_arty`], and the [`arty`] module. The bundled transport requires a TLS feature even when the client permits plain HTTP."
+)]
+#![cfg_attr(
+    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
+    doc = "  Combining `arty` with `rustls`, `native-tls`, or the `tls` alias exposes `HttpClient::builder_arty`, `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS feature even when the client permits plain HTTP."
+)]
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
@@ -893,8 +907,7 @@
 //! - `compression-all` enables all four compression features. Use
 //!   [`DecompressionFormat::ALL`](options::DecompressionFormat::ALL) to request decompression with all of them.
 //!
-//! > **Note**: Enable `tokio` or `arty` together with `tls` (or `native-tls`) for HTTPS with a
-//! > bundled transport. Enable `json` for JSON APIs.
+//! > **Note**: Enable `tokio` or `arty` together with `tls` (or `native-tls`) for HTTPS with a bundled transport. Enable `json` for JSON APIs.
 pub use ::http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 pub use http_extensions::routing;
 pub use seatbelt::{Recovery, RecoveryInfo};
@@ -930,11 +943,9 @@ pub use client::HttpClient;
 #[cfg(any(feature = "test-util", test))]
 pub mod fake;
 
-/// Custom runtime and transport integration.
 pub mod custom;
 
 #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
-/// Arty runtime integration.
 pub mod arty;
 
 #[cfg(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
