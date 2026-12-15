@@ -17,6 +17,18 @@ the shared surface they are generated from. Back to the
 | `?Sized` | Yes | Yes | Yes | No |
 | Pinning | Full | At construction | At construction | None |
 
+Plurality's pinning operations on detachable handles require `A: 'static`;
+ordinary allocation and `core::pin::Pin::new` on an existing owner whose
+target is `Unpin` do not. Each detachable allocation holds one unit of the
+pool-level reference count; cloning an `Arc` or `Rc` adds only a per-slot
+reference. Forgetting a detachable owner leaks its slot and leaves the
+allocation's pool-level reference outstanding, preventing pool teardown and
+keeping `PoolInner`, its stored allocator (the layout pool's clone in
+`MultiPool`), and the backing chunks alive. `A: 'static` separately excludes
+shorter-lived allocator borrows. See the
+[Rust pinning model](../design/handles.md#rust-pinning-model) for the detailed
+rationale.
+
 The three detachable flavors store a pointer to the **value**, not to the
 slot. That is possible because the value is field 0 of a `#[repr(C)]` slot, so
 the two addresses coincide, and it is what keeps a handle to a sized value one
@@ -40,7 +52,9 @@ whatever thread the last handle happens to die.
 pinning surface, including a pinned view of the value and the conversion from
 an owned to a pinned handle. `DerefMut` is available when `T: Unpin`, which is
 what keeps a pinned `Box` from handing out a mutable reference to a value whose
-address was promised to be stable.
+address was promised to be stable. Ordinary allocation does not require
+`A: 'static`, and neither does `core::pin::Pin::new` on an existing owner whose
+target is `Unpin`. Plurality's pinning entry points require it.
 
 ## `Arc`
 
@@ -53,13 +67,19 @@ consideration above.
 
 `Arc` exposes uniqueness queries — a mutable borrow when the count is one, and
 pointer identity — and offers no `DerefMut`, because sharing is the point.
+Fresh pinned construction and pinned unsizing are Plurality pinning operations
+and therefore require `A: 'static`; `core::pin::Pin::new` on an existing `Arc`
+whose target is `Unpin` does not.
 
 ## `Rc`
 
-The non-atomically shared detached owner. It performs the identical protocol
-through the atomic's raw pointer, with no atomic operation and no fence, which
-is sound because `Rc` is unconditionally `!Send` and `!Sync` and therefore
-cannot participate in a cross-thread transfer of the value.
+The non-atomically shared detached owner. Fresh pinned construction and pinned
+unsizing are Plurality pinning operations and require `A: 'static`;
+`core::pin::Pin::new` on an existing `Rc` whose target is `Unpin` does not.
+`Rc` performs the identical sharing protocol through the atomic's raw pointer,
+with no atomic operation and no fence, which is sound because `Rc` is
+unconditionally `!Send` and `!Sync` and therefore cannot participate in a
+cross-thread transfer of the value.
 
 The counter word itself must remain an atomic in the slot: while the slot is
 free, that word is the free-list link, and the free list is a cross-thread
