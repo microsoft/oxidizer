@@ -3796,6 +3796,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "observed_delayed"
+version = "0.1.0"
+dependencies = [
+ "data_privacy",
+ "log",
+ "observed",
+ "observed_destination_core",
+ "observed_destination_file",
+ "observed_destination_memory",
+ "observed_destination_stdout",
+ "observed_otel",
+ "observed_testing",
+ "ohno 0.5.4",
+ "opentelemetry_sdk",
+ "performables",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thread_aware",
+ "tick",
+]
+
+[[package]]
 name = "observed_destination_core"
 version = "0.29.4"
 dependencies = [
@@ -3907,6 +3930,30 @@ dependencies = [
  "observed_utils",
  "tick",
  "tokio",
+]
+
+[[package]]
+name = "observed_tracing"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "ctor",
+ "data_privacy",
+ "gungraun",
+ "log",
+ "metabench",
+ "observed",
+ "observed_delayed",
+ "observed_destination_memory",
+ "observed_otel",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "performables",
+ "smallvec",
+ "testing_aids",
+ "tick",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
