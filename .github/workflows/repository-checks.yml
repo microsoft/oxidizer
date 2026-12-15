@@ -228,6 +228,8 @@ jobs:
         with:
           group: build
       - name: Run native backing-release and live-data assertions
+        env:
+          ANVIL_IMPACT: "off"
         run: just anvil-examples --package rallocator --example mimalloc_collect_validation
 
   rallocator-macos:
@@ -254,6 +256,8 @@ jobs:
           cargo +1.95 test --package rallocator --package seismograph --package seismograph_rallocator --package seismograph_cli --all-features --locked
           cargo +1.95 test --package rallocator --release --all-features --locked
       - name: Build examples without running unsupported native validation
+        env:
+          ANVIL_IMPACT: "off"
         run: just anvil-examples --package rallocator
 
   metabench-native-contracts:
