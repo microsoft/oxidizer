@@ -95,7 +95,7 @@ providers do with the default `internal-logs` feature of
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_tracing">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1P-elmnx_q8bd1fZD0DUvvob-9iF5GDVo5YbLFyG9mU7eAVhZIOCaG9ic2VydmVkZjAuMzIuMIJwb2JzZXJ2ZWRfdHJhY2luZ2UwLjEuMIJndHJhY2luZ2YwLjEuNDQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb1P-elmnx_q8bd1fZD0DUvvob-9iF5GDVo5YbLFyG9mU7eAVhZIOCaG9ic2VydmVkZjAuMzIuMIJwb2JzZXJ2ZWRfdHJhY2luZ2UwLjEuMIJndHJhY2luZ2YwLjEuNDQ
  [__link0]: https://docs.rs/observed_tracing/0.1.0/observed_tracing/?search=EnrichedTracingBridge
  [__link1]: https://docs.rs/observed/0.32.0/observed/?search=interop::DynEvent
  [__link10]: https://github.com/tokio-rs/tracing/issues/3644
