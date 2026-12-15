@@ -9,6 +9,331 @@ testing_aids::init_tracing!();
 
 mod support;
 
+#[cfg(feature = "memory")]
+mod loader_refresh {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use anyspawn::Spawner;
+    use cachet::{
+        Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTierEvent, InsertPolicy, TimeToRefresh, TransformCodec,
+        TransformEncoder, infallible_owned,
+    };
+    use cachet_tier::MockCache;
+    use futures::channel::{mpsc, oneshot};
+    use futures::{FutureExt, StreamExt};
+    use tick::{Clock, ClockControl};
+
+    #[derive(Clone)]
+    struct Events {
+        outcomes: Arc<Mutex<Vec<(String, u64, bool)>>>,
+        completed: mpsc::UnboundedSender<()>,
+    }
+
+    impl CacheEventHandler for Events {
+        fn on_tier_event(&self, event: &CacheTierEvent<'_>) {
+            self.outcomes
+                .lock()
+                .unwrap()
+                .push((event.outcome.to_owned(), event.request_id, event.fallback));
+        }
+
+        fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
+            if event.operation == "cache.refresh" {
+                assert_ne!(event.request_id, 0);
+                self.completed.unbounded_send(()).unwrap();
+            }
+        }
+    }
+
+    fn events() -> (Events, mpsc::UnboundedReceiver<()>) {
+        let (completed, receiver) = mpsc::unbounded();
+        (
+            Events {
+                outcomes: Arc::default(),
+                completed,
+            },
+            receiver,
+        )
+    }
+
+    fn refresh<K: Clone + Eq + std::hash::Hash + Send + 'static>() -> TimeToRefresh<K> {
+        TimeToRefresh::new(Duration::from_secs(10), Spawner::new_tokio(None))
+    }
+
+    async fn unexpected_loader<T>() -> Result<T, std::io::Error> {
+        panic!("cached hit invoked an unexpected loader")
+    }
+
+    fn tracked_loader() -> (
+        impl FnOnce() -> std::future::Ready<Result<i32, std::io::Error>> + Send + 'static,
+        oneshot::Receiver<()>,
+    ) {
+        let (invoked, observed) = oneshot::channel();
+        (
+            move || {
+                invoked.send(()).unwrap();
+                std::future::ready(Ok(99))
+            },
+            observed,
+        )
+    }
+
+    #[tokio::test]
+    async fn stale_hits_return_before_loading_and_only_one_loader_runs() {
+        for stampede in [false, true] {
+            let control = ClockControl::new();
+            let clock = control.to_clock();
+            let (events, mut completed) = events();
+            let builder = Cache::builder::<String, i32>(clock.clone())
+                .loader_time_to_refresh(refresh())
+                .memory()
+                .ttl(Duration::from_mins(1))
+                .event_handler(events.clone());
+            let cache = if stampede { builder.stampede_protection() } else { builder }.build();
+            cache.insert("key".to_owned(), 1).await.unwrap();
+            let original = cache.get("key").await.unwrap().unwrap();
+            let (loader, unused) = tracked_loader();
+            assert_eq!(cache.try_get_or_insert_refresh("key", loader).await.unwrap(), original);
+            assert!(unused.await.is_err());
+            control.advance(Duration::from_secs(10));
+            let (started, running) = oneshot::channel();
+            let (release, held) = oneshot::channel();
+            let stale = cache
+                .try_get_or_insert_refresh("key", move || async move {
+                    started.send(()).unwrap();
+                    held.await.unwrap();
+                    Ok::<_, std::io::Error>(2)
+                })
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            assert_eq!(stale, original);
+            running.await.unwrap();
+            for _ in 0..8 {
+                let (loader, unused) = tracked_loader();
+                assert_eq!(
+                    cache.try_get_or_insert_refresh("key", loader).now_or_never().unwrap().unwrap(),
+                    original
+                );
+                assert!(unused.await.is_err());
+            }
+            control.advance(Duration::from_secs(2));
+            release.send(()).unwrap();
+            completed.next().await.unwrap();
+            let replacement = cache.get("key").await.unwrap().unwrap();
+            assert_eq!(*replacement.value(), 2);
+            assert_eq!(replacement.cached_at(), Some(clock.system_time()));
+            control.advance(Duration::from_secs(9));
+            let (loader, unused) = tracked_loader();
+            assert_eq!(cache.try_get_or_insert_refresh("key", loader).await.unwrap(), replacement);
+            assert!(unused.await.is_err());
+            assert!(
+                events
+                    .outcomes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(outcome, id, fallback)| outcome == "cache.refresh_hit" && *id != 0 && !fallback)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_preserves_expiration_and_releases_the_key_for_a_new_loader() {
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let (events, mut completed) = events();
+        let cache = Cache::builder::<String, i32>(clock)
+            .memory()
+            .ttl(Duration::from_secs(100))
+            .loader_time_to_refresh(refresh())
+            .event_handler(events.clone())
+            .build();
+        for key in ["expires", "retry"] {
+            cache
+                .insert(key.to_owned(), CacheEntry::expires_after(1, Duration::from_secs(20)))
+                .await
+                .unwrap();
+        }
+        let original = cache.get("expires").await.unwrap().unwrap();
+        control.advance(Duration::from_secs(11));
+        for key in ["expires", "retry"] {
+            assert_eq!(
+                cache
+                    .try_get_or_insert_refresh(key, || async { Err::<i32, _>(std::io::Error::other("load failed")) })
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap(),
+                original
+            );
+            completed.next().await.unwrap();
+            assert_eq!(cache.get(key).await.unwrap().unwrap(), original);
+        }
+        assert!(
+            events
+                .outcomes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(outcome, id, fallback)| outcome == "cache.refresh_error" && *id != 0 && !fallback)
+        );
+        cache
+            .try_get_or_insert_refresh("retry", || async { Ok::<_, std::io::Error>(3) })
+            .await
+            .unwrap();
+        completed.next().await.unwrap();
+        assert_eq!(*cache.get("retry").await.unwrap().unwrap().value(), 3);
+        control.advance(Duration::from_secs(10));
+        assert!(cache.get("expires").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn missing_and_expired_entries_await_the_loader_and_cache_success() {
+        let control = ClockControl::new();
+        let cache = Cache::builder::<String, i32>(control.to_clock())
+            .memory()
+            .ttl(Duration::from_secs(20))
+            .loader_time_to_refresh(refresh())
+            .stampede_protection()
+            .build();
+        for expired in [false, true] {
+            if expired {
+                control.advance(Duration::from_secs(21));
+            }
+            assert!(cache.get("key").await.unwrap().is_none());
+            let (release, held) = oneshot::channel();
+            let mut loading = std::pin::pin!(cache.try_get_or_insert_refresh("key", move || async move {
+                held.await.unwrap();
+                Ok::<_, std::io::Error>(42)
+            }));
+            assert!(futures::poll!(&mut loading).is_pending());
+            release.send(()).unwrap();
+            let loaded = loading.await.unwrap();
+            assert_eq!(*loaded.value(), 42);
+            assert_eq!(cache.get("key").await.unwrap().unwrap(), loaded);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_background_insert_keeps_the_old_entry_and_reports_rejection() {
+        let control = ClockControl::new();
+        let (events, mut completed) = events();
+        let cache = Cache::builder::<String, i32>(control.to_clock())
+            .memory()
+            .loader_time_to_refresh(refresh())
+            .insert_policy(InsertPolicy::when(|entry: &CacheEntry<i32>| *entry.value() == 1))
+            .event_handler(events.clone())
+            .build();
+        cache.insert("key".to_owned(), 1).await.unwrap();
+        let original = cache.get("key").await.unwrap().unwrap();
+        control.advance(Duration::from_secs(11));
+        cache
+            .try_get_or_insert_refresh("key", || async { Ok::<_, std::io::Error>(2) })
+            .await
+            .unwrap();
+        completed.next().await.unwrap();
+        assert_eq!(cache.get("key").await.unwrap().unwrap(), original);
+        assert!(
+            events
+                .outcomes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(outcome, _, _)| outcome == "cache.insert_rejected")
+        );
+    }
+
+    async fn assert_refreshes(cache: Cache<String, String>, control: &ClockControl, completed: &mut mpsc::UnboundedReceiver<()>) {
+        cache.insert("1".to_owned(), "1".to_owned()).await.unwrap();
+        control.advance(Duration::from_secs(11));
+        assert_eq!(
+            cache
+                .try_get_or_insert_refresh("1", || async { Ok::<_, std::io::Error>("2".to_owned()) })
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+                .value(),
+            "1"
+        );
+        completed.next().await.unwrap();
+        assert_eq!(cache.get("1").await.unwrap().unwrap().value(), "2");
+    }
+
+    #[tokio::test]
+    async fn loader_configuration_survives_fallback_and_transform_composition() {
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let (events, mut completed) = events();
+        let builder = || {
+            Cache::builder::<String, String>(clock.clone())
+                .loader_time_to_refresh(refresh())
+                .storage(MockCache::new())
+                .event_handler(events.clone())
+        };
+        let fallback = || Cache::builder::<String, String>(clock.clone()).storage(MockCache::new());
+        assert_refreshes(
+            builder().fallback(fallback()).fallback(fallback()).build(),
+            &control,
+            &mut completed,
+        )
+        .await;
+        let encoder = || TransformEncoder::new(|key: &String| key.parse::<i32>());
+        let codec = || {
+            TransformCodec::new(
+                |value: &String| value.parse::<i32>(),
+                infallible_owned(|value: i32| value.to_string()),
+            )
+        };
+        assert_refreshes(
+            builder()
+                .transform(encoder(), codec())
+                .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
+                .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
+                .build(),
+            &control,
+            &mut completed,
+        )
+        .await;
+        assert_refreshes(
+            builder()
+                .fallback(fallback())
+                .transform(encoder(), codec())
+                .fallback(Cache::builder::<i32, i32>(clock.clone()).storage(MockCache::new()))
+                .build(),
+            &control,
+            &mut completed,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn unconfigured_companion_and_existing_borrowed_loaders_keep_foreground_behavior() {
+        let cache = Cache::builder::<String, usize>(Clock::new_frozen()).memory().build();
+        let borrowed = "borrowed".to_owned();
+        assert_eq!(
+            *cache
+                .try_get_or_insert("borrowed", || async { Ok::<_, std::io::Error>(borrowed.len()) })
+                .await
+                .unwrap()
+                .value(),
+            8
+        );
+        assert_eq!(
+            *cache
+                .try_get_or_insert_refresh("owned", || async { Ok::<_, std::io::Error>(9) })
+                .await
+                .unwrap()
+                .value(),
+            9
+        );
+        assert_eq!(
+            *cache.try_get_or_insert_refresh("owned", unexpected_loader).await.unwrap().value(),
+            9
+        );
+    }
+}
+
 mod refresh {
     use std::time::{Duration, SystemTime};
 
