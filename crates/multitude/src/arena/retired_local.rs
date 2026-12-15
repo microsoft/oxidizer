@@ -84,6 +84,13 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     /// remaining nodes unreachable. Teardown callbacks can push reentrant
     /// entries onto that head.
     pub(in crate::arena) fn clear(&self) {
+        let mut guard = RetiredLocalDrainGuard { list: self, armed: true };
+        self.drain();
+        guard.armed = false;
+    }
+
+    /// Drains retired chunks while each next link remains reachable on panic.
+    fn drain(&self) {
         while !self.head.get().is_null() {
             let current = self.head.get();
             if
@@ -120,6 +127,22 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
             if Chunk::dec_ref(chunk) {
                 Chunk::teardown_and_release(chunk);
             }
+        }
+    }
+}
+
+/// Resumes retired-chunk cleanup if the main drain unwinds from a node drop.
+struct RetiredLocalDrainGuard<'a, A: Allocator + Clone> {
+    /// List whose nodes remain linked when cleanup unwinds.
+    list: &'a RetiredLocalChunks<A>,
+    /// Whether this guard must resume the interrupted drain.
+    armed: bool,
+}
+
+impl<A: Allocator + Clone> Drop for RetiredLocalDrainGuard<'_, A> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.list.drain();
         }
     }
 }
@@ -214,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_keeps_the_remaining_chain_reachable_when_release_panics() {
+    fn clear_resumes_drain_when_release_panics() {
         let allocator = PanicOnceDeallocator::new();
         let live_allocations = StdArc::clone(&allocator.live_allocations);
         let provider = ChunkProvider::new(allocator, ChunkProviderConfig::default());
@@ -229,10 +252,6 @@ mod tests {
 
         let result = catch_unwind(AssertUnwindSafe(|| retired.clear()));
         assert!(result.is_err());
-        assert!(!retired.is_empty());
-        assert_eq!(live_allocations.load(Ordering::Relaxed), 2);
-
-        retired.clear();
         assert!(retired.is_empty());
         assert_eq!(live_allocations.load(Ordering::Relaxed), 0);
     }

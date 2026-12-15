@@ -399,8 +399,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
                 if total >= new_min_total {
                     self.push(chunk_nn);
                 } else {
-                    Chunk::destroy(chunk_nn);
-                    self.release_bytes(total);
+                    self.destroy_and_release(chunk_nn, total);
                 }
                 cur = next;
             }
@@ -449,8 +448,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         // Bypass the cache for one-shot, non-class, and below-floor chunks.
         if chunk_ref.is_one_shot() || !is_cacheable_size(total) || total < SizeClass::new(self.cache_class.load(Ordering::Acquire)).bytes()
         {
-            Chunk::destroy(chunk);
-            self.release_bytes(total);
+            self.destroy_and_release(chunk, total);
             return;
         }
         self.push(chunk);
@@ -497,6 +495,18 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
 
     fn release_reservation(&self, n: usize) {
         self.bytes_outstanding.fetch_sub(n, Ordering::AcqRel);
+    }
+
+    /// Destroys a uniquely owned chunk and releases its live byte accounting.
+    ///
+    /// # Safety
+    ///
+    /// `chunk` must be uniquely owned and `total` must be its rounded backing
+    /// allocation size. The guard preserves accounting if deallocation panics.
+    unsafe fn destroy_and_release(&self, chunk: NonNull<Chunk<A>>, total: usize) {
+        let _accounting = ByteReleaseGuard { provider: self, total };
+        // SAFETY: the caller guarantees unique ownership of a live chunk.
+        unsafe { Chunk::destroy(chunk) };
     }
 
     /// Allocates a one-shot oversized chunk sized to fit `min_payload` bytes.
@@ -561,8 +571,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
             }
             // Below-floor straggler from a concurrent push that raced the
             // floor bump; destroy and try the next entry.
-            Chunk::destroy(chunk_nn);
-            self.release_bytes(total);
+            self.destroy_and_release(chunk_nn, total);
         }
     }
 
@@ -663,8 +672,7 @@ impl<A: Allocator + Clone> CachedChunkDrain<'_, A> {
         self.provider.record_cache_remove(total);
         // SAFETY: the guard advanced past this uniquely owned chunk. If the
         // allocator callback panics, dropping the guard still owns the tail.
-        unsafe { Chunk::destroy(chunk) };
-        self.provider.release_bytes(total);
+        unsafe { self.provider.destroy_and_release(chunk, total) };
     }
 }
 
@@ -675,6 +683,20 @@ impl<A: Allocator + Clone> Drop for CachedChunkDrain<'_, A> {
             // chunk. A second panic follows Rust's normal double-panic rule.
             unsafe { self.destroy_next() };
         }
+    }
+}
+
+/// Releases a chunk's live byte charge after destruction, including on unwind.
+struct ByteReleaseGuard<'a, A: Allocator + Clone> {
+    /// Provider whose live counters own the charge.
+    provider: &'a ChunkProvider<A>,
+    /// Rounded backing allocation size that was charged to the provider.
+    total: usize,
+}
+
+impl<A: Allocator + Clone> Drop for ByteReleaseGuard<'_, A> {
+    fn drop(&mut self) {
+        self.provider.release_bytes(self.total);
     }
 }
 

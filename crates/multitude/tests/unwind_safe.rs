@@ -26,8 +26,10 @@ trait AmbiguousIfUnwindSafe<A> {
 }
 impl<T: ?Sized> AmbiguousIfUnwindSafe<()> for T {}
 impl<T: ?Sized + UnwindSafe> AmbiguousIfUnwindSafe<u8> for T {}
-fn assert_not_unwind_safe<T: ?Sized>() {
-    let _ = <T as AmbiguousIfUnwindSafe<_>>::probe;
+macro_rules! assert_not_unwind_safe {
+    ($ty:ty) => {
+        let _ = <$ty as AmbiguousIfUnwindSafe<_>>::probe;
+    };
 }
 
 trait AmbiguousIfRefUnwindSafe<A> {
@@ -35,8 +37,10 @@ trait AmbiguousIfRefUnwindSafe<A> {
 }
 impl<T: ?Sized> AmbiguousIfRefUnwindSafe<()> for T {}
 impl<T: ?Sized + RefUnwindSafe> AmbiguousIfRefUnwindSafe<u8> for T {}
-fn assert_not_ref_unwind_safe<T: ?Sized>() {
-    let _ = <T as AmbiguousIfRefUnwindSafe<_>>::probe;
+macro_rules! assert_not_ref_unwind_safe {
+    ($ty:ty) => {
+        let _ = <$ty as AmbiguousIfRefUnwindSafe<_>>::probe;
+    };
 }
 
 #[derive(Clone, Default)]
@@ -75,61 +79,61 @@ fn unwind_safe_bounds_follow_ownership() {
     // Unique owners can carry interior-mutability types across a boundary,
     // but shared owners cannot because another owner could observe the state.
     assert_unwind_safe::<Box<Cell<u64>>>();
-    assert_not_ref_unwind_safe::<Box<Cell<u64>>>();
+    assert_not_ref_unwind_safe!(Box<Cell<u64>>);
     assert_unwind_safe::<Alloc<'static, Cell<u64>>>();
-    assert_not_ref_unwind_safe::<Alloc<'static, Cell<u64>>>();
-    assert_not_unwind_safe::<Arc<Cell<u64>>>();
-    assert_not_ref_unwind_safe::<Arc<Cell<u64>>>();
-    assert_not_unwind_safe::<Rc<Cell<u64>>>();
-    assert_not_ref_unwind_safe::<Rc<Cell<u64>>>();
-    assert_not_unwind_safe::<Cow<'static, Cell<u64>>>();
-    assert_not_ref_unwind_safe::<Cow<'static, Cell<u64>>>();
+    assert_not_ref_unwind_safe!(Alloc<'static, Cell<u64>>);
+    assert_not_unwind_safe!(Arc<Cell<u64>>);
+    assert_not_ref_unwind_safe!(Arc<Cell<u64>>);
+    assert_not_unwind_safe!(Rc<Cell<u64>>);
+    assert_not_ref_unwind_safe!(Rc<Cell<u64>>);
+    assert_not_unwind_safe!(Cow<'static, Cell<u64>>);
+    assert_not_ref_unwind_safe!(Cow<'static, Cell<u64>>);
 
     // The allocator is shared by the arena and detached handles.
-    assert_not_unwind_safe::<Arena<InteriorMutableAllocator>>();
-    assert_not_ref_unwind_safe::<Arena<InteriorMutableAllocator>>();
-    assert_not_unwind_safe::<ArenaBuilder<InteriorMutableAllocator>>();
-    assert_not_ref_unwind_safe::<ArenaBuilder<InteriorMutableAllocator>>();
-    assert_not_unwind_safe::<Box<u64, InteriorMutableAllocator>>();
-    assert_not_ref_unwind_safe::<Box<u64, InteriorMutableAllocator>>();
+    assert_not_unwind_safe!(Arena<InteriorMutableAllocator>);
+    assert_not_ref_unwind_safe!(Arena<InteriorMutableAllocator>);
+    assert_unwind_safe::<ArenaBuilder<InteriorMutableAllocator>>();
+    assert_not_ref_unwind_safe!(ArenaBuilder<InteriorMutableAllocator>);
+    assert_not_unwind_safe!(Box<u64, InteriorMutableAllocator>);
+    assert_not_ref_unwind_safe!(Box<u64, InteriorMutableAllocator>);
 }
 
 #[test]
 fn string_and_drain_unwind_safety_contracts_are_stable() {
-    assert_not_unwind_safe::<String<'static, Global>>();
+    assert_not_unwind_safe!(String<'static, Global>);
     assert_ref_unwind_safe::<String<'static, Global>>();
-    assert_not_unwind_safe::<Drain<'static, 'static, Global>>();
+    assert_not_unwind_safe!(Drain<'static, 'static, Global>);
     assert_ref_unwind_safe::<Drain<'static, 'static, Global>>();
 
     #[cfg(feature = "utf16")]
     {
-        assert_not_unwind_safe::<Utf16String<'static, Global>>();
+        assert_not_unwind_safe!(Utf16String<'static, Global>);
         assert_ref_unwind_safe::<Utf16String<'static, Global>>();
-        assert_not_unwind_safe::<Utf16Drain<'static, 'static, Global>>();
+        assert_not_unwind_safe!(Utf16Drain<'static, 'static, Global>);
         assert_ref_unwind_safe::<Utf16Drain<'static, 'static, Global>>();
     }
 }
 
 #[test]
 fn vector_and_iterator_unwind_safety_contracts_are_stable() {
-    assert_not_unwind_safe::<ArenaVec<'static, u64, Global>>();
+    assert_not_unwind_safe!(ArenaVec<'static, u64, Global>);
     assert_ref_unwind_safe::<ArenaVec<'static, u64, Global>>();
-    assert_not_unwind_safe::<VecIntoIter<'static, u64, Global>>();
+    assert_not_unwind_safe!(VecIntoIter<'static, u64, Global>);
     assert_ref_unwind_safe::<VecIntoIter<'static, u64, Global>>();
-    assert_not_unwind_safe::<VecDrain<'static, 'static, u64, Global>>();
+    assert_not_unwind_safe!(VecDrain<'static, 'static, u64, Global>);
     assert_ref_unwind_safe::<VecDrain<'static, 'static, u64, Global>>();
-    assert_not_unwind_safe::<VecSplice<'static, 'static, core::array::IntoIter<u64, 1>, Global>>();
+    assert_not_unwind_safe!(VecSplice<'static, 'static, core::array::IntoIter<u64, 1>, Global>);
     assert_ref_unwind_safe::<VecSplice<'static, 'static, core::array::IntoIter<u64, 1>, Global>>();
 
-    assert_not_ref_unwind_safe::<ArenaVec<'static, Cell<u64>, Global>>();
-    assert_not_ref_unwind_safe::<VecIntoIter<'static, Cell<u64>, Global>>();
-    assert_not_ref_unwind_safe::<VecDrain<'static, 'static, Cell<u64>, Global>>();
-    assert_not_ref_unwind_safe::<VecSplice<'static, 'static, core::array::IntoIter<Cell<u64>, 1>, Global>>();
+    assert_not_ref_unwind_safe!(ArenaVec<'static, Cell<u64>, Global>);
+    assert_not_ref_unwind_safe!(VecIntoIter<'static, Cell<u64>, Global>);
+    assert_not_ref_unwind_safe!(VecDrain<'static, 'static, Cell<u64>, Global>);
+    assert_not_ref_unwind_safe!(VecSplice<'static, 'static, core::array::IntoIter<Cell<u64>, 1>, Global>);
 
-    assert_not_unwind_safe::<ArenaVec<'static, u64, InteriorMutableAllocator>>();
-    assert_not_ref_unwind_safe::<ArenaVec<'static, u64, InteriorMutableAllocator>>();
-    assert_not_unwind_safe::<VecIntoIter<'static, u64, InteriorMutableAllocator>>();
-    assert_not_ref_unwind_safe::<VecIntoIter<'static, u64, InteriorMutableAllocator>>();
+    assert_not_unwind_safe!(ArenaVec<'static, u64, InteriorMutableAllocator>);
+    assert_not_ref_unwind_safe!(ArenaVec<'static, u64, InteriorMutableAllocator>);
+    assert_not_unwind_safe!(VecIntoIter<'static, u64, InteriorMutableAllocator>);
+    assert_not_ref_unwind_safe!(VecIntoIter<'static, u64, InteriorMutableAllocator>);
 }
 
 #[cfg(feature = "serde")]

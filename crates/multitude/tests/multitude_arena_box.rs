@@ -25,8 +25,10 @@ trait AmbiguousIfClone<A> {
 impl<T: ?Sized> AmbiguousIfClone<()> for T {}
 impl<T: Clone> AmbiguousIfClone<u8> for T {}
 
-fn assert_not_clone<T: ?Sized>() {
-    _ = <T as AmbiguousIfClone<_>>::probe;
+macro_rules! assert_not_clone {
+    ($ty:ty) => {
+        _ = <$ty as AmbiguousIfClone<_>>::probe;
+    };
 }
 
 fn assert_unpin<T: Unpin>() {}
@@ -375,8 +377,8 @@ fn fused_iterator_forwarding() {
 fn unpin_impl() {
     assert_unpin::<Box<i32>>();
     assert_unpin::<Box<Pinned>>();
-    assert_not_clone::<Box<u64>>();
-    assert_not_clone::<Box<str>>();
+    assert_not_clone!(Box<u64>);
+    assert_not_clone!(Box<str>);
     // `ArenaBox<[u8]>` is gated on `dst`; under that feature the impl
     // applies via the `T: ?Sized` bound.
     #[cfg(feature = "dst")]

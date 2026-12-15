@@ -54,7 +54,7 @@ fn builder_max_normal_alloc_below_min_rejected() {
 
 #[test]
 fn failed_backing_allocation_returns_byte_budget_reservation() {
-    let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(512).build();
+    let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(4096).build();
 
     _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
     assert_eq!(*arena.try_alloc(2_u8).expect("first failure must return the one-chunk budget"), 2);
@@ -110,7 +110,9 @@ fn shared_panic_refund_coexists_with_detached_release() {
     assert_eq!(retained[0], 1);
     let recovered = arena.try_alloc_arc([4_u8; 8 * 1024]).unwrap();
     assert_eq!(recovered[0], 4);
-    _ = arena.try_alloc_arc([5_u8; 32 * 1024]).unwrap_err();
+    let additional = arena.try_alloc_arc([5_u8; 8 * 1024]).unwrap();
+    assert_eq!(additional[0], 5);
+    _ = arena.try_alloc_arc([6_u8; 8 * 1024]).unwrap_err();
 }
 
 #[test]

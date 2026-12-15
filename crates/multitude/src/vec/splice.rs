@@ -7,7 +7,6 @@ use core::any::type_name;
 use core::fmt;
 use core::iter::FusedIterator;
 use core::ops::RangeBounds;
-use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
 
@@ -132,39 +131,30 @@ impl<I: Iterator, A: Allocator + Clone> Drop for Splice<'_, '_, I, A> {
         //    tail, and rotate it in front of the tail. The guard performs the
         //    rotation during unwind, so accepted replacements stay ordered
         //    when iteration or growth panics.
-        let before = vec.len();
         let lower = self.replace_with.size_hint().0;
-        vec.reserve(lower);
-        let _rotation = SpliceRotationGuard {
-            vec: NonNull::from(&mut *vec),
-            insert_at,
-            before,
-        };
+        let before = vec.len();
+        let rotation = SpliceRotationGuard { vec, insert_at, before };
+        rotation.vec.reserve(lower);
         for item in self.replace_with.by_ref() {
-            vec.push(item);
+            rotation.vec.push(item);
         }
     }
 }
 
 /// Rotates accepted splice replacements into place during normal or panicking exit.
-struct SpliceRotationGuard<'a, T, A: Allocator + Clone> {
-    /// Unique source vector pointer retained by the enclosing splice drain.
-    vec: NonNull<Vec<'a, T, A>>,
+struct SpliceRotationGuard<'d, 'a, T, A: Allocator + Clone> {
+    /// Source vector exclusively borrowed by the enclosing splice drain.
+    vec: &'d mut Vec<'a, T, A>,
     /// Position where accepted replacements belong.
     insert_at: usize,
     /// Length immediately before replacement elements were appended.
     before: usize,
 }
 
-impl<T, A: Allocator + Clone> Drop for SpliceRotationGuard<'_, T, A> {
+impl<T, A: Allocator + Clone> Drop for SpliceRotationGuard<'_, '_, T, A> {
     fn drop(&mut self) {
-        // SAFETY: the enclosing `Splice` exclusively borrows the vector and
-        // does not yield the borrow elsewhere before this guard drops. The
-        // vector remains live and contains an initialized prefix through its
-        // current length.
-        let vec = unsafe { self.vec.as_mut() };
         // `rotate_right(0)` is a no-op when no replacement was accepted.
-        let added = vec.len() - self.before;
-        vec.as_mut_slice()[self.insert_at..].rotate_right(added);
+        let added = self.vec.len() - self.before;
+        self.vec.as_mut_slice()[self.insert_at..].rotate_right(added);
     }
 }

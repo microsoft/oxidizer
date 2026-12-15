@@ -5,8 +5,9 @@
 //!
 //! `Box` allocations use `[unaligned usize length][T payload]`. `Arc` and `Rc`
 //! place their shared strong count before that:
-//! `[strong count][padding][unaligned usize length][T payload]`. All variants
-//! require `align_of::<T>() <= align_of::<usize>()`.
+//! `[strong count][padding][unaligned usize length][T payload]`. The `Box`
+//! layout requires `align_of::<T>() <= align_of::<usize>()`. Strong-counted
+//! layouts add padding for every payload alignment accepted by the arena.
 
 use core::mem;
 use core::ptr::{self, NonNull};
@@ -130,14 +131,10 @@ impl<A: Allocator + Clone> Arena<A> {
 impl<A: Allocator + Clone> Arena<A> {
     /// Allocates a strong-counted, length-prefixed payload.
     ///
-    /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
-    /// module docs.
+    /// The caller must reject alignments at or above the arena's smart-pointer
+    /// alignment cap.
     #[inline(always)]
     pub(in crate::arena) fn alloc_strong_prefixed_copy<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
-        debug_assert!(
-            mem::align_of::<T>() <= mem::align_of::<usize>(),
-            "alloc_strong_prefixed_copy: T's align must not exceed usize's align",
-        );
         let len = src.len();
         // `src` is a live `&[T]`, so `size_of_val(src)` is a valid usize.
         let payload_bytes = mem::size_of_val(src);

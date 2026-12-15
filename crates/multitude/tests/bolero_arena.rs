@@ -700,31 +700,36 @@ mod bolero_budget {
     fn bounded_budget_exhaustion_and_recovery() {
         bolero::check!().with_type::<Vec<BudgetOp>>().for_each(|ops: &Vec<BudgetOp>| {
             let mut arena = Arena::builder().max_normal_alloc(4096).byte_budget(24 * 1024).build();
-            let mut owners: Vec<Arc<[u8; 8 * 1024]>> = Vec::new();
+            let mut owners: Vec<(u8, Arc<[u8; 8 * 1024]>)> = Vec::new();
 
             for op in ops.iter().take(32) {
                 match *op {
-                    BudgetOp::Allocate(marker) => match arena.try_alloc_arc([marker; 8 * 1024]) {
-                        Ok(owner) => owners.push(owner),
-                        Err(_) => {
+                    BudgetOp::Allocate(marker) => {
+                        assert!(owners.len() <= 2);
+                        if owners.len() < 2 {
+                            let owner = arena.try_alloc_arc([marker; 8 * 1024]).unwrap();
+                            owners.push((marker, owner));
+                        } else {
+                            _ = arena.try_alloc_arc([marker; 8 * 1024]).unwrap_err();
                             let index = usize::from(marker) % owners.len();
-                            drop(owners.swap_remove(index));
+                            _ = owners.swap_remove(index);
                             let recovered = arena.try_alloc_arc([marker; 8 * 1024]).unwrap();
                             assert_eq!(recovered[0], marker);
-                            owners.push(recovered);
+                            owners.push((marker, recovered));
                         }
-                    },
+                    }
                     BudgetOp::Drop(index) => {
                         if !owners.is_empty() {
-                            drop(owners.swap_remove(usize::from(index) % owners.len()));
+                            _ = owners.swap_remove(usize::from(index) % owners.len());
                         }
                     }
                     BudgetOp::Reset => arena.reset(),
                 }
             }
 
-            for owner in owners {
-                assert_eq!(owner[0], owner[owner.len() - 1]);
+            for (marker, owner) in owners {
+                assert_eq!(owner[0], marker);
+                assert_eq!(owner[owner.len() - 1], marker);
             }
         });
     }
@@ -807,9 +812,10 @@ mod bolero_allocator_resize {
                                 block.pointer = grown.cast();
                                 block.layout = new;
                                 block.bytes.resize(new.size(), 0);
-                                // SAFETY: grown exposes new.size() initialized
-                                // bytes on success.
-                                let actual = unsafe { core::slice::from_raw_parts(grown.as_ptr().cast::<u8>(), new.size()) };
+                                let inspected_size = if zeroed { new.size() } else { old_size };
+                                // SAFETY: `grow` preserves the old initialized prefix.
+                                // `grow_zeroed` additionally initializes the extension.
+                                let actual = unsafe { core::slice::from_raw_parts(grown.as_ptr().cast::<u8>(), inspected_size) };
                                 assert_eq!(&actual[..old_size], old_bytes);
                                 if zeroed {
                                     assert!(actual[old_size..].iter().all(|&byte| byte == 0));
