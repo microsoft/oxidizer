@@ -19,6 +19,7 @@ Describe 'Get-RepositoryCheckSelection' {
         $selection.SimdNoStd | Should -BeFalse
         $selection.InternityNoStdSerde | Should -BeFalse
         $selection.FeatureRegressionPackages | Should -BeNullOrEmpty
+        $selection.RallocatorCollection | Should -BeFalse
         $selection.MetabenchNativeContracts | Should -BeFalse
     }
 
@@ -115,6 +116,26 @@ Describe 'Get-RepositoryCheckSelection' {
         $linux.InternityNoStdSerde | Should -BeTrue
         $windows.Internity32BitHandles | Should -BeFalse
         $macos.RallocatorMacos | Should -BeTrue
+    }
+
+    It 'selects native collection only for affected Windows and Linux allocators' -ForEach @(
+        @{ OsFamily = 'linux'; Affected = 'rallocator@0.6.0'; Expected = $true }
+        @{ OsFamily = 'windows'; Affected = 'rallocator@0.6.0'; Expected = $true }
+        @{ OsFamily = 'macos'; Affected = 'rallocator@0.6.0'; Expected = $false }
+        @{ OsFamily = 'linux'; Affected = 'seismograph@0.1.0'; Expected = $false }
+        @{ OsFamily = 'windows'; Affected = ''; Expected = $false }
+    ) {
+        $selection = Get-RepositoryCheckSelection `
+            -OsFamily $OsFamily `
+            -AffectedSelection $Affected `
+            -ChangedPath @()
+        $outputPath = Join-Path $TestDrive "$OsFamily-collection.txt"
+
+        Write-RepositoryCheckSelection -Selection $selection -OutputPath $outputPath
+
+        $selection.RallocatorCollection | Should -Be $Expected
+        (Get-Content -LiteralPath $outputPath) |
+            Should -Contain "rallocator_collection=$($Expected.ToString().ToLowerInvariant())"
     }
 
     It 'rejects an invalid package identity instead of skipping checks' -ForEach @(

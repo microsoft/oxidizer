@@ -108,6 +108,8 @@ function Get-RepositoryCheckSelection {
         Internity32BitHandles = $OsFamily -eq 'windows' -and
             (Test-RepositoryCheckPackage -Impact $impact -Package 'internity')
         FeatureRegressionPackages = [string[]]$featureRegressionPackages
+        RallocatorCollection = $OsFamily -in @('linux', 'windows') -and
+            (Test-RepositoryCheckPackage -Impact $impact -Package 'rallocator')
         RallocatorMacos = $OsFamily -eq 'macos' -and
             (Test-RepositoryCheckPackage -Impact $impact -Package @(
                 'rallocator',
@@ -143,6 +145,7 @@ function Write-RepositoryCheckSelection {
         "internity_32_bit_handles=$($Selection.Internity32BitHandles.ToString().ToLowerInvariant())"
         "feature_regressions_matrix=$featureRegressionPackages"
         "feature_regressions=$($featureRegressions.ToString().ToLowerInvariant())"
+        "rallocator_collection=$($Selection.RallocatorCollection.ToString().ToLowerInvariant())"
         "rallocator_macos=$($Selection.RallocatorMacos.ToString().ToLowerInvariant())"
         "metabench_native_contracts=$($Selection.MetabenchNativeContracts.ToString().ToLowerInvariant())"
     ) | Add-Content -LiteralPath $OutputPath -Encoding UTF8

@@ -29,6 +29,10 @@ targets = [
     "aarch64-apple-darwin",
 ]
 
+[package.metadata.anvil.examples]
+# Native inspection needs Windows or Linux. Repository checks run it explicitly.
+no-run = ["mimalloc_collect_validation"]
+
 [package.metadata.anvil.miri]
 # Native VM reservations and CPU prefetch instructions have no Miri backend.
 # Native tests, coverage and cargo careful remain enabled.

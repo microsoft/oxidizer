@@ -6,6 +6,8 @@ A simulated collection request or an allocator counter cannot prove that the ope
 
 This executable is system validation, not an ordinary `cargo test` target.
 Its explicit Cargo example registration uses the existing Anvil example runner.
+The default runner builds it without execution because native inspection does not support macOS.
+Required repository checks explicitly run it on Windows and Linux.
 It is not a benchmark, an application setup example, or a guarantee that every process allocation will release memory.
 
 ## Host prerequisites and isolation
@@ -57,7 +59,7 @@ Run it through the existing bounded Anvil runner:
 just anvil-examples --package rallocator --example mimalloc_collect_validation
 ```
 
-The runner compiles the target before its 30-second execution safety limit.
+The runner builds the target first, then applies a 30-second safety limit to each `cargo run` invocation.
 The scenario uses bounded work and loops.
 A deadline hit is a failed validation, not evidence of release.
 The executable prints `Mimalloc native release validation passed.` only after every assertion passes.
@@ -66,5 +68,6 @@ Unavailable inspection, failed allocation, unsupported platforms, and failed ass
 Do not weaken permissions or change host paging settings to make the executable pass.
 Preserve the diagnostic if a host lacks a prerequisite.
 
-Windows/Linux x64 and ARM Anvil jobs run this executable through `anvil-pr-test` and `anvil-examples`.
+Required Windows/Linux x64 and ARM repository jobs run this executable through the explicit `anvil-examples` command above.
+The required macOS jobs exercise default example selection without executing this Windows/Linux-only validator.
 Compilation and a zero-test harness result do not execute the native assertions.
