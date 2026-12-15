@@ -49,44 +49,60 @@ fn aligned_zst_tag_refill_accepts_the_exact_normal_allocation_limit() {
 }
 
 #[test]
-fn aligned_zst_smart_allocations_route_exhausted_refill_tags_to_oversized_chunks() {
+fn aligned_zst_box_uses_oversized_chunk_after_tag_exhaustion() {
+    const SEEDED_CHUNK_BYTES: usize = 512;
+
     #[repr(align(8192))]
     struct WideZst;
 
-    let arena = Arena::builder().with_capacity(512).max_normal_alloc(4096).build();
+    let arena = Arena::builder().with_capacity(SEEDED_CHUNK_BYTES).max_normal_alloc(8191).build();
 
     // Install the preallocated minimum-size chunk and consume its first tag.
     drop(arena.alloc_box(()));
 
-    // A 512-byte chunk has less than 512 bytes of usable payload. Each
-    // temporary aligned ZST consumes one tag byte while its value lives in
-    // an oversized chunk, so this exhausts the current chunk without rotating it.
-    for _ in 0..512 {
+    // The capacity is a total allocation bound that includes the chunk header.
+    // With the seed allocation's tag already spent, iterating once per total
+    // byte is sufficient to exhaust all remaining tag bytes.
+    // While a tag fits, each iteration spends that byte and allocates the
+    // aligned value in a dedicated oversized chunk. Once the current chunk is
+    // full, later iterations allocate the value in a dedicated chunk directly,
+    // without replacing the current chunk.
+    for _ in 0..SEEDED_CHUNK_BYTES {
         drop(arena.alloc_box(WideZst));
     }
 
     let boxed = arena.alloc_box(WideZst);
+    let fallible_boxed = arena.try_alloc_box(WideZst).unwrap();
+
+    for pointer in [&raw const *boxed, &raw const *fallible_boxed] {
+        assert_eq!(pointer.addr() % core::mem::align_of::<WideZst>(), 0);
+    }
+}
+
+#[test]
+fn aligned_zst_prefixed_smart_allocations_use_oversized_chunks() {
+    #[repr(align(8192))]
+    struct WideZst;
+
+    let arena = Arena::builder().max_normal_alloc(8191).build();
     let shared = arena.alloc_rc(WideZst);
     let atomic = arena.alloc_arc(WideZst);
-    let fallible_boxed = arena.try_alloc_box(WideZst).unwrap();
     let fallible_shared = arena.try_alloc_rc(WideZst).unwrap();
     let fallible_atomic = arena.try_alloc_arc(WideZst).unwrap();
 
+    let shared_clone = shared.clone();
+    let atomic_clone = atomic.clone();
+
     for pointer in [
-        &raw const *boxed,
         &raw const *shared,
         &raw const *atomic,
-        &raw const *fallible_boxed,
         &raw const *fallible_shared,
         &raw const *fallible_atomic,
     ] {
         assert_eq!(pointer.addr() % core::mem::align_of::<WideZst>(), 0);
     }
-
-    let shared_clone = shared.clone();
-    let atomic_clone = atomic.clone();
-    assert_eq!((&raw const *shared_clone).addr(), (&raw const *shared).addr());
-    assert_eq!((&raw const *atomic_clone).addr(), (&raw const *atomic).addr());
+    assert!(multitude::Rc::ptr_eq(&shared_clone, &shared));
+    assert!(multitude::Arc::ptr_eq(&atomic_clone, &atomic));
 }
 
 #[test]
