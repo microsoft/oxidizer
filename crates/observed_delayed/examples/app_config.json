@@ -1,0 +1,4 @@
+{
+    "log_directory": "logs",
+    "file_log_level": "Trace"
+}

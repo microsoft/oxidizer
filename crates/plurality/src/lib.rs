@@ -73,6 +73,34 @@
 //! The pool allocates chunks from the supplied allocator and retains them until
 //! teardown.
 //!
+//! # Pinning
+//!
+//! Plurality's pinned operations require `A: 'static`: pinning a [`Box`]
+//! through operations such as [`Box::into_pin`] or [`Box::as_pin_mut`],
+//! allocating pinned [`Arc`] or [`Rc`] owners from an existing [`Pool`] or
+//! [`MultiPool`] through operations such as [`Pool::alloc_arc_pin`] and
+//! [`Pool::alloc_rc_pin`], and unsizing a pinned shared owner through
+//! [`Arc::unsize_pin`] or [`Rc::unsize_pin`]. Building a pool with
+//! [`PoolBuilder::build`] or [`MultiPoolBuilder::build`] and performing ordinary
+//! allocations do not require it. [`core::pin::Pin::new`] also does not require
+//! it for an existing owner whose target is [`Unpin`].
+//!
+//! Each detachable allocation holds one pool-level reference. Cloning an
+//! [`Arc`] or [`Rc`] adds only a per-slot reference, not another pool-level
+//! reference. Forgetting a detachable owner leaks its slot and leaves that
+//! pool-level reference outstanding. That reference prevents Plurality from
+//! tearing down that pool, or its layout pool in a [`MultiPool`], and retains
+//! the stored allocator instance without arranging later cleanup. Other layout
+//! pools can still release their chunks.
+//!
+//! The pool-level reference alone does not prevent an external owner, such as
+//! the owner of a borrowed arena, from reclaiming externally owned backing
+//! storage after an allocator's borrow ends. However, `A: 'static`, as required
+//! by Plurality's pinned operations, excludes shorter-lived allocator borrows.
+//! In that case, the [`Allocator`](allocator_api2::alloc::Allocator) contract
+//! keeps the allocated chunks valid even if `T::drop` never runs. `A: 'static`
+//! does not require the pool or allocator value to be global.
+//!
 //! # Cargo features
 //!
 //! - **`std`** *(enabled by default)* — integrates with the standard library

@@ -97,16 +97,29 @@ impl<T, A: Allocator> Arc<T, A> {
 
     /// Erases a pinned sized owner while preserving its pinning guarantee.
     ///
-    /// The allocation stays fixed and no ordinary owner is exposed.
+    /// The allocation stays fixed and no ordinary owner is exposed. Erasing an
+    /// `Unpin` target can produce an unsized target, such as a trait object,
+    /// that no longer promises `Unpin`. The result must therefore satisfy the
+    /// pinning drop guarantee even if `Pin::new` wrapped the input.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     #[must_use]
-    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Arc<U, A>> {
-        // SAFETY: the ordinary owner exists only inside this method. `unsize`
-        // changes pointer metadata without moving or exposing the value, and
-        // the resulting owner is re-pinned before it can escape.
+    pub fn unsize_pin<U: ?Sized>(this: Pin<Self>, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Pin<Arc<U, A>>
+    where
+        A: 'static,
+    {
+        // SAFETY: for a concrete `!Unpin` target, the rewrap preserves the
+        // input `Pin<Self>` no-move guarantee without exposing an ordinary
+        // owner. For a concrete `Unpin` target, existing ordinary aliases do
+        // not violate an address-sensitive invariant, even if erasure hides
+        // `Unpin`. If this `Arc` is forgotten, the allocation's outstanding
+        // pool-level reference retains the pool and backing chunks.
+        // `A: 'static` excludes shorter-lived allocator borrows.
+        // Ref: docs/design/handles.md, "Rust pinning model".
         unsafe {
             let owner = Pin::into_inner_unchecked(this);
             let erased = Self::unsize(owner, coercion);
-            Arc::into_pin_fresh(erased)
+            Pin::new_unchecked(erased)
         }
     }
 }
@@ -126,9 +139,16 @@ impl<T: ?Sized, A: Allocator> Arc<T, A> {
     /// No ordinary, unpinned alias to this allocation may exist. Existing
     /// aliases, if any, must already be pinned owners.
     #[inline]
-    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self> {
-        // SAFETY: the caller guarantees that no ordinary alias exists, and the
-        // owner retains the occupied slot at a stable address.
+    pub(crate) unsafe fn into_pin_fresh(this: Self) -> Pin<Self>
+    where
+        A: 'static,
+    {
+        // SAFETY: the caller guarantees that this fresh owner has no ordinary
+        // alias, and the owner retains the occupied slot at a stable address.
+        // If this fresh `Arc` is forgotten, the allocation's outstanding
+        // pool-level reference retains the pool and backing chunks.
+        // `A: 'static` excludes shorter-lived allocator borrows.
+        // Ref: docs/design/handles.md, "Rust pinning model".
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -227,3 +247,22 @@ fn arc_clone_dispatches_the_overflow_policy_with_the_actual_previous_count() {
     assert!(requested);
     assert_eq!(*value, 19);
 }
+
+/// Preserves the allocator lifetime requirement for pinned unsized `Arc` owners.
+///
+/// ```compile_fail
+/// use core::fmt::Debug;
+/// use core::pin::Pin;
+/// use allocator_api2::alloc::Global;
+/// use plurality::{Arc, Pool, coerce};
+///
+/// let allocator = Global;
+/// let pool = Pool::<u32>::builder().allocator(&allocator).build();
+/// // `Pin::new` accepts the `Unpin` target without applying the allocator
+/// // lifetime requirement; `unsize_pin` is the failure under test.
+/// let pinned = Pin::new(pool.alloc_arc(1));
+/// let _: Pin<Arc<dyn Debug, _>> = Arc::unsize_pin(pinned, coerce!(dyn Debug));
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+struct ArcPinRequiresStaticAllocator;

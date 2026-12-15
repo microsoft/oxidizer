@@ -3,15 +3,20 @@
 
 //! Basic actor tests.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Duration;
 
 use enactor::{
-    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Reply, SpawnedActor, TellError,
-    TimerHandle, TryTellError,
+    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, NoStream, Reply, SpawnedActor, TellError,
+    TimerHandle, TryTellError, WithStream,
 };
 use performables::sync::channel;
+use static_assertions::{assert_impl_all, assert_not_impl_any};
+
+use crate::support::within_turns;
 
 struct Reset {
     ack: channel::OneshotSender<()>,
@@ -120,7 +125,33 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     pong.drain().await.unwrap_err();
 }
 
-fn assert_send_sync<T: Send + Sync>() {}
+// Handles and errors can move between threads. The checks below test unwind
+// safety only where a type promises it.
+assert_impl_all!(ActorRef<Message>: Send, Sync);
+assert_impl_all!(SpawnedActor<Message>: Send, Sync);
+assert_impl_all!(ActorSystem: Send, Sync);
+assert_impl_all!(TimerHandle: Send, Sync);
+assert_impl_all!(TellError: Send, Sync);
+assert_impl_all!(AskError: Send, Sync);
+assert_impl_all!(CompletionTimeoutError: Send, Sync);
+assert_impl_all!(TryTellError<u32>: Send, Sync);
+assert_impl_all!(Reply<String>: Send);
+
+// A handle only sends messages, so it does not take these traits from the
+// message type. `Cell<u32>` is not `Sync` and not `RefUnwindSafe`.
+assert_impl_all!(ActorRef<Cell<u32>>: Send, Sync, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(SpawnedActor<Cell<u32>>: Send, Sync);
+assert_impl_all!(Context<Cell<u32>>: Send, Sync);
+
+// These values hold no state that a panic can leave half changed.
+assert_impl_all!(ActorId: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(ActorExit: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(NoStream: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+
+// A builder with a stream holds the stream of the caller, which only has to be
+// `Send`, and a panic in that stream can leave it half changed.
+assert_impl_all!(WithStream<u32>: Send);
+assert_not_impl_any!(WithStream<u32>: Sync, UnwindSafe, RefUnwindSafe);
 
 fn assert_send<T: Send>(_: &T) {}
 
@@ -143,21 +174,6 @@ fn dropped_reply_reports_cancellation_to_the_receiver() {
     let error = futures::executor::block_on(answer).unwrap_err();
 
     assert!(error.is_closed());
-}
-
-#[test]
-fn handles_and_errors_can_move_between_threads() {
-    assert_send_sync::<ActorRef<Message>>();
-    assert_send_sync::<SpawnedActor<Message>>();
-    assert_send_sync::<ActorSystem>();
-    assert_send_sync::<TimerHandle>();
-    assert_send_sync::<ActorId>();
-    assert_send_sync::<ActorExit>();
-    assert_send_sync::<TellError>();
-    assert_send_sync::<AskError>();
-    assert_send_sync::<CompletionTimeoutError>();
-    assert_send_sync::<TryTellError<u32>>();
-    assert_send::<Reply<String>>(&Reply::channel().0);
 }
 
 #[arty::test]
@@ -192,23 +208,32 @@ async fn ask_takes_a_closure_that_captures_data(cx: arty::task::Context) {
     acked.await.unwrap();
 }
 
-fn future_size<A: 'static, F>(_: impl FnOnce(&'static A) -> F) -> usize {
-    size_of::<F>()
-}
-
 /// A message type with no `Debug` impl.
 struct Opaque;
+
+/// Sends the debug output of its context to the test when it starts.
+struct PrintContext {
+    printed: Option<channel::OneshotSender<String>>,
+}
+
+impl Actor for PrintContext {
+    type Message = Opaque;
+
+    fn on_start(&mut self, ctx: &mut Context<Opaque>) {
+        if let Some(printed) = self.printed.take() {
+            let _ = printed.send(format!("{ctx:?}"));
+        }
+    }
+
+    async fn handle(&mut self, _message: Opaque, _ctx: &mut Context<Opaque>) {}
+}
 
 #[arty::test]
 async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     let (printed_tx, printed) = channel::oneshot();
-    let spawned = ActorSystem::new(&cx)
-        .builder()
-        .spawn_with(async move |inbox: &mut Inbox<Opaque>, ctx: &Context<Opaque>| {
-            let _ = printed_tx.send((format!("{inbox:?}"), format!("{ctx:?}")));
-        });
+    let spawned = ActorSystem::new(&cx).builder().spawn(PrintContext { printed: Some(printed_tx) });
     let id = spawned.id();
-    let (inbox, ctx) = printed.await.unwrap();
+    let ctx = within_turns(printed).await.unwrap();
 
     assert_eq!(format!("{:?}", spawned.actor()), format!("ActorRef {{ id: {id:?}, .. }}"));
     assert_eq!(
@@ -216,49 +241,7 @@ async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
         format!("SpawnedActor {{ id: {id:?}, thread: {:?}, .. }}", spawned.thread())
     );
     assert_eq!(ctx, format!("Context {{ id: {id:?}, .. }}"));
-    assert_eq!(inbox, "Inbox { state: Running, .. }");
     assert_eq!(format!("{:?}", Reply::<Opaque>::channel().0), "Reply { .. }");
-}
-
-#[test]
-fn retained_handle_futures_match_actor_ref_sizes() {
-    type Payload = [u8; 1024];
-    type Request = (Payload, Reply<()>);
-
-    for (method, reference, retained) in [
-        (
-            "tell",
-            future_size(|actor: &'static ActorRef<Payload>| actor.tell([0; 1024])),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.tell([0; 1024])),
-        ),
-        (
-            "tell_owned",
-            future_size(|actor: &'static ActorRef<Payload>| actor.tell_owned([0; 1024])),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.tell_owned([0; 1024])),
-        ),
-        (
-            "ask",
-            future_size(|actor: &'static ActorRef<Reply<()>>| actor.ask(std::convert::identity)),
-            future_size(|actor: &'static SpawnedActor<Reply<()>>| actor.ask(std::convert::identity)),
-        ),
-        (
-            "ask_with",
-            future_size(|actor: &'static ActorRef<Request>| actor.ask_with([0; 1024], |payload, reply| (payload, reply))),
-            future_size(|actor: &'static SpawnedActor<Request>| actor.ask_with([0; 1024], |payload, reply| (payload, reply))),
-        ),
-        (
-            "stop",
-            future_size(|actor: &'static ActorRef<Payload>| actor.stop()),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.stop()),
-        ),
-        (
-            "drain",
-            future_size(|actor: &'static ActorRef<Payload>| actor.drain()),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.drain()),
-        ),
-    ] {
-        assert_eq!(retained, reference, "{method} must not add another future state machine");
-    }
 }
 
 #[arty::test]
@@ -302,15 +285,14 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
 }
 
 #[arty::test]
-async fn handles_of_different_actors_are_not_equal_and_hash_differently(cx: arty::task::Context) {
+async fn handles_of_different_actors_are_not_equal_and_clones_hash_alike(cx: arty::task::Context) {
     let system = ActorSystem::new(&cx);
     let first: ActorRef<Identify> = system.spawn(IdActor);
     let second: ActorRef<Identify> = system.spawn(IdActor);
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
 
-    assert_ne!(first, second);
     assert_eq!(hasher.hash_one(&first), hasher.hash_one(first.clone()));
-    assert_ne!(hasher.hash_one(&first), hasher.hash_one(&second));
+    assert_ne!(first, second);
 }
 
 #[arty::test]

@@ -39,6 +39,9 @@ use allocator_api2::alloc::{AllocError as BackingAllocError, Allocator, Global};
 use common::DropCounter;
 use plurality::{Arc as PoolArc, Box as PoolBox, Coercion, MultiPool, Pool, Rc as PoolRc, coerce};
 
+/// Gives the pinned `MultiPool` test a distinct non-default `A: 'static` type.
+static GLOBAL: Global = Global;
+
 // ── the layout spread ────────────────────────────────────────────────────
 //
 // These types cover a spread of sizes and alignments. The multi pool derives
@@ -390,9 +393,11 @@ fn alloc_reads_back_a_spread_of_layouts() {
 
 /// Every closure, uninitialized and pinned entry point serves the layout it is
 /// given, so that no method reaches its layout pool by a path of its own.
+/// `&GLOBAL` also verifies that pinned `MultiPool` constructors accept a
+/// distinct non-default `A: 'static` allocator type.
 #[test]
 fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
-    let pool = MultiPool::new();
+    let pool = MultiPool::builder().allocator(&GLOBAL).build();
 
     assert_eq!(*pool.alloc_with(|| 1_u32), 1);
 
@@ -423,6 +428,17 @@ fn closure_uninit_and_pinned_entry_points_serve_their_layout() {
 
     // One layout served every one of them.
     assert_eq!(pool.layouts(), 1);
+}
+
+#[test]
+fn borrowed_allocator_supports_non_pinning_allocations() {
+    // Keep the allocator borrowed: only the pinning APIs should require A: 'static.
+    let allocator = Global;
+    let pool = MultiPool::builder().allocator(&allocator).build();
+
+    assert_eq!(*pool.alloc_box(1_u32), 1);
+    assert_eq!(*pool.alloc_arc(2_u32), 2);
+    assert_eq!(*pool.alloc_rc(3_u32), 3);
 }
 
 // ── coercion ─────────────────────────────────────────────────────────────
@@ -961,7 +977,7 @@ struct DenyableGlobal;
 
 #[cfg(not(miri))]
 #[global_allocator]
-static GLOBAL: DenyableGlobal = DenyableGlobal;
+static DENYABLE_GLOBAL: DenyableGlobal = DenyableGlobal;
 
 // SAFETY: every request is forwarded to `System` unchanged, except while this
 // thread is refusing allocations, when a null pointer reports failure as the
