@@ -450,17 +450,21 @@ fn a_thread_attaches_once_at_a_time_and_can_attach_again() {
 
     let second = registry.attach_worker().unwrap();
     let task = second.context().scheduler().spawn(async |_| 7);
-    let error = stale.scheduler().spawn(async |_| ()).join().unwrap_err();
-    assert!(error.is_cancelled());
+    let mut stale_scheduler = stale.scheduler().clone();
+    stale_scheduler.relocate(None, stale.thread());
+    let stale_task = stale_scheduler.spawn(async |_| ());
 
     // The second attachment runs its task on this thread until another thread stops the runtime.
     let stopper = thread::spawn(move || {
         let value = task.join();
+        let stale_result = stale_task.join();
         runtime.stop().unwrap();
-        value
+        (value, stale_result)
     });
     second.run();
-    assert_eq!(stopper.join().unwrap().unwrap(), 7);
+    let (value, stale_result) = stopper.join().unwrap();
+    assert_eq!(value.unwrap(), 7);
+    assert!(stale_result.unwrap_err().is_cancelled());
 }
 
 /// Hook data whose first relocation panics, as the setup of a worker can fail.
@@ -1308,19 +1312,29 @@ fn blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker() {
             .map_or(0, |processors| processors.len())
     }
 
-    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
+    thread::spawn(|| {
+        let all_processors = SystemHardware::current().all_processors();
+        all_processors
+            .to_builder()
+            .take(std::num::NonZeroUsize::MIN)
+            .unwrap()
+            .pin_current_thread_to();
 
-    let (worker, blocking) = runtime
-        .scheduler()
-        .block_on(async |cx| {
-            let blocking = cx.scheduler().spawn_blocking(allowed_processors).await.unwrap();
-            (allowed_processors(), blocking)
-        })
-        .unwrap();
+        let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
+        let (worker, blocking) = runtime
+            .scheduler()
+            .block_on(async |cx| {
+                let blocking = cx.scheduler().spawn_blocking(allowed_processors).await.unwrap();
+                (allowed_processors(), blocking)
+            })
+            .unwrap();
 
-    assert_eq!(worker, 1);
-    assert_eq!(blocking, SystemHardware::current().all_processors().len());
-    runtime.stop().unwrap();
+        assert_eq!(worker, 1);
+        assert_eq!(blocking, all_processors.len());
+        runtime.stop().unwrap();
+    })
+    .join()
+    .unwrap();
 }
 
 /// A thread pool whose `request_remote` panics in every call. Its thread reports how

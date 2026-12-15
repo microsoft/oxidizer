@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Enactor Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/logo.png" alt="Enactor Logo" width="96">
 
 # Enactor
 
@@ -325,7 +325,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbeCniPCBXIpYbPaJSTGJifX4bB6sqr0vMkw4b3JSG787c0LVhZIOCZGFydHllMC44LjCCZ2VuYWN0b3JlMC4yLjCCZHRpY2tmMC4xMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbeCniPCBXIpYbPaJSTGJifX4bB6sqr0vMkw4b3JSG787c0LVhZIOCZGFydHllMC44LjCCZ2VuYWN0b3JlMC4yLjCCZHRpY2tmMC4xMS4w
  [__link0]: https://crates.io/crates/arty/0.8.0
  [__link1]: https://docs.rs/enactor/0.2.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.2.0/enactor/?search=ActorExit

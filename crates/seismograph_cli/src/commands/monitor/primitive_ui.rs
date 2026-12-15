@@ -123,6 +123,7 @@ pub(super) fn first_call_site_location(
     };
     let addresses = stack.iter().map(|address| address.get()).collect::<Vec<_>>();
     super::data::first_filtered_frame_with(&addresses, |address| index.lookup_address(address), filter, allocation)
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "equivalent", reason = "Capture storage only interns nonempty stacks. The frame helper returns Some for any nonempty stack in either filter mode.")]
         .unwrap_or_else(|| "No application frames after filtering".into())
 }
 

@@ -84,6 +84,27 @@ fn runtime_payload(task: u64, _worker: Option<u64>, _descriptor: u64, value_0: u
 }
 
 #[test]
+fn partial_stack_matches_remain_unknown_when_exclusions_are_active() {
+    let model = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::ArcClone, EventPayload::Object(ObjectId::new(1)), &[10]),
+            event(2, EventKind::ArcClone, EventPayload::Object(ObjectId::new(2)), &[10, 20]),
+        ],
+        vec![symbol(10, "app::work")],
+    ))
+    .unwrap();
+    let filtered = model
+        .filter(&Filter::parse("crate:app", "crate:noise", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+
+    assert_eq!(filtered.selection().events.unknown, 1);
+    assert_eq!(
+        filtered.capture().events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
+        [0]
+    );
+}
+
+#[test]
 fn parser_and_classification_preserve_original_text_and_unknown_policy() {
     let filter = Filter::parse(
         "crate:app module:worker::pool",
@@ -506,6 +527,7 @@ fn runtime_spawn_mode_uses_spawn_provenance_and_event_mode_never_fabricates_a_po
         event(1, EventKind::TaskSpawned, runtime_payload(7, None, 17, 0, 0), &[10]),
         event(2, EventKind::TaskPollStarted, runtime_payload(7, Some(1), 17, 0, 0), &[20]),
         event(3, EventKind::TaskPollFinished, runtime_payload(7, Some(1), 17, 1, 0), &[20]),
+        event(4, EventKind::ArcClone, EventPayload::Object(ObjectId::new(1)), &[20]),
     ];
     for event in &mut events {
         event.thread_id = ThreadId::new(1);
@@ -515,7 +537,10 @@ fn runtime_spawn_mode_uses_spawn_provenance_and_event_mode_never_fabricates_a_po
     let spawned = model
         .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap())
         .unwrap();
-    assert_eq!(spawned.capture().events().len(), 3);
+    assert_eq!(
+        spawned.capture().events().iter().map(|event| event.kind()).collect::<Vec<_>>(),
+        [EventKind::TaskSpawned, EventKind::TaskPollStarted, EventKind::TaskPollFinished]
+    );
     assert_eq!(spawned.runtime().summary().polls, 1);
 
     let event_view = model
