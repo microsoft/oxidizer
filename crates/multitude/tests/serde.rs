@@ -10,6 +10,7 @@
 mod common;
 
 /// Public behavior tests for local arena-aware Serde.
+#[cfg(feature = "serde_json")]
 mod local_serde {
     include!("serde/local_serde.rs");
 }

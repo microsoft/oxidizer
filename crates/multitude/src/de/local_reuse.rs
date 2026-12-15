@@ -10,7 +10,9 @@ use serde::de::{DeserializeSeed, Deserializer, Error as _, SeqAccess, Visitor};
 
 #[cfg(any(test, feature = "serde_json"))]
 use crate::de::LimitExceeded;
-use crate::de::limits::{deserialize_seed_with_limits, deserialize_seed_with_limits_detailed};
+use crate::de::limits::deserialize_seed_with_limits;
+#[cfg(any(test, feature = "serde_json"))]
+use crate::de::limits::deserialize_seed_with_limits_detailed;
 use crate::de::{DeserializationLimits, LocalDeserializeIn, LocalDeserializeInSeed};
 use crate::strings::LocalString;
 use crate::vec::LocalVec;

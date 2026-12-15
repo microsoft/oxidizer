@@ -486,8 +486,9 @@ increment works for both the current chunk and a chunk retained for an escaped
 owner. Local freeze then writes the length and transfers the buffer without
 an atomic operation.
 
-No allocation, no element copy. The freeze also returns unused tail
-capacity to the arena when it can.
+No allocation, no element copy. Unused tail capacity is reclaimed only by
+`leak` when the buffer is still at the arena tip; in-place smart-pointer
+freeze keeps the buffer layout unchanged.
 
 **When zero-copy doesn't apply**, freeze falls back to an O(*n*) element move:
 

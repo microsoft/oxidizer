@@ -250,7 +250,7 @@ required-features = ["dst"]
 
 [[test]]
 name = "serde"
-required-features = ["serde_json"]
+required-features = ["serde"]
 
 [[test]]
 name = "serialization_coverage"

@@ -34,7 +34,8 @@ allocator.
 
 `LocalArena::reset` takes exclusive access to the arena. When
 `retired_local` is empty and the current chunk has reference count one, no
-escaped owner or arena-lifetime borrow remains. The reset path can rewind that
+escaped owner or arena-lifetime borrow holds the current chunk (owners of
+earlier detached chunks may remain live). The reset path can rewind that
 chunk in place and avoid cache churn and a new backing allocation. Any escaped
 owner prevents rewinding its own backing chunk. If the arena has rolled over,
 that chunk may differ from the current chunk. Reset detaches a non-rewindable

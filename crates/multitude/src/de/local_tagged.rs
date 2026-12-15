@@ -647,6 +647,46 @@ impl<'de, E> LocalTaggedKeyDeserializer<'de, E> {
     }
 }
 
+/// Returns whether `value` matches RFC 8259 JSON number syntax.
+fn is_valid_json_number(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut i = usize::from(bytes.first() == Some(&b'-'));
+    match bytes.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => {
+            i += 1;
+            while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+                i += 1;
+            }
+        }
+        _ => return false,
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+        if i == frac_start {
+            return false;
+        }
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(bytes.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let exp_start = i;
+        while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+        if i == exp_start {
+            return false;
+        }
+    }
+    i == bytes.len()
+}
+
 /// Parses the string form used by a JSON deserializer for numeric map keys.
 fn parse_key_number<E, T>(value: &str) -> Result<T, E>
 where
@@ -654,8 +694,8 @@ where
     T: core::str::FromStr,
     T::Err: fmt::Display,
 {
-    if !matches!(value.as_bytes().first(), Some(b'0'..=b'9' | b'-')) {
-        return Err(E::custom("numeric map key must start with a digit or `-`"));
+    if !is_valid_json_number(value) {
+        return Err(E::custom("invalid JSON numeric map key"));
     }
     value.parse().map_err(E::custom)
 }
@@ -874,6 +914,7 @@ where
 #[cfg(test)]
 mod tests {
     use alloc::collections::BTreeMap;
+    use alloc::string::ToString;
     use alloc::vec;
 
     use serde::Deserialize;
@@ -887,5 +928,25 @@ mod tests {
         let values: BTreeMap<u32, u32> = Deserialize::deserialize(content.into_deserializer::<Error>()).unwrap();
 
         assert_eq!(values, BTreeMap::from([(42, 7)]));
+    }
+
+    #[test]
+    fn replay_parses_boolean_map_keys() {
+        let content = LocalTaggedContent::Map(vec![
+            (LocalTaggedContent::Str("true"), LocalTaggedContent::U8(1)),
+            (LocalTaggedContent::Str("false"), LocalTaggedContent::U8(2)),
+        ]);
+        let values: BTreeMap<bool, u8> = Deserialize::deserialize(content.into_deserializer::<Error>()).unwrap();
+
+        assert_eq!(values, BTreeMap::from([(true, 1), (false, 2)]));
+    }
+
+    #[test]
+    fn replay_rejects_non_json_numeric_map_keys() {
+        for bad_key in ["+1", "01", "-01", "1.", "1e"] {
+            let content = LocalTaggedContent::Map(vec![(LocalTaggedContent::Str(bad_key), LocalTaggedContent::U8(1))]);
+            let err = BTreeMap::<i32, u8>::deserialize(content.into_deserializer::<Error>()).unwrap_err();
+            assert!(!err.to_string().is_empty());
+        }
     }
 }
