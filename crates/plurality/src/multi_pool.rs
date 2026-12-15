@@ -130,6 +130,65 @@ mod reservation_tests {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_directory_reports_room_for_both_reservations() {
+        let dir = RouteDirectory::<Global>::new();
+        assert!(!dir.pool_has_room());
+        assert!(!dir.layout_has_room());
+        assert!(!dir.has_room());
+
+        let _pool_reservation = dir.reserve_pool().unwrap();
+        assert!(dir.pool_has_room());
+        assert!(!dir.layout_has_room());
+        assert!(!dir.has_room());
+
+        let dir = RouteDirectory::<Global>::new();
+        let _layout_reservation = dir.reserve_layout().unwrap();
+        assert!(!dir.pool_has_room());
+        assert!(dir.layout_has_room());
+        assert!(!dir.has_room());
+
+        let _pool_reservation = dir.reserve_pool().unwrap();
+        assert!(dir.pool_has_room());
+        assert!(dir.layout_has_room());
+        assert!(dir.has_room());
+    }
+
+    #[test]
+    fn unrepresentable_layout_has_no_routing_pool_or_sizing() {
+        let pool = MultiPool::<Global>::new();
+        // This layout fits `Layout` but cannot also carry the pool's slot metadata.
+        let unrepresentable = Layout::from_size_align(isize::MAX as usize - 1, 1).unwrap();
+
+        assert!(matches!(
+            pool.pool_for_layout(unrepresentable),
+            Err(AllocError::UNREPRESENTABLE_LAYOUT)
+        ));
+        assert!(!pool.with_layout(unrepresentable, |_| true, || false));
+        assert_eq!(
+            pool.sizing_for_layout(unrepresentable),
+            LayoutSizing {
+                chunk_size: 0,
+                max_chunks: 0,
+            }
+        );
+    }
+}
+
+/// Effective per-layout chunk dimensions resolved by a [`MultiPool`].
+///
+/// Keeping the related values named prevents callers from confusing slot count
+/// with chunk count at the internal sizing boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutSizing {
+    chunk_size: u32,
+    max_chunks: u32,
+}
+
 /// Chunk sizing shared by every layout pool a [`MultiPool`] creates.
 ///
 /// A byte target lets layouts of very different sizes commit comparable memory
@@ -409,8 +468,14 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// to grow the directory in the meantime.
     #[inline]
     fn pool_for<T>(&self) -> Result<LayoutPoolRef<A>, AllocError> {
+        self.pool_for_layout(Layout::new::<T>())
+    }
+
+    /// Finds or creates the pool for a value layout.
+    #[inline]
+    fn pool_for_layout(&self, layout: Layout) -> Result<LayoutPoolRef<A>, AllocError> {
         // Step 1: scan for an existing entry.
-        let layout = crate::geometry::routing_key(Layout::new::<T>()).ok_or(AllocError::UNREPRESENTABLE_LAYOUT)?;
+        let layout = crate::geometry::routing_key(layout).ok_or(AllocError::UNREPRESENTABLE_LAYOUT)?;
         match self.lookup(layout) {
             Some(found) => Ok(found),
             None => self.install(layout),
@@ -637,7 +702,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// creates a layout pool. Zero for a layout too large to pool at all.
     #[must_use]
     pub fn chunk_size_of<T>(&self) -> u32 {
-        self.sizing_of::<T>().map_or(0, |(chunk_size, _max_chunks)| chunk_size)
+        self.sizing_for_layout(Layout::new::<T>()).chunk_size
     }
 
     /// Returns the effective chunk cap for `T`'s layout.
@@ -645,7 +710,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// The result is zero for a layout too large to pool at all.
     #[must_use]
     pub fn max_chunks_of<T>(&self) -> u32 {
-        self.sizing_of::<T>().map_or(0, |(_chunk_size, max_chunks)| max_chunks)
+        self.sizing_for_layout(Layout::new::<T>()).max_chunks
     }
 
     /// Chunks held for `T`'s layout. Zero for an unseen layout.
@@ -700,7 +765,12 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// The view is copied out before `found` runs, so neither closure executes
     /// while a directory borrow is live.
     fn with_layout_of<T, R>(&self, found: impl FnOnce(LayoutPoolRef<A>) -> R, absent: impl FnOnce() -> R) -> R {
-        let Some(layout) = crate::geometry::routing_key(Layout::new::<T>()) else {
+        self.with_layout(Layout::new::<T>(), found, absent)
+    }
+
+    /// Applies `found` to an existing layout pool, or calls `absent`.
+    fn with_layout<R>(&self, layout: Layout, found: impl FnOnce(LayoutPoolRef<A>) -> R, absent: impl FnOnce() -> R) -> R {
+        let Some(layout) = crate::geometry::routing_key(layout) else {
             return absent();
         };
         match self.lookup(layout) {
@@ -709,16 +779,27 @@ impl<A: Allocator + Clone> MultiPool<A> {
         }
     }
 
-    /// Resolves effective chunk sizing from one normalized lookup.
-    fn sizing_of<T>(&self) -> Option<(u32, u32)> {
-        let layout = crate::geometry::routing_key(Layout::new::<T>())?;
+    /// Resolves effective chunk sizing for a value layout.
+    fn sizing_for_layout(&self, layout: Layout) -> LayoutSizing {
+        let Some(layout) = crate::geometry::routing_key(layout) else {
+            return LayoutSizing {
+                chunk_size: 0,
+                max_chunks: 0,
+            };
+        };
         if let Some(pool) = self.lookup(layout) {
-            return Some((pool.chunk_size(), pool.max_chunks()));
+            return LayoutSizing {
+                chunk_size: pool.chunk_size(),
+                max_chunks: pool.max_chunks(),
+            };
         }
 
         let stride = crate::geometry::stride(layout.size(), layout.align());
         let chunk_size = crate::layout_pool::effective_chunk_size(layout, self.sizing.slots_for(stride));
-        Some((chunk_size, crate::layout_pool::effective_max_chunks(chunk_size, self.max_chunks)))
+        LayoutSizing {
+            chunk_size,
+            max_chunks: crate::layout_pool::effective_max_chunks(chunk_size, self.max_chunks),
+        }
     }
 
     // Every entry point below moves its value — or its construction closure —

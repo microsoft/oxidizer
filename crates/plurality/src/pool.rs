@@ -62,15 +62,20 @@ mod growth_tests {
     #[cfg(not(loom))]
     #[test]
     fn real_growth_passes_the_actual_chunk_size_to_the_slot_ceiling_policy() {
-        let mut pool = Pool::<u32>::builder().chunk_size(4).build();
-        pool.set_growth_slot_limit(12);
-        let values: alloc::vec::Vec<_> = (0..12).map(|value| pool.try_alloc_box(value).unwrap()).collect();
-        assert_eq!(pool.chunks_allocated(), 3);
-        assert!(pool.try_alloc_box(13).unwrap_err().is_capacity_exhausted());
-        assert_eq!(
-            values.iter().map(|value| **value).collect::<alloc::vec::Vec<_>>(),
-            (0..12).collect::<alloc::vec::Vec<_>>()
-        );
+        // The exact multiple catches decreasing the ceiling or increasing the
+        // divisor. The next lower value catches increasing the ceiling.
+        for slot_limit in [12, 15] {
+            let mut pool = Pool::<u32>::builder().chunk_size(4).build();
+            pool.set_growth_slot_limit(slot_limit);
+
+            let values: alloc::vec::Vec<_> = (0..12).map(|value| pool.try_alloc_box(value).unwrap()).collect();
+            assert_eq!(pool.chunks_allocated(), 3);
+            assert!(pool.try_alloc_box(13).unwrap_err().is_capacity_exhausted());
+            assert_eq!(
+                values.iter().map(|value| **value).collect::<alloc::vec::Vec<_>>(),
+                (0..12).collect::<alloc::vec::Vec<_>>()
+            );
+        }
     }
 }
 

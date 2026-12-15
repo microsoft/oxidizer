@@ -96,9 +96,12 @@ mod tests {
     #[test]
     fn unrepresentable_layout_is_capacity_exhaustion_with_a_distinct_message() {
         let error = AllocError::UNREPRESENTABLE_LAYOUT;
+        let message = error.to_string();
 
         assert!(error.is_capacity_exhausted());
         assert!(!error.is_allocator_failure());
-        assert_ne!(error.to_string(), AllocError::CAPACITY_EXHAUSTED.to_string());
+        assert_eq!(message, "the requested layout cannot be represented as a pool slot");
+        assert_ne!(message, AllocError::CAPACITY_EXHAUSTED.to_string());
+        assert_ne!(message, AllocError::ALLOCATOR_FAILED.to_string());
     }
 }
