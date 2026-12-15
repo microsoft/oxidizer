@@ -667,8 +667,9 @@
 //!
 //! The client supports two TLS backends:
 //!
-//! - `rustls` is the default. It uses [`rustls`](https://docs.rs/rustls) with the
-//!   [`aws-lc-rs`](https://docs.rs/aws-lc-rs) crypto provider. The `tls` feature enables it.
+//! - `rustls` is the default backend. The `tls` feature provides the
+//!   [`aws-lc-rs`](https://docs.rs/aws-lc-rs) crypto provider as a fallback.
+//!   An application-installed [`rustls`](https://docs.rs/rustls) provider takes priority over that fallback.
 //! - `native-tls` uses `SChannel` on Windows, Security Framework on `macOS`, and `OpenSSL` on
 //!   Linux. It is selected when `native-tls` is enabled without `rustls`.
 //!
@@ -703,6 +704,30 @@
 //! ```toml
 //! fetch = { version = "*", features = ["tls", "tokio"] }
 //! ```
+//!
+//! The `rustls` feature alone does not select a crypto provider. If your application previously
+//! used `tokio,rustls` for automatic `aws-lc-rs` defaults, change its features to `tokio,tls`.
+//!
+//! To use ring without `aws-lc-rs` dependencies, enable `tokio,rustls` and select ring on a direct rustls dependency:
+//!
+//! ```toml
+//! fetch = { version = "*", default-features = false, features = ["tokio", "rustls"] }
+//! rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+//! ```
+//!
+//! At application startup, install ring before you build a Tokio client.
+//! This snippet requires the direct dependency with the `ring` feature shown above:
+//!
+//! ```rust,ignore
+//! rustls::crypto::ring::default_provider()
+//!     .install_default()
+//!     .expect("install the application crypto provider only once, before building clients");
+//! ```
+//!
+//! The transport does not install a process-wide provider. Without an installed provider or the
+//! `tls` fallback, supply complete configuration through [`TlsOptions::builder_rustls()`](tls::TlsOptions::builder_rustls).
+//! Set both its crypto provider and certificate verifier, or convert a pre-built `rustls::ClientConfig` into `TlsOptions`.
+//! Complete per-client configuration does not require a process-wide provider.
 //!
 //! Enable `native-tls` and `tokio` to use native TLS:
 //!
@@ -767,17 +792,17 @@
 //! ```
 //!
 //! - `tokio` enables the Tokio runtime integration. Combine it with `rustls`, `native-tls`, or the
-//!   `tls` alias to provide `HttpClient::builder_tokio`,
+//!   `tls` feature to provide `HttpClient::builder_tokio`,
 //!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
 //!   TLS feature even when the client permits HTTP.
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
 //!
-//! - `tls` enables HTTPS through `rustls` and the `aws-lc-rs` crypto provider. It is an alias for
-//!   `rustls`.
+//! - `tls` enables `rustls` and an `aws-lc-rs` fallback when no process-wide provider is installed.
 //!
-//! - `rustls` enables the default TLS backend with `aws-lc-rs`.
+//! - `rustls` enables the provider-neutral rustls backend. Install a provider or supply complete
+//!   per-client TLS configuration.
 //!
 //! - `native-tls` enables `SChannel` on Windows, Security Framework on `macOS`, and `OpenSSL` on
 //!   Linux. If both TLS backends are enabled, `rustls` is the default. Use

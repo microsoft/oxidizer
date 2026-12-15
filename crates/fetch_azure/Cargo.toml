@@ -55,7 +55,7 @@ async-trait = { workspace = true }
 azure_core = { workspace = true }
 azure_identity = { workspace = true }
 azure_storage_blob = { workspace = true, features = ["tokio"] }
-fetch = { path = "../fetch", features = ["test-util", "tokio", "rustls"] }
+fetch = { path = "../fetch", features = ["test-util", "tokio", "tls"] }
 futures = { workspace = true, features = ["std"] }
 tick = { path = "../tick", features = ["tokio"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
