@@ -3,22 +3,32 @@
 
 //! [`LocalVec::splice`] and its [`LocalSplice`] iterator.
 
+use core::any::type_name;
 use core::fmt;
 use core::iter::FusedIterator;
 use core::ops::RangeBounds;
 
 use allocator_api2::alloc::Allocator;
 
-use super::LocalVec;
+use crate::vec::{LocalDrain, LocalVec};
 
 impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     /// Replace the elements in `range` with `replace_with`'s contents.
     ///
     /// Returns an iterator over the removed elements. Mirrors
     /// [`std::vec::Vec::splice`], including its **lazy** semantics: the removal
-    /// is finalized and the replacement inserted when the returned [`LocalSplice`]
-    /// is dropped, and `replace_with` is consumed then. The work is done in
-    /// the vector's own arena storage with no temporary heap allocation.
+    /// is finalized and the replacement inserted when the returned
+    /// [`LocalSplice`] is dropped. `replace_with` is converted to an iterator
+    /// immediately, but its elements are pulled only while the adapter is
+    /// dropped. The work is done in the vector's own arena storage with no
+    /// temporary heap allocation.
+    ///
+    /// If iteration or allocation panics, elements already accepted from the
+    /// replacement remain inserted; the operation does not roll them back.
+    ///
+    /// Forgetting the adapter skips replacement iteration and splice cleanup
+    /// and leaves the replacement iterator and its remaining values
+    /// unconsumed. The removed range then follows [`LocalVec::drain`].
     ///
     /// # Panics
     ///
@@ -54,6 +64,11 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
 ///
 /// Yields the removed elements (double-ended). The replacement is inserted
 /// when this iterator is dropped.
+///
+/// This adapter is not [`UnwindSafe`](core::panic::UnwindSafe) because it
+/// owns an exclusive drain and a caller-provided replacement iterator. A
+/// shared reference is [`RefUnwindSafe`](core::panic::RefUnwindSafe) when the
+/// iterator, element, and allocator types provide that guarantee.
 /// ```
 /// use multitude::LocalArena;
 /// use multitude::vec::LocalSplice;
@@ -65,13 +80,13 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
 /// assert_eq!(splice.next(), Some(1));
 /// ```
 pub struct LocalSplice<'d, 'a, I: Iterator, A: Allocator + Clone> {
-    drain: super::LocalDrain<'d, 'a, I::Item, A>,
+    drain: LocalDrain<'d, 'a, I::Item, A>,
     replace_with: I,
 }
 
 impl<I: Iterator, A: Allocator + Clone> fmt::Debug for LocalSplice<'_, '_, I, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalSplice").field("remaining", &self.drain.len()).finish()
+        f.debug_struct(type_name::<Self>()).field("remaining", &self.drain.len()).finish()
     }
 }
 
@@ -104,20 +119,40 @@ impl<I: Iterator, A: Allocator + Clone> Drop for LocalSplice<'_, '_, I, A> {
         // 2. Close the gap so the vector is contiguous (`[0, insert_at) ++
         //    tail`); `insert_at` is where the replacement goes.
         // SAFETY: step 1 fully consumed the drained range.
-        let (mut vec_ptr, insert_at) = unsafe { self.drain.close_tail() };
+        let (mut vec, insert_at) = unsafe { self.drain.close_tail() };
         // SAFETY: the source vector is live and uniquely borrowed through the
         // drain for the duration of this drop.
-        let vec = unsafe { vec_ptr.as_mut() };
+        let vec = unsafe { vec.as_mut() };
 
-        // 3. Append the replacement after the tail (growing in place in the
-        //    arena, which preserves the contiguous `[0, len)` prefix), then
-        //    rotate it in front of the tail: `tail ++ repl` -> `repl ++ tail`.
+        // 3. Reserve the known lower bound and append the replacement after the
+        //    tail. Normal arena growth may relocate the buffer, after which the
+        //    guard rotates the contiguous tail-plus-replacement range. The guard
+        //    also performs that rotation during unwind, so accepted replacements
+        //    stay ordered when iteration or growth panics.
+        let lower = self.replace_with.size_hint().0;
         let before = vec.len();
+        let rotation = LocalSpliceRotationGuard { vec, insert_at, before };
+        rotation.vec.reserve(lower);
         for item in self.replace_with.by_ref() {
-            vec.push(item);
+            rotation.vec.push(item);
         }
-        // `rotate_right(0)` is a no-op when the replacement was empty.
-        let added = vec.len() - before;
-        vec.as_mut_slice()[insert_at..].rotate_right(added);
+    }
+}
+
+/// Rotates accepted splice replacements into place during normal or panicking exit.
+struct LocalSpliceRotationGuard<'d, 'a, T, A: Allocator + Clone> {
+    /// Source vector exclusively borrowed by the enclosing splice drain.
+    vec: &'d mut LocalVec<'a, T, A>,
+    /// Position where accepted replacements belong.
+    insert_at: usize,
+    /// Length immediately before replacement elements were appended.
+    before: usize,
+}
+
+impl<T, A: Allocator + Clone> Drop for LocalSpliceRotationGuard<'_, '_, T, A> {
+    fn drop(&mut self) {
+        // `rotate_right(0)` is a no-op when no replacement was accepted.
+        let added = self.vec.len() - self.before;
+        self.vec.as_mut_slice()[self.insert_at..].rotate_right(added);
     }
 }

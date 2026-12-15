@@ -12,12 +12,14 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use allocator_api2::alloc::Allocator;
+use serde::Deserialize;
 use serde::de::{self, DeserializeSeed as _, Deserializer, Error as _, SeqAccess, Visitor};
 
-use super::{DeserializationLimits, LocalDeserializeIn, LocalDeserializeInSeed};
+use crate::de::{DeserializationLimits, LocalDeserializeIn, LocalDeserializeInSeed};
 use crate::vec::LocalVec;
 use crate::{LocalArena, LocalBox, LocalCow, LocalRc, SmartPointerPointee};
 
+/// Builds a temporary local vector before returning or freezing an arena slice.
 struct LocalSliceVisitor<'de, T, A: Allocator + Clone> {
     arena: &'de LocalArena<A>,
     marker: PhantomData<fn() -> T>,
@@ -61,7 +63,7 @@ macro_rules! deserialize_via_serde {
                 where
                     D: Deserializer<'de>,
                 {
-                    serde::Deserialize::deserialize(deserializer)
+                    Deserialize::deserialize(deserializer)
                 }
             }
         )+
@@ -565,6 +567,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
 
 #[cfg(test)]
 mod tests {
+    use serde::de::value::{Error, SeqDeserializer, StrDeserializer};
+
     use crate::strings::LocalString;
     use crate::vec::LocalVec;
     use crate::{LocalArena, LocalBox, LocalRc};
@@ -588,12 +592,21 @@ mod tests {
     }
 
     #[test]
-    fn local_growable_types_borrow_the_supplied_arena() {
+    fn local_string_deserializes_from_a_generic_deserializer() {
         let arena = LocalArena::new();
-        let text: LocalString<'_, _> = arena.deserialize_json("\"text\"").unwrap();
-        let values: LocalVec<'_, u64> = arena.deserialize_json("[2,3,5]").unwrap();
+        let text: LocalString<'_, _> = arena.deserialize(StrDeserializer::<Error>::new("text")).unwrap();
 
         assert_eq!(text.as_str(), "text");
+    }
+
+    #[test]
+    fn local_vector_deserializes_from_a_generic_deserializer() {
+        let arena = LocalArena::new();
+        let values: LocalVec<'_, u64> = arena
+            .deserialize(SeqDeserializer::<_, Error>::new([2_u64, 3, 5].into_iter()))
+            .unwrap();
+
+        assert!(core::ptr::eq(values.arena(), &raw const arena));
         assert_eq!(values.as_slice(), &[2, 3, 5]);
     }
 }

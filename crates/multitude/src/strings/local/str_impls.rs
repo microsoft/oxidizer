@@ -1,16 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Ergonomic / string-specific impls for [`LocalRc<str, A>`](crate::LocalRc)
-//! and [`LocalBox<str, A>`](crate::LocalBox).
+//! Access, comparison, and conversion implementations for local UTF-8 owners.
 //!
-//! Adds inherent `as_str` accessors, comparison with bare `str` / `&str`,
-//! the `LocalRc<str> ↔ LocalRc<[u8]>` zero-copy retag, and a string-flavoured
-//! `serde::Serialize`. The generic `LocalRc<T>` / `LocalBox<T>` impls already
-//! cover `Clone`, `Drop`, `Deref<Target = str>`, `AsRef`, `Borrow`,
-//! `Debug`, `Display`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`,
-//! `Pointer`, and `Unpin`.
+//! This module adds accessors, comparisons, and one-way zero-copy conversions
+//! from string owners to byte-slice owners. See [`LocalRc`] and [`LocalBox`]
+//! for their generic trait implementations.
 
+use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
@@ -44,12 +41,10 @@ impl<A: Allocator + Clone> PartialEq<&str> for LocalRc<str, A> {
 }
 
 impl<A: Allocator + Clone> From<LocalRc<str, A>> for LocalRc<[u8], A> {
-    /// Convert an [`LocalRc<str, A>`](crate::LocalRc) into an [`LocalRc<[u8], A>`](crate::LocalRc)
-    /// without copying. See [`From<LocalRc<str, A>> for LocalRc<[u8], A>`](crate::LocalRc).
+    /// Reuses the string's UTF-8 bytes without copying.
     fn from(s: LocalRc<str, A>) -> Self {
-        use core::mem::ManuallyDrop;
-        let me = ManuallyDrop::new(s);
-        let thin: NonNull<u8> = me.thin_ptr();
+        let s = ManuallyDrop::new(s);
+        let thin: NonNull<u8> = s.thin_ptr();
         // SAFETY: `str` and `[u8]` share layout and metadata (the `usize` byte
         // length) and the non-atomic strong-count prefix; `ManuallyDrop`
         // transfers the chunk `+1` to the new `LocalRc<[u8]>` and `thin_ptr` keeps
@@ -87,13 +82,10 @@ impl<A: Allocator + Clone> LocalBox<str, A> {
 }
 
 impl<A: Allocator + Clone> From<LocalBox<str, A>> for LocalBox<[u8], A> {
-    /// Convert a [`LocalBox<str, A>`](crate::LocalBox) into a
-    /// [`LocalBox<[u8], A>`](crate::LocalBox) without copying — the same UTF-8 bytes,
-    /// viewed as `[u8]`. **O(1)**.
+    /// Reuses the string's UTF-8 bytes without copying. **O(1)**.
     fn from(s: LocalBox<str, A>) -> Self {
-        use core::mem::ManuallyDrop;
-        let me = ManuallyDrop::new(s);
-        let thin: NonNull<u8> = me.thin_ptr();
+        let s = ManuallyDrop::new(s);
+        let thin: NonNull<u8> = s.thin_ptr();
         // SAFETY: `str` and `[u8]` share layout and metadata (the `usize` byte
         // length); `LocalBox` carries no strong count. `ManuallyDrop` transfers the
         // chunk `+1` to the new `LocalBox<[u8]>` and `thin_ptr` keeps chunk-wide

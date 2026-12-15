@@ -11,7 +11,13 @@
 //! with [`LocalArena`](crate::LocalArena). The local derive uses the same
 //! field attributes as [`DeserializeIn`](derive@DeserializeIn), but its arena
 //! borrow is tied to the deserializer input lifetime so local growable values
-//! can retain the supplied storage directly.
+//! can retain the supplied storage directly. Local tagged and untagged enums
+//! first capture replay data in ordinary heap storage; this temporary capture
+//! is separate from the arena-backed result. Borrowed values can remain in the
+//! input, while owned values use ordinary `String`, `Vec`, and `Box` storage.
+//! Untagged replay may clone the capture while another attempt remains and
+//! requires a self-describing input that supports
+//! [`serde::de::Deserializer::deserialize_any`].
 //!
 //! ```
 //! # #[cfg(feature = "serde_json")]
@@ -275,19 +281,19 @@ pub mod __private {
     pub use serde;
 }
 
+/// Supplies the shared generator's expected names for local derive expansion.
 #[doc(hidden)]
 pub mod __local_private {
-    pub use super::{
+    pub use crate::LocalArena as Arena;
+    pub use crate::de::local_tagged::LocalTaggedContent;
+    pub use crate::de::{
         LocalDeserializeIn as DeserializeIn, LocalDeserializeInSeed as DeserializeInSeed, LocalDeserializeSeed as DeserializeSeed,
     };
-    pub use crate::LocalArena as Arena;
 
     pub mod __private {
         pub use allocator_api2;
         pub use serde;
     }
-
-    pub use super::local_tagged::LocalTaggedContent;
 }
 
 /// Derive arena-aware deserialization for a type.
@@ -311,6 +317,11 @@ pub mod __local_private {
 /// # }
 /// ```
 pub use multitude_macros::DeserializeIn;
+/// Derive [`LocalDeserializeIn`] for types stored in a single-threaded arena.
+///
+/// See the [`LocalDeserializeIn` derive example](LocalDeserializeIn#derive-example).
+/// Untagged enums require a self-describing input that supports
+/// [`serde::de::Deserializer::deserialize_any`].
 pub use multitude_macros::LocalDeserializeIn;
 
 impl<'de, A: Allocator + Clone> DeserializeIn<'de, A> for Cow<'de, str, A> {

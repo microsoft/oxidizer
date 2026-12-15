@@ -42,7 +42,7 @@ impl<I: IntoIterator + Sized> CollectIn for I {}
 /// families into one scope, such as with `use multitude::vec::*;`, makes
 /// `.collect_in()` calls ambiguous (`E0034`).
 pub trait LocalCollectIn: IntoIterator + Sized {
-    /// Collects this iterator, allocating into `arena`.
+    /// Collects into the return type, allocating in the supplied local arena.
     fn collect_in<'a, A: Allocator + Clone, C: LocalFromIteratorIn<'a, Self::Item, A>>(self, arena: &'a LocalArena<A>) -> C {
         C::from_iter_in(self, arena)
     }

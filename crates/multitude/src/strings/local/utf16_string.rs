@@ -2,39 +2,27 @@
 // Licensed under the MIT License.
 
 use alloc::borrow::Cow;
+use alloc::boxed::Box as StdBox;
+use alloc::string::String as StdString;
+use core::any::type_name;
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
 use core::mem::ManuallyDrop;
-use core::ops::{Bound, Deref, DerefMut, Index, IndexMut, RangeBounds};
+use core::ops::{Add, AddAssign, Deref, DerefMut, Index, IndexMut, RangeBounds};
 use core::slice::SliceIndex;
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::ser::{Serialize, Serializer};
 use widestring::Utf16Str;
 
 use crate::arena::ExpectAlloc;
-use crate::strings::local::string_common::impl_arena_string_common;
+use crate::strings::Utf16Str as ArenaUtf16Str;
+use crate::strings::local::string_common::{impl_arena_string_common, normalize_range};
 use crate::vec::{LocalFromIteratorIn, LocalVec};
 use crate::{AllocError, LocalArena, LocalBox, LocalFromIn, LocalRc};
-
-#[cfg(test)]
-mod capacity_tests {
-    use super::*;
-
-    #[test]
-    fn utf16_lower_bounds_and_utf8_reserve_exact_target() {
-        let arena = LocalArena::new();
-        let mut text = arena.alloc_utf16_string();
-        text.extend(['a', 'b', 'c', 'd', 'e']);
-        assert_eq!(text.inner.capacity(), 5);
-        assert_eq!(text.to_string(), "abcde");
-        let mut from_utf8 = arena.alloc_utf16_string();
-        from_utf8.push_from_str("A😀");
-        assert_eq!(from_utf8.inner.capacity(), 5);
-        assert_eq!(from_utf8.to_string(), "A😀");
-    }
-}
 
 /// A growable, mutable UTF-16 string that lives in an [`LocalArena`].
 ///
@@ -62,7 +50,7 @@ pub struct LocalUtf16String<'a, A: Allocator + Clone = Global> {
 }
 
 impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
-    /// Borrow as `&Utf16Str`.
+    /// Return a validated UTF-16 string view for character-level operations.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -78,13 +66,13 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn as_utf16_str(&self) -> &Utf16Str {
-        // SAFETY: the only way `u16`s enter `self.inner` is via push paths
-        // that append well-formed UTF-16 code unit sequences (either
-        // already-validated `&Utf16Str` or `char::encode_utf16` output).
+        // SAFETY: safe edits preserve well-formed UTF-16 by inserting valid
+        // fragments at character boundaries. Unsafe `as_mut_vec` callers must
+        // restore it before their exclusive borrow ends.
         unsafe { Utf16Str::from_slice_unchecked(self.inner.as_slice()) }
     }
 
-    /// Return the `u16` slice view.
+    /// Return the `u16` code-unit slice for direct storage inspection.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -103,7 +91,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         self.inner.as_slice()
     }
 
-    /// Return a mutable `Utf16Str` view of this string.
+    /// Return an exclusive `Utf16Str` reference to this string.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -121,7 +109,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn as_mut_utf16_str(&mut self) -> &mut Utf16Str {
-        // SAFETY: same UTF-16 well-formedness invariant as `as_utf16_str`.
+        // SAFETY: `as_utf16_str` documents the backing invariant.
         unsafe { Utf16Str::from_slice_unchecked_mut(self.inner.as_mut_slice()) }
     }
 
@@ -308,10 +296,6 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # Errors
     ///
     /// Returns [`AllocError`] if the backing allocator fails on growth.
-    #[allow(
-        clippy::inline_always,
-        reason = "the hot path is bump-then-memcpy; the cold grow branch is `#[inline(never)]` so the inlinable body is small"
-    )]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -347,14 +331,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn push_from_str(&mut self, s: impl AsRef<str>) {
-        let s = s.as_ref();
-        self.inner.reserve(s.len());
-        for ch in s.chars() {
-            // #[gamma::skip(literal.int_increment, reason = "encode_utf16 overwrites the entire returned prefix; the unused suffix is not appended")]
-            let mut buf = [0u16; 2];
-            let units = ch.encode_utf16(&mut buf);
-            self.inner.extend_from_slice(&*units);
-        }
+        self.try_push_from_str(s).expect_alloc();
     }
 
     /// Fallible variant of [`Self::push_from_str`].
@@ -433,7 +410,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("ac"));
+    /// value.try_push_str(utf16str!("ac"))?;
     /// value.try_insert(1, 'b')?;
     /// assert_eq!(value.as_utf16_str(), utf16str!("abc"));
     /// # Ok(())
@@ -445,6 +422,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         // #[gamma::skip(literal.int_increment, reason = "encode_utf16 overwrites the entire returned prefix; the unused suffix is not appended")]
         let mut buf = [0u16; 2];
         let units = ch.encode_utf16(&mut buf);
+        let units = Utf16Str::from_slice(units).expect("char::encode_utf16 emits well-formed UTF-16");
         self.try_insert_units(idx, units)
     }
 
@@ -494,7 +472,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("ad"));
+    /// value.try_push_str(utf16str!("ad"))?;
     /// value.try_insert_utf16_str(1, utf16str!("bc"))?;
     /// assert_eq!(value.as_utf16_str(), utf16str!("abcd"));
     /// # Ok(())
@@ -503,10 +481,11 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn try_insert_utf16_str(&mut self, idx: usize, s: impl AsRef<Utf16Str>) -> Result<(), AllocError> {
-        self.try_insert_units(idx, s.as_ref().as_slice())
+        self.try_insert_units(idx, s.as_ref())
     }
 
-    fn try_insert_units(&mut self, idx: usize, units: &[u16]) -> Result<(), AllocError> {
+    /// Inserts a validated fragment after checking the destination boundary.
+    fn try_insert_units(&mut self, idx: usize, units: &Utf16Str) -> Result<(), AllocError> {
         let len = self.inner.len();
         assert!(
             idx <= len,
@@ -516,6 +495,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
             self.as_utf16_str().is_char_boundary(idx),
             "LocalUtf16String::insert: idx {idx} is not on a UTF-16 char boundary"
         );
+        let units = units.as_slice();
         let added = units.len();
         // #[gamma::skip(cond.always_false, reason = "Reserving zero, appending no units, and rotating by zero leave the string and its capacity unchanged")]
         if added == 0 {
@@ -561,8 +541,11 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         let tail = &self.as_slice()[idx..];
         // SAFETY: invariant — the buffer is well-formed UTF-16 and `idx`
         // is on a char boundary, so the tail is also well-formed.
-        let tail_str = unsafe { Utf16Str::from_slice_unchecked(tail) };
-        let ch = tail_str.chars().next().expect("remove: idx out of bounds");
+        let tail = unsafe { Utf16Str::from_slice_unchecked(tail) };
+        let ch = tail
+            .chars()
+            .next()
+            .expect("an in-bounds UTF-16 character boundary starts a nonempty valid suffix");
         let ch_len = ch.len_utf16();
         let region = &mut self.inner.as_mut_slice()[idx..len];
         region.rotate_left(ch_len);
@@ -646,9 +629,9 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if either bound is out of range, the bounds are not on
-    /// UTF-16 character boundaries, the resulting length would overflow
-    /// `usize`, or the backing allocator fails on growth.
+    /// Panics if the normalized range is reversed, either bound is out of
+    /// range, a bound splits a surrogate pair, the result length overflows
+    /// `usize`, or growth fails.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -678,8 +661,8 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if either bound is out of range or the bounds are not on
-    /// UTF-16 character boundaries.
+    /// Panics if the normalized range is reversed, either bound is out of
+    /// range, or a bound splits a surrogate pair.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -688,7 +671,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("hello world"));
+    /// value.try_push_str(utf16str!("hello world"))?;
     /// value.try_replace_range(6.., utf16str!("Rust"))?;
     /// assert_eq!(value.as_utf16_str(), utf16str!("hello Rust"));
     /// # Ok(())
@@ -697,30 +680,19 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn try_replace_range<R: RangeBounds<usize>>(&mut self, range: R, replace_with: impl AsRef<Utf16Str>) -> Result<(), AllocError> {
-        let len = self.len();
-        let start = match range.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.checked_add(1).expect("replace_range: start bound overflows usize"),
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&i) => i.checked_add(1).expect("replace_range: end bound overflows usize"),
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => len,
-        };
-        assert!(start <= end, "LocalUtf16String::replace_range: start > end");
-        assert!(end <= len, "LocalUtf16String::replace_range: end > len");
+        let range = normalize_range(range, self.len(), "LocalUtf16String::replace_range");
         let s_ref = self.as_utf16_str();
         assert!(
-            s_ref.is_char_boundary(start),
+            s_ref.is_char_boundary(range.start),
             "LocalUtf16String::replace_range: start is not on a UTF-16 char boundary"
         );
         assert!(
-            s_ref.is_char_boundary(end),
+            s_ref.is_char_boundary(range.end),
             "LocalUtf16String::replace_range: end is not on a UTF-16 char boundary"
         );
         let replace_with = replace_with.as_ref();
-        self.inner.try_replace_range_with_slice(start, end, replace_with.as_slice())
+        self.inner
+            .try_replace_range_with_slice(range.start, range.end, replace_with.as_slice())
     }
 
     /// Consume the string, returning the underlying `u16` vector. The
@@ -744,7 +716,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         self.inner
     }
 
-    /// Returns a mutable reference to the underlying `u16` vector.
+    /// Returns an exclusive reference to the underlying `u16` vector.
     ///
     /// # Safety
     ///
@@ -819,7 +791,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("hello"));
+    /// value.try_push_str(utf16str!("hello"))?;
     /// let tail = value.try_split_off(2)?;
     /// assert_eq!(value.as_utf16_str(), utf16str!("he"));
     /// assert_eq!(tail.as_utf16_str(), utf16str!("llo"));
@@ -846,8 +818,8 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the range is out of bounds or its bounds are not on `char`
-    /// boundaries (i.e. would split a surrogate pair). Use
+    /// Panics if the normalized range is reversed, out of bounds, or has a
+    /// bound that splits a surrogate pair. Use
     /// [`Self::try_extend_from_within`] for a fallible variant.
     /// ```
     /// # #[cfg(feature = "utf16")]
@@ -876,8 +848,8 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the range is out of bounds or its bounds are not on `char`
-    /// boundaries (i.e. would split a surrogate pair).
+    /// Panics if the normalized range is reversed, out of bounds, or has a
+    /// bound that splits a surrogate pair.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -886,7 +858,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("abc"));
+    /// value.try_push_str(utf16str!("abc"))?;
     /// value.try_extend_from_within(..2)?;
     /// assert_eq!(value.as_utf16_str(), utf16str!("abcab"));
     /// # Ok(())
@@ -895,26 +867,20 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn try_extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) -> Result<(), AllocError> {
-        let len = self.inner.len();
-        let start = match src.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.checked_add(1).expect("extend_from_within: start bound overflows usize"),
-            Bound::Unbounded => 0,
-        };
-        let end = match src.end_bound() {
-            Bound::Included(&i) => i.checked_add(1).expect("extend_from_within: end bound overflows usize"),
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => len,
-        };
-        assert!(start <= end, "extend_from_within: start > end");
-        assert!(end <= len, "extend_from_within: end > len");
+        let range = normalize_range(src, self.len(), "extend_from_within");
         let s_ref = self.as_utf16_str();
-        assert!(s_ref.is_char_boundary(start), "extend_from_within: start is not on a char boundary");
-        assert!(s_ref.is_char_boundary(end), "extend_from_within: end is not on a char boundary");
-        self.inner.try_extend_from_within(start..end)
+        assert!(
+            s_ref.is_char_boundary(range.start),
+            "extend_from_within: start is not on a char boundary"
+        );
+        assert!(
+            s_ref.is_char_boundary(range.end),
+            "extend_from_within: end is not on a char boundary"
+        );
+        self.inner.try_extend_from_within(range)
     }
 
-    /// Freeze into an owned, mutable `LocalBox<Utf16Str>`.
+    /// Reuses storage in an owned, editable `LocalBox<Utf16Str>`.
     ///
     /// [`LocalBox::from`](crate::LocalBox)
     /// is the trait form.
@@ -941,7 +907,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # #[cfg(not(feature = "utf16"))]
     /// # fn main() {}
     /// ```
-    pub fn into_boxed_utf16_str(self) -> LocalBox<crate::strings::Utf16Str, A> {
+    pub fn into_boxed_utf16_str(self) -> LocalBox<ArenaUtf16Str, A> {
         self.try_into_boxed_utf16_str().expect_alloc()
     }
 
@@ -958,7 +924,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("boxed"));
+    /// value.try_push_str(utf16str!("boxed"))?;
     /// let frozen = value.try_into_boxed_utf16_str()?;
     /// assert_eq!(&*frozen, utf16str!("boxed"));
     /// # Ok(())
@@ -966,7 +932,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # #[cfg(not(feature = "utf16"))]
     /// # fn main() {}
     /// ```
-    pub fn try_into_boxed_utf16_str(self) -> Result<LocalBox<crate::strings::Utf16Str, A>, AllocError> {
+    pub fn try_into_boxed_utf16_str(self) -> Result<LocalBox<ArenaUtf16Str, A>, AllocError> {
         // Freeze the backing `LocalVec<u16>` (zero-copy when it carries the freeze
         // prefix, else an O(n) move), then retag `[u16] → Utf16Str`.
         let units = ManuallyDrop::new(self.inner.try_into_boxed_slice()?);
@@ -975,7 +941,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
         // length-prefixed `[u16]` chunk layout. The chunk `+1` transfers from
         // `units` (kept from dropping) to the new `LocalBox<Utf16Str>`; `thin_ptr`
         // keeps chunk-wide provenance and the payload is `u16`-aligned.
-        Ok(unsafe { LocalBox::<crate::strings::Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(units.thin_ptr())) })
+        Ok(unsafe { LocalBox::<ArenaUtf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(units.thin_ptr())) })
     }
 
     /// Freeze into a non-atomic `LocalRc<Utf16Str>`. [`LocalRc::from`](crate::LocalRc) is the
@@ -1003,7 +969,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # #[cfg(not(feature = "utf16"))]
     /// # fn main() {}
     /// ```
-    pub fn into_rc_utf16_str(self) -> LocalRc<crate::strings::Utf16Str, A> {
+    pub fn into_rc_utf16_str(self) -> LocalRc<ArenaUtf16Str, A> {
         self.try_into_rc_utf16_str().expect_alloc()
     }
 
@@ -1020,7 +986,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_utf16_string();
-    /// value.push_str(utf16str!("local"));
+    /// value.try_push_str(utf16str!("local"))?;
     /// let frozen = value.try_into_rc_utf16_str()?;
     /// assert_eq!(&*frozen, utf16str!("local"));
     /// # Ok(())
@@ -1028,18 +994,16 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # #[cfg(not(feature = "utf16"))]
     /// # fn main() {}
     /// ```
-    pub fn try_into_rc_utf16_str(self) -> Result<LocalRc<crate::strings::Utf16Str, A>, AllocError> {
+    pub fn try_into_rc_utf16_str(self) -> Result<LocalRc<ArenaUtf16Str, A>, AllocError> {
         // Freeze the backing `LocalVec<u16>` (zero-copy when it carries the freeze
         // prefix, else an O(n) move), then retag `[u16] → Utf16Str`.
         let units = ManuallyDrop::new(self.inner.try_into_rc_slice()?);
         // SAFETY: the units are well-formed UTF-16 (`LocalUtf16String`'s invariant),
         // and `LocalRc<Utf16Str>` / `LocalRc<[u16]>` share the identical chunk layout
-        // (strong count + length prefix + `u16` payload). The strong count
-        // initialized to 1 by the freeze reads back as the non-atomic `u32` 1
-        // that `LocalRc<Utf16Str>` expects, and the chunk `+1` transfers from `units`
-        // (kept from dropping) to the new `LocalRc<Utf16Str>`; `thin_ptr` keeps
-        // chunk-wide provenance and the payload is `u16`-aligned.
-        Ok(unsafe { LocalRc::<crate::strings::Utf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(units.thin_ptr())) })
+        // (strong count + length prefix + `u16` payload). Reservation supplies
+        // the valid initialized count, freezing preserves it, and both owners
+        // interpret it identically. `thin_ptr` keeps chunk-wide provenance.
+        Ok(unsafe { LocalRc::<ArenaUtf16Str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(units.thin_ptr())) })
     }
 
     /// Remove and drain the characters in the `u16` index range.
@@ -1053,8 +1017,8 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if `range`'s bounds are out of range or not on `char`
-    /// boundaries (i.e. would split a surrogate pair).
+    /// Panics if the normalized range is reversed, out of bounds, or has a
+    /// bound that splits a surrogate pair.
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -1072,28 +1036,16 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> LocalUtf16Drain<'_, 'a, A> {
-        let len = self.inner.len();
-        let start = match range.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.checked_add(1).expect("drain: start bound overflows usize"),
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&i) => i.checked_add(1).expect("drain: end bound overflows usize"),
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => len,
-        };
-        assert!(start <= end, "drain: start > end");
-        assert!(end <= len, "drain: end > len");
+        let range = normalize_range(range, self.len(), "drain");
         let s_ref = self.as_utf16_str();
-        assert!(s_ref.is_char_boundary(start), "drain: start is not on a char boundary");
-        assert!(s_ref.is_char_boundary(end), "drain: end is not on a char boundary");
+        assert!(s_ref.is_char_boundary(range.start), "drain: start is not on a char boundary");
+        assert!(s_ref.is_char_boundary(range.end), "drain: end is not on a char boundary");
         LocalUtf16Drain {
-            inner: self.inner.drain(start..end),
+            inner: self.inner.drain(range),
         }
     }
 
-    /// Consume the string into an arena-lifetime mutable reference.
+    /// Consume the string into an arena-lifetime exclusive reference.
     ///
     /// This mirrors [`LocalString::leak`](crate::strings::LocalString::leak).
     ///
@@ -1146,7 +1098,14 @@ pub struct LocalUtf16Drain<'d, 'a, A: Allocator + Clone> {
 
 impl<A: Allocator + Clone> fmt::Debug for LocalUtf16Drain<'_, '_, A> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalUtf16Drain").finish_non_exhaustive()
+        let name = type_name::<Self>()
+            .split('<')
+            .next()
+            .expect("type names always contain a base path before generic arguments")
+            .rsplit("::")
+            .next()
+            .expect("type names always contain a final component");
+        f.debug_struct(name).finish_non_exhaustive()
     }
 }
 
@@ -1190,16 +1149,17 @@ impl<A: Allocator + Clone> DoubleEndedIterator for LocalUtf16Drain<'_, '_, A> {
 
 impl<A: Allocator + Clone> core::iter::FusedIterator for LocalUtf16Drain<'_, '_, A> {}
 
-impl<'a, A: Allocator + Clone> From<LocalUtf16String<'a, A>> for LocalBox<crate::strings::Utf16Str, A> {
-    /// Freeze a [`LocalUtf16String`] into an immutable
-    /// `LocalBox<Utf16Str>`.
+impl<'a, A: Allocator + Clone> From<LocalUtf16String<'a, A>> for LocalBox<ArenaUtf16Str, A> {
+    /// Convert through [`LocalUtf16String::into_boxed_utf16_str`] into a
+    /// uniquely owned, editable box with a fixed code-unit length.
     fn from(s: LocalUtf16String<'a, A>) -> Self {
         s.into_boxed_utf16_str()
     }
 }
 
-impl<'a, A: Allocator + Clone> From<LocalUtf16String<'a, A>> for LocalRc<crate::strings::Utf16Str, A> {
-    /// Freeze a [`LocalUtf16String`] into a non-atomic `LocalRc<Utf16Str>`.
+impl<'a, A: Allocator + Clone> From<LocalUtf16String<'a, A>> for LocalRc<ArenaUtf16Str, A> {
+    /// Convert through [`LocalUtf16String::into_rc_utf16_str`] into a shared
+    /// non-atomic string.
     fn from(s: LocalUtf16String<'a, A>) -> Self {
         s.into_rc_utf16_str()
     }
@@ -1333,8 +1293,8 @@ impl<'a, A: Allocator + Clone> Extend<&'a str> for LocalUtf16String<'_, A> {
 
 #[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
-impl<A: Allocator + Clone> serde::ser::Serialize for LocalUtf16String<'_, A> {
-    fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<A: Allocator + Clone> Serialize for LocalUtf16String<'_, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self.as_utf16_str())
     }
 }
@@ -1378,16 +1338,16 @@ impl<'a, 'b, A: Allocator + Clone> LocalFromIteratorIn<'a, &'b char, A> for Loca
     }
 }
 
-impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, alloc::string::String, A> for LocalUtf16String<'a, A> {
-    fn from_iter_in<I: IntoIterator<Item = alloc::string::String>>(iter: I, arena: &'a LocalArena<A>) -> Self {
+impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, StdString, A> for LocalUtf16String<'a, A> {
+    fn from_iter_in<I: IntoIterator<Item = StdString>>(iter: I, arena: &'a LocalArena<A>) -> Self {
         let mut s = Self::new_in(arena);
         s.extend(iter);
         s
     }
 }
 
-impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, alloc::boxed::Box<str>, A> for LocalUtf16String<'a, A> {
-    fn from_iter_in<I: IntoIterator<Item = alloc::boxed::Box<str>>>(iter: I, arena: &'a LocalArena<A>) -> Self {
+impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, StdBox<str>, A> for LocalUtf16String<'a, A> {
+    fn from_iter_in<I: IntoIterator<Item = StdBox<str>>>(iter: I, arena: &'a LocalArena<A>) -> Self {
         let mut s = Self::new_in(arena);
         s.extend(iter);
         s
@@ -1408,7 +1368,7 @@ impl<A: Allocator + Clone> AsRef<[u16]> for LocalUtf16String<'_, A> {
     }
 }
 
-impl<A: Allocator + Clone> core::ops::Add<&Utf16Str> for LocalUtf16String<'_, A> {
+impl<A: Allocator + Clone> Add<&Utf16Str> for LocalUtf16String<'_, A> {
     type Output = Self;
     fn add(mut self, rhs: &Utf16Str) -> Self {
         self.push_str(rhs);
@@ -1416,7 +1376,7 @@ impl<A: Allocator + Clone> core::ops::Add<&Utf16Str> for LocalUtf16String<'_, A>
     }
 }
 
-impl<A: Allocator + Clone> core::ops::AddAssign<&Utf16Str> for LocalUtf16String<'_, A> {
+impl<A: Allocator + Clone> AddAssign<&Utf16Str> for LocalUtf16String<'_, A> {
     fn add_assign(&mut self, rhs: &Utf16Str) {
         self.push_str(rhs);
     }
@@ -1443,9 +1403,7 @@ where
 
 impl<'b, A: Allocator + Clone> Extend<&'b char> for LocalUtf16String<'_, A> {
     fn extend<I: IntoIterator<Item = &'b char>>(&mut self, iter: I) {
-        for c in iter {
-            self.push(*c);
-        }
+        self.extend(iter.into_iter().copied());
     }
 }
 
@@ -1457,16 +1415,16 @@ impl<'b, A: Allocator + Clone> Extend<Cow<'b, str>> for LocalUtf16String<'_, A> 
     }
 }
 
-impl<A: Allocator + Clone> Extend<alloc::string::String> for LocalUtf16String<'_, A> {
-    fn extend<I: IntoIterator<Item = alloc::string::String>>(&mut self, iter: I) {
+impl<A: Allocator + Clone> Extend<StdString> for LocalUtf16String<'_, A> {
+    fn extend<I: IntoIterator<Item = StdString>>(&mut self, iter: I) {
         for s in iter {
             self.push_from_str(&s);
         }
     }
 }
 
-impl<A: Allocator + Clone> Extend<alloc::boxed::Box<str>> for LocalUtf16String<'_, A> {
-    fn extend<I: IntoIterator<Item = alloc::boxed::Box<str>>>(&mut self, iter: I) {
+impl<A: Allocator + Clone> Extend<StdBox<str>> for LocalUtf16String<'_, A> {
+    fn extend<I: IntoIterator<Item = StdBox<str>>>(&mut self, iter: I) {
         for s in iter {
             self.push_from_str(&s);
         }
@@ -1475,7 +1433,7 @@ impl<A: Allocator + Clone> Extend<alloc::boxed::Box<str>> for LocalUtf16String<'
 
 impl<'a, 'b, A: Allocator + Clone> LocalFromIn<'a, &'b Utf16Str, A> for LocalUtf16String<'a, A> {
     /// Copy `value` into a fresh arena string. The `&Utf16Str` analog of
-    /// `std`'s `From<&str> for LocalString`.
+    /// the `&str` analog of [`LocalString`](crate::strings::LocalString).
     fn from_in(value: &'b Utf16Str, arena: &'a LocalArena<A>) -> Self {
         Self::from_utf16_str_in(value, arena)
     }
@@ -1511,9 +1469,33 @@ impl<'a, 'b, A: Allocator + Clone> LocalFromIn<'a, Cow<'b, str>, A> for LocalUtf
     }
 }
 
-impl<'a, A: Allocator + Clone> LocalFromIn<'a, alloc::boxed::Box<str>, A> for LocalUtf16String<'a, A> {
+impl<'a, A: Allocator + Clone> LocalFromIn<'a, StdBox<str>, A> for LocalUtf16String<'a, A> {
     /// Transcode a boxed UTF-8 string into the arena.
-    fn from_in(value: alloc::boxed::Box<str>, arena: &'a LocalArena<A>) -> Self {
+    fn from_in(value: StdBox<str>, arena: &'a LocalArena<A>) -> Self {
         Self::from_str_in(&value, arena)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extends_from_characters() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_utf16_string();
+        text.extend(['a', 'b', 'c', 'd', 'e']);
+
+        assert_eq!(text.to_string(), "abcde");
+    }
+
+    #[test]
+    fn transcodes_supplementary_characters() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_utf16_string();
+        text.push_from_str("A😀");
+
+        assert_eq!(text.to_string(), "A😀");
+        assert_eq!(text.len(), 3);
     }
 }

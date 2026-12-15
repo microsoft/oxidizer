@@ -1,11 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
-//! Freeze a transient vector into arena-owned `LocalBox` or `LocalRc` slices.
+//! Freeze a transient vector into detached handles over arena-backed slices.
 //!
 //! Infallible freezes are [`LocalVec::into_boxed_slice`],
 //! [`LocalVec::into_rc_slice`], and [`LocalVec::leak`]. The corresponding
 //! `From<LocalVec<…>>` implementations and fallible `try_*` variants are also
 //! available.
+//!
+//! Immediately freezing a nonempty tail returned by
+//! [`LocalVec::split_off`] is an O(n) allocation case for non-zero-sized
+//! elements because that tail lacks the reusable prefix retained by the head.
 
 use core::mem::{self, ManuallyDrop};
 use core::ptr::{self, NonNull};
@@ -13,26 +17,25 @@ use core::slice;
 
 use allocator_api2::alloc::Allocator;
 
-use super::LocalVec;
 use crate::internal::arena_buf::DrainAll;
 use crate::internal::constants::buffer_freezable;
-use crate::local_box::LocalBox;
-use crate::local_rc::LocalRc;
-use crate::{AllocError, LocalArena};
+use crate::vec::LocalVec;
+use crate::{AllocError, LocalArena, LocalBox, LocalRc};
 
 impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
-    /// Shared body of the `LocalBox` and `LocalRc` freeze paths: drain every
-    /// element into a fresh allocation built by `build`, then release this
-    /// `LocalVec`'s now-empty backing buffer. The old buffer is dropped only
-    /// *after* `build` consumes the drain iterator, so the moved-out
-    /// elements stay readable for the duration of the freeze.
+    /// Drains elements into a fresh allocation built by `build`.
+    ///
+    /// After `build` returns normally, the old vector is dropped. Its capacity
+    /// is reclaimed only if the arena can rewind that allocation; otherwise it
+    /// remains arena storage.
     fn drain_freeze<R>(self, build: impl FnOnce(&'a LocalArena<A>, DrainAll<'a, T>) -> R) -> R {
         let arena = self.arena;
         let mut me = ManuallyDrop::new(self);
         let iter = me.buf.drain_all();
         let result = build(arena, iter);
-        // `drain_all` set `buf.len = 0`, so this only releases the (unused)
-        // backing buffer, never the moved-out elements.
+        // `drain_all` sets `buf.len = 0`. After a normal return, dropping the
+        // old vector can reclaim unused capacity only if the arena cursor
+        // still reaches it.
         drop(ManuallyDrop::into_inner(me));
         result
     }
@@ -119,8 +122,11 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     /// Freeze into a [`LocalBox<[T], A>`](crate::LocalBox).
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move. Mirrors
-    /// [`std::vec::Vec::into_boxed_slice`]; [`LocalBox::from`] is the trait form.
+    /// rare edge cases where it falls back to an **O(n)** allocation and
+    /// element move. A nonempty, non-zero-sized tail returned by
+    /// [`Self::split_off`] lacks the reusable prefix and uses that fallback.
+    /// This mirrors [`std::vec::Vec::into_boxed_slice`]; [`LocalBox::from`] is
+    /// the trait form.
     ///
     /// # Panics
     ///
@@ -159,7 +165,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.push(1);
+    /// values.try_push(1)?;
     /// let frozen = values.try_into_boxed_slice()?;
     /// assert_eq!(&*frozen, &[1]);
     /// # Ok(())
@@ -188,7 +194,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.push(1);
+    /// values.try_push(1)?;
     /// let frozen = values.try_into_rc_slice()?;
     /// assert_eq!(&*frozen, &[1]);
     /// # Ok(())
@@ -201,7 +207,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         }
     }
 
-    /// Consume the vector into an arena-lifetime mutable slice.
+    /// Consume the vector into an exclusive slice reference for the arena lifetime.
     ///
     /// This mirrors [`std::vec::Vec::leak`].
     ///
@@ -234,17 +240,20 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         let mut me = ManuallyDrop::new(self);
         let ptr = me.buf.as_mut_ptr();
         let len = me.buf.len();
-        // SAFETY: `ptr` addresses `len` initialized `T`s in an arena chunk
-        // that outlives `'a`. `ManuallyDrop` prevents dropping the buffer or
-        // elements here; the const assertion that `T` needs no drop lets arena
-        // teardown reclaim the raw chunk storage directly.
+        // SAFETY: zero-byte storage uses a properly aligned dangling pointer.
+        // Otherwise `ptr` addresses `len` initialized `T`s in the arena chunk.
+        // Consuming this owner and reclaiming only its uninitialized tail gives
+        // the returned slice exclusive access to that initialized range for
+        // `'a`. A split sibling can retain a disjoint range in the same chunk.
         unsafe { slice::from_raw_parts_mut(ptr, len) }
     }
 
     /// Freeze into an [`LocalRc<[T], A>`](crate::LocalRc). [`LocalRc::from`] is the trait form.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
-    /// rare edge cases where it falls back to an **O(n)** element move.
+    /// rare edge cases where it falls back to an **O(n)** allocation and
+    /// element move. A nonempty, non-zero-sized tail returned by
+    /// [`Self::split_off`] lacks the reusable prefix and uses that fallback.
     ///
     /// # Panics
     ///

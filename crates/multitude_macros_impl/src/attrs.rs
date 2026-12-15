@@ -121,8 +121,8 @@ pub(crate) struct ContainerAttrs {
 }
 
 impl ContainerAttrs {
-    /// Reports whether the container selects a non-external enum representation.
-    pub(crate) fn is_tagged_enum(&self) -> bool {
+    /// Reports whether generation must buffer and replay enum input.
+    pub(crate) fn has_buffered_representation(&self) -> bool {
         !matches!(&self.enum_representation, EnumRepresentation::External)
     }
 

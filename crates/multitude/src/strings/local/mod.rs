@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #![allow(
-    clippy::empty_line_after_doc_comments,
     clippy::must_use_candidate,
     clippy::renamed_function_params,
     clippy::return_self_not_must_use,
@@ -10,9 +9,6 @@
 )]
 
 //! LocalArena-backed UTF-8 and UTF-16 string builders.
-//!
-//! This local module mirrors [`crate::strings`](crate::strings). Keep both
-//! families aligned with the parity checklist in `docs/IMPLEMENTATION.md`.
 //!
 //! [`LocalString`] stores valid UTF-8 and mirrors the common mutation operations of
 //! [`std::string::String`]. Create one through
@@ -22,12 +18,10 @@
 //! `utf16` feature adds [`LocalUtf16String`], [`Utf16Str`], and [`format_utf16!`] for
 //! native UTF-16 construction without an intermediate UTF-8 allocation.
 //!
-//! This local string module mirrors [`crate::strings`](crate::strings). Keep
-//! its API and documented behavior in sync with that shared family.
-//!
 //! Both builders borrow their arena and grow using arena-backed vectors.
-//! Operations preserve their encoding invariant; APIs that accept indices
-//! require UTF-8 byte boundaries or UTF-16 code-unit boundaries as documented.
+//! Operations preserve their encoding invariant. Offsets count UTF-8 bytes or
+//! UTF-16 code units. When an operation requires a character boundary, the
+//! offset must not split a multibyte UTF-8 sequence or a UTF-16 surrogate pair.
 //! Invalid boundaries panic, while fallible growth methods return
 //! [`crate::AllocError`]. Freezing a builder into an arena smart pointer can
 //! reuse its storage without copying.

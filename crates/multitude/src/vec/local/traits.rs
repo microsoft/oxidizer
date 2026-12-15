@@ -11,9 +11,8 @@ use core::{fmt, slice};
 
 use allocator_api2::alloc::Allocator;
 
-use super::{LocalIntoIter, LocalVec};
 use crate::LocalArena;
-use crate::vec::LocalFromIteratorIn;
+use crate::vec::{LocalFromIteratorIn, LocalIntoIter, LocalVec};
 
 impl<T, A: Allocator + Clone> Deref for LocalVec<'_, T, A> {
     type Target = [T];
@@ -83,9 +82,9 @@ impl<T: fmt::Debug, A: Allocator + Clone> fmt::Debug for LocalVec<'_, T, A> {
     }
 }
 
-// `PartialEq` mirrors `std::vec::LocalVec`'s cross-type matrix: comparison is by
-// element (`T: PartialEq<U>`) and works in both directions against slices,
-// arrays, `Cow`, and other `LocalVec`s (any allocator).
+// `PartialEq` mirrors `std::vec::Vec`'s comparison matrix: slices compare in
+// either direction, arrays and array references are right operands, and Cow is
+// a left operand.
 impl<'b, T: PartialEq<U>, U, A: Allocator + Clone, A2: Allocator + Clone> PartialEq<LocalVec<'b, U, A2>> for LocalVec<'_, T, A> {
     fn eq(&self, other: &LocalVec<'b, U, A2>) -> bool {
         self[..] == other[..]
@@ -206,8 +205,11 @@ use std::io;
 
 #[cfg(any(test, feature = "std"))]
 impl<A: Allocator + Clone> io::Write for LocalVec<'_, u8, A> {
-    /// Appends `buf` to the vector. Always succeeds with `buf.len()`.
-    /// Panics if the backing allocator fails (matching `std::vec::Vec`).
+    /// Appends all of `buf` and returns its length on successful return.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the backing allocator fails.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.extend_from_slice(buf);
         Ok(buf.len())
@@ -251,17 +253,18 @@ impl<T, A: Allocator + Clone> AsMut<Self> for LocalVec<'_, T, A> {
 impl<'a, T, A: Allocator + Clone, const N: usize> TryFrom<LocalVec<'a, T, A>> for [T; N] {
     type Error = LocalVec<'a, T, A>;
 
-    /// Consume the `LocalVec` into an array `[T; N]` when `len == N`; on a length
-    /// mismatch the original `LocalVec` is returned unchanged. Mirrors `std`'s
-    /// `TryFrom<LocalVec<T>> for [T; N]`.
+    /// Converts an equal-length `LocalVec` into an array.
+    ///
+    /// A length mismatch returns the original `LocalVec` unchanged. This
+    /// mirrors `std`'s `TryFrom<Vec<T>> for [T; N]`.
     fn try_from(mut v: LocalVec<'a, T, A>) -> Result<Self, Self::Error> {
         if v.len() != N {
             return Err(v);
         }
         // SAFETY: `v` has exactly `N` initialized elements. Read them out as
         // an array, then set the length to 0 so the `LocalVec`'s `Drop` does not
-        // re-drop the moved-out elements (the backing buffer is released
-        // without touching them).
+        // re-drop the moved-out elements. The arena may or may not reclaim the
+        // empty buffer's storage.
         unsafe {
             let arr = core::ptr::read(v.as_ptr().cast::<[T; N]>());
             v.set_len(0);

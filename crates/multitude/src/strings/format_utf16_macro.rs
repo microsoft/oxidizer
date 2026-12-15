@@ -2,10 +2,14 @@
 // Licensed under the MIT License.
 
 /// `format!`-style macro that writes into a fresh arena-backed
-/// [`Utf16String`](crate::strings::Utf16String).
+/// UTF-16 string builder.
 ///
-/// Freeze the result with [`Utf16String::into_boxed_utf16_str`](crate::strings::Utf16String::into_boxed_utf16_str)
-/// if you want an immutable `Box<Utf16Str>`.
+/// An [`Arena`](crate::Arena) produces an
+/// [`Utf16String`](crate::strings::Utf16String); a
+/// [`LocalArena`](crate::LocalArena) produces a
+/// [`LocalUtf16String`](crate::strings::LocalUtf16String). Freeze the result
+/// with [`Utf16String::into_boxed_utf16_str`](crate::strings::Utf16String::into_boxed_utf16_str)
+/// or [`LocalUtf16String::into_boxed_utf16_str`](crate::strings::LocalUtf16String::into_boxed_utf16_str).
 ///
 /// # Panics
 ///

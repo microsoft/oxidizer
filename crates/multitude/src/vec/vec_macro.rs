@@ -1,9 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/// Construct an arena-backed [`Vec`](crate::vec::Vec).
+/// Constructs an arena-backed vector.
 ///
-/// Supports the empty, list, and repeat forms of `vec!`.
+/// An [`Arena`](crate::Arena) produces a [`Vec`](crate::vec::Vec), while a
+/// [`LocalArena`](crate::LocalArena) produces a
+/// [`LocalVec`](crate::vec::LocalVec). The macro supports empty, list, and
+/// repeat forms.
 ///
 /// # Panics
 ///
@@ -29,7 +32,10 @@ macro_rules! __multitude_vec {
     }};
     (in $arena:expr; $elem:expr; $n:expr) => {{
         let __multitude_n: ::core::primitive::usize = $n;
-        $crate::__private::MacroArena::alloc_vec_from_elem($arena, $elem, __multitude_n)
+        let mut __multitude_buf =
+            $crate::__private::MacroArena::alloc_vec_with_capacity($arena, __multitude_n);
+        __multitude_buf.resize(__multitude_n, $elem);
+        __multitude_buf
     }};
     (in $arena:expr; $($x:expr),+ $(,)?) => {{
         let __multitude_arr = [$($x),+];

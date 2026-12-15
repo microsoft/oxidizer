@@ -42,7 +42,7 @@ use crate::LocalArena;
 /// # }
 /// ```
 pub trait LocalDeserializeIn<'de, A: Allocator + Clone>: Sized {
-    /// Deserialize `Self`, allocating owned storage from `arena`.
+    /// Deserialize `Self`, using arena storage for arena-aware result parts.
     ///
     /// # Errors
     ///

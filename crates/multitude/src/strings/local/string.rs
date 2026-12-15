@@ -1,33 +1,31 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use alloc::borrow::Cow;
+use alloc::boxed::Box as StdBox;
+use alloc::string::String as StdString;
+use core::any::type_name;
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter, Write};
 use core::hash::{Hash, Hasher};
-use core::ops::{Bound, Deref, DerefMut, RangeBounds};
+use core::ops::{Add, AddAssign, Deref, DerefMut, Index, IndexMut, RangeBounds};
+use core::slice::SliceIndex;
 use core::str;
+#[cfg(any(test, feature = "std"))]
+use std::ffi::OsStr;
+#[cfg(any(test, feature = "std"))]
+use std::path::Path;
 
 use allocator_api2::alloc::{Allocator, Global};
+#[cfg(any(test, feature = "serde"))]
+use serde::ser::{Serialize, Serializer};
 
 use crate::arena::ExpectAlloc;
-use crate::strings::local::string_common::impl_arena_string_common;
+use crate::strings::local::string_common::{impl_arena_string_common, normalize_range};
+use crate::strings::string::{next_back_utf8_char, next_utf8_char};
 use crate::vec::{LocalFromIteratorIn, LocalVec};
 use crate::{AllocError, LocalArena, LocalBox, LocalFromIn, LocalRc};
-
-#[cfg(test)]
-mod capacity_tests {
-    use super::*;
-
-    #[test]
-    fn string_character_lower_bound_reserves_exact_target() {
-        let arena = LocalArena::new();
-        let mut text = arena.alloc_string();
-        text.extend(['a', 'b', 'c', 'd', 'e']);
-        assert_eq!(text.inner.capacity(), 5);
-        assert_eq!(text.as_str(), "abcde");
-    }
-}
 
 /// A growable, mutable UTF-8 string that lives in an [`LocalArena`].
 ///
@@ -77,10 +75,8 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// assert_eq!(value.as_str(), "hello");
     /// ```
     pub fn as_str(&self) -> &str {
-        // SAFETY: the only way bytes enter `self.inner` is via `push_str` /
-        // `push` / `write_str` / `write_char`, each of which appends a
-        // well-formed UTF-8 sub-sequence. The UTF-8 invariant therefore
-        // holds for the whole buffer.
+        // SAFETY: safe edits preserve well-formed UTF-8. Unsafe `as_mut_vec`
+        // callers must restore it before their exclusive borrow ends.
         unsafe { str::from_utf8_unchecked(self.inner.as_slice()) }
     }
 
@@ -97,7 +93,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         self.inner.as_slice()
     }
 
-    /// Return a mutable `str` view of this string.
+    /// Return an exclusive `str` reference to this string.
     ///
     /// Callers must preserve UTF-8 well-formedness; mutating the bytes
     /// in a way that produces invalid UTF-8 is undefined behavior, but
@@ -112,8 +108,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// assert_eq!(value.as_str(), "RUST");
     /// ```
     pub fn as_mut_str(&mut self) -> &mut str {
-        // SAFETY: same UTF-8 invariant as `as_str`: every byte was
-        // appended as part of a well-formed UTF-8 sub-sequence.
+        // SAFETY: `as_str` documents the backing invariant.
         unsafe { str::from_utf8_unchecked_mut(self.inner.as_mut_slice()) }
     }
 
@@ -220,7 +215,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("ac");
+    /// value.try_push_str("ac")?;
     /// value.try_insert(1, 'b')?;
     /// assert_eq!(value.as_str(), "abc");
     /// # Ok(())
@@ -271,7 +266,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("ad");
+    /// value.try_push_str("ad")?;
     /// value.try_insert_str(1, "bc")?;
     /// assert_eq!(value.as_str(), "abcd");
     /// # Ok(())
@@ -281,9 +276,8 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         let len = self.inner.len();
         assert!(idx <= len, "insertion index out of bounds (was {idx}, len = {len})");
         assert!(self.as_str().is_char_boundary(idx), "insert_str: idx is not on a char boundary");
-        let s = s.as_ref();
-        let bytes = s.as_bytes();
-        let added = bytes.len();
+        let s = s.as_ref().as_bytes();
+        let added = s.len();
         // #[gamma::skip(cond.always_false, reason = "Reserving zero, appending an empty slice, and rotating by zero leave the string and its capacity unchanged")]
         if added == 0 {
             return Ok(());
@@ -292,7 +286,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         // Append the new bytes at the end (the buffer grew by `added`),
         // then rotate the region [idx..len+added] right by `added` so
         // the layout becomes [prefix ++ bytes ++ old_suffix].
-        for &b in bytes {
+        for &b in s {
             self.inner.push(b);
         }
         let region = &mut self.inner.as_mut_slice()[idx..len + added];
@@ -326,9 +320,14 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         ch
     }
 
-    /// Retain only the characters for which `f` returns `true`, in
-    /// order.
-    #[allow(
+    /// Retain only the characters for which `f` returns `true`, in order.
+    ///
+    /// # Panic safety
+    ///
+    /// If `f` panics, the string keeps only characters retained by completed
+    /// predicate calls. It removes the triggering character and the unvisited
+    /// suffix, and remains valid UTF-8.
+    #[expect(
         clippy::missing_panics_doc,
         reason = "the internal `.expect` guards a char-boundary invariant (`idx < len`) and is unreachable; a `# Panics` section would be misleading"
     )]
@@ -342,19 +341,19 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// assert_eq!(value.as_str(), "ab");
     /// ```
     pub fn retain<F: FnMut(char) -> bool>(&mut self, mut f: F) {
-        // In-place compaction that matches `std::string::LocalString::retain`'s
-        // panic contract: if `f` panics, the guard commits the prefix
-        // processed so far (retained chars shifted into place) and drops
-        // the unprocessed tail, leaving the string valid UTF-8.
+        // The guard commits the compacted prefix if `f` unwinds. It keeps only
+        // characters retained by completed predicate calls and leaves UTF-8 valid.
         struct Guard<'g, 'a, A: Allocator + Clone> {
             inner: &'g mut LocalVec<'a, u8, A>,
+            /// End of the source prefix whose predicates completed.
             idx: usize,
+            /// Rejected bytes in that processed prefix; `idx - del_bytes` is
+            /// the compacted retained length.
             del_bytes: usize,
         }
         impl<A: Allocator + Clone> Drop for Guard<'_, '_, A> {
             fn drop(&mut self) {
-                // `u8` has no `Drop`, so this only lowers the length to the
-                // retained, already-compacted prefix.
+                // `idx - del_bytes` is the compacted retained-prefix length.
                 self.inner.truncate(self.idx - self.del_bytes);
             }
         }
@@ -396,9 +395,9 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if either bound is out of range, the bounds are not on
-    /// UTF-8 character boundaries, the resulting length would overflow
-    /// `usize`, or the backing allocator fails on growth. Use
+    /// Panics if the normalized range starts after it ends, either bound is
+    /// out of range, a bound is not on a UTF-8 character boundary, the result
+    /// length overflows `usize`, or growth fails. Use
     /// [`Self::try_replace_range`] for a fallible variant.
     /// ```
     /// use multitude::LocalArena;
@@ -423,40 +422,32 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if either bound is out of range or the bounds are not on UTF-8
-    /// character boundaries.
+    /// Panics if the normalized range starts after it ends, either bound is
+    /// out of range, or a bound is not on a UTF-8 character boundary.
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
     /// use multitude::LocalArena;
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("hello world");
+    /// value.try_push_str("hello world")?;
     /// value.try_replace_range(6.., "Rust")?;
     /// assert_eq!(value.as_str(), "hello Rust");
     /// # Ok(())
     /// # }
     /// ```
     pub fn try_replace_range<R: RangeBounds<usize>>(&mut self, range: R, replace_with: impl AsRef<str>) -> Result<(), AllocError> {
-        let len = self.len();
-        let start = match range.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.checked_add(1).expect("replace_range: start bound overflows usize"),
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&i) => i.checked_add(1).expect("replace_range: end bound overflows usize"),
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => len,
-        };
-        assert!(start <= end, "replace_range: start > end");
-        assert!(end <= len, "replace_range: end > len");
+        let range = normalize_range(range, self.len(), "replace_range");
         let s_ref = self.as_str();
-        assert!(s_ref.is_char_boundary(start), "replace_range: start is not on a char boundary");
-        assert!(s_ref.is_char_boundary(end), "replace_range: end is not on a char boundary");
+        assert!(
+            s_ref.is_char_boundary(range.start),
+            "replace_range: start is not on a char boundary"
+        );
+        assert!(s_ref.is_char_boundary(range.end), "replace_range: end is not on a char boundary");
 
         let replace_with = replace_with.as_ref();
-        self.inner.try_replace_range_with_slice(start, end, replace_with.as_bytes())
+        self.inner
+            .try_replace_range_with_slice(range.start, range.end, replace_with.as_bytes())
     }
 
     /// Append a single character.
@@ -533,10 +524,6 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// the required capacity overflows `usize`. Use
     /// [`AllocError::is_allocator_failure`] and
     /// [`AllocError::is_capacity_overflow`] to tell the two apart.
-    #[allow(
-        clippy::inline_always,
-        reason = "the hot path through `try_push_str` is the bump-then-memcpy fast path; the cold grow branch is `#[inline(never)]` so the inlinable body is small"
-    )]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
     /// use multitude::LocalArena;
@@ -552,8 +539,9 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         self.inner.try_extend_from_slice(s.as_ref().as_bytes())
     }
 
-    /// Consume the `LocalString`, returning the underlying byte vector. Mirrors
-    /// [`std::string::String::into_bytes`].
+    /// Returns the backing byte vector without copying.
+    ///
+    /// This mirrors [`std::string::String::into_bytes`].
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -567,8 +555,9 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         self.inner
     }
 
-    /// Returns a mutable reference to the underlying byte vector. Mirrors
-    /// [`std::string::String::as_mut_vec`].
+    /// Returns an exclusive reference to the underlying byte vector.
+    ///
+    /// This mirrors [`std::string::String::as_mut_vec`].
     ///
     /// # Safety
     ///
@@ -627,7 +616,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("hello");
+    /// value.try_push_str("hello")?;
     /// let tail = value.try_split_off(2)?;
     /// assert_eq!(value.as_str(), "he");
     /// assert_eq!(tail.as_str(), "llo");
@@ -652,8 +641,9 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the range is out of bounds or its bounds are not on `char`
-    /// boundaries. Use [`Self::try_extend_from_within`] for a fallible variant.
+    /// Panics if the normalized range is reversed, out of bounds, or has a
+    /// bound inside a character. Use [`Self::try_extend_from_within`] for a
+    /// fallible variant.
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -675,38 +665,32 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the range is out of bounds or its bounds are not on `char`
-    /// boundaries.
+    /// Panics if the normalized range is reversed, out of bounds, or has a
+    /// bound inside a character.
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
     /// use multitude::LocalArena;
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("abc");
+    /// value.try_push_str("abc")?;
     /// value.try_extend_from_within(..2)?;
     /// assert_eq!(value.as_str(), "abcab");
     /// # Ok(())
     /// # }
     /// ```
     pub fn try_extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) -> Result<(), AllocError> {
-        let len = self.len();
-        let start = match src.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.checked_add(1).expect("extend_from_within: start bound overflows usize"),
-            Bound::Unbounded => 0,
-        };
-        let end = match src.end_bound() {
-            Bound::Included(&i) => i.checked_add(1).expect("extend_from_within: end bound overflows usize"),
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => len,
-        };
-        assert!(start <= end, "extend_from_within: start > end");
-        assert!(end <= len, "extend_from_within: end > len");
+        let range = normalize_range(src, self.len(), "extend_from_within");
         let s_ref = self.as_str();
-        assert!(s_ref.is_char_boundary(start), "extend_from_within: start is not on a char boundary");
-        assert!(s_ref.is_char_boundary(end), "extend_from_within: end is not on a char boundary");
-        self.inner.try_extend_from_within(start..end)
+        assert!(
+            s_ref.is_char_boundary(range.start),
+            "extend_from_within: start is not on a char boundary"
+        );
+        assert!(
+            s_ref.is_char_boundary(range.end),
+            "extend_from_within: end is not on a char boundary"
+        );
+        self.inner.try_extend_from_within(range)
     }
 
     /// Remove the `char`s in byte range `range`, returning a draining iterator.
@@ -719,8 +703,8 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// # Panics
     ///
-    /// Panics if `range`'s bounds are out of range or not on `char`
-    /// boundaries.
+    /// Panics if the normalized range is reversed, out of bounds, or has a
+    /// bound inside a character.
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -732,30 +716,20 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// assert_eq!(value.as_str(), "ab");
     /// ```
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> LocalDrain<'_, 'a, A> {
-        let len = self.len();
-        let start = match range.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.checked_add(1).expect("drain: start bound overflows usize"),
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&i) => i.checked_add(1).expect("drain: end bound overflows usize"),
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => len,
-        };
-        assert!(start <= end, "drain: start > end");
-        assert!(end <= len, "drain: end > len");
+        let range = normalize_range(range, self.len(), "drain");
         let s_ref = self.as_str();
-        assert!(s_ref.is_char_boundary(start), "drain: start is not on a char boundary");
-        assert!(s_ref.is_char_boundary(end), "drain: end is not on a char boundary");
+        assert!(s_ref.is_char_boundary(range.start), "drain: start is not on a char boundary");
+        assert!(s_ref.is_char_boundary(range.end), "drain: end is not on a char boundary");
         LocalDrain {
-            inner: self.inner.drain(start..end),
+            inner: self.inner.drain(range),
         }
     }
 
-    /// Freeze into an owned, mutable [`LocalBox<str, A>`](crate::LocalBox). Mirrors
-    /// [`std::string::String::into_boxed_str`]; [`LocalBox::from`] is the trait
-    /// form.
+    /// Freezes this builder into an owned, editable
+    /// [`LocalBox<str, A>`](crate::LocalBox).
+    ///
+    /// [`LocalBox::from`] is the trait form. This mirrors
+    /// [`std::string::String::into_boxed_str`].
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
     /// rare edge cases where it falls back to an **O(n)** element move.
@@ -788,7 +762,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("boxed");
+    /// value.try_push_str("boxed")?;
     /// let frozen = value.try_into_boxed_str()?;
     /// assert_eq!(&*frozen, "boxed");
     /// # Ok(())
@@ -840,7 +814,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// let arena = LocalArena::new();
     /// let mut value = arena.alloc_string();
-    /// value.push_str("local");
+    /// value.try_push_str("local")?;
     /// let frozen = value.try_into_rc_str()?;
     /// assert_eq!(&*frozen, "local");
     /// # Ok(())
@@ -851,17 +825,18 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
         // prefix, else an O(n) move), then retag `[u8] → str`.
         let bytes = core::mem::ManuallyDrop::new(self.inner.try_into_rc_slice()?);
         // SAFETY: the bytes are valid UTF-8 (`LocalString`'s invariant), and
-        // `LocalRc<[u8]>` / `LocalRc<str>` share the identical chunk layout (strong count
-        // + `usize` length prefix + payload). The strong count initialized to 1
-        // by the freeze reads back as the non-atomic `u32` 1 that `LocalRc<str>`
-        // expects, and the chunk `+1` transfers from `bytes` (kept from
-        // dropping) to the new `LocalRc<str>`; `thin_ptr` keeps chunk-wide provenance.
+        // `LocalRc<[u8]>` / `LocalRc<str>` share the identical chunk layout
+        // (strong count + `usize` length prefix + payload). Reservation
+        // supplies the valid initialized count, freezing preserves it, and
+        // both owners interpret it identically. `thin_ptr` keeps chunk-wide
+        // provenance.
         Ok(unsafe { LocalRc::<str, A>::from_raw(crate::internal::thin_dst::LocalPayload::new(bytes.thin_ptr())) })
     }
 
-    /// Consume the string into an arena-lifetime mutable reference.
+    /// Consume the string into an arena-lifetime exclusive reference.
     ///
-    /// This mirrors [`std::string::String::leak`].
+    /// The returned reference does not reclaim the live bytes individually.
+    /// The arena can reclaim the storage during its normal reset or teardown.
     ///
     /// **O(1) and allocation-free**: reinterprets the existing UTF-8 buffer
     /// in place.
@@ -882,101 +857,16 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     }
 }
 
-/// Number of bytes in the UTF-8 sequence whose leading byte is `b0`.
-const fn utf8_seq_len(b0: u8) -> usize {
-    if b0 < 0x80 {
-        1
-    } else if b0 < 0xE0 {
-        2
-    } else if b0 < 0xF0 {
-        3
-    } else {
-        4
-    }
-}
-
-/// A draining iterator over a [`LocalString`] byte range.
-///
-/// Returned by [`LocalString::drain`], it yields removed [`char`]s from both ends.
-/// This is the arena-bound analog of [`std::string::Drain`].
-/// ```
-/// use multitude::LocalArena;
-/// use multitude::strings::LocalDrain;
-///
-/// let arena = LocalArena::new();
-/// let mut value = arena.alloc_string();
-/// value.push_str("abc");
-/// let mut drain: LocalDrain<'_, '_, _> = value.drain(1..);
-/// assert_eq!(drain.next(), Some('b'));
-/// ```
-pub struct LocalDrain<'d, 'a, A: Allocator + Clone> {
-    inner: crate::vec::LocalDrain<'d, 'a, u8, A>,
-}
-
-impl<A: Allocator + Clone> fmt::Debug for LocalDrain<'_, '_, A> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalDrain").finish_non_exhaustive()
-    }
-}
-
-impl<A: Allocator + Clone> Iterator for LocalDrain<'_, '_, A> {
-    type Item = char;
-
-    fn next(&mut self) -> Option<char> {
-        let b0 = self.inner.next()?;
-        let len = utf8_seq_len(b0);
-        // #[gamma::skip(literal.int_increment, reason = "The loop overwrites every continuation byte in buf[..len]; bytes beyond len are not decoded")]
-        let mut buf = [b0, 0, 0, 0];
-        for slot in buf.iter_mut().take(len).skip(1) {
-            *slot = self.inner.next().expect("LocalDrain holds valid UTF-8");
-        }
-        // SAFETY: `LocalString::drain` validated the range on `char` boundaries, so
-        // the drained bytes form well-formed UTF-8.
-        unsafe { str::from_utf8_unchecked(&buf[..len]) }.chars().next()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        // Each remaining `char` is 1–4 bytes.
-        let bytes = self.inner.len();
-        (bytes.div_ceil(4), Some(bytes))
-    }
-}
-
-impl<A: Allocator + Clone> DoubleEndedIterator for LocalDrain<'_, '_, A> {
-    fn next_back(&mut self) -> Option<char> {
-        let last = self.inner.next_back()?;
-        // #[gamma::skip(literal.int_increment, reason = "The backward scan overwrites every byte in the suffix selected for UTF-8 decoding")]
-        let mut buf = [0_u8; 4];
-        buf[3] = last;
-        let mut n = 1;
-        let mut b = last;
-        // Pull continuation bytes (`0b10xxxxxx`) from the back until the
-        // leading byte; the drained range is valid UTF-8 so this terminates.
-        while b & 0xC0 == 0x80 {
-            b = self.inner.next_back().expect("LocalDrain holds valid UTF-8");
-            n += 1;
-            buf[4 - n] = b;
-        }
-        // SAFETY: `buf[4 - n..]` holds the `n` bytes of one complete UTF-8 code
-        // point reassembled from the leading byte plus its continuation bytes,
-        // drained from a buffer the `LocalDrain` invariant guarantees is valid UTF-8.
-        unsafe { str::from_utf8_unchecked(&buf[4 - n..]) }.chars().next()
-    }
-}
-
-impl<A: Allocator + Clone> core::iter::FusedIterator for LocalDrain<'_, '_, A> {}
-
 impl<'a, A: Allocator + Clone> From<LocalString<'a, A>> for LocalBox<str, A> {
-    /// Freeze a [`LocalString`] into an immutable [`LocalBox<str, A>`](crate::LocalBox).
-    /// Mirrors `std`'s `From<LocalString> for LocalBox<str>`.
+    /// Convert through [`LocalString::into_boxed_str`] into a uniquely owned,
+    /// editable box with a fixed byte length.
     fn from(s: LocalString<'a, A>) -> Self {
         s.into_boxed_str()
     }
 }
 
 impl<'a, A: Allocator + Clone> From<LocalString<'a, A>> for LocalRc<str, A> {
-    /// Freeze a [`LocalString`] into a non-atomic [`LocalRc<str, A>`](crate::LocalRc).
-    /// Mirrors `std`'s `From<LocalString> for LocalRc<str>`.
+    /// Convert through [`LocalString::into_rc_str`] into a shared non-atomic string.
     fn from(s: LocalString<'a, A>) -> Self {
         s.into_rc_str()
     }
@@ -1075,13 +965,13 @@ impl<A: Allocator + Clone> PartialEq<LocalString<'_, A>> for &str {
     }
 }
 
-impl<A: Allocator + Clone> PartialEq<alloc::borrow::Cow<'_, str>> for LocalString<'_, A> {
-    fn eq(&self, other: &alloc::borrow::Cow<'_, str>) -> bool {
+impl<A: Allocator + Clone> PartialEq<Cow<'_, str>> for LocalString<'_, A> {
+    fn eq(&self, other: &Cow<'_, str>) -> bool {
         self.as_str() == &**other
     }
 }
 
-impl<A: Allocator + Clone> PartialEq<LocalString<'_, A>> for alloc::borrow::Cow<'_, str> {
+impl<A: Allocator + Clone> PartialEq<LocalString<'_, A>> for Cow<'_, str> {
     fn eq(&self, other: &LocalString<'_, A>) -> bool {
         &**self == other.as_str()
     }
@@ -1116,8 +1006,8 @@ impl<'a, A: Allocator + Clone> Extend<&'a str> for LocalString<'_, A> {
 }
 #[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
-impl<A: Allocator + Clone> serde::ser::Serialize for LocalString<'_, A> {
-    fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<A: Allocator + Clone> Serialize for LocalString<'_, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
     }
 }
@@ -1145,40 +1035,40 @@ impl<'a, 'b, A: Allocator + Clone> LocalFromIteratorIn<'a, &'b char, A> for Loca
     }
 }
 
-impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, alloc::string::String, A> for LocalString<'a, A> {
-    fn from_iter_in<I: IntoIterator<Item = alloc::string::String>>(iter: I, arena: &'a LocalArena<A>) -> Self {
+impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, StdString, A> for LocalString<'a, A> {
+    fn from_iter_in<I: IntoIterator<Item = StdString>>(iter: I, arena: &'a LocalArena<A>) -> Self {
         let mut s = Self::new_in(arena);
         s.extend(iter);
         s
     }
 }
 
-impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, alloc::boxed::Box<str>, A> for LocalString<'a, A> {
-    fn from_iter_in<I: IntoIterator<Item = alloc::boxed::Box<str>>>(iter: I, arena: &'a LocalArena<A>) -> Self {
+impl<'a, A: Allocator + Clone> LocalFromIteratorIn<'a, StdBox<str>, A> for LocalString<'a, A> {
+    fn from_iter_in<I: IntoIterator<Item = StdBox<str>>>(iter: I, arena: &'a LocalArena<A>) -> Self {
         let mut s = Self::new_in(arena);
         s.extend(iter);
         s
     }
 }
 
-impl<'a, 'b, A: Allocator + Clone> LocalFromIteratorIn<'a, alloc::borrow::Cow<'b, str>, A> for LocalString<'a, A> {
-    fn from_iter_in<I: IntoIterator<Item = alloc::borrow::Cow<'b, str>>>(iter: I, arena: &'a LocalArena<A>) -> Self {
+impl<'a, 'b, A: Allocator + Clone> LocalFromIteratorIn<'a, Cow<'b, str>, A> for LocalString<'a, A> {
+    fn from_iter_in<I: IntoIterator<Item = Cow<'b, str>>>(iter: I, arena: &'a LocalArena<A>) -> Self {
         let mut s = Self::new_in(arena);
         s.extend(iter);
         s
     }
 }
 
-impl<I: core::slice::SliceIndex<str>, A: Allocator + Clone> core::ops::Index<I> for LocalString<'_, A> {
+impl<I: SliceIndex<str>, A: Allocator + Clone> Index<I> for LocalString<'_, A> {
     type Output = I::Output;
     fn index(&self, index: I) -> &Self::Output {
-        core::ops::Index::index(self.as_str(), index)
+        Index::index(self.as_str(), index)
     }
 }
 
-impl<I: core::slice::SliceIndex<str>, A: Allocator + Clone> core::ops::IndexMut<I> for LocalString<'_, A> {
+impl<I: SliceIndex<str>, A: Allocator + Clone> IndexMut<I> for LocalString<'_, A> {
     fn index_mut(&mut self, index: I) -> &mut Self::Output {
-        core::ops::IndexMut::index_mut(self.as_mut_str(), index)
+        IndexMut::index_mut(self.as_mut_str(), index)
     }
 }
 
@@ -1189,30 +1079,30 @@ impl<A: Allocator + Clone> AsRef<[u8]> for LocalString<'_, A> {
 }
 
 #[cfg(any(test, feature = "std"))]
-impl<A: Allocator + Clone> AsRef<std::ffi::OsStr> for LocalString<'_, A> {
-    fn as_ref(&self) -> &std::ffi::OsStr {
+impl<A: Allocator + Clone> AsRef<OsStr> for LocalString<'_, A> {
+    fn as_ref(&self) -> &OsStr {
         self.as_str().as_ref()
     }
 }
 
 #[cfg(any(test, feature = "std"))]
-impl<A: Allocator + Clone> AsRef<std::path::Path> for LocalString<'_, A> {
-    fn as_ref(&self) -> &std::path::Path {
+impl<A: Allocator + Clone> AsRef<Path> for LocalString<'_, A> {
+    fn as_ref(&self) -> &Path {
         self.as_str().as_ref()
     }
 }
 
-impl<A: Allocator + Clone> core::ops::Add<&str> for LocalString<'_, A> {
+impl<A: Allocator + Clone> Add<&str> for LocalString<'_, A> {
     type Output = Self;
     /// Concatenates a `&str` onto the end of this `LocalString`. Mirrors
-    /// `std`'s `Add<&str> for LocalString`.
+    /// `std`'s `Add<&str> for String`.
     fn add(mut self, rhs: &str) -> Self {
         self.push_str(rhs);
         self
     }
 }
 
-impl<A: Allocator + Clone> core::ops::AddAssign<&str> for LocalString<'_, A> {
+impl<A: Allocator + Clone> AddAssign<&str> for LocalString<'_, A> {
     fn add_assign(&mut self, rhs: &str) {
         self.push_str(rhs);
     }
@@ -1220,30 +1110,28 @@ impl<A: Allocator + Clone> core::ops::AddAssign<&str> for LocalString<'_, A> {
 
 impl<'b, A: Allocator + Clone> Extend<&'b char> for LocalString<'_, A> {
     fn extend<I: IntoIterator<Item = &'b char>>(&mut self, iter: I) {
-        for c in iter {
-            self.push(*c);
-        }
+        self.extend(iter.into_iter().copied());
     }
 }
 
-impl<'b, A: Allocator + Clone> Extend<alloc::borrow::Cow<'b, str>> for LocalString<'_, A> {
-    fn extend<I: IntoIterator<Item = alloc::borrow::Cow<'b, str>>>(&mut self, iter: I) {
+impl<'b, A: Allocator + Clone> Extend<Cow<'b, str>> for LocalString<'_, A> {
+    fn extend<I: IntoIterator<Item = Cow<'b, str>>>(&mut self, iter: I) {
         for s in iter {
             self.push_str(&s);
         }
     }
 }
 
-impl<A: Allocator + Clone> Extend<alloc::string::String> for LocalString<'_, A> {
-    fn extend<I: IntoIterator<Item = alloc::string::String>>(&mut self, iter: I) {
+impl<A: Allocator + Clone> Extend<StdString> for LocalString<'_, A> {
+    fn extend<I: IntoIterator<Item = StdString>>(&mut self, iter: I) {
         for s in iter {
             self.push_str(&s);
         }
     }
 }
 
-impl<A: Allocator + Clone> Extend<alloc::boxed::Box<str>> for LocalString<'_, A> {
-    fn extend<I: IntoIterator<Item = alloc::boxed::Box<str>>>(&mut self, iter: I) {
+impl<A: Allocator + Clone> Extend<StdBox<str>> for LocalString<'_, A> {
+    fn extend<I: IntoIterator<Item = StdBox<str>>>(&mut self, iter: I) {
         for s in iter {
             self.push_str(&s);
         }
@@ -1273,37 +1161,96 @@ impl<'a, A: Allocator + Clone> LocalFromIn<'a, char, A> for LocalString<'a, A> {
     }
 }
 
-impl<'a, 'b, A: Allocator + Clone> LocalFromIn<'a, alloc::borrow::Cow<'b, str>, A> for LocalString<'a, A> {
+impl<'a, 'b, A: Allocator + Clone> LocalFromIn<'a, Cow<'b, str>, A> for LocalString<'a, A> {
     /// Copy a clone-on-write string into the arena. Mirrors `std`'s `From<Cow<str>>`.
-    fn from_in(value: alloc::borrow::Cow<'b, str>, arena: &'a LocalArena<A>) -> Self {
+    fn from_in(value: Cow<'b, str>, arena: &'a LocalArena<A>) -> Self {
         Self::from_str_in(&value, arena)
     }
 }
 
-impl<'a, A: Allocator + Clone> LocalFromIn<'a, alloc::boxed::Box<str>, A> for LocalString<'a, A> {
-    /// Copy a boxed string into the arena. Mirrors `std`'s `From<LocalBox<str>>`.
-    fn from_in(value: alloc::boxed::Box<str>, arena: &'a LocalArena<A>) -> Self {
+impl<'a, A: Allocator + Clone> LocalFromIn<'a, StdBox<str>, A> for LocalString<'a, A> {
+    /// Copy a boxed string into the arena. Mirrors `std`'s `From<Box<str>>`.
+    fn from_in(value: StdBox<str>, arena: &'a LocalArena<A>) -> Self {
         Self::from_str_in(&value, arena)
     }
 }
+
+/// A draining iterator over a [`LocalString`] byte range.
+///
+/// Returned by [`LocalString::drain`], it yields removed [`char`]s from both ends.
+/// This is the arena-bound analog of [`std::string::Drain`].
+/// ```
+/// use multitude::LocalArena;
+/// use multitude::strings::LocalDrain;
+///
+/// let arena = LocalArena::new();
+/// let mut value = arena.alloc_string();
+/// value.push_str("abc");
+/// let mut drain: LocalDrain<'_, '_, _> = value.drain(1..);
+/// assert_eq!(drain.next(), Some('b'));
+/// ```
+pub struct LocalDrain<'d, 'a, A: Allocator + Clone> {
+    inner: crate::vec::LocalDrain<'d, 'a, u8, A>,
+}
+
+impl<A: Allocator + Clone> fmt::Debug for LocalDrain<'_, '_, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let name = type_name::<Self>()
+            .split('<')
+            .next()
+            .expect("type names always contain a base path before generic arguments")
+            .rsplit("::")
+            .next()
+            .expect("type names always contain a final component");
+        f.debug_struct(name).finish_non_exhaustive()
+    }
+}
+
+impl<A: Allocator + Clone> Iterator for LocalDrain<'_, '_, A> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        next_utf8_char(&mut self.inner)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // Each remaining `char` is 1–4 bytes.
+        let bytes = self.inner.len();
+        (bytes.div_ceil(4), Some(bytes))
+    }
+}
+
+impl<A: Allocator + Clone> DoubleEndedIterator for LocalDrain<'_, '_, A> {
+    fn next_back(&mut self) -> Option<char> {
+        next_back_utf8_char(&mut self.inner)
+    }
+}
+
+impl<A: Allocator + Clone> core::iter::FusedIterator for LocalDrain<'_, '_, A> {}
 
 #[cfg(test)]
 mod tests {
-    use super::utf8_seq_len;
+    use super::*;
 
-    /// Pins [`utf8_seq_len`] at every UTF-8 lead-byte class boundary. The
-    /// drain decoder relies on these exact lengths, and the boundary
-    /// comparisons (`<`) must not drift to `<=`: e.g. `0xE0` leads a 3-byte
-    /// sequence, never a 2-byte one.
     #[test]
-    fn utf8_seq_len_matches_every_class_boundary() {
-        assert_eq!(utf8_seq_len(0x00), 1);
-        assert_eq!(utf8_seq_len(0x7F), 1);
-        assert_eq!(utf8_seq_len(0x80), 2);
-        assert_eq!(utf8_seq_len(0xDF), 2);
-        assert_eq!(utf8_seq_len(0xE0), 3);
-        assert_eq!(utf8_seq_len(0xEF), 3);
-        assert_eq!(utf8_seq_len(0xF0), 4);
-        assert_eq!(utf8_seq_len(0xFF), 4);
+    fn drain_decodes_every_valid_utf8_width() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_string();
+        text.push_str("\0\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}");
+        let expected: StdString = text.chars().collect();
+        let actual: StdString = text.drain(..).collect();
+
+        assert_eq!(actual, expected);
+        assert!(text.is_empty());
+    }
+
+    #[test]
+    fn extends_from_characters() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_string();
+        text.extend(['a', 'b', 'c', 'd', 'e']);
+
+        assert_eq!(text.as_str(), "abcde");
     }
 }

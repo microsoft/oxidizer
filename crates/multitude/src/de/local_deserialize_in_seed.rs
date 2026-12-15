@@ -17,7 +17,7 @@ pub struct LocalDeserializeInSeed<'a, T, A: Allocator + Clone> {
 }
 
 impl<'a, T, A: Allocator + Clone> LocalDeserializeInSeed<'a, T, A> {
-    /// Create a seed backed by `arena`.
+    /// Create a seed for decoding nested values in the same arena.
     #[must_use]
     pub const fn new(arena: &'a LocalArena<A>) -> Self {
         Self {

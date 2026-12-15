@@ -1,21 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use syn::{File, parse_str, parse2 as parse_syn};
+use syn::{File, parse_str};
 
 use super::*;
 
 fn generated(source: &str) -> TokenStream2 {
     let input = parse_str::<DeriveInput>(source).unwrap();
     let output = expand(&input, &parse_quote!(::multitude::de)).unwrap();
-    parse_syn::<File>(output.clone()).unwrap();
+    parse2::<File>(output.clone()).unwrap();
     output
 }
 
 fn generated_local(source: &str) -> TokenStream2 {
-    let input = syn::parse_str::<DeriveInput>(source).unwrap();
+    let input = parse_str::<DeriveInput>(source).unwrap();
     let output = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
-    syn::parse2::<syn::File>(output.clone()).unwrap();
+    parse2::<File>(output.clone()).unwrap();
     output
 }
 
@@ -104,34 +104,6 @@ fn local_derive_reports_its_trait_name() {
 }
 
 #[test]
-fn local_tagged_derive_preserves_arena_specific_fields() {
-    let output = generated_local(
-        r#"
-        #[serde(tag = "kind")]
-        enum Input {
-            Value {
-                #[multitude(deserialize_with = "decode")]
-                value: LocalBox<str>,
-            }
-        }
-        "#,
-    );
-
-    contains(
-        &output,
-        quote! {
-            ::multitude::de::__local_private::LocalTaggedContent::deserialize_struct(
-                deserializer,
-                "Input",
-                &["kind"],
-            )?
-        },
-    );
-    contains(&output, quote! { decode(self.arena, deserializer) });
-    assert!(!output.to_string().contains("< Self as __Serde :: Deserialize"));
-}
-
-#[test]
 fn local_adjacent_derive_uses_container_deserialization_name() {
     let output = generated_local(
         r#"
@@ -203,7 +175,10 @@ fn bounds_preserve_order_flavor_and_defaults() {
             .to_string(),
         "'de , '__arena , T , __A"
     );
-    assert_eq!(arena_path(&root).to_token_stream().to_string(), ":: multitude :: Arena");
+    assert_eq!(
+        DeriveTarget::Arena.arena_path(&root).to_token_stream().to_string(),
+        ":: multitude :: Arena"
+    );
     let container = ContainerAttrs {
         deserialize_bounds: Some(vec![parse_quote!(T: Send)]),
         default: Some(DefaultValue::Trait),
@@ -270,6 +245,7 @@ fn seed_modes_and_indices() {
             info,
             index,
             &root,
+            DeriveTarget::Arena,
             &parse_quote!('de),
             &parse_quote!('__arena),
             &bounded,

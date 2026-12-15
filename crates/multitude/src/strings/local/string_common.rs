@@ -11,6 +11,31 @@
 //! Element type (`u8` for UTF-8, `u16` for UTF-16) is threaded through the
 //! macro because `as_ptr`/`as_mut_ptr` types differ.
 
+use core::ops::{Bound, Range, RangeBounds};
+
+/// Normalizes public range spellings and validates their numeric bounds.
+#[expect(
+    clippy::panic,
+    reason = "invalid caller range bounds violate the collection operation's API contract"
+)]
+pub(in crate::strings) fn normalize_range<R: RangeBounds<usize>>(range: R, len: usize, operation: &str) -> Range<usize> {
+    let start = match range.start_bound() {
+        Bound::Included(&i) => i,
+        Bound::Excluded(&i) => i
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("{operation}: start bound overflows usize")),
+        Bound::Unbounded => 0,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(&i) => i.checked_add(1).unwrap_or_else(|| panic!("{operation}: end bound overflows usize")),
+        Bound::Excluded(&i) => i,
+        Bound::Unbounded => len,
+    };
+    assert!(start <= end, "{operation}: start > end");
+    assert!(end <= len, "{operation}: end > len");
+    start..end
+}
+
 macro_rules! impl_arena_string_common {
     ($Ty:ident, $Elem:ty, $units:literal) => {
         impl<'a, A: allocator_api2::alloc::Allocator + Clone> $Ty<'a, A> {
@@ -55,6 +80,8 @@ macro_rules! impl_arena_string_common {
             }
 
             /// Returns `true` if this string has a length of zero.
+            ///
+            /// An empty string can retain capacity reserved by earlier writes.
             pub const fn is_empty(&self) -> bool {
                 self.inner.is_empty()
             }
@@ -86,9 +113,10 @@ macro_rules! impl_arena_string_common {
                 self.inner.try_reserve(additional)
             }
 
-            #[doc = concat!("Reserve exactly enough capacity for `additional` ", $units, ".")]
+            #[doc = concat!("Ensure capacity for `len + additional` ", $units, ".")]
             ///
-            /// This omits the amortized-growth slack of [`Self::reserve`].
+            /// This does not shrink existing capacity. On growth, it avoids the
+            /// amortized-growth slack of [`Self::reserve`].
             pub fn reserve_exact(&mut self, additional: usize) {
                 self.inner.reserve_exact(additional);
             }

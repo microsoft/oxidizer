@@ -30,6 +30,7 @@ use syn::{
 };
 
 mod attrs;
+mod tagged_enum;
 
 #[cfg(test)]
 #[path = "generator_tests.rs"]
@@ -45,25 +46,12 @@ pub fn derive_deserialize_in(input: TokenStream2, root_path: &Path) -> TokenStre
         .unwrap_or_else(Error::into_compile_error)
 }
 
-fn tagged_seed(info: &FieldInfo<'_>, root: &Path, owner: &Ident, index: usize, names: &InternalNames) -> TokenStream2 {
-    let allocator = &names.allocator;
-    let ty = &info.field.ty;
-    if info.attrs.serde_with.is_some() || info.attrs.multitude_with.is_some() {
-        let seed = custom_seed_name(owner, index);
-        quote!(#seed { arena, marker: ::core::marker::PhantomData })
-    } else if info.attrs.via_serde {
-        quote!(#root::DeserializeSeed::<#ty>::new())
-    } else {
-        quote!(#root::DeserializeInSeed::<#ty, #allocator>::new(arena))
-    }
-}
-
 /// Generates an implementation of `LocalDeserializeIn` using `root_path`.
 #[must_use]
 pub fn derive_local_deserialize_in(input: TokenStream2, root_path: &Path) -> TokenStream2 {
-    syn::parse2::<DeriveInput>(input)
+    parse2::<DeriveInput>(input)
         .and_then(|input| expand_for(&input, root_path, DeriveTarget::LocalArena))
-        .unwrap_or_else(syn::Error::into_compile_error)
+        .unwrap_or_else(Error::into_compile_error)
 }
 
 #[derive(Clone, Copy)]
@@ -80,12 +68,25 @@ impl DeriveTarget {
         }
     }
 
+    /// Adds the local facade that supplies the shared generator's item names.
     fn root_path(self, root: &Path) -> Path {
         let mut root = root.clone();
         if matches!(self, Self::LocalArena) {
+            // Generated local code resolves through a facade with the shared
+            // generator's expected names. The target stays explicit elsewhere.
             root.segments.push(parse_quote!(__local_private));
         }
         root
+    }
+
+    /// Resolves the arena type from the explicit derive target.
+    fn arena_path(self, root: &Path) -> Path {
+        let mut path = root.clone();
+        if matches!(self, Self::Arena) {
+            path.segments.pop();
+        }
+        path.segments.push(parse_quote!(Arena));
+        path
     }
 }
 
@@ -263,8 +264,19 @@ fn expand_for(input: &DeriveInput, default_root: &Path, target: DeriveTarget) ->
     let helper_base = helper_generics(&input.generics, &arena, root, &names);
     let name = &input.ident;
     let visitor = format_ident!("__MultitudeVisitorFor{name}");
-    let body = if container.is_tagged_enum() {
-        local_tagged_enum_tokens(input, root, &de, &arena, &bounded, &helper_base, visitor, &container, &names)?
+    let body = if container.has_buffered_representation() {
+        tagged_enum::local_tagged_enum_tokens(
+            input,
+            root,
+            target,
+            &de,
+            &arena,
+            &bounded,
+            &helper_base,
+            visitor,
+            &container,
+            &names,
+        )?
     } else {
         match &input.data {
             Data::Struct(data) => struct_tokens(
@@ -272,6 +284,7 @@ fn expand_for(input: &DeriveInput, default_root: &Path, target: DeriveTarget) ->
                 &data.fields,
                 &container,
                 root,
+                target,
                 &de,
                 &arena,
                 &bounded,
@@ -279,7 +292,19 @@ fn expand_for(input: &DeriveInput, default_root: &Path, target: DeriveTarget) ->
                 &visitor,
                 &names,
             )?,
-            Data::Enum(data) => enum_tokens(input, data, &container, root, &de, &arena, &bounded, &helper_base, &visitor, &names)?,
+            Data::Enum(data) => enum_tokens(
+                input,
+                data,
+                &container,
+                root,
+                target,
+                &de,
+                &arena,
+                &bounded,
+                &helper_base,
+                &visitor,
+                &names,
+            )?,
             Data::Union(_) => {
                 return Err(Error::new_spanned(
                     &input.ident,
@@ -288,295 +313,6 @@ fn expand_for(input: &DeriveInput, default_root: &Path, target: DeriveTarget) ->
             }
         }
     };
-
-    #[expect(
-        clippy::items_after_statements,
-        clippy::too_many_arguments,
-        reason = "tagged decoding stays scoped to expansion and carries the complete derive context"
-    )]
-    fn tagged_variant_decode(
-        input: &DeriveInput,
-        info: &VariantInfo<'_>,
-        index: usize,
-        container: &ContainerAttrs,
-        root: &Path,
-        de: &Lifetime,
-        arena: &Lifetime,
-        bounded: &Generics,
-        helper: &Generics,
-        visitor: &Ident,
-        names: &InternalNames,
-        internally_tagged: bool,
-        adjacent_content: Option<&str>,
-    ) -> syn::Result<(TokenStream2, TokenStream2)> {
-        let serde = &names.serde;
-        let enum_name = &input.ident;
-        let variant = &info.variant.ident;
-        let fields = fields_info(&info.variant.fields, info.attrs.rename_all.or(container.rename_all_fields))?;
-        let mut definitions = TokenStream2::new();
-        let missing_content_deserializer = adjacent_content.is_some() && !matches!(info.variant.fields, Fields::Unit);
-        let internally_tagged_unit_content = internally_tagged && matches!(info.variant.fields, Fields::Unit);
-        let payload = if missing_content_deserializer || internally_tagged_unit_content {
-            quote!(__payload)
-        } else {
-            quote!(__payload.into_deserializer::<__D::Error>())
-        };
-        let decode = if let Some((definition, _)) =
-            custom_variant_seed_definition(input, info, index, root, de, arena, bounded, helper, visitor, names)
-        {
-            definitions.extend(definition);
-            let seed_name = format_ident!("{visitor}Variant{index}Seed");
-            let seed = quote!(#seed_name { arena, marker: ::core::marker::PhantomData });
-            let construction = construct_custom_variant(enum_name, variant, &info.variant.fields);
-            quote! {{
-                let __value = #serde::de::DeserializeSeed::deserialize(
-                    #seed,
-                    #payload,
-                )?;
-                ::core::result::Result::Ok({ #construction })
-            }}
-        } else {
-            match &info.variant.fields {
-                Fields::Unit if internally_tagged => {
-                    let deny_unknown = container.deny_unknown_fields;
-                    quote! {
-                        #root::LocalTaggedContent::into_internally_tagged_unit::<__D::Error>(
-                            #payload,
-                            #deny_unknown,
-                        )?;
-                        ::core::result::Result::Ok(#enum_name::#variant)
-                    }
-                }
-                Fields::Unit => {
-                    let payload_visitor = format_ident!("__MultitudeVisitorFor{enum_name}Variant{index}");
-                    definitions.extend(unit_visitor(
-                        input,
-                        quote!(#enum_name::#variant),
-                        container,
-                        root,
-                        de,
-                        arena,
-                        bounded,
-                        helper,
-                        &payload_visitor,
-                        names,
-                    ));
-                    quote! {
-                        #serde::Deserializer::deserialize_unit_struct(
-                            #payload,
-                            stringify!(#variant),
-                            #payload_visitor { arena, marker: ::core::marker::PhantomData },
-                        )
-                    }
-                }
-                Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 && !fields[0].attrs.skip => {
-                    let seed_owner = format_ident!("{visitor}Variant{index}");
-                    if let Some(definition) =
-                        custom_seed_definition(input, &fields[0], 0, root, de, arena, bounded, helper, &seed_owner, names)
-                    {
-                        definitions.extend(definition);
-                    }
-                    let value_seed = tagged_seed(&fields[0], root, &seed_owner, 0, names);
-                    quote! {
-                        let __value = #serde::de::DeserializeSeed::deserialize(
-                            #value_seed,
-                            #payload,
-                        )?;
-                        ::core::result::Result::Ok(#enum_name::#variant(__value))
-                    }
-                }
-                Fields::Unnamed(_) => {
-                    let payload_visitor = format_ident!("__MultitudeVisitorFor{enum_name}Variant{index}");
-                    definitions.extend(tuple_visitor(
-                        input,
-                        &fields,
-                        quote!(#enum_name::#variant),
-                        container,
-                        root,
-                        de,
-                        arena,
-                        bounded,
-                        helper,
-                        &payload_visitor,
-                        names,
-                    ));
-                    let active_len = fields.iter().filter(|field| !field.attrs.skip).count();
-                    quote! {
-                        #serde::Deserializer::deserialize_tuple_struct(
-                            #payload,
-                            stringify!(#variant),
-                            #active_len,
-                            #payload_visitor { arena, marker: ::core::marker::PhantomData },
-                        )
-                    }
-                }
-                Fields::Named(_) => {
-                    let payload_visitor = format_ident!("__MultitudeVisitorFor{enum_name}Variant{index}");
-                    let field_key = format_ident!("__MultitudeFieldFor{enum_name}Variant{index}");
-                    definitions.extend(named_visitor(
-                        input,
-                        &fields,
-                        quote!(#enum_name::#variant),
-                        container,
-                        root,
-                        de,
-                        arena,
-                        bounded,
-                        helper,
-                        &payload_visitor,
-                        &field_key,
-                        names,
-                    )?);
-                    let field_names = accepted_field_names(&fields);
-                    quote! {
-                        #serde::Deserializer::deserialize_struct(
-                            #payload,
-                            stringify!(#variant),
-                            &[#(#field_names),*],
-                            #payload_visitor { arena, marker: ::core::marker::PhantomData },
-                        )
-                    }
-                }
-            }
-        };
-        let prepare_payload = adjacent_content.map_or_else(TokenStream2::new, |content| {
-            if matches!(info.variant.fields, Fields::Unit) {
-                quote! {
-                    let __payload = __payload.unwrap_or(#root::LocalTaggedContent::Unit);
-                }
-            } else {
-                quote! {
-                    let __payload = match __payload {
-                        ::core::option::Option::Some(__payload) => {
-                            __payload.into_deserializer::<__D::Error>()
-                        }
-                        ::core::option::Option::None => {
-                            #root::LocalTaggedContent::missing_field_deserializer::<__D::Error>(#content)
-                        }
-                    };
-                }
-            }
-        });
-        Ok((definitions, quote! {{ #prepare_payload #decode }}))
-    }
-
-    #[expect(
-        clippy::items_after_statements,
-        clippy::too_many_arguments,
-        reason = "tagged generation stays scoped to expansion and carries the complete derive context"
-    )]
-    fn local_tagged_enum_tokens(
-        input: &DeriveInput,
-        root: &Path,
-        de: &Lifetime,
-        arena: &Lifetime,
-        bounded: &Generics,
-        helper: &Generics,
-        visitor: Ident,
-        container: &ContainerAttrs,
-        names: &InternalNames,
-    ) -> syn::Result<TokenStream2> {
-        let Data::Enum(data) = &input.data else {
-            return Err(syn::Error::new_spanned(
-                &input.ident,
-                "Serde tagged representations are supported only for enums",
-            ));
-        };
-        let serde = &names.serde;
-        let enum_name = &input.ident;
-        let deserialization_name = container.rename.clone().unwrap_or_else(|| enum_name.to_string());
-        let infos = variants_info(data, container.rename_all)?;
-        let variant_key = format_ident!("__MultitudeVariantFor{enum_name}");
-        let variant_definition = variant_enum(&variant_key, &infos, names)?;
-        let internally_tagged = matches!(&container.enum_representation, EnumRepresentation::Internal { .. });
-        let mut payload_definitions = TokenStream2::new();
-        let mut tagged_arms = Vec::new();
-        let mut untagged_attempts = Vec::new();
-        for (index, info) in infos.iter().enumerate().filter(|(_, info)| !info.attrs.skip) {
-            let (definitions, decode) = tagged_variant_decode(
-                input,
-                info,
-                index,
-                container,
-                root,
-                de,
-                arena,
-                bounded,
-                helper,
-                &visitor,
-                names,
-                internally_tagged,
-                container.content(),
-            )?;
-            payload_definitions.extend(definitions);
-            let variant_key_arm = format_ident!("Variant{index}");
-            tagged_arms.push(quote! {
-                #variant_key::#variant_key_arm => {
-                    #decode
-                }
-            });
-            untagged_attempts.push(quote! {
-                match (|| -> ::core::result::Result<Self, __D::Error> {
-                    let __payload = __captured.clone();
-                    #decode
-                })() {
-                    ::core::result::Result::Ok(__value) => return ::core::result::Result::Ok(__value),
-                    ::core::result::Result::Err(_) => {}
-                }
-            });
-        }
-        let deserialize = if container.is_untagged() {
-            quote! {
-                let __captured = #root::LocalTaggedContent::deserialize(deserializer)?;
-                #(#untagged_attempts)*
-                ::core::result::Result::Err(<__D::Error as #serde::de::Error>::custom(
-                    "data did not match any enum variant",
-                ))
-            }
-        } else {
-            let tag = container.tag().expect("a tagged enum has a tag field");
-            if let Some(content) = container.content() {
-                let deny_unknown = container.deny_unknown_fields;
-                quote! {
-                    let __captured = #root::LocalTaggedContent::deserialize_struct(
-                        deserializer,
-                        #deserialization_name,
-                        &[#tag, #content],
-                    )?;
-                    let (__tag, __payload) =
-                        __captured.into_adjacently_tagged::<__D::Error>(#tag, #content, #deny_unknown)?;
-                    let __variant = <#variant_key as #serde::Deserialize<#de>>::deserialize(
-                        __tag.into_deserializer::<__D::Error>(),
-                    )?;
-                    match __variant {
-                        #(#tagged_arms,)*
-                    }
-                }
-            } else {
-                quote! {
-                    let __captured = #root::LocalTaggedContent::deserialize_struct(
-                        deserializer,
-                        #deserialization_name,
-                        &[#tag],
-                    )?;
-                    let (__tag, __payload) = __captured.into_internally_tagged::<__D::Error>(#tag)?;
-                    let __variant = <#variant_key as #serde::Deserialize<#de>>::deserialize(
-                        __tag.into_deserializer::<__D::Error>(),
-                    )?;
-                    match __variant {
-                        #(#tagged_arms,)*
-                    }
-                }
-            }
-        };
-        let implementation = target_impl(input, root, de, bounded, deserialize, names);
-        Ok(quote! {
-            use #root::__private::serde as #serde;
-            #variant_definition
-            #payload_definitions
-            #implementation
-        })
-    }
 
     Ok(quote! {
         const _: () = {
@@ -612,15 +348,6 @@ fn without_defaults(mut generics: Generics) -> Generics {
 fn allocator_predicate(root: &Path, names: &InternalNames) -> syn::WherePredicate {
     let allocator = &names.allocator;
     parse_quote!(#allocator: #root::__private::allocator_api2::alloc::Allocator + ::core::clone::Clone)
-}
-
-fn arena_path(root: &Path) -> Path {
-    let mut path = root.clone();
-    if path.segments.last().is_none_or(|segment| segment.ident != "__local_private") {
-        path.segments.pop();
-    }
-    path.segments.push(parse_quote!(Arena));
-    path
 }
 
 fn bounded_generics(
@@ -742,7 +469,7 @@ fn field_seed(info: &FieldInfo<'_>, root: &Path, owner: &Ident, index: usize, ar
     } else if info.attrs.via_serde {
         quote!(#root::DeserializeSeed::<#ty>::new())
     } else {
-        quote!(#root::DeserializeInSeed::<#ty, #allocator>::new(self.arena))
+        quote!(#root::DeserializeInSeed::<#ty, #allocator>::new(#arena))
     }
 }
 
@@ -751,6 +478,7 @@ fn custom_seed_definition(
     info: &FieldInfo<'_>,
     index: usize,
     root: &Path,
+    target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -763,8 +491,8 @@ fn custom_seed_definition(
     let path = info.attrs.serde_with.as_ref().or(info.attrs.multitude_with.as_ref())?;
     let name = custom_seed_name(owner, index);
     let ty = &info.field.ty;
-    let target = original_type(input);
-    let arena_path = arena_path(root);
+    let target_type = original_type(input);
+    let arena_path = target.arena_path(root);
     let (helper_params, _, helper_where) = helper.split_for_impl();
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
@@ -777,7 +505,7 @@ fn custom_seed_definition(
     Some(quote! {
         struct #name #helper_params #helper_where {
             arena: &#arena #arena_path<#allocator>,
-            marker: ::core::marker::PhantomData<fn() -> (#ty, #target)>,
+            marker: ::core::marker::PhantomData<fn() -> (#ty, #target_type)>,
         }
 
         impl #impl_params #serde::de::DeserializeSeed<#de> for #name #args #where_clause {
@@ -798,6 +526,7 @@ fn custom_variant_seed_definition(
     info: &VariantInfo<'_>,
     index: usize,
     root: &Path,
+    target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -816,8 +545,8 @@ fn custom_variant_seed_definition(
     } else {
         quote!((#(#field_types),*))
     };
-    let target = original_type(input);
-    let arena_path = arena_path(root);
+    let target_type = original_type(input);
+    let arena_path = target.arena_path(root);
     let (helper_params, _, helper_where) = helper.split_for_impl();
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
@@ -830,7 +559,7 @@ fn custom_variant_seed_definition(
     let definition = quote! {
         struct #name #helper_params #helper_where {
             arena: &#arena #arena_path<#allocator>,
-            marker: ::core::marker::PhantomData<fn() -> (#value_type, #target)>,
+            marker: ::core::marker::PhantomData<fn() -> (#value_type, #target_type)>,
         }
 
         impl #impl_params #serde::de::DeserializeSeed<#de> for #name #args #where_clause {
@@ -901,19 +630,20 @@ fn default_expr(info: &FieldInfo<'_>, error: TokenStream2, names: &InternalNames
 fn visitor_definition(
     input: &DeriveInput,
     root: &Path,
+    target: DeriveTarget,
     arena: &Lifetime,
     helper: &Generics,
     visitor: &Ident,
     names: &InternalNames,
 ) -> TokenStream2 {
     let allocator = &names.allocator;
-    let target = original_type(input);
-    let arena_path = arena_path(root);
+    let target_type = original_type(input);
+    let arena_path = target.arena_path(root);
     let (helper_params, _, helper_where) = helper.split_for_impl();
     quote! {
         struct #visitor #helper_params #helper_where {
             arena: &#arena #arena_path<#allocator>,
-            marker: ::core::marker::PhantomData<fn() -> #target>,
+            marker: ::core::marker::PhantomData<fn() -> #target_type>,
         }
     }
 }
@@ -1056,6 +786,7 @@ fn named_visitor(
     constructor: TokenStream2,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1065,11 +796,10 @@ fn named_visitor(
     names: &InternalNames,
 ) -> syn::Result<TokenStream2> {
     let serde = &names.serde;
-    let definition = visitor_definition(input, root, arena, helper, visitor, names);
-    let custom_seeds = infos
-        .iter()
-        .enumerate()
-        .filter_map(|(index, info)| custom_seed_definition(input, info, index, root, de, arena, bounded, helper, visitor, names));
+    let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
+    let custom_seeds = infos.iter().enumerate().filter_map(|(index, info)| {
+        custom_seed_definition(input, info, index, root, derive_target, de, arena, bounded, helper, visitor, names)
+    });
     let field_definition = field_enum(field_name, infos, container.deny_unknown_fields, names)?;
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
@@ -1264,6 +994,7 @@ fn tuple_visitor(
     constructor: TokenStream2,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1272,11 +1003,10 @@ fn tuple_visitor(
     names: &InternalNames,
 ) -> TokenStream2 {
     let serde = &names.serde;
-    let definition = visitor_definition(input, root, arena, helper, visitor, names);
-    let custom_seeds = infos
-        .iter()
-        .enumerate()
-        .filter_map(|(index, info)| custom_seed_definition(input, info, index, root, de, arena, bounded, helper, visitor, names));
+    let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
+    let custom_seeds = infos.iter().enumerate().filter_map(|(index, info)| {
+        custom_seed_definition(input, info, index, root, derive_target, de, arena, bounded, helper, visitor, names)
+    });
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
     let visitor_args = visitor_type_args(input, arena, names);
@@ -1321,6 +1051,7 @@ fn unit_visitor(
     constructor: TokenStream2,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1329,7 +1060,7 @@ fn unit_visitor(
     names: &InternalNames,
 ) -> TokenStream2 {
     let serde = &names.serde;
-    let definition = visitor_definition(input, root, arena, helper, visitor, names);
+    let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
     let visitor_args = visitor_type_args(input, arena, names);
@@ -1360,6 +1091,7 @@ fn newtype_visitor(
     constructor: TokenStream2,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1368,8 +1100,8 @@ fn newtype_visitor(
     names: &InternalNames,
 ) -> TokenStream2 {
     let serde = &names.serde;
-    let definition = visitor_definition(input, root, arena, helper, visitor, names);
-    let custom_seed = custom_seed_definition(input, info, 0, root, de, arena, bounded, helper, visitor, names);
+    let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
+    let custom_seed = custom_seed_definition(input, info, 0, root, derive_target, de, arena, bounded, helper, visitor, names);
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
     let visitor_args = visitor_type_args(input, arena, names);
@@ -1405,6 +1137,7 @@ fn transparent_visitor(
     has_named_fields: bool,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1413,12 +1146,13 @@ fn transparent_visitor(
     names: &InternalNames,
 ) -> TokenStream2 {
     let serde = &names.serde;
-    let definition = visitor_definition(input, root, arena, helper, visitor, names);
+    let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
     let custom_seed = custom_seed_definition(
         input,
         &infos[active_index],
         active_index,
         root,
+        derive_target,
         de,
         arena,
         bounded,
@@ -1474,6 +1208,7 @@ fn transparent_visitor(
 fn target_impl(
     input: &DeriveInput,
     root: &Path,
+    target: DeriveTarget,
     de: &Lifetime,
     bounded: &Generics,
     deserialize: TokenStream2,
@@ -1482,11 +1217,11 @@ fn target_impl(
     let allocator = &names.allocator;
     let serde = &names.serde;
     let (impl_params, _, where_clause) = bounded.split_for_impl();
-    let target = original_type(input);
-    let arena_path = arena_path(root);
-    let arena_lifetime = (root.segments.last().is_some_and(|segment| segment.ident == "__local_private")).then_some(de);
+    let target_type = original_type(input);
+    let arena_path = target.arena_path(root);
+    let arena_lifetime = matches!(target, DeriveTarget::LocalArena).then_some(de);
     quote! {
-        impl #impl_params #root::DeserializeIn<#de, #allocator> for #target #where_clause {
+        impl #impl_params #root::DeserializeIn<#de, #allocator> for #target_type #where_clause {
             fn deserialize_in<__D>(
                 arena: &#arena_lifetime #arena_path<#allocator>,
                 deserializer: __D,
@@ -1505,6 +1240,7 @@ fn struct_tokens(
     fields: &Fields,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1530,6 +1266,7 @@ fn struct_tokens(
             matches!(fields, Fields::Named(_)),
             container,
             root,
+            derive_target,
             de,
             arena,
             bounded,
@@ -1538,7 +1275,7 @@ fn struct_tokens(
             names,
         );
         let deserialize = quote!(#serde::Deserializer::deserialize_newtype_struct(deserializer, #type_name, #visitor_value));
-        let implementation = target_impl(input, root, de, bounded, deserialize, names);
+        let implementation = target_impl(input, root, derive_target, de, bounded, deserialize, names);
         return Ok(quote! {
             use #root::__private::serde as #serde;
             #visitor_tokens
@@ -1554,6 +1291,7 @@ fn struct_tokens(
                 quote!(#name),
                 container,
                 root,
+                derive_target,
                 de,
                 arena,
                 bounded,
@@ -1575,6 +1313,7 @@ fn struct_tokens(
                 quote!(#name),
                 container,
                 root,
+                derive_target,
                 de,
                 arena,
                 bounded,
@@ -1593,6 +1332,7 @@ fn struct_tokens(
                     quote!(#name),
                     container,
                     root,
+                    derive_target,
                     de,
                     arena,
                     bounded,
@@ -1604,11 +1344,23 @@ fn struct_tokens(
             )
         }
         Fields::Unit => (
-            unit_visitor(input, quote!(#name), container, root, de, arena, bounded, helper, visitor, names),
+            unit_visitor(
+                input,
+                quote!(#name),
+                container,
+                root,
+                derive_target,
+                de,
+                arena,
+                bounded,
+                helper,
+                visitor,
+                names,
+            ),
             quote!(#serde::Deserializer::deserialize_unit_struct(deserializer, #type_name, #visitor_value)),
         ),
     };
-    let implementation = target_impl(input, root, de, bounded, deserialize, names);
+    let implementation = target_impl(input, root, derive_target, de, bounded, deserialize, names);
     Ok(quote! {
         use #root::__private::serde as #serde;
         #visitor_tokens
@@ -1763,6 +1515,7 @@ fn enum_tokens(
     data: &DataEnum,
     container: &ContainerAttrs,
     root: &Path,
+    derive_target: DeriveTarget,
     de: &Lifetime,
     arena: &Lifetime,
     bounded: &Generics,
@@ -1776,7 +1529,7 @@ fn enum_tokens(
     let type_name = container.rename.clone().unwrap_or_else(|| enum_name.to_string());
     let variant_key = format_ident!("__MultitudeVariantFor{enum_name}");
     let variant_definition = variant_enum(&variant_key, &infos, names)?;
-    let definition = visitor_definition(input, root, arena, helper, visitor, names);
+    let definition = visitor_definition(input, root, derive_target, arena, helper, visitor, names);
     let helper_impl = helper_impl_generics(bounded, arena);
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
     let visitor_args = visitor_type_args(input, arena, names);
@@ -1790,7 +1543,7 @@ fn enum_tokens(
         let variant = &info.variant.ident;
         let fields = fields_info(&info.variant.fields, info.attrs.rename_all.or(container.rename_all_fields))?;
         if let Some((definition, seed)) =
-            custom_variant_seed_definition(input, info, index, root, de, arena, bounded, helper, visitor, names)
+            custom_variant_seed_definition(input, info, index, root, derive_target, de, arena, bounded, helper, visitor, names)
         {
             payload_visitors.push(definition);
             let construction = construct_custom_variant(enum_name, variant, &info.variant.fields);
@@ -1811,8 +1564,19 @@ fn enum_tokens(
             }),
             Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 && !fields[0].attrs.skip => {
                 let seed_owner = format_ident!("{visitor}Variant{index}");
-                if let Some(definition) = custom_seed_definition(input, &fields[0], 0, root, de, arena, bounded, helper, &seed_owner, names)
-                {
+                if let Some(definition) = custom_seed_definition(
+                    input,
+                    &fields[0],
+                    0,
+                    root,
+                    derive_target,
+                    de,
+                    arena,
+                    bounded,
+                    helper,
+                    &seed_owner,
+                    names,
+                ) {
                     payload_visitors.push(definition);
                 }
                 let value_seed = field_seed(&fields[0], root, &seed_owner, 0, quote!(self.arena), names);
@@ -1841,6 +1605,7 @@ fn enum_tokens(
                     quote!(#enum_name::#variant),
                     container,
                     root,
+                    derive_target,
                     de,
                     arena,
                     bounded,
@@ -1866,6 +1631,7 @@ fn enum_tokens(
                     quote!(#enum_name::#variant),
                     container,
                     root,
+                    derive_target,
                     de,
                     arena,
                     bounded,
@@ -1914,7 +1680,7 @@ fn enum_tokens(
             #visitor { arena, marker: ::core::marker::PhantomData },
         )
     };
-    let implementation = target_impl(input, root, de, bounded, deserialize, names);
+    let implementation = target_impl(input, root, derive_target, de, bounded, deserialize, names);
     Ok(quote! {
         use #root::__private::serde as #serde;
         #variant_definition
@@ -2029,14 +1795,27 @@ mod tests {
     }
 
     #[test]
-    fn local_representation_changes_use_arena_aware_payloads() {
-        let input: DeriveInput = syn::parse_str("#[serde(untagged)] enum E { A }").unwrap();
+    fn local_untagged_expansion_uses_payload_shape_without_variant_names() {
+        let input: DeriveInput = parse_str(
+            r#"
+            #[serde(untagged, expecting = "a supported local payload")]
+            enum E {
+                #[serde(rename = "duplicate")]
+                Record { value: u32 },
+                #[serde(rename = "duplicate")]
+                Items(Vec<u32>),
+                Skipped(#[serde(skip)] u32),
+            }
+            "#,
+        )
+        .unwrap();
         let output = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
         let text = output.to_string();
-        assert!(text.contains("DeserializeIn"));
-        assert!(text.contains("LocalTaggedContent"));
-        assert!(text.contains("into_deserializer"));
-        assert!(!text.contains("deserialize_enum"));
+
+        assert!(text.contains("deserialize_map"));
+        assert!(text.contains("deserialize_unit_struct"));
+        assert!(text.contains("a supported local payload"));
+        assert!(!text.contains("__MultitudeVariantForE"));
     }
 
     #[test]

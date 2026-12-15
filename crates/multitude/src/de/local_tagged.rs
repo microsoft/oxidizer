@@ -1,11 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Temporary Serde data for local tagged-enum derives.
+//! Temporary Serde data for local enum derives that need replay.
 
 #![expect(
     clippy::renamed_function_params,
-    reason = "visitor parameter names describe the captured tagged-enum data"
+    reason = "visitor parameter names describe captured enum replay data"
 )]
 
 use alloc::boxed::Box;
@@ -16,9 +16,9 @@ use core::marker::PhantomData;
 
 use serde::de::{self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
-/// Temporary data that tagged-enum derives replay through arena-aware seeds.
+/// Temporary data that local tagged and untagged enums replay through arena-aware seeds.
 #[doc(hidden)]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum LocalTaggedContent<'de> {
     Bool(bool),
     I8(i8),
@@ -44,6 +44,38 @@ pub enum LocalTaggedContent<'de> {
     Newtype(Box<Self>),
     Seq(Vec<Self>),
     Map(Vec<(Self, Self)>),
+}
+
+/// Formats captured values as compact diagnostics without traversing the replay tree.
+impl fmt::Debug for LocalTaggedContent<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(value) => formatter.debug_tuple("Bool").field(value).finish(),
+            Self::I8(value) => formatter.debug_tuple("I8").field(value).finish(),
+            Self::I16(value) => formatter.debug_tuple("I16").field(value).finish(),
+            Self::I32(value) => formatter.debug_tuple("I32").field(value).finish(),
+            Self::I64(value) => formatter.debug_tuple("I64").field(value).finish(),
+            Self::I128(value) => formatter.debug_tuple("I128").field(value).finish(),
+            Self::U8(value) => formatter.debug_tuple("U8").field(value).finish(),
+            Self::U16(value) => formatter.debug_tuple("U16").field(value).finish(),
+            Self::U32(value) => formatter.debug_tuple("U32").field(value).finish(),
+            Self::U64(value) => formatter.debug_tuple("U64").field(value).finish(),
+            Self::U128(value) => formatter.debug_tuple("U128").field(value).finish(),
+            Self::F32(value) => formatter.debug_tuple("F32").field(value).finish(),
+            Self::F64(value) => formatter.debug_tuple("F64").field(value).finish(),
+            Self::Char(value) => formatter.debug_tuple("Char").field(value).finish(),
+            Self::String(value) => formatter.debug_tuple("String").field(&value.len()).finish(),
+            Self::Str(value) => formatter.debug_tuple("Str").field(&value.len()).finish(),
+            Self::ByteBuf(value) => formatter.debug_tuple("ByteBuf").field(&value.len()).finish(),
+            Self::Bytes(value) => formatter.debug_tuple("Bytes").field(&value.len()).finish(),
+            Self::None => formatter.write_str("None"),
+            Self::Some(_) => formatter.write_str("Some"),
+            Self::Unit => formatter.write_str("Unit"),
+            Self::Newtype(_) => formatter.write_str("Newtype"),
+            Self::Seq(value) => formatter.debug_tuple("Seq").field(&value.len()).finish(),
+            Self::Map(value) => formatter.debug_tuple("Map").field(&value.len()).finish(),
+        }
+    }
 }
 
 impl<'de> LocalTaggedContent<'de> {
@@ -92,20 +124,16 @@ impl<'de> LocalTaggedContent<'de> {
         E: de::Error,
     {
         match self {
-            Self::Map(entries) => {
-                let mut tag_value = None;
-                let mut payload = Vec::with_capacity(entries.len());
-                for (key, value) in entries {
-                    if key.as_str() == Some(tag) {
-                        if tag_value.replace(value).is_some() {
-                            return Err(E::duplicate_field(tag));
-                        }
-                    } else {
-                        payload.push((key, value));
+            Self::Map(mut entries) => {
+                let mut tag_index = None;
+                for (index, (key, _)) in entries.iter().enumerate() {
+                    if key.as_str() == Some(tag) && tag_index.replace(index).is_some() {
+                        return Err(E::duplicate_field(tag));
                     }
                 }
-                let tag_value = tag_value.ok_or_else(|| E::missing_field(tag))?;
-                Ok((tag_value, Self::Map(payload)))
+                let tag_index = tag_index.ok_or_else(|| E::missing_field(tag))?;
+                let (_, tag_value) = entries.remove(tag_index);
+                Ok((tag_value, Self::Map(entries)))
             }
             Self::Seq(mut values) => {
                 if values.is_empty() {
@@ -128,7 +156,7 @@ impl<'de> LocalTaggedContent<'de> {
             Self::Map(entries) => {
                 let mut tag_value = None;
                 let mut content_value = None;
-                let mut unknown = Vec::new();
+                let mut saw_non_string_key = false;
                 for (key, value) in entries {
                     match key.as_str() {
                         Some(name) if name == tag => {
@@ -142,10 +170,11 @@ impl<'de> LocalTaggedContent<'de> {
                             }
                         }
                         Some(name) if deny_unknown => return Err(E::custom(format_args!("unknown field `{name}`"))),
-                        _ => unknown.push((key, value)),
+                        _ if deny_unknown => saw_non_string_key = true,
+                        _ => {}
                     }
                 }
-                if deny_unknown && !unknown.is_empty() {
+                if saw_non_string_key {
                     return Err(E::custom("adjacently tagged enum contains a non-string field"));
                 }
                 let tag_value = tag_value.ok_or_else(|| E::missing_field(tag))?;
@@ -182,8 +211,8 @@ impl<'de> LocalTaggedContent<'de> {
                     Ok(())
                 } else {
                     let (key, _) = entries.remove(0);
-                    let name = key.as_str().ok_or_else(|| E::custom("unit variant contains a non-string field"))?;
-                    Err(E::custom(format_args!("unknown field `{name}`")))
+                    let key = key.as_str().ok_or_else(|| E::custom("unit variant contains a non-string field"))?;
+                    Err(E::custom(format_args!("unknown field `{key}`")))
                 }
             }
             _ => Err(E::custom("unit variant expected an empty map")),
@@ -365,10 +394,11 @@ impl<'de> DeserializeSeed<'de> for LocalContentSeed<'de> {
     }
 }
 
-/// Deserializer for a captured tagged-enum fragment.
+/// Deserializer for captured local enum replay data.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct LocalTaggedDeserializer<'de, E> {
+    /// Captured content, or the absent adjacent field represented by the error channel.
     content: Result<LocalTaggedContent<'de>, &'static str>,
     marker: PhantomData<fn() -> E>,
 }
@@ -449,6 +479,8 @@ where
     where
         V: Visitor<'de>,
     {
+        // The visitor handles omitted/defaulted fields; sequence replay rejects
+        // any trailing values that the visitor does not consume.
         let LocalTaggedContent::Seq(values) = self.into_content()? else {
             return Err(E::custom("expected a tuple"));
         };
@@ -581,6 +613,77 @@ where
     }
 }
 
+/// Deserializer for a captured map key with format-style numeric parsing.
+struct LocalTaggedKeyDeserializer<'de, E> {
+    content: LocalTaggedContent<'de>,
+    marker: PhantomData<fn() -> E>,
+}
+
+impl<'de, E> LocalTaggedKeyDeserializer<'de, E> {
+    fn new(content: LocalTaggedContent<'de>) -> Self {
+        Self {
+            content,
+            marker: PhantomData,
+        }
+    }
+}
+
+macro_rules! deserialize_key_number {
+    ($method:ident, $visit:ident, $ty:ty) => {
+        fn $method<V>(self, visitor: V) -> Result<V::Value, E>
+        where
+            V: Visitor<'de>,
+        {
+            match self.content {
+                LocalTaggedContent::String(value) => visitor.$visit(value.parse::<$ty>().map_err(E::custom)?),
+                LocalTaggedContent::Str(value) => visitor.$visit(value.parse::<$ty>().map_err(E::custom)?),
+                LocalTaggedContent::ByteBuf(value) => {
+                    let value = core::str::from_utf8(&value).map_err(E::custom)?;
+                    visitor.$visit(value.parse::<$ty>().map_err(E::custom)?)
+                }
+                LocalTaggedContent::Bytes(value) => {
+                    let value = core::str::from_utf8(value).map_err(E::custom)?;
+                    visitor.$visit(value.parse::<$ty>().map_err(E::custom)?)
+                }
+                content => Deserializer::$method(content.into_deserializer::<E>(), visitor),
+            }
+        }
+    };
+}
+
+impl<'de, E> Deserializer<'de> for LocalTaggedKeyDeserializer<'de, E>
+where
+    E: de::Error,
+{
+    type Error = E;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        Deserializer::deserialize_any(self.content.into_deserializer::<E>(), visitor)
+    }
+
+    deserialize_key_number!(deserialize_i8, visit_i8, i8);
+    deserialize_key_number!(deserialize_i16, visit_i16, i16);
+    deserialize_key_number!(deserialize_i32, visit_i32, i32);
+    deserialize_key_number!(deserialize_i64, visit_i64, i64);
+    deserialize_key_number!(deserialize_i128, visit_i128, i128);
+    deserialize_key_number!(deserialize_u8, visit_u8, u8);
+    deserialize_key_number!(deserialize_u16, visit_u16, u16);
+    deserialize_key_number!(deserialize_u32, visit_u32, u32);
+    deserialize_key_number!(deserialize_u64, visit_u64, u64);
+    deserialize_key_number!(deserialize_u128, visit_u128, u128);
+    deserialize_key_number!(deserialize_f32, visit_f32, f32);
+    deserialize_key_number!(deserialize_f64, visit_f64, f64);
+
+    serde::forward_to_deserialize_any! {
+        bool char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map struct enum identifier ignored_any
+    }
+}
+
 /// Replays an externally tagged enum captured as a unit name or one-entry map.
 struct LocalTaggedEnum<'de, E> {
     variant: LocalTaggedContent<'de>,
@@ -686,18 +789,40 @@ where
             return Ok(None);
         };
         self.value = Some(value);
-        seed.deserialize(key.into_deserializer::<E>()).map(Some)
+        seed.deserialize(LocalTaggedKeyDeserializer::new(key)).map(Some)
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, E>
     where
         V: DeserializeSeed<'de>,
     {
-        let value = self.value.take().expect("Serde requests a map value after its key");
+        let value = self
+            .value
+            .take()
+            .expect("called next_value_seed with no pending map entry; read a key first and request its value only once");
         seed.deserialize(value.into_deserializer::<E>())
     }
 
     fn size_hint(&self) -> Option<usize> {
         Some(self.entries.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
+
+    use serde::Deserialize;
+    use serde::de::value::Error;
+
+    use super::LocalTaggedContent;
+
+    #[test]
+    fn replay_parses_numeric_map_keys() {
+        let content = LocalTaggedContent::Map(vec![(LocalTaggedContent::Str("42"), LocalTaggedContent::U32(7))]);
+        let values: BTreeMap<u32, u32> = Deserialize::deserialize(content.into_deserializer::<Error>()).unwrap();
+
+        assert_eq!(values, BTreeMap::from([(42, 7)]));
     }
 }

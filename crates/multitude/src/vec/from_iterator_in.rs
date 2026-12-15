@@ -31,7 +31,7 @@ pub trait FromIteratorIn<'a, T, A: Allocator + Clone = Global>: Sized {
     fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, arena: &'a Arena<A>) -> Self;
 }
 
-/// Builds a collection from an iterator backed by a local arena.
+/// Builds a collection from an iterator, allocating into a local arena.
 pub trait LocalFromIteratorIn<'a, T, A: Allocator + Clone = Global>: Sized {
     /// Builds the collection from `iter`, allocating into `arena`.
     fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, arena: &'a LocalArena<A>) -> Self;
