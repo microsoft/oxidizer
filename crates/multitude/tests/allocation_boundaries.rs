@@ -106,6 +106,19 @@ fn aligned_zst_prefixed_smart_allocations_use_oversized_chunks() {
 }
 
 #[test]
+fn box_nonzero_sized_allocations_fit_without_tag_overhead() {
+    // This budget leaves room for a chunk header and the requested payloads,
+    // but not an extra tag byte for every box.
+    const BYTE_BUDGET: usize = 512;
+    const VALUE_COUNT: usize = 300;
+
+    let arena = Arena::builder().byte_budget(BYTE_BUDGET).with_capacity(BYTE_BUDGET).build();
+    let values = (0..VALUE_COUNT).map(|_| arena.try_alloc_box(0_u8).unwrap()).collect::<Vec<_>>();
+
+    assert_eq!(values.len(), VALUE_COUNT);
+}
+
+#[test]
 fn shrink_distinguishes_the_normal_limit_from_larger_in_place_growth() {
     for capacity in [4096, 4097] {
         let arena = Arena::builder().with_capacity(16 * 1024).max_normal_alloc(4096).build();
