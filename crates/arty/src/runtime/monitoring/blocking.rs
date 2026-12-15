@@ -179,7 +179,9 @@ mod tests {
     }
 
     #[test]
-    fn exiting_an_application_pool_thread_records_worker_stopped() {
+    fn finishing_a_job_and_exiting_an_application_pool_thread_record_worker_lifecycle() {
+        use seismograph::recorder::event::EventKind;
+
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         seismograph::recorder::clear_buffers().unwrap();
@@ -211,11 +213,14 @@ mod tests {
         seismograph::recorder(Configuration::default());
         seismograph::recorder::clear_buffers().unwrap();
         let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
-        assert!(decoded.events.events.iter().any(|event| {
-            event.kind == seismograph::recorder::event::EventKind::WorkerStopped
-                && event.thread_id == worker_thread
-                && event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id)
-        }));
+        let lifecycle: Vec<_> = decoded
+            .events
+            .events
+            .iter()
+            .filter(|event| event.thread_id == worker_thread && event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id))
+            .filter_map(|event| matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerStopped).then_some(event.kind))
+            .collect();
+        assert_eq!(lifecycle, [EventKind::WorkerParked, EventKind::WorkerStopped]);
     }
 
     #[test]

@@ -7,6 +7,10 @@ use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Drops increment a shared counter, so tests can assert exact drop counts.
+#[allow(
+    dead_code,
+    reason = "integration test binaries compile the shared fixture module independently, so not every binary uses the drop counter"
+)]
 pub(crate) struct DropCounter(pub(crate) StdArc<AtomicUsize>);
 
 impl Drop for DropCounter {

@@ -126,14 +126,14 @@ impl JoinableThreadPool {
     }
 
     fn add_threads(&mut self, thread_count: usize, attachment_mode: AttachmentMode) {
-        while self.workers.len() < thread_count {
+        for worker_index in self.workers.len()..thread_count {
             let receiver = std::sync::Arc::clone(&self.receiver);
             let queued_count = Arc::clone(&self.queued_count);
             let active_count = Arc::clone(&self.active_count);
             let identity = Arc::clone(&self.identity);
             let monitoring = self.monitoring.clone();
             let (attached_tx, attached_rx) = Self::attachment_channel(attachment_mode);
-            let name = self.name.blocking_worker(self.workers.len());
+            let name = self.name.blocking_worker(worker_index);
             let mut builder = thread::Builder::new().name(name);
             if let Some(stack_size) = self.stack_size {
                 builder = builder.stack_size(stack_size);
@@ -178,7 +178,6 @@ impl JoinableThreadPool {
             if let Some(attached_rx) = attached_rx {
                 attached_rx.recv().expect("a blocking worker must attach before its pool starts");
             }
-            // #[gamma::skip(stmt.delete_call, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
             self.workers.push(worker);
         }
     }
