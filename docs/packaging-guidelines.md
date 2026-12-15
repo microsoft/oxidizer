@@ -9,6 +9,9 @@ workspace, and the rules you must follow when adding files so that published
 Published crate contents are controlled by an explicit **`include` allowlist**
 defined once in the root `Cargo.toml` under `[workspace.package]`. Every crate
 opts in with `include = { workspace = true }` (or `include.workspace = true`).
+A crate that must leave out more files declares its own copy of the list
+instead. For example, `enactor` leaves out `tests/`, because its integration
+tests cannot build without path-only development dependencies.
 
 Only these paths are packaged:
 

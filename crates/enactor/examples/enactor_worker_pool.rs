@@ -1,36 +1,20 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Router actor forwarding work across two workers.
+//! A router actor that takes turns sending work to two worker actors.
+//!
+//! All three actors run on the same Arty worker thread. `main` spawns each
+//! of them with `ActorSystem::spawn`, which uses the worker thread of `main`.
 
+use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
-
-enum WorkerMessage {
-    Describe(u32, Reply<String>),
-}
-
-struct WorkerActor {
-    id: u8,
-}
-
-impl Actor for WorkerActor {
-    type Message = WorkerMessage;
-
-    async fn handle(&mut self, msg: WorkerMessage, _ctx: &mut Context<WorkerMessage>) {
-        match msg {
-            WorkerMessage::Describe(value, reply) => {
-                let _ = reply.send(format!("worker-{} handled {value}", self.id));
-            }
-        }
-    }
-}
 
 enum RouterMessage {
     Dispatch(u32, Reply<String>),
 }
 
 struct RouterActor {
-    workers: Vec<ActorRef<WorkerMessage>>,
+    workers: [ActorRef<WorkerMessage>; 2],
     next: usize,
 }
 
@@ -47,20 +31,40 @@ impl Actor for RouterActor {
                     .await
                     .expect("worker ask failed");
 
-                let _ = reply.send(response);
+                _ = reply.send(response);
+            }
+        }
+    }
+}
+
+enum WorkerMessage {
+    Describe(u32, Reply<String>),
+}
+
+struct WorkerActor {
+    id: u8,
+}
+
+impl Actor for WorkerActor {
+    type Message = WorkerMessage;
+
+    async fn handle(&mut self, msg: WorkerMessage, _ctx: &mut Context<WorkerMessage>) {
+        match msg {
+            WorkerMessage::Describe(value, reply) => {
+                _ = reply.send(format!("worker-{} handled {value}", self.id));
             }
         }
     }
 }
 
 #[arty::main]
-async fn main(cx: arty::task::Context) {
+async fn main(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
 
     let worker_a: ActorRef<WorkerMessage> = system.spawn(WorkerActor { id: 1 });
     let worker_b: ActorRef<WorkerMessage> = system.spawn(WorkerActor { id: 2 });
     let router: ActorRef<RouterMessage> = system.spawn(RouterActor {
-        workers: vec![worker_a.clone(), worker_b.clone()],
+        workers: [worker_a.clone(), worker_b.clone()],
         next: 0,
     });
 

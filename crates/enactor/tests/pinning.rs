@@ -3,12 +3,12 @@
 
 //! Tests for actor pinning behavior.
 
+use std::any::type_name;
 use std::num::NonZeroUsize;
 use std::thread;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, Reply, SpawnedActor};
-use performables::sync::channel;
+use enactor::{Actor, ActorBuilder, ActorRef, ActorSystem, Context, NoStream, Reply, SpawnedActor, WithStream};
 use thread_aware::{Unaware, unaware};
 
 enum ThreadMessage {
@@ -37,6 +37,15 @@ impl Actor for ThreadActor {
     }
 }
 
+/// Handles every message without a reply.
+struct Idle;
+
+impl Actor for Idle {
+    type Message = ();
+
+    async fn handle(&mut self, (): (), _ctx: &mut Context<()>) {}
+}
+
 fn spawn_thread_actor(system: &ActorSystem) -> SpawnedActor<ThreadMessage> {
     system.builder().spawn(ThreadActor { thread_id: None })
 }
@@ -59,11 +68,11 @@ async fn actor_is_pinned(cx: TaskContext) {
 async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let first = system.builder().thread(other).spawn(ThreadActor { thread_id: None });
+    let first = system.builder().thread(other).spawn_with((), |()| ThreadActor { thread_id: None });
     let second = system
         .builder()
         .thread(first.thread().clone())
-        .spawn(ThreadActor { thread_id: None });
+        .spawn_with((), |()| ThreadActor { thread_id: None });
 
     let first_thread = first.actor().ask(ThreadMessage::Ping).await.expect("first actor call failed");
     let second_thread = second.actor().ask(ThreadMessage::Ping).await.expect("second actor call failed");
@@ -81,40 +90,49 @@ async fn spawn_return_types_are_consistent(cx: TaskContext) {
     let actor_ref: ActorRef<ThreadMessage> = system.spawn(ThreadActor { thread_id: None });
     let spawned: SpawnedActor<ThreadMessage> = system.builder().spawn(ThreadActor { thread_id: None });
     let spawned_from_builder: SpawnedActor<ThreadMessage> = system.builder().spawn(ThreadActor { thread_id: None });
-    let builder_actor_ref: ActorRef<ThreadMessage> = spawned_from_builder.into();
+    let spawned_from_builder: ActorRef<ThreadMessage> = spawned_from_builder.into();
     let borrowed: &ActorRef<ThreadMessage> = spawned.as_ref();
     assert_eq!(borrowed, spawned.actor());
 
     actor_ref.stop().await.expect("actor stop failed");
     spawned.actor().stop().await.expect("spawned actor stop failed");
-    builder_actor_ref.stop().await.expect("builder actor stop failed");
+    spawned_from_builder.stop().await.expect("builder actor stop failed");
+}
+
+/// Returns the name of `T` without its module path or type arguments.
+fn short_type_name<T>() -> &'static str {
+    let name = type_name::<T>();
+    let name = name.split_once('<').map_or(name, |(path, _arguments)| path);
+    name.rsplit_once("::").map_or(name, |(_module, short)| short)
 }
 
 #[arty::test]
 async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
+    let no_stream = short_type_name::<NoStream>();
+    let with_stream = short_type_name::<WithStream<ThreadMessage>>();
 
     let plain = format!("{:?}", system.builder());
     let streamed = format!("{:?}", system.builder().stream(futures::stream::empty::<ThreadMessage>()));
 
-    assert!(plain.contains("stream: NoStream"), "{plain}");
-    assert!(streamed.contains("stream: WithStream"), "{streamed}");
+    // The name has no module path, like a derived `Debug`.
+    assert!(plain.starts_with(short_type_name::<ActorBuilder<'static>>()), "{plain}");
+    assert!(plain.contains(no_stream) && !plain.contains(with_stream), "{plain}");
+    assert!(streamed.contains(with_stream) && !streamed.contains(no_stream), "{streamed}");
 }
 
-#[arty::test(workers = 2)]
-async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
+#[arty::test]
+async fn debug_output_shows_the_worker_and_whether_a_supervisor_is_set(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let (thread_tx, thread_rx) = channel::oneshot();
+    let supervisor: ActorRef<()> = system.spawn(Idle);
 
-    let _actor = system
-        .builder()
-        .thread(other.clone())
-        .spawn_with(async move |_inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-            let _ = thread_tx.send(thread::current().id());
-        });
+    let printed_system = format!("{system:?}");
+    let plain = format!("{:?}", system.builder());
+    let supervised = format!("{:?}", system.builder().supervisor(&supervisor, |_event| ()));
 
-    assert_eq!(thread_rx.await.unwrap(), other.id());
+    assert!(printed_system.contains(&format!("{:?}", cx.thread())), "{printed_system}");
+    assert!(!plain.contains("Supervisor"), "{plain}");
+    assert!(supervised.contains("Supervisor"), "{supervised}");
 }
 
 #[arty::test(workers = 2)]
