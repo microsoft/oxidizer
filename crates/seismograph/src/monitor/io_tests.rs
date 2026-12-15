@@ -279,6 +279,87 @@ fn startup_preserves_current_directory_failure() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn registry_write_failures_rebind_and_publish_only_in_the_fallback() {
+    for (operation, code) in [
+        (IoOperation::Bind, libc::EACCES),
+        (IoOperation::Bind, libc::EROFS),
+        (IoOperation::CreateDescriptor, libc::EACCES),
+        (IoOperation::WriteDescriptor, libc::EROFS),
+        (IoOperation::PublishDescriptor, libc::EACCES),
+    ] {
+        let (io, control) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let original = test_descriptor(&io);
+        let original_path = directory.path().join(original.file_name());
+        control.fail_next(operation, io::Error::from_raw_os_error(code));
+
+        let (temporary, descriptor, listener, path) = bind_and_publish(&io, directory, original.clone(), |current| {
+            assert_eq!(control.file_bytes(&original_path.with_extension("monitor.tmp")), None);
+            assert_eq!(control.file_bytes(&original_path), None);
+            // The first socket must already be free when the fallback starts.
+            drop(Listener::bind(&io, &original).unwrap());
+            Directory::open(&io, current.path().parent().unwrap(), current.owner()).map(Some)
+        })
+        .unwrap();
+
+        assert_ne!(path, original_path);
+        assert_eq!(path, temporary.path().join(original.file_name()));
+        assert_eq!(descriptor.endpoint.path().parent(), Some(temporary.path()));
+        assert_eq!(descriptor.instance_id, original.instance_id);
+        assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), descriptor);
+        let _client = Connection::connect(&io, &descriptor, Duration::from_secs(1)).unwrap();
+        listener.accept().unwrap();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unrelated_failures_never_select_another_directory() {
+    for (operation, source) in [
+        (IoOperation::Bind, io::Error::from_raw_os_error(libc::EADDRINUSE)),
+        (IoOperation::Bind, io::Error::new(io::ErrorKind::PermissionDenied, "invalid owner")),
+        (IoOperation::ConfigureListener, io::Error::from_raw_os_error(libc::EACCES)),
+        (IoOperation::PublishDescriptor, io::Error::from_raw_os_error(libc::EIO)),
+    ] {
+        let (io, control) = MonitorIo::new_mocked();
+        let message = source.to_string();
+        control.fail_next(operation, source);
+        let error = bind_and_publish(&io, Directory::current(&io).unwrap(), test_descriptor(&io), |_| {
+            panic!("only OS write denials in the registry can trigger a retry")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains(&message));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_failed_fallback_reports_both_errors_without_retrying_again() {
+    for fail_setup in [true, false] {
+        let (io, control) = MonitorIo::new_mocked();
+        control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(libc::EROFS));
+        let error = bind_and_publish(&io, Directory::current(&io).unwrap(), test_descriptor(&io), |current| {
+            if fail_setup {
+                return Err(seismograph_protocol::Error::Io(io::Error::other("temporary directory refused")));
+            }
+            control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(libc::EACCES));
+            Directory::open(&io, current.path().parent().unwrap(), current.owner()).map(Some)
+        })
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(&io::Error::from_raw_os_error(libc::EROFS).to_string()));
+        let cause = std::error::Error::source(&error).unwrap().to_string();
+        assert!(message.contains(&cause));
+        if fail_setup {
+            assert!(cause.contains("temporary directory refused"));
+        } else {
+            assert!(cause.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
+        }
+    }
+}
+
 #[test]
 fn client_returns_timeout_setup_and_handshake_write_failures() {
     for operation in [IoOperation::WriteTimeout, IoOperation::Write] {

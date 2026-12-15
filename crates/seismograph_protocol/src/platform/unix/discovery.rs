@@ -15,6 +15,8 @@ use super::{create_directory, current_user_id, directory_file, open_directory};
 use crate::monitor::{InstanceId, MonitorEndpoint, MonitorOwner};
 use crate::platform::{DirectoryEntries, DirectoryEntry, RegistryDirectory};
 
+const TEMPORARY_ROOT: &str = "/tmp";
+
 #[cfg_attr(coverage_nightly, coverage(off))] // Login-managed environment selection varies by host; runtime/fallback selection is tested below.
 pub(crate) fn current_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
     current_directory_with(
@@ -29,6 +31,10 @@ pub(crate) fn current_directory(owner: &MonitorOwner) -> io::Result<RegistryDire
     )
 }
 
+pub(crate) fn fallback_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
+    temporary_directory(Path::new(TEMPORARY_ROOT), owner)
+}
+
 fn runtime_location(environment: impl FnOnce(&str) -> Option<OsString>) -> Option<PathBuf> {
     environment("XDG_RUNTIME_DIR").map(PathBuf::from)
 }
@@ -39,7 +45,7 @@ fn current_directory_with(
     fallback: impl FnOnce(&Path),
 ) -> io::Result<RegistryDirectory> {
     let runtime = runtime_location(environment);
-    select(runtime.as_deref(), Path::new("/tmp")).inspect(|directory| {
+    select(runtime.as_deref(), Path::new(TEMPORARY_ROOT)).inspect(|directory| {
         if directory.temporary.is_some() {
             fallback(&directory.path);
         }
@@ -119,7 +125,11 @@ fn optional_runtime_directory(runtime: &Path, result: io::Result<RegistryDirecto
         Err(error)
             if matches!(
                 error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::ReadOnlyFilesystem
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::InvalidInput
             ) || error.raw_os_error() == Some(libc::ELOOP) =>
         {
             eprintln!(
@@ -186,7 +196,7 @@ fn registry_directories_with(
     enumerate(DiscoveryRoots {
         runtime: runtime.as_deref(),
         runtime_users: Path::new("/run/user"),
-        temporary: Path::new("/tmp"),
+        temporary: Path::new(TEMPORARY_ROOT),
         #[cfg(target_os = "linux")]
         socket_table: Path::new("/proc/net/unix"),
     })
@@ -452,6 +462,7 @@ mod tests {
         for error in [
             io::ErrorKind::NotFound.into(),
             io::ErrorKind::PermissionDenied.into(),
+            io::Error::from_raw_os_error(libc::EROFS),
             io::ErrorKind::NotADirectory.into(),
             io::ErrorKind::InvalidInput.into(),
             io::Error::from_raw_os_error(libc::ELOOP),

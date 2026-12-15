@@ -389,16 +389,7 @@ impl MonitorIo {
     pub(crate) fn current_directory(&self, owner: &MonitorOwner) -> std_io::Result<(PathBuf, DirectoryGuard)> {
         self.checkpoint(IoOperation::CreateDirectory)?;
         match &self.core {
-            Core::Native => {
-                let directory = native_registry_directory(owner)?;
-                Ok((
-                    directory.path,
-                    DirectoryGuard::Native {
-                        _file: directory.file,
-                        _temporary: TemporaryDirectory(directory.temporary),
-                    },
-                ))
-            }
+            Core::Native => native_registry_directory(owner).map(DirectoryGuard::current),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.current_directory(owner).map(|path| (path, DirectoryGuard::Mocked)),
         }
@@ -473,12 +464,38 @@ impl MonitorIo {
 
 #[derive(Debug)]
 pub(crate) enum DirectoryGuard {
+    #[cfg(unix)]
+    Xdg {
+        _file: File,
+    },
     Native {
         _file: File,
         _temporary: TemporaryDirectory,
     },
     #[cfg(any(test, feature = "test-util"))]
     Mocked,
+}
+
+impl DirectoryGuard {
+    pub(crate) fn current(directory: platform::RegistryDirectory) -> (PathBuf, Self) {
+        let guard = match directory.temporary {
+            #[cfg(unix)]
+            None => Self::Xdg { _file: directory.file },
+            temporary => Self::Native {
+                _file: directory.file,
+                _temporary: TemporaryDirectory(temporary),
+            },
+        };
+        (directory.path, guard)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn temporary_fallback(&self, owner: &MonitorOwner) -> std_io::Result<Option<(PathBuf, Self)>> {
+        match self {
+            Self::Xdg { .. } => platform::fallback_directory(owner).map(Self::current).map(Some),
+            _ => Ok(None),
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -33,6 +33,17 @@ fn startup_propagates_mock_directory_failure_before_spawning() {
     assert!(!control.operations().contains(&IoOperation::Bind));
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_mocked_monitor_never_retries_in_the_host_temporary_directory() {
+    let (io, control) = MonitorIo::new_mocked();
+    control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(libc::EROFS));
+    let error = Monitor::builder().io(io).start().unwrap_err();
+    let cause = std::error::Error::source(&error).unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.raw_os_error(), Some(libc::EROFS));
+    assert_eq!(control.operations().iter().filter(|op| **op == IoOperation::Bind).count(), 1);
+}
+
 #[test]
 fn startup_failures_are_injectable_without_host_registry_setup() {
     for operation in [

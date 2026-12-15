@@ -5,7 +5,8 @@
 //!
 //! Unix prefers `$XDG_RUNTIME_DIR/seismograph`. Without a usable runtime
 //! directory, each monitor owns a private randomized directory directly under
-//! `/tmp`. Windows uses the user's local application-data directory.
+//! `/tmp`. Clients can discover these monitors only if they see the same `/tmp`.
+//! Windows uses the user's local application-data directory.
 //! No administrator setup is required. Discovery aggregates accessible
 //! registries while retaining owner and administrator access checks.
 //! Windows registries require direct local-disk paths; network locations,
@@ -24,7 +25,11 @@ pub struct Directory {
     path: PathBuf,
     owner: MonitorOwner,
     io: MonitorIo,
-    _guard: DirectoryGuard,
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "Windows retains the open directory handle but has no fallback")
+    )]
+    guard: DirectoryGuard,
 }
 
 impl Directory {
@@ -43,8 +48,30 @@ impl Directory {
             path,
             owner,
             io: io.clone(),
-            _guard: guard,
+            guard,
         })
+    }
+
+    /// Creates a private temporary registry if this handle came from the Unix runtime directory.
+    ///
+    /// Use this after a socket or descriptor write fails in the directory from
+    /// [`Self::current`]. Explicitly opened, temporary and mocked directories
+    /// have no fallback. Keep the new handle until the monitor stops.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `/tmp` is unsafe or the private directory cannot be created.
+    #[cfg(unix)]
+    pub fn temporary_fallback(&self) -> Result<Option<Self>, Error> {
+        let Some((path, guard)) = self.guard.temporary_fallback(&self.owner).map_err(Error::Io)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            path,
+            owner: self.owner.clone(),
+            io: self.io.clone(),
+            guard,
+        }))
     }
 
     /// Opens a directory and verifies owner-only and administrator access.
@@ -58,7 +85,7 @@ impl Directory {
             path: path.to_owned(),
             owner: owner.clone(),
             io: io.clone(),
-            _guard: guard,
+            guard,
         })
     }
 
@@ -157,6 +184,46 @@ mod tests {
     use super::*;
     use crate::io::IoOperation;
     use crate::monitor::{InstanceId, MonitorEndpoint};
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "native registry permissions and lifetime are exercised by native tests")]
+    fn only_a_current_runtime_registry_can_fall_back_to_a_private_temporary_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let io = MonitorIo::new_native();
+        let owner = io.current_owner().unwrap();
+        let fixture = crate::testing::Directory::new();
+        assert!(fixture.open().temporary_fallback().unwrap().is_none());
+
+        // Supply the login registry without changing the test process's environment.
+        let (path, guard) = DirectoryGuard::current(crate::platform::RegistryDirectory {
+            path: fixture.path().to_owned(),
+            file: crate::platform::open_directory(fixture.path(), &owner).unwrap(),
+            temporary: None,
+        });
+        let mut runtime = Directory { path, owner, io, guard };
+        let temporary = runtime.temporary_fallback().unwrap().unwrap();
+        let path = temporary.path().to_owned();
+        assert_eq!(temporary.owner(), runtime.owner());
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(temporary.temporary_fallback().unwrap().is_none());
+        assert!(
+            directories(runtime.io())
+                .unwrap()
+                .any(|entry| entry.is_ok_and(|dir| dir.path() == path))
+        );
+        drop(temporary);
+        assert!(!path.exists());
+        assert!(fixture.path().is_dir());
+
+        // A change of effective user between attempts must not publish under a different owner.
+        let MonitorOwner::UnixUser(uid) = runtime.owner else {
+            panic!("a native Unix registry must have a Unix owner");
+        };
+        runtime.owner = MonitorOwner::UnixUser(uid.wrapping_add(1));
+        assert_eq!(kind(runtime.temporary_fallback().unwrap_err()), io::ErrorKind::PermissionDenied);
+    }
 
     #[test]
     fn directory_cached_owner_mismatch_reports_exact_error() {
