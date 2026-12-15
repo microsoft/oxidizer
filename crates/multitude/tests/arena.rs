@@ -6833,6 +6833,28 @@ mod public_surface_behavior {
     }
 }
 
+#[test]
+fn string_retain_panic_restores_guard_len() {
+    use std::panic::{self, AssertUnwindSafe};
+
+    use multitude::strings::String as ArenaString;
+    use multitude::{Arena, FromIn as _};
+
+    let arena = Arena::new();
+    let mut s = ArenaString::from_in("abcd", &arena);
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        s.retain(|ch| {
+            assert_ne!(ch, 'd', "retain must stop at the panic");
+            assert!(ch != 'c', "predicate panic");
+            ch != 'b'
+        });
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(s.as_str(), "a");
+}
+
 #[cfg(not(miri))] // redundant public-surface API tests are covered natively and under cargo careful; core arena/drop/layout/allocator tests cover Miri.
 mod public_surface_behavior_2 {
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
@@ -6920,23 +6942,6 @@ mod public_surface_behavior_2 {
         let arena = Arena::builder().with_capacity(1024).build();
         let value = arena.alloc(42_u32);
         assert_eq!(*value, 42);
-    }
-
-    #[test]
-    fn string_retain_panic_restores_guard_len() {
-        let arena = Arena::new();
-        let mut s = ArenaString::from_in("abcd", &arena);
-
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            s.retain(|ch| {
-                assert_ne!(ch, 'd', "retain must stop at the panic");
-                assert!(ch != 'c', "predicate panic");
-                ch != 'b'
-            });
-        }));
-
-        assert!(result.is_err());
-        assert_eq!(s.as_str(), "a");
     }
 
     /// If the predicate panics, `Vec::retain` preserves the kept prefix.

@@ -998,7 +998,7 @@ mod tests {
     fn token_list_tails_match_scalar_for_every_short_ending() {
         let alphabet = b"a,\t x";
         let prefixes: &[&[u8]] = if cfg!(miri) {
-            &[b"abc, def, ghij"]
+            &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l"]
         } else {
             &[b"abc, def, ghij", b"a,b,c,d,e,f,g,h,i,j,k,l", b"  a  ,  b  ,  c  "]
         };

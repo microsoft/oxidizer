@@ -947,12 +947,8 @@ mod arena_box_str {
 
     #[test]
     fn many_arena_box_str_allocations_force_chunk_rotation() {
-        let count = if cfg!(miri) { 32 } else { 200 };
-        let arena = if cfg!(miri) {
-            Arena::builder().max_normal_alloc(4096).build()
-        } else {
-            Arena::builder().build()
-        };
+        let count = if cfg!(miri) { 64 } else { 200 };
+        let arena = Arena::builder().build();
         let mut handles = std::vec::Vec::new();
         for i in 0..count {
             handles.push(arena.alloc_str_box(format!("item{i}")));
