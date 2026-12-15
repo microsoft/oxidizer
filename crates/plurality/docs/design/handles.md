@@ -81,8 +81,6 @@ An existing concrete `Unpin` shared value may also be wrapped with
 can remove the resulting type's `Unpin` promise without requiring a fresh or
 unaliased owner.
 
-The `A: 'static` bound excludes allocator types that carry shorter-lived
-borrows; it does not require the pool or allocator value to be global.
 Forgetting a detachable owner leaks its slot and leaves its pool-level
 reference outstanding. That reference prevents Plurality from tearing down the
 affected pool, or its layout pool in `MultiPool`, and retains its
