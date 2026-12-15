@@ -126,7 +126,7 @@ impl HttpClientBuilder {
     /// [`HttpBody::into_buffered`](crate::HttpBody::into_buffered) and the idle timeout between
     /// body frames.
     /// Bundled transports use these options through their configured
-    /// [`HttpBodyBuilder`](http_extensions::HttpBodyBuilder).
+    /// [`HttpBodyBuilder`](https://docs.rs/http_extensions/latest/http_extensions/struct.HttpBodyBuilder.html).
     /// A custom transport receives the configured builder in
     /// [`CustomContext::body_builder`](crate::custom::CustomContext::body_builder).
     /// A response body built independently keeps its own options.
@@ -331,7 +331,7 @@ impl HttpClientBuilder {
 
     /// Sets the base URI for the client.
     ///
-    /// This setting overrides an endpoint in the request [`Uri`](templated_uri::Uri):
+    /// This setting overrides an endpoint in the request [`Uri`](crate::Uri):
     ///
     /// - If this method sets a [`BaseUri`], the client ignores the request [`BaseUri`].
     /// - Otherwise, the client uses the request [`BaseUri`].

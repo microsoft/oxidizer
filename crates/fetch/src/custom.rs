@@ -36,7 +36,7 @@ pub enum Isolation {
 
 /// Runtime-agnostic dependencies required by a custom-transport [`HttpClient`].
 ///
-/// The caller supplies a [`Clock`], such as `Clock::new_tokio()` or a controlled test clock. This
+/// The caller supplies a [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), such as `Clock::new_tokio()` or a controlled test clock. This
 /// type does not select a runtime.
 ///
 /// `Extras` defaults to `()`. It passes thread-aware dependencies to

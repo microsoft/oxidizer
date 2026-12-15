@@ -23,7 +23,7 @@
 //! | [`fetch_tokio`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_tokio.rs) | Sends a GET request on Tokio. |
 //! | [`fetch_decompression`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_decompression.rs) | Enables gzip response decompression with a fake transport. |
 //! | [`fetch_json`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_json.rs) | Deserializes a JSON response into a borrowed struct with [`fetch_json_ref`](crate::HttpRequestBuilder::fetch_json_ref) against a fake handler. |
-//! | [`fetch_streaming`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_streaming.rs) | Writes each response [`Stream`](futures::Stream) chunk to a file. |
+//! | [`fetch_streaming`](https://github.com/microsoft/oxidizer/blob/main/crates/fetch/examples/fetch_streaming.rs) | Writes each response [`Stream`](https://docs.rs/futures/latest/futures/stream/trait.Stream.html) chunk to a file. |
 //!
 //! # Configuration and pipelines
 //!

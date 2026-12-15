@@ -37,7 +37,7 @@ use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 ///
 #[cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`](Self::new_arty) is a convenience constructor for examples and demos. When passed an Arty task [`Context`](::arty::task::Context), its `From<&Context>` conversion creates an instance-local memory pool and uses no-op telemetry. Production services should supply application-owned memory and telemetry through [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass those dependencies to [`HttpClient::builder_arty`](Self::builder_arty)."
+    doc = "[`HttpClient::new_arty`](Self::new_arty) is a convenience constructor for examples and demos. When passed an Arty task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html), its `From<&Context>` conversion creates an instance-local memory pool and uses no-op telemetry. Production services should supply application-owned memory and telemetry through [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass those dependencies to [`HttpClient::builder_arty`](Self::builder_arty)."
 )]
 #[cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),

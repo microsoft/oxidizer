@@ -66,7 +66,7 @@ impl TlsBackendBuilder {
         self
     }
 
-    /// Sets the default rustls [`CryptoProvider`](::rustls::crypto::CryptoProvider) without setting a
+    /// Sets the default rustls [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html) without setting a
     /// default server certificate verifier.
     ///
     /// This replaces any previously configured rustls crypto provider and clears any default
