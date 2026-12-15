@@ -18,30 +18,27 @@ use performables::sync::once::OnceLock;
 use performables::sync::{Async, Sync};
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
+use serial_test::serial;
 
 #[path = "support/waker.rs"]
 mod waker_support;
 
-static RECORDING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Records the events of one test, and lets one test record at a time.
+/// Turns on event recording for one test.
 ///
-/// The drop turns recording off again before it releases the lock, even when
-/// the test fails, so a failed test does not change the recorder of the next.
-struct Recording {
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
+/// The recorder is shared by the whole process, so every test that uses it
+/// runs under `#[serial(recorder)]`. The drop turns recording off again, even
+/// when the test fails, so a failed test does not change the recorder of the
+/// next.
+struct Recording;
 
 impl Recording {
     fn start(events_per_thread: usize) -> Self {
-        // A test that failed poisoned the lock, but its drop reset the recorder.
-        let lock = RECORDING_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         seismograph::recorder(
             Configuration::default()
                 .general_events(Policy::enabled())
                 .event_capacity_per_thread(EventBufferCapacity::new(events_per_thread)),
         );
-        Self { _lock: lock }
+        Self
     }
 }
 
@@ -52,6 +49,7 @@ impl Drop for Recording {
 }
 
 #[test]
+#[serial(recorder)]
 fn notification_during_waker_registration_records_exactly_one_success() {
     let _recording = Recording::start(1024);
     let notify = std::sync::Arc::new(Notify::<Async>::new());
@@ -70,6 +68,7 @@ fn notification_during_waker_registration_records_exactly_one_success() {
 }
 
 #[test]
+#[serial(recorder)]
 fn barrier_follower_records_access_only_when_its_generation_completes() {
     let _recording = Recording::start(1024);
     let barrier = std::sync::Arc::new(Barrier::<Async>::new(2));
@@ -116,6 +115,7 @@ fn delta(kind: EventKind, expected: usize, operation: impl FnOnce()) {
 }
 
 #[test]
+#[serial(recorder)]
 fn telemetry_records_one_contention_and_only_actual_state_transitions() {
     let _recording = Recording::start(if cfg!(miri) { 128 } else { 1024 });
     ready_lock_and_cell_events();

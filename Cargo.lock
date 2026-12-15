@@ -4246,6 +4246,7 @@ dependencies = [
  "seismograph",
  "seismograph_protocol",
  "serde",
+ "serial_test",
  "static_assertions",
  "testing_aids",
  "thread_aware",
