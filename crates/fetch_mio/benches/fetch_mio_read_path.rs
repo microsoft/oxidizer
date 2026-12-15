@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures reads from a real loopback fetch Mio stream.
+//! Measures small-read and `WouldBlock` polling on a loopback `MioStream`.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
@@ -23,22 +23,24 @@ use hyper::rt::{Read as _, ReadBuf};
 use layered::Service as _;
 use templated_uri::BaseUri;
 
+/// Identifies the read-path benchmark group.
 const GROUP: &str = "fetch_mio_read_path/read";
-/// Represents a small caller buffer commonly used by simple stream consumers.
+/// Provides a small caller read-buffer capacity.
 const LOW_CAPACITY: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
-/// Exposes capacity-dependent setup and read overhead with initialized storage.
+/// Provides a large caller read buffer for capacity-dependent measurements.
 const HIGH_CAPACITY: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
+/// Defines the low and high parameterized read-buffer cases.
 const CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
 
-/// Owns one real loopback stream and its reusable read destination.
+/// Retains a loopback stream and reusable read buffer for benchmark iterations.
 struct ReadState {
-    /// Runs the connector and stream registration on one Arty worker.
+    /// Drives the connector and stream on one Arty worker.
     runtime: Option<Runtime>,
-    /// Performs the real production Hyper read path.
+    /// Provides the production Hyper read path under measurement.
     stream: Option<MioStream>,
-    /// Supplies or withholds bytes on the peer side of the loopback connection.
+    /// Controls which bytes become readable on the loopback peer.
     peer: StdTcpStream,
-    /// Supplies initialized, unfilled storage to the production stream.
+    /// Supplies reusable initialized storage for reads.
     destination: Box<[u8]>,
 }
 
@@ -72,7 +74,7 @@ impl ReadState {
         }
     }
 
-    /// Polls the real Mio stream once with the reusable destination buffer.
+    /// Polls the stream once with the reusable read buffer.
     fn poll_read(&mut self) -> Poll<io::Result<usize>> {
         let mut destination = ReadBuf::new(&mut self.destination);
         Pin::new(self.stream.as_mut().unwrap())
@@ -80,12 +82,12 @@ impl ReadState {
             .map(|result| result.map(|()| destination.filled().len()))
     }
 
-    /// Makes one byte available before the next small-read measurement.
+    /// Makes one byte available to the stream.
     fn prefill(&mut self) {
         self.peer.write_all(&[42]).unwrap();
     }
 
-    /// Waits until the peer's byte becomes readable through the production stream.
+    /// Waits until the peer's byte can be read through the stream.
     fn read_one(&mut self) -> Poll<io::Result<usize>> {
         self.prefill();
         loop {

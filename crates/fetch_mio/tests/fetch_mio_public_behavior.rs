@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Public behavior for the Arty Mio connector and Hyper stream.
+//! Exercises `MioConnector`, `MioConnectorOptions`, and `MioStream` against
+//! loopback sockets and TLS backends.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -53,7 +54,7 @@ assert_not_impl_any!(MioConnectorOptions: Copy);
 assert_not_impl_any!(MioOptions: Copy);
 assert_not_impl_any!(MioStream: ThreadAware);
 
-/// Allows operating-system scheduling and socket notification work to settle.
+/// Gives loopback I/O and readiness notifications ample time to complete.
 const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[arty::test]
@@ -372,6 +373,8 @@ async fn closed_registration_propagates_through_all_stream_operations(context: C
     drop(peer);
 }
 
+/// Executes one HTTP/1.1 request through `HyperTransportBuilder` with a
+/// `MioConnector` and the supplied `TlsBackend`.
 async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extensions::HttpResponse {
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
@@ -391,6 +394,7 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extens
     handler.execute(request).await.unwrap()
 }
 
+/// Creates a `MioConnector` on the test task's Arty worker with `SocketOptions`.
 fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
     MioConnector::new(
         context.io().context::<MioContext>(&MioOptions::default()),
@@ -400,12 +404,10 @@ fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
     )
 }
 
-/// Starts the TLS endpoint whose identity and protocol are shared by both TLS paths.
+/// Starts the loopback TLS server shared by the `native-tls` and `rustls` paths.
 ///
-/// Both callers dial the loopback address and trust the returned certificate, so
-/// the certificate identity must match that address. The request helper permits
-/// only HTTP/1.1, while the server ALPN configuration and handwritten response
-/// must select and encode the same version for either trust setup.
+/// The self-signed certificate identifies the loopback address, and the server
+/// negotiates HTTP/1.1 through ALPN.
 fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<()>) {
     let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
     let certificate = CertificateParams::new(vec!["127.0.0.1".to_owned()])
@@ -444,7 +446,7 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<
     (port, certificate_der, server)
 }
 
-/// Connects a public connector stream to an accepted loopback peer.
+/// Connects a `MioStream` to an accepted loopback peer.
 async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -456,7 +458,7 @@ async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStrea
     (stream, peer)
 }
 
-/// Creates a primary Mio driver that the closed-registration test advances directly.
+/// Creates a `MioContext` and primary `MioDriver` for direct test control.
 fn manual_driver() -> (MioContext, MioDriver) {
     let mut context = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(thread::current().id());
@@ -467,7 +469,7 @@ fn manual_driver() -> (MioContext, MioDriver) {
     (context, driver)
 }
 
-/// Determines whether a public error chain contains the expected I/O failure.
+/// Checks the full `Error::source()` chain for an `io::ErrorKind`.
 fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io::ErrorKind) -> bool {
     loop {
         if error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == expected) {
@@ -480,15 +482,15 @@ fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io:
     }
 }
 
-/// Checks the public I/O error and retained registration cause.
+/// Verifies that the stream error is `BrokenPipe` and retains `RegistrationClosed`.
 fn assert_closed_stream_error(error: &io::Error) {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
 }
 
-/// Extracts a completed value from a direct stream poll.
+/// Extracts a ready result from a direct stream poll.
 trait PollReadyExt<T> {
-    /// Returns the ready value or fails the test after a pending poll.
+    /// Returns the ready value and panics if the poll remains pending.
     fn unwrap_ready(self) -> T;
 }
 
@@ -502,11 +504,11 @@ impl<T> PollReadyExt<T> for Poll<T> {
     }
 }
 
-/// Records a wake and forwards it to the task that waits for readiness.
+/// Records each readiness wake before forwarding it to the waiting task.
 struct WakeForwarder {
-    /// Sends wake notifications for the regression assertion.
+    /// Sends a notification for each forwarded wake.
     sender: mpsc::Sender<()>,
-    /// Wakes the task that owns the readiness future.
+    /// Delivers the forwarded wake to the waiting task.
     inner: Waker,
 }
 

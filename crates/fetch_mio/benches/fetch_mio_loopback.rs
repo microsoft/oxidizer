@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures loopback connections and I/O through the fetch Mio transport stack.
+//! Measures loopback connections, scalar roundtrips, and vectored writes
+//! through `MioConnector` and `MioStream`.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(
@@ -30,27 +31,31 @@ use hyper::rt::{Read as _, ReadBuf, Write as _};
 use layered::Service as _;
 use templated_uri::BaseUri;
 
+/// Identifies the connection benchmark group.
 const CONNECT_GROUP: &str = "fetch_mio_loopback/connect";
+/// Identifies the roundtrip benchmark group.
 const ROUNDTRIP_GROUP: &str = "fetch_mio_loopback/roundtrip";
+/// Identifies the vectored-write benchmark group.
 const VECTORED_GROUP: &str = "fetch_mio_loopback/write_vectored";
-/// Represents a small network message that fits comfortably in one socket transfer.
+/// Provides a compact payload for a typical single-transfer case.
 const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
-/// Exercises transfer paths near a common large page of network payload.
+/// Provides a large payload that exercises multi-chunk transfer paths.
 const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
-/// Uses multiple slices to exercise scatter/gather behavior.
+/// Selects the number of slices used for scatter/gather writes.
 const VECTORED_SLICE_COUNT: usize = 4;
 
+/// Defines the low and high parameterized transfer cases.
 const TRANSFER_CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_PAYLOAD), ("high", HIGH_PAYLOAD)];
 
-/// Retains a connector and listener for repeated numeric loopback connections.
+/// Retains the fixtures for repeated numeric loopback connections.
 struct ConnectState {
-    /// Runs connector resolution and connection registration on the Arty worker.
+    /// Keeps connector work on a single Arty worker.
     runtime: LoopbackRuntime,
-    /// Connects each iteration to the numeric loopback endpoint.
+    /// Opens each measured connection.
     connector: MioConnector,
-    /// Supplies a prepared endpoint without DNS or URI parsing on the measured path.
+    /// Supplies a prepared numeric endpoint for the measured path.
     uri: BaseUri,
-    /// Accepts and closes every successful connection.
+    /// Accepts and closes each connected peer socket.
     peer: Option<AcceptPeer>,
 }
 
@@ -78,17 +83,17 @@ impl Drop for ConnectState {
     }
 }
 
-/// Retains one connected client and reusable transfer buffers.
+/// Retains one connected stream and its reusable transfer fixtures.
 struct TransferState {
-    /// Runs Hyper I/O on the Arty worker that owns the registration.
+    /// Drives stream I/O on the worker that owns its registration.
     runtime: Option<LoopbackRuntime>,
-    /// Sends and receives each measured payload.
+    /// Carries each measured transfer.
     stream: Option<MioStream>,
-    /// Supplies one fixed message for every iteration.
+    /// Supplies the outbound message for every iteration.
     payload: Box<[u8]>,
-    /// Receives the echo without allocating on the measured path.
+    /// Receives echoed bytes without allocating during measurement.
     received: Box<[u8]>,
-    /// Echoes every message with one reusable server buffer.
+    /// Echoes messages with a reusable server-side buffer.
     peer: Option<EchoPeer>,
 }
 
@@ -107,7 +112,7 @@ impl TransferState {
         }
     }
 
-    /// Runs one transfer while including Arty runtime entry in both benchmark modes.
+    /// Runs one complete transfer, including Arty runtime entry.
     fn roundtrip(&mut self) -> usize {
         let runtime = self.runtime.as_ref().unwrap();
         let stream = self.stream.as_mut().unwrap();
@@ -150,6 +155,7 @@ fn roundtrip<S: BorrowMut<TransferState>>(mut state: S) -> (usize, S) {
     (state.borrow_mut().roundtrip(), state)
 }
 
+/// Times repeated numeric loopback connections, excluding iteration setup.
 fn time_connect(state: &ConnectState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -163,7 +169,7 @@ fn time_connect(state: &ConnectState, iterations: u64) -> Duration {
     elapsed
 }
 
-/// Measures the same runtime entry and scalar transfer as the native benchmark.
+/// Times repeated scalar roundtrips, excluding iteration setup.
 fn time_roundtrip(state: &mut TransferState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
@@ -175,7 +181,7 @@ fn time_roundtrip(state: &mut TransferState, iterations: u64) -> Duration {
     elapsed
 }
 
-/// Measures only vectored writes, then drains each echo outside the timed region.
+/// Times vectored writes while draining each echo outside the timed region.
 fn time_write_vectored(state: &mut TransferState, iterations: u64) -> Duration {
     let runtime = state.runtime.as_ref().unwrap();
     let stream = state.stream.as_mut().unwrap();
@@ -236,11 +242,11 @@ metabench::main!(
     allocator = std::alloc::System,
 );
 
-/// Keeps a nonblocking accept loop independently stoppable during teardown.
+/// Runs a nonblocking accept loop that stops when the fixture is dropped.
 struct AcceptPeer {
-    /// Publishes teardown so the accept loop can exit without a wake-up socket.
+    /// Requests that the accept loop exit.
     stop: Arc<AtomicBool>,
-    /// Joins the accept loop after teardown.
+    /// Joins the accept loop during teardown.
     thread: Option<JoinHandle<()>>,
 }
 
@@ -294,11 +300,11 @@ impl Drop for AcceptPeer {
     }
 }
 
-/// Echoes complete fixed-size messages while reusing one server-side buffer.
+/// Echoes fixed-size messages over loopback with a reusable buffer.
 struct EchoPeer {
-    /// Publishes teardown so accept can exit before client setup completes.
+    /// Requests that setup or echo processing exit.
     stop: Arc<AtomicBool>,
-    /// Joins the echo loop after the client closes.
+    /// Joins the echo thread during teardown.
     thread: Option<JoinHandle<()>>,
 }
 
@@ -372,9 +378,9 @@ impl Drop for EchoPeer {
     }
 }
 
-/// Runs Arty operations on one worker so each registered stream keeps a stable driver.
+/// Keeps loopback Mio registrations on one stable Arty worker.
 struct LoopbackRuntime {
-    /// Owns the Arty worker that drives Mio registrations.
+    /// Owns the worker that drives Mio registrations.
     runtime: Runtime,
 }
 
@@ -399,7 +405,7 @@ impl LoopbackRuntime {
             .unwrap()
     }
 
-    /// Connects through Arty while counting the runtime entry in both benchmark modes.
+    /// Connects through Arty while keeping runtime entry in the measured path.
     fn connect(&self, connector: &MioConnector, uri: BaseUri) -> MioStream {
         self.runtime
             .scheduler()
@@ -409,7 +415,7 @@ impl LoopbackRuntime {
     }
 }
 
-/// Writes one complete payload through Hyper's scalar write operation.
+/// Writes the complete `payload` through Hyper's scalar write path.
 async fn write_all(stream: &mut MioStream, payload: &[u8]) {
     let mut written = 0;
     while written < payload.len() {
@@ -421,7 +427,7 @@ async fn write_all(stream: &mut MioStream, payload: &[u8]) {
     }
 }
 
-/// Writes one complete payload while advancing over partial vectored writes.
+/// Writes the complete `payload` across partial vectored writes.
 async fn write_vectored_all(stream: &mut MioStream, payload: &[u8]) {
     let slice_size = payload.len() / VECTORED_SLICE_COUNT;
     let mut buffers: [IoSlice<'_>; VECTORED_SLICE_COUNT] = [
@@ -440,7 +446,7 @@ async fn write_vectored_all(stream: &mut MioStream, payload: &[u8]) {
     }
 }
 
-/// Reads one complete echoed payload into initialized but unfilled storage.
+/// Reads one complete echoed payload into `destination`.
 async fn read_all(stream: &mut MioStream, destination: &mut [u8]) {
     let mut read = 0;
     while read < destination.len() {
