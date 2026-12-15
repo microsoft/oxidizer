@@ -10,22 +10,22 @@
 //!
 //! [`MioConnector`] validates `http` and `https` endpoint URIs, resolves
 //! host names off Arty's asynchronous workers, and opens nonblocking TCP streams
-//! through [`arty_mio`]. For host names, it interleaves resolved IPv4 and IPv6
+//! through `arty_mio`. For host names, it interleaves resolved IPv4 and IPv6
 //! addresses and dials them with staggered parallel attempts. A connector
 //! returns the first successful connection.
 //!
 //! [`MioConnector`] returns a raw, unencrypted [`MioStream`] for both `http` and
 //! `https`. A layer above the connector, such as [`fetch_hyper`], performs TLS
 //! negotiation. [`MioConnectorOptions`] configures receive and send buffer
-//! sizes and `TCP_NODELAY` through [`SocketOptions`](fetch_options::SocketOptions).
+//! sizes and `TCP_NODELAY` through
+//! [`SocketOptions`](https://docs.rs/fetch_options/latest/fetch_options/struct.SocketOptions.html).
 //! Every option is initially unset, so the operating system chooses the
 //! default.
 //!
 //! Construct and invoke a connector on its intended Arty worker. New
 //! registrations prefer the calling worker's driver and fall back to the
-//! retained [`MioContext`](arty_mio::MioContext) attachment when that worker has
-//! no matching active driver. [`MioConnector`] implements `Clone` for Hyper's
-//! service model. Cloning preserves the retained context; it does not retarget
+//! retained `MioContext` attachment when that worker has no matching active
+//! driver. [`MioConnector`] implements `Clone` for Hyper's service model. Cloning preserves the retained context; it does not retarget
 //! the clone or move existing registrations. The connector intentionally does
 //! not implement `ThreadAware`, the trait for relocating values across threads.
 //! Once connected, a [`MioStream`] remains bound to its registration for its

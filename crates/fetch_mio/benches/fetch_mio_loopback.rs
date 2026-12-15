@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures loopback connections, scalar roundtrips, and vectored writes
+//! Measures loopback connections, scalar round trips, and vectored writes
 //! through `MioConnector` and `MioStream`.
 
 #![allow(missing_docs, reason = "benchmark code")]
@@ -169,7 +169,7 @@ fn time_connect(state: &ConnectState, iterations: u64) -> Duration {
     elapsed
 }
 
-/// Times repeated scalar roundtrips, excluding iteration setup.
+/// Times repeated scalar round trips, excluding iteration setup.
 fn time_roundtrip(state: &mut TransferState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
