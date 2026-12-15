@@ -787,6 +787,7 @@ where
     /// even without stampede protection.
     ///
     /// Missing or expired entries await the loader, as in [`Self::try_get_or_insert`].
+    /// With stampede protection, overlapping foreground lookups and loads share work.
     /// Without refresh configuration, this method behaves like that method.
     /// The owned loader and its future must be `Send + 'static` for background execution.
     /// Existing methods still accept borrowed loaders.
@@ -846,8 +847,8 @@ where
         let watch = self.clock.stopwatch();
         async {
             let owned = key.to_owned();
-            let result = match self.storage.get(&owned).await {
-                Ok(Some(entry)) => {
+            let load = move || async move {
+                if let Some(entry) = self.storage.get(&owned).await? {
                     if let Some(refresh) = &self.loader_refresh
                         && let Some(cached_at) = entry.cached_at()
                         && refresh.should_refresh(cached_at, self.clock.system_time())
@@ -855,12 +856,22 @@ where
                         self.refresh_from_loader(owned, f, refresh);
                     }
                     Ok(entry)
+                } else {
+                    self.try_compute_and_insert(&owned, f).await
                 }
-                Ok(None) => self.try_get_or_insert(key, f).await,
-                Err(error) => Err(error),
+            };
+            let (result, coalesced) = if let Some(mergers) = &self.mergers {
+                let result = mergers
+                    .try_get_or_insert
+                    .execute(key, load)
+                    .await
+                    .unwrap_or_else(|panicked| Err(Error::from_source(panicked)));
+                (result, true)
+            } else {
+                (load().await, false)
             };
             self.telemetry
-                .complete_operation(request_id, self.name, "cache.try_get_or_insert_refresh", watch.elapsed(), false);
+                .complete_operation(request_id, self.name, "cache.try_get_or_insert_refresh", watch.elapsed(), coalesced);
             result
         }
         .with_request_id(request_id)
@@ -875,6 +886,14 @@ where
         if let Some(entry) = self.storage.get(key).await? {
             return Ok(entry);
         }
+        self.try_compute_and_insert(key, f).await
+    }
+
+    async fn try_compute_and_insert<E, Fut>(&self, key: &K, f: impl FnOnce() -> Fut) -> Result<CacheEntry<V>, Error>
+    where
+        E: std::error::Error + Send + Sync + 'static,
+        Fut: Future<Output = Result<V, E>>,
+    {
         let value = match f().await {
             Ok(value) => {
                 self.telemetry.record_compute_succeeded(self.name);

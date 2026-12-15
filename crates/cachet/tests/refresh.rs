@@ -11,6 +11,7 @@ mod support;
 
 #[cfg(feature = "memory")]
 mod loader_refresh {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -19,7 +20,7 @@ mod loader_refresh {
         Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTierEvent, InsertPolicy, TimeToRefresh, TransformCodec,
         TransformEncoder, infallible_owned,
     };
-    use cachet_tier::{CacheOp, MockCache};
+    use cachet_tier::{CacheOp, CacheTier, Error, InsertOutcome, MockCache};
     use futures::channel::{mpsc, oneshot};
     use futures::{FutureExt, StreamExt};
     use tick::{Clock, ClockControl};
@@ -115,6 +116,102 @@ mod loader_refresh {
         )
     }
 
+    struct HeldReads {
+        storage: MockCache<String, i32>,
+        reads: Arc<AtomicUsize>,
+        released: futures::future::Shared<oneshot::Receiver<()>>,
+    }
+
+    impl CacheTier<String, i32> for HeldReads {
+        async fn get(&self, key: &String) -> Result<Option<CacheEntry<i32>>, Error> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.released.clone().await.unwrap();
+            self.storage.get(key).await
+        }
+
+        async fn insert(&self, key: String, entry: CacheEntry<i32>) -> Result<InsertOutcome, Error> {
+            self.storage.insert(key, entry).await
+        }
+
+        async fn invalidate(&self, key: &String) -> Result<(), Error> {
+            self.storage.invalidate(key).await
+        }
+
+        async fn clear(&self) -> Result<(), Error> {
+            self.storage.clear().await
+        }
+    }
+
+    #[test]
+    fn overlapping_hits_share_the_lookup_and_use_only_the_triggering_loader() {
+        run_refresh_test(async {
+            for stampede in [false, true] {
+                for stale in [false, true] {
+                    let control = ClockControl::new();
+                    let (events, mut completed) = events();
+                    let reads = Arc::new(AtomicUsize::new(0));
+                    let (release_read, held_read) = oneshot::channel();
+                    let builder = Cache::builder::<String, i32>(control.to_clock())
+                        .storage(HeldReads {
+                            storage: MockCache::new(),
+                            reads: Arc::clone(&reads),
+                            released: held_read.shared(),
+                        })
+                        .ttl(Duration::from_mins(1))
+                        .loader_time_to_refresh(refresh())
+                        .event_handler(events.clone());
+                    let cache = if stampede { builder.stampede_protection() } else { builder }.build();
+                    cache.insert("key".to_owned(), 1).await.unwrap();
+                    events.outcomes.lock().unwrap().clear();
+                    events.operations.lock().unwrap().clear();
+                    if stale {
+                        control.advance(Duration::from_secs(11));
+                    }
+                    let (started, running) = oneshot::channel();
+                    let (release_loader, held_loader) = oneshot::channel();
+                    let mut first = std::pin::pin!(cache.try_get_or_insert_refresh("key", move || async move {
+                        started.send(()).unwrap();
+                        held_loader.await.unwrap();
+                        Ok::<_, std::io::Error>(2)
+                    }));
+                    let (loader, unused) = tracked_loader();
+                    let mut second = std::pin::pin!(cache.try_get_or_insert_refresh("key", loader));
+                    assert!(futures::poll!(&mut first).is_pending());
+                    assert!(futures::poll!(&mut second).is_pending());
+                    assert_eq!(reads.load(Ordering::SeqCst), if stampede { 1 } else { 2 });
+                    release_read.send(()).unwrap();
+                    let original = first.await.unwrap();
+                    assert_eq!(*original.value(), 1);
+                    assert_eq!(second.await.unwrap(), original);
+                    assert!(unused.await.is_err());
+                    {
+                        let operations = events.operations.lock().unwrap();
+                        assert_eq!(operations.len(), 2);
+                        assert_ne!(operations[0].1, operations[1].1);
+                        assert!(operations.iter().all(|(name, id, coalesced)| {
+                            name == "cache.try_get_or_insert_refresh" && *id != 0 && *coalesced == stampede
+                        }));
+                        let outcomes = events.outcomes.lock().unwrap();
+                        assert_eq!(outcomes.len(), if stampede { 1 } else { 2 });
+                        assert!(
+                            outcomes.iter().all(|(name, id, _)| {
+                                name == "cache.hit" && operations.iter().any(|(_, request_id, _)| id == request_id)
+                            })
+                        );
+                    }
+                    if stale {
+                        running.await.unwrap();
+                        release_loader.send(()).unwrap();
+                        completed.next().await.unwrap();
+                        assert_eq!(*cache.get("key").await.unwrap().unwrap().value(), 2);
+                    } else {
+                        assert!(running.await.is_err());
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn stale_hits_return_before_loading_and_only_one_loader_runs() {
         run_refresh_test(async {
@@ -191,7 +288,7 @@ mod loader_refresh {
                     .filter(|(operation, _, _)| operation == "cache.try_get_or_insert_refresh")
                     .collect::<Vec<_>>();
                 assert_eq!(foreground.len(), 11);
-                assert!(foreground.iter().all(|(_, id, coalesced)| *id != 0 && !coalesced));
+                assert!(foreground.iter().all(|(_, id, coalesced)| *id != 0 && *coalesced == stampede));
                 let background = operations
                     .iter()
                     .filter(|(operation, _, _)| operation == "cache.refresh")
@@ -271,29 +368,87 @@ mod loader_refresh {
 
     #[tokio::test]
     async fn missing_and_expired_entries_await_the_loader_and_cache_success() {
-        let control = ClockControl::new();
-        let cache = Cache::builder::<String, i32>(control.to_clock())
-            .memory()
-            .ttl(Duration::from_secs(20))
+        for stampede in [false, true] {
+            let control = ClockControl::new();
+            let (events, _completed) = events();
+            let builder = Cache::builder::<String, i32>(control.to_clock())
+                .memory()
+                .ttl(Duration::from_secs(20))
+                .loader_time_to_refresh(refresh())
+                .event_handler(events.clone());
+            let cache = if stampede { builder.stampede_protection() } else { builder }.build();
+            for expired in [false, true] {
+                if expired {
+                    control.advance(Duration::from_secs(21));
+                }
+                assert!(cache.get("key").await.unwrap().is_none());
+                events.outcomes.lock().unwrap().clear();
+                events.operations.lock().unwrap().clear();
+                let (release, held) = oneshot::channel();
+                let mut loading = std::pin::pin!(cache.try_get_or_insert_refresh("key", move || async move {
+                    held.await.unwrap();
+                    Ok::<_, std::io::Error>(42)
+                }));
+                assert!(futures::poll!(&mut loading).is_pending());
+                let mut waiting = std::pin::pin!(cache.try_get_or_insert_refresh("key", unexpected_loader));
+                if stampede {
+                    assert!(futures::poll!(&mut waiting).is_pending());
+                }
+                release.send(()).unwrap();
+                let loaded = loading.await.unwrap();
+                assert_eq!(*loaded.value(), 42);
+                if stampede {
+                    assert_eq!(waiting.await.unwrap(), loaded);
+                }
+                {
+                    let operations = events.operations.lock().unwrap();
+                    assert_eq!(operations.len(), if stampede { 2 } else { 1 });
+                    assert!(
+                        operations.iter().all(|(name, id, coalesced)| {
+                            name == "cache.try_get_or_insert_refresh" && *id != 0 && *coalesced == stampede
+                        })
+                    );
+                    if stampede {
+                        assert_ne!(operations[0].1, operations[1].1);
+                    }
+                    let outcomes = events.outcomes.lock().unwrap();
+                    assert!(outcomes.iter().all(|(_, id, _)| *id == operations[0].1));
+                    assert_eq!(
+                        outcomes.iter().map(|(name, _, _)| name.as_str()).collect::<Vec<_>>(),
+                        [if expired { "cache.expired" } else { "cache.miss" }, "cache.inserted"]
+                    );
+                }
+                assert_eq!(cache.get("key").await.unwrap().unwrap(), loaded);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn foreground_loader_panics_become_errors_with_one_completion_under_stampede_protection() {
+        let (events, _completed) = events();
+        let cache = Cache::builder::<String, i32>(Clock::new_frozen())
+            .storage(MockCache::new())
             .loader_time_to_refresh(refresh())
             .stampede_protection()
+            .event_handler(events.clone())
             .build();
-        for expired in [false, true] {
-            if expired {
-                control.advance(Duration::from_secs(21));
-            }
-            assert!(cache.get("key").await.unwrap().is_none());
-            let (release, held) = oneshot::channel();
-            let mut loading = std::pin::pin!(cache.try_get_or_insert_refresh("key", move || async move {
-                held.await.unwrap();
-                Ok::<_, std::io::Error>(42)
-            }));
-            assert!(futures::poll!(&mut loading).is_pending());
-            release.send(()).unwrap();
-            let loaded = loading.await.unwrap();
-            assert_eq!(*loaded.value(), 42);
-            assert_eq!(cache.get("key").await.unwrap().unwrap(), loaded);
-        }
+        let error = cache.try_get_or_insert_refresh("key", unexpected_loader).await.unwrap_err();
+        assert!(
+            error
+                .source_as::<uniflight::LeaderPanicked>()
+                .unwrap()
+                .message()
+                .contains("cached hit invoked an unexpected loader")
+        );
+        let operations = events.operations.lock().unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0].0, "cache.try_get_or_insert_refresh");
+        assert_ne!(operations[0].1, 0);
+        assert!(operations[0].2);
+        let outcomes = events.outcomes.lock().unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].0, "cache.miss");
+        assert_eq!(outcomes[0].1, operations[0].1);
     }
 
     #[test]
