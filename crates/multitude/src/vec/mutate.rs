@@ -3,13 +3,14 @@
 //! In-place mutation operations.
 
 use core::mem;
+use core::ops::{Bound, RangeBounds};
 
 use allocator_api2::alloc::Allocator;
 
-use super::Vec;
 use crate::AllocError;
 use crate::arena::{ExpectAlloc, panic_alloc};
 use crate::internal::arena_buf::ArenaBuf;
+use crate::vec::Vec;
 
 #[cfg(test)]
 #[test]
@@ -23,6 +24,16 @@ fn tail_reclaim_policy_never_dispatches_a_zst_and_preserves_failed_reservations(
     }));
     assert_eq!(calls, 0);
     assert_eq!(zst.buf.cap(), usize::MAX);
+    let mut values = arena.alloc_vec_with_capacity::<u16>(8);
+    values.extend([11, 23, 37]);
+    let mut calls = 0;
+    assert!(values.reclaim_capacity_tail_with(1, |_, _| {
+        calls += 1;
+        true
+    }));
+    assert_eq!(calls, 1);
+    assert_eq!(values.capacity(), values.len());
+    assert_eq!(&*values, &[11, 23, 37]);
     for reclaimed in [false, true] {
         let mut values = arena.alloc_vec_with_capacity::<u16>(8);
         values.extend([11, 23, 37]);
@@ -212,6 +223,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// `new_len` must be `<= self.capacity()` and the elements at
     /// `old_len..new_len` must be initialized.
+    ///
+    /// Lowering the length does not drop the removed elements. Use
+    /// [`truncate`][Self::truncate] when they must be dropped.
     #[inline]
     /// ```
     /// use multitude::Arena;
@@ -249,8 +263,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
 
     /// Shrink the capacity with a lower bound.
     ///
-    /// Capacity remains at least `max(self.len(), min_capacity)`. Reclamation
-    /// only succeeds while the buffer is still at the chunk's bump cursor.
+    /// This never increases capacity. If reclamation succeeds, the retained
+    /// capacity is at least `max(self.len(), min_capacity)`. Reclamation only
+    /// succeeds while the buffer is still at the chunk's bump cursor.
     /// ```
     /// use multitude::Arena;
     ///
@@ -273,8 +288,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// is still the chunk's last allocation. Returns whether storage was
     /// reclaimed; no-op for later allocations, retired/oversized chunks, or ZSTs.
     ///
-    /// Callers must ensure `[target_cap, cap)` contains no live elements
-    /// because the next arena allocation may overwrite it.
+    /// The callback receives the reserved span's end address and the trailing
+    /// byte count. Capacity is reduced only when the callback successfully
+    /// rewinds that whole span.
     #[inline]
     pub(super) fn reclaim_capacity_tail(&mut self, target_cap: usize) -> bool {
         let arena = self.arena;
@@ -285,6 +301,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
         if const { mem::size_of::<T>() == 0 } {
             return false;
         }
+        // Retaining live elements is mandatory; a lower request cannot make
+        // this safe helper release part of the initialized prefix.
+        let target_cap = target_cap.max(self.buf.len());
         let cap = self.buf.cap();
         if cap <= target_cap {
             return false;
@@ -330,7 +349,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// values.extend_from_within(1..);
     /// assert_eq!(values.as_slice(), &[1, 2, 3, 2, 3]);
     /// ```
-    pub fn extend_from_within<R: core::ops::RangeBounds<usize>>(&mut self, src: R)
+    pub fn extend_from_within<R: RangeBounds<usize>>(&mut self, src: R)
     where
         T: Clone,
     {
@@ -352,26 +371,26 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.extend_from_slice([1, 2]);
+    /// values.try_extend_from_slice([1, 2])?;
     /// values.try_extend_from_within(..)?;
     /// assert_eq!(values.as_slice(), &[1, 2, 1, 2]);
     /// # Ok(())
     /// # }
     /// ```
-    pub fn try_extend_from_within<R: core::ops::RangeBounds<usize>>(&mut self, src: R) -> Result<(), AllocError>
+    pub fn try_extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) -> Result<(), AllocError>
     where
         T: Clone,
     {
         let len = self.buf.len();
         let start = match src.start_bound() {
-            core::ops::Bound::Included(&n) => n,
-            core::ops::Bound::Excluded(&n) => n.checked_add(1).expect("extend_from_within: start bound overflows usize"),
-            core::ops::Bound::Unbounded => 0,
+            Bound::Included(&n) => n,
+            Bound::Excluded(&n) => n.checked_add(1).expect("extend_from_within: start bound overflows usize"),
+            Bound::Unbounded => 0,
         };
         let end = match src.end_bound() {
-            core::ops::Bound::Included(&n) => n.checked_add(1).expect("extend_from_within: end bound overflows usize"),
-            core::ops::Bound::Excluded(&n) => n,
-            core::ops::Bound::Unbounded => len,
+            Bound::Included(&n) => n.checked_add(1).expect("extend_from_within: end bound overflows usize"),
+            Bound::Excluded(&n) => n,
+            Bound::Unbounded => len,
         };
         assert!(start <= end, "extend_from_within: start > end");
         assert!(end <= len, "extend_from_within: range end out of bounds");
@@ -399,7 +418,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
         self.retain_mut(|t| f(t));
     }
 
-    /// Retain (mutable predicate variant).
+    /// Visit elements in order, allowing mutation, and retain `true` results.
     /// ```
     /// use multitude::Arena;
     ///
@@ -448,6 +467,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     }
 
     /// Remove consecutive duplicates by `same_bucket`.
+    ///
+    /// The callback receives the later candidate first and the last retained
+    /// element second. Returning `true` removes the candidate.
     /// ```
     /// use multitude::Arena;
     ///
@@ -530,7 +552,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// error, `other` is left unchanged.
     #[expect(
         clippy::missing_panics_doc,
-        reason = "fallible API: internal `.expect` guards capacity reserved above and is unreachable; a `# Panics` section would contradict the `try_` contract"
+        reason = "the internal `.expect` is guarded by the capacity reservation immediately above"
     )]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -539,7 +561,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// let arena = Arena::new();
     /// let mut left = arena.alloc_vec();
     /// let mut right = arena.alloc_vec();
-    /// right.push(2);
+    /// right.try_push(2)?;
     /// left.try_append(&mut right)?;
     /// assert_eq!(left.as_slice(), &[2]);
     /// assert!(right.is_empty());
@@ -573,8 +595,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails or if the data alignment is at least 32 KiB.
-    /// Use [`Self::try_reserve_exact`] for a fallible variant.
+    /// Panics if the backing allocator fails, if the data alignment is at
+    /// least 32 KiB, or if the required capacity cannot be represented. Use
+    /// [`Self::try_reserve_exact`] for a fallible variant.
     #[inline]
     /// ```
     /// use multitude::Arena;
@@ -594,8 +617,9 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if the data
-    /// alignment is at least 32 KiB.
+    /// Returns [`AllocError`] if the backing allocator fails, if the data
+    /// alignment is at least 32 KiB, or if the required capacity cannot be
+    /// represented.
     #[inline]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -646,7 +670,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// Returns [`AllocError`] if the backing allocator fails on growth.
     #[expect(
         clippy::missing_panics_doc,
-        reason = "fallible API: internal `.expect` guards capacity reserved above and is unreachable; a `# Panics` section would contradict the `try_` contract"
+        reason = "the internal `.expect` is guarded by the capacity reservation immediately above"
     )]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -714,7 +738,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// Returns [`AllocError`] if the backing allocator fails on growth.
     #[expect(
         clippy::missing_panics_doc,
-        reason = "fallible API: internal `.expect` guards capacity reserved above and is unreachable; a `# Panics` section would contradict the `try_` contract"
+        reason = "the internal `.expect` is guarded by the capacity reservation immediately above"
     )]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -752,8 +776,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// # Panics
     ///
-    /// Panics if `at > len`, or if the backing allocator fails. Use
-    /// [`Self::try_split_off`] for a fallible variant.
+    /// Panics if `at > len`.
     #[must_use]
     /// ```
     /// use multitude::Arena;
@@ -773,8 +796,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails. On error `self`
-    /// is left unchanged.
+    /// Split-off does not allocate or return an error after argument validation.
     ///
     /// # Panics
     ///
@@ -785,37 +807,27 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     ///
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
-    /// values.extend_from_slice([1, 2]);
+    /// values.try_extend_from_slice([1, 2])?;
     /// let tail = values.try_split_off(1)?;
     /// assert_eq!(tail.as_slice(), &[2]);
     /// # Ok(())
     /// # }
     /// ```
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the public fallible split-off API preserves the existing signature for callers"
+    )]
     pub fn try_split_off(&mut self, at: usize) -> Result<Self, AllocError> {
         let len = self.buf.len();
         assert!(at <= len, "split index out of bounds (at is {at}, len is {len})");
         let tail_len = len - at;
-        // ZST, unallocated-head, and empty-tail cases produce an independent
-        // tail and leave the head's storage intact.
-        // #[gamma::skip(logical.or_remove_left, logical.or_remove_right, logical.or_to_and, tag = "equivalent", reason = "A zero-capacity non-ZST has an empty tail, handled separately; ZSTs sent to split_off_buf retain the same dangling pointers, lengths and unlimited capacities")]
-        let no_backing = const { mem::size_of::<T>() == 0 } || self.buf.cap() == 0;
-        // #[gamma::skip(logical.or_remove_left, reason = "An unallocated non-ZST head already has an empty tail; ArenaBuf also splits ZSTs by length with the identical dangling pointer and unlimited capacities")]
-        if no_backing || tail_len == 0 {
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "A nonempty tail in this branch is zero-sized, and every other tail is empty; neither reservation allocates")]
-            let mut tail = Self::try_with_capacity_in(tail_len, self.arena)?;
-            // Only ZSTs reach here with `tail_len > 0`; reversing them while
-            // popping is unobservable.
-            for _ in 0..tail_len {
-                tail.buf
-                    .push_within_cap(self.buf.pop().expect("tail length matches"))
-                    .ok()
-                    .expect("capacity reserved above");
-            }
-            return Ok(tail);
+        // An empty tail gets independent storage so the head retains its spare
+        // capacity. Every nonempty tail can split the buffer by length,
+        // including zero-sized elements whose representation has no bytes.
+        if tail_len == 0 {
+            return Ok(Self::new_in(self.arena));
         }
-        // Zero-copy split: both halves share chunk storage until arena teardown.
-        let tail_buf = self.buf.split_off_buf(at);
-        Ok(Self::from_buf(tail_buf, self.arena))
+        Ok(self.split_off_buffer(at))
     }
 
     /// Pop the last element if the predicate returns `true`.
@@ -855,29 +867,6 @@ impl<'a, T, A: Allocator + Clone, const N: usize> Vec<'a, [T; N], A> {
     /// assert_eq!(flat.as_slice(), &[1, 2, 3, 4]);
     /// ```
     pub fn into_flattened(self) -> Vec<'a, T, A> {
-        let arena = self.arena;
-        let mut me = core::mem::ManuallyDrop::new(self);
-        let len = me.buf.len();
-        let cap = me.buf.cap();
-        let ptr = me.buf.as_mut_ptr().cast::<T>();
-        // `[T; N]` and `T` share base address and alignment, so the existing
-        // freeze prefix (sized for `align_of::<[T; N]>() == align_of::<T>()`)
-        // remains valid for the flattened `Vec<T>`.
-        let freeze_prefix = me.buf.has_freeze_prefix();
-        let new_len = len.checked_mul(N).expect("Vec::into_flattened: length overflow");
-        let new_cap = if mem::size_of::<T>() == 0 {
-            usize::MAX
-        } else {
-            cap.checked_mul(N).expect("Vec::into_flattened: capacity overflow")
-        };
-        // SAFETY: `[T; N]` and a run of `N` `T`s share layout and alignment,
-        // so the buffer holds `len * N` initialized `T`s within `cap * N`
-        // slots of the same arena chunk that outlives `'a`. `ptr` is non-null
-        // (it came from a `NonNull` buffer base) and `T`-aligned (alignment of
-        // `[T; N]` equals that of `T`). `ManuallyDrop` keeps the source buffer
-        // and its elements from being dropped here; ownership of the elements
-        // transfers wholesale to the returned `Vec<T>`.
-        let buf = unsafe { ArenaBuf::from_raw_parts(core::ptr::NonNull::new_unchecked(ptr), new_len, new_cap, freeze_prefix) };
-        Vec::from_buf(buf, arena)
+        self.into_flattened_storage()
     }
 }

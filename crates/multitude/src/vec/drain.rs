@@ -3,6 +3,7 @@
 
 //! `Vec::drain` and its iterator.
 
+use core::any::type_name;
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
 use core::ops::{Bound, RangeBounds};
@@ -11,7 +12,7 @@ use core::{fmt, mem, slice};
 
 use allocator_api2::alloc::Allocator;
 
-use super::Vec;
+use crate::vec::Vec;
 
 impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// Remove the elements in `range` and return an iterator over them.
@@ -20,8 +21,10 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// removal is finalized when the returned [`Drain`] is dropped (the
     /// surviving tail is shifted into the gap then). The work happens entirely
     /// within the vector's own arena storage — there is no temporary heap
-    /// allocation. As with `std`, `mem::forget`-ing the [`Drain`] leaks the
-    /// un-restored tail.
+    /// allocation. Forgetting the [`Drain`] leaves the vector truncated at the
+    /// range start, does not restore the surviving tail, and does not drop
+    /// removed elements that have not been yielded. Elements already yielded
+    /// remain owned by the caller.
     ///
     /// # Panics
     ///
@@ -75,6 +78,11 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
 ///
 /// Yields the removed elements (double-ended); the surviving tail is restored
 /// in place on drop.
+///
+/// This adapter is not [`UnwindSafe`](core::panic::UnwindSafe) because moving
+/// it across an unwind boundary would transfer the exclusive recovery
+/// operation. A shared reference is [`RefUnwindSafe`](core::panic::RefUnwindSafe)
+/// when the element and allocator types provide that guarantee.
 /// ```
 /// use multitude::Arena;
 /// use multitude::vec::Drain;
@@ -107,7 +115,7 @@ pub struct Drain<'d, 'a, T, A: Allocator + Clone> {
 
 impl<T: fmt::Debug, A: Allocator + Clone> fmt::Debug for Drain<'_, '_, T, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Drain").field("remaining", &self.iter.len()).finish()
+        f.debug_struct(type_name::<Self>()).field("remaining", &self.iter.len()).finish()
     }
 }
 
@@ -142,7 +150,7 @@ impl<'a, T, A: Allocator + Clone> Drain<'_, 'a, T, A> {
     /// Move the surviving tail down to close the gap left by the drained range,
     /// restoring a contiguous vector, and disarm this `Drain`'s own tail
     /// restoration. Returns the source vector and the index where the tail now
-    /// begins (the [`Splice`](super::Splice) insertion point).
+    /// begins (the [`Splice`](crate::vec::Splice) insertion point).
     ///
     /// # Safety
     ///
@@ -155,14 +163,15 @@ impl<'a, T, A: Allocator + Clone> Drain<'_, 'a, T, A> {
         // provenance over the whole buffer), and `start <= tail_start` keeps
         // the move within bounds.
         unsafe {
-            let v = self.vec.as_mut();
-            let start = v.buf.len();
+            let mut vec = self.vec;
+            let vec = vec.as_mut();
+            let start = vec.buf.len();
             // #[gamma::skip(cond.always_true, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.gt_to_ge, reason = "This runs before splice growth: both original tail endpoints remain within the unchanged buffer, so zero-length copies and overlapping self-copies are valid no-ops")]
             if self.tail_len > 0 && self.tail_start != start {
-                let base = v.as_mut_ptr();
+                let base = vec.as_mut_ptr();
                 ptr::copy(base.add(self.tail_start).cast_const(), base.add(start), self.tail_len);
             }
-            v.buf.set_len(start + self.tail_len);
+            vec.buf.set_len(start + self.tail_len);
             self.tail_len = 0;
             self.tail_start = start;
             (self.vec, start)
@@ -211,37 +220,14 @@ impl<T, A: Allocator + Clone> Drop for Drain<'_, '_, T, A> {
         // drained elements from the vector itself (`drop_ptr` only supplies
         // the offset within the same buffer), and drop each exactly once.
         unsafe {
-            let v = vec.as_mut();
+            let vec = vec.as_mut();
             let remaining = if mem::size_of::<T>() == 0 {
-                v.as_mut_ptr()
+                vec.as_mut_ptr()
             } else {
-                let offset = drop_ptr.offset_from_unsigned(v.as_ptr());
-                v.as_mut_ptr().add(offset)
+                let offset = drop_ptr.offset_from_unsigned(vec.as_ptr());
+                vec.as_mut_ptr().add(offset)
             };
             ptr::drop_in_place(ptr::slice_from_raw_parts_mut(remaining, drop_len));
         }
-    }
-}
-
-#[cfg(test)]
-mod tail_cleanup_tests {
-    use crate::Arena;
-
-    #[test]
-    fn close_tail_disarms_both_the_count_and_old_source_offset() {
-        let arena = Arena::new();
-        let mut values = arena.alloc_vec();
-        values.extend([11_u32, 23, 37, 41, 53]);
-        let mut drain = values.drain(1..3);
-        assert_eq!(drain.next(), Some(23));
-        assert_eq!(drain.next(), Some(37));
-        assert_eq!(drain.next(), None);
-        // SAFETY: Every drained element was consumed and the source vector is still live.
-        let (_, start) = unsafe { drain.close_tail() };
-        assert_eq!(start, 1);
-        assert_eq!(drain.tail_len, 0);
-        assert_eq!(drain.tail_start, start);
-        drop(drain);
-        assert_eq!(values.as_slice(), [11, 41, 53]);
     }
 }

@@ -15,6 +15,7 @@ use allocator_api2::alloc::{Allocator, Global};
 use multitude::strings::{Drain, String};
 #[cfg(feature = "utf16")]
 use multitude::strings::{Utf16Drain, Utf16String};
+use multitude::vec::{Drain as VecDrain, IntoIter as VecIntoIter, Splice as VecSplice, Vec as ArenaVec};
 use multitude::{Alloc, Arc, Arena, Box, Rc};
 
 fn assert_unwind_safe<T: UnwindSafe>() {}
@@ -99,6 +100,28 @@ fn string_and_drain_unwind_safety_contracts_are_stable() {
         assert_not_unwind_safe::<Utf16Drain<'static, 'static, Global>>();
         assert_ref_unwind_safe::<Utf16Drain<'static, 'static, Global>>();
     }
+}
+
+#[test]
+fn vector_and_iterator_unwind_safety_contracts_are_stable() {
+    assert_not_unwind_safe::<ArenaVec<'static, u64, Global>>();
+    assert_ref_unwind_safe::<ArenaVec<'static, u64, Global>>();
+    assert_not_unwind_safe::<VecIntoIter<'static, u64, Global>>();
+    assert_ref_unwind_safe::<VecIntoIter<'static, u64, Global>>();
+    assert_not_unwind_safe::<VecDrain<'static, 'static, u64, Global>>();
+    assert_ref_unwind_safe::<VecDrain<'static, 'static, u64, Global>>();
+    assert_not_unwind_safe::<VecSplice<'static, 'static, core::array::IntoIter<u64, 1>, Global>>();
+    assert_ref_unwind_safe::<VecSplice<'static, 'static, core::array::IntoIter<u64, 1>, Global>>();
+
+    assert_not_ref_unwind_safe::<ArenaVec<'static, Cell<u64>, Global>>();
+    assert_not_ref_unwind_safe::<VecIntoIter<'static, Cell<u64>, Global>>();
+    assert_not_ref_unwind_safe::<VecDrain<'static, 'static, Cell<u64>, Global>>();
+    assert_not_ref_unwind_safe::<VecSplice<'static, 'static, core::array::IntoIter<Cell<u64>, 1>, Global>>();
+
+    assert_not_unwind_safe::<ArenaVec<'static, u64, InteriorMutableAllocator>>();
+    assert_not_ref_unwind_safe::<ArenaVec<'static, u64, InteriorMutableAllocator>>();
+    assert_not_unwind_safe::<VecIntoIter<'static, u64, InteriorMutableAllocator>>();
+    assert_not_ref_unwind_safe::<VecIntoIter<'static, u64, InteriorMutableAllocator>>();
 }
 
 #[test]

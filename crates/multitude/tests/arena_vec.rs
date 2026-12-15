@@ -38,8 +38,10 @@ fn pop_and_clear() {
 fn reserve_grows_capacity() {
     let arena = Arena::new();
     let mut v = arena.alloc_vec::<u32>();
+    v.extend([1, 2]);
     v.reserve(100);
-    assert!(v.capacity() >= 100);
+    assert!(v.capacity() >= v.len() + 100);
+    assert_eq!(v.as_slice(), &[1, 2]);
 }
 
 #[test]
@@ -120,8 +122,10 @@ fn try_push_succeeds() {
 fn try_reserve_succeeds() {
     let arena = Arena::new();
     let mut v: Vec<u32> = arena.alloc_vec();
+    v.try_extend_from_slice([1, 2]).unwrap();
     v.try_reserve(64).unwrap();
-    assert!(v.capacity() >= 64);
+    assert!(v.capacity() >= v.len() + 64);
+    assert_eq!(v.as_slice(), &[1, 2]);
 }
 
 #[test]
@@ -779,6 +783,23 @@ fn dropping_an_empty_drain_preserves_the_vector() {
 }
 
 #[test]
+fn splice_cleanup_preserves_tail_after_replacement_growth() {
+    let arena = Arena::new();
+    let mut values = arena.alloc_vec_with_capacity::<u32>(4);
+    values.extend([10, 20, 30, 40]);
+    let replacement_count = u32::try_from(values.capacity() - values.len() + 8).unwrap();
+    let replacements: std::vec::Vec<_> = (100..100 + replacement_count).collect();
+
+    let removed: std::vec::Vec<_> = values.splice(1..3, replacements.iter().copied()).collect();
+
+    let mut expected = vec![10];
+    expected.extend(replacements);
+    expected.push(40);
+    assert_eq!(removed, [20, 30]);
+    assert_eq!(values.as_slice(), expected);
+}
+
+#[test]
 fn clone_produces_equal_independent_vec() {
     let arena = Arena::new();
     let mut v = arena.alloc_vec();
@@ -907,6 +928,24 @@ fn vec_macro_n_copies_evaluates_value_once() {
     assert_eq!(&*v, &[42, 42, 42, 42, 42]);
     // `resize` clones the value, so the producer is invoked once.
     assert_eq!(n.get(), 1);
+}
+
+#[test]
+fn vec_macro_repeat_reserves_before_evaluating_value() {
+    use core::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let evaluated = Cell::new(false);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = multitude::vec::vec![in &arena; {
+            evaluated.set(true);
+            7_u32
+        }; 1];
+    }));
+
+    assert!(result.is_err());
+    assert!(!evaluated.get());
 }
 
 #[test]
@@ -1207,6 +1246,48 @@ fn splice_drop_panic_in_removed_element_restores_tail() {
     // The vector is still fully usable after the panic.
     v.push(Bomb(4));
     assert_eq!(v.as_slice().iter().map(|b| b.0).collect::<std::vec::Vec<_>>(), [0, 3, 4]);
+}
+
+#[test]
+fn splice_reorders_accepted_replacements_when_iteration_panics() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let arena = Arena::new();
+    let mut values = arena.alloc_vec();
+    values.extend([10_u32, 20, 30, 40]);
+    let mut replacement = 0;
+    let replacements = core::iter::from_fn(|| {
+        replacement += 1;
+        match replacement {
+            1 => Some(99),
+            _ => panic!("planned replacement panic"),
+        }
+    });
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        drop(values.splice(1..3, replacements));
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(values.as_slice(), &[10, 99, 40]);
+}
+
+#[test]
+fn reserve_panic_reports_capacity_overflow_reason() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let arena = Arena::new();
+    let mut values = arena.alloc_vec();
+    values.push(1_u32);
+    let result = catch_unwind(AssertUnwindSafe(|| values.reserve(usize::MAX)));
+
+    let panic = result.unwrap_err();
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert!(message.contains("requested allocation size exceeds the addressable limit"));
 }
 
 #[test]

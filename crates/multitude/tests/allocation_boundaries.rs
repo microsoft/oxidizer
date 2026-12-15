@@ -330,13 +330,14 @@ fn allocator_alignment_changes_relocate_and_zero_shrink_releases_ownership() {
         assert_eq!(shrunk.cast::<u8>(), grown.cast::<u8>());
         let looser = Layout::from_size_align(1, 1).unwrap();
         // SAFETY: The one-byte initialized allocation remains live and the new layout fits it.
-        let relocated = unsafe { allocator.shrink(shrunk.cast(), one, looser) }.unwrap();
-        assert_ne!(relocated.cast::<u8>(), shrunk.cast::<u8>());
+        let reused = unsafe { allocator.shrink(shrunk.cast(), one, looser) }.unwrap();
+        // A weaker alignment requirement is satisfied by the existing block and is reused in place.
+        assert_eq!(reused.cast::<u8>(), shrunk.cast::<u8>());
         // SAFETY: The successful shrink preserves its one initialized byte.
-        assert_eq!(unsafe { *relocated.cast::<u8>().as_ptr() }, 0x71);
+        assert_eq!(unsafe { *reused.cast::<u8>().as_ptr() }, 0x71);
         let zero = Layout::from_size_align(0, 1).unwrap();
         // SAFETY: The live one-byte allocation is surrendered exactly once by shrinking to zero.
-        let empty = unsafe { allocator.shrink(relocated.cast(), looser, zero) }.unwrap();
+        let empty = unsafe { allocator.shrink(reused.cast(), looser, zero) }.unwrap();
         assert_eq!(empty.len(), 0);
         assert_eq!(empty.cast::<u8>().as_ptr().addr(), 1);
         // SAFETY: Zero-sized deallocation is a no-op for the exact layout returned above.

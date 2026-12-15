@@ -2905,7 +2905,7 @@ mod allocation_and_conversion {
     use crate::common::{self, FailingAllocator};
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "the backing allocator failed to provide memory")]
     fn utf16_string_push_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut s = arena.alloc_utf16_string();

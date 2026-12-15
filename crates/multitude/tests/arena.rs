@@ -6987,7 +6987,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "the backing allocator failed to provide memory")]
     fn string_push_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut s = arena.alloc_string();
@@ -6995,7 +6995,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "the backing allocator failed to provide memory")]
     fn string_reserve_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut s = arena.alloc_string();

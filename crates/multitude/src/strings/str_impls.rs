@@ -14,6 +14,8 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 
 use allocator_api2::alloc::Allocator;
+#[cfg(any(test, feature = "serde"))]
+use serde::{Serialize, Serializer};
 
 use crate::{Arc, Box, Rc};
 
@@ -49,8 +51,8 @@ impl<A: Allocator + Clone> PartialEq<&str> for Arc<str, A> {
 
 #[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
-impl<A: Allocator + Clone> serde::ser::Serialize for Arc<str, A> {
-    fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<A: Allocator + Clone> Serialize for Arc<str, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
     }
 }
@@ -103,8 +105,8 @@ impl<A: Allocator + Clone> PartialEq<&str> for Rc<str, A> {
 
 #[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
-impl<A: Allocator + Clone> serde::ser::Serialize for Rc<str, A> {
-    fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<A: Allocator + Clone> Serialize for Rc<str, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
     }
 }
@@ -185,8 +187,8 @@ impl<A: Allocator + Clone> PartialEq<&str> for Box<str, A> {
 
 #[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
-impl<A: Allocator + Clone> serde::ser::Serialize for Box<str, A> {
-    fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<A: Allocator + Clone> Serialize for Box<str, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
     }
 }
