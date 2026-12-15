@@ -30,15 +30,23 @@ where
 {
     type TierOutput = CacheWrapper<K, V, CT>;
 
-    fn build(self) -> Cache<K, V> {
+    fn build(mut self) -> Cache<K, V> {
         let name = self.name;
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
 
         let tier = DynamicCache::new(self.build_tier(clock.clone(), telemetry.clone(), false));
 
-        Cache::new(type_name::<Self::TierOutput>(name), tier, clock, telemetry, stampede_protection)
+        Cache::new(
+            type_name::<Self::TierOutput>(name),
+            tier,
+            clock,
+            telemetry,
+            stampede_protection,
+            loader_refresh,
+        )
     }
 
     fn build_tier(self, clock: Clock, telemetry: CacheTelemetry, fallback: bool) -> Self::TierOutput {
@@ -60,15 +68,23 @@ where
 {
     type TierOutput = FallbackCache<K, V, PB::TierOutput, FB::TierOutput>;
 
-    fn build(self) -> Cache<K, V> {
+    fn build(mut self) -> Cache<K, V> {
         let name = self.name;
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
 
         let tier = DynamicCache::new(self.build_tier(clock.clone(), telemetry.clone(), false));
 
-        Cache::new(type_name::<Self::TierOutput>(name), tier, clock, telemetry, stampede_protection)
+        Cache::new(
+            type_name::<Self::TierOutput>(name),
+            tier,
+            clock,
+            telemetry,
+            stampede_protection,
+            loader_refresh,
+        )
     }
 
     fn build_tier(self, clock: Clock, telemetry: CacheTelemetry, fallback: bool) -> Self::TierOutput {

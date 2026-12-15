@@ -16,7 +16,7 @@ use super::fallback::FallbackBuilder;
 use super::sealed::{CacheTierBuilder, Sealed};
 use crate::telemetry::CacheTelemetry;
 use crate::transform::TransformAdapter;
-use crate::{CacheTier, Codec, Encoder};
+use crate::{CacheTier, Codec, Encoder, TimeToRefresh};
 
 /// Builder that introduces a type-conversion boundary in the cache pipeline.
 ///
@@ -33,6 +33,7 @@ pub struct TransformBuilder<K, V, KT, VT, Pre, Post = ()> {
     clock: Clock,
     telemetry: CacheTelemetry,
     stampede_protection: bool,
+    loader_refresh: Option<TimeToRefresh<K>>,
     _phantom: PhantomData<(K, V, KT, VT)>,
 }
 
@@ -66,7 +67,7 @@ where
     /// Subsequent `.fallback()` tiers must work with `KT, VT`.
     #[must_use]
     pub fn transform<KT, VT>(
-        self,
+        mut self,
         key_encoder: impl Encoder<K, KT> + 'static,
         value_codec: impl Codec<V, VT> + 'static,
     ) -> TransformBuilder<K, V, KT, VT, Self>
@@ -77,6 +78,7 @@ where
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
         TransformBuilder {
             pre: self,
             post: (),
@@ -85,6 +87,7 @@ where
             clock,
             telemetry,
             stampede_protection,
+            loader_refresh,
             _phantom: PhantomData,
         }
     }
@@ -102,7 +105,7 @@ where
     /// Applies a generic type transform boundary on a fallback builder.
     #[must_use]
     pub fn transform<KT, VT>(
-        self,
+        mut self,
         key_encoder: impl Encoder<K, KT> + 'static,
         value_codec: impl Codec<V, VT> + 'static,
     ) -> TransformBuilder<K, V, KT, VT, Self>
@@ -113,6 +116,7 @@ where
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
         TransformBuilder {
             pre: self,
             post: (),
@@ -121,6 +125,7 @@ where
             clock,
             telemetry,
             stampede_protection,
+            loader_refresh,
             _phantom: PhantomData,
         }
     }
@@ -146,6 +151,7 @@ where
             clock: self.clock,
             telemetry: self.telemetry,
             stampede_protection: self.stampede_protection,
+            loader_refresh: self.loader_refresh,
             _phantom: PhantomData,
         }
     }
@@ -174,6 +180,7 @@ where
             refresh: None,
             telemetry: telemetry.clone(),
             stampede_protection,
+            loader_refresh: None,
             _phantom: PhantomData,
         };
 
@@ -185,6 +192,7 @@ where
             clock,
             telemetry,
             stampede_protection,
+            loader_refresh: self.loader_refresh,
             _phantom: PhantomData,
         }
     }
@@ -241,13 +249,21 @@ where
 {
     type TierOutput = DynamicCache<K, V>;
 
-    fn build(self) -> crate::Cache<K, V> {
+    fn build(mut self) -> crate::Cache<K, V> {
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
         let tier = self.build_tier(clock.clone(), telemetry.clone(), false);
 
-        crate::Cache::new(type_name::<Self::TierOutput>(None), tier, clock, telemetry, stampede_protection)
+        crate::Cache::new(
+            type_name::<Self::TierOutput>(None),
+            tier,
+            clock,
+            telemetry,
+            stampede_protection,
+            loader_refresh,
+        )
     }
 
     fn build_tier(self, clock: Clock, telemetry: CacheTelemetry, fallback: bool) -> Self::TierOutput {

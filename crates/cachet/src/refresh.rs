@@ -3,9 +3,8 @@
 
 //! Background cache refresh with time-to-refresh (TTR) support.
 //!
-//! This module provides background refresh capabilities for fallback caches,
-//! allowing stale entries to be refreshed from the fallback tier without
-//! blocking the primary cache path.
+//! Unexpired entries can refresh from a fallback tier or a per-access loader
+//! without blocking the primary cache path.
 
 use std::collections::HashSet;
 use std::fmt::Debug;
@@ -17,15 +16,17 @@ use anyspawn::Spawner;
 use cachet_tier::{CacheEntry, CacheTier};
 use parking_lot::Mutex;
 
+use crate::Cache;
+use crate::cache::insert_computed_entry;
 use crate::fallback::{FallbackCache, FallbackCacheInner};
 use crate::telemetry::CacheTelemetry;
 use crate::telemetry::cache::{WithRequestIdExt, next_request_id};
 
 /// Configuration for background cache refresh.
 ///
-/// When entries in the primary tier exceed the specified duration, they
-/// are asynchronously refreshed from the fallback tier in the background.
-/// This prevents stale data while avoiding blocking cache reads.
+/// Entries become eligible for background refresh after the specified duration.
+/// Use [`crate::FallbackBuilder::time_to_refresh`] to refresh from a fallback tier,
+/// or [`crate::CacheBuilder::loader_time_to_refresh`] for a per-access loader.
 ///
 /// # Examples
 ///
@@ -94,6 +95,52 @@ struct DropGuard<F: FnMut()>(F);
 impl<F: FnMut()> Drop for DropGuard<F> {
     fn drop(&mut self) {
         (self.0)();
+    }
+}
+
+impl<K, V> Cache<K, V>
+where
+    K: Clone + Eq + Hash + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    pub(crate) fn refresh_from_loader<E, Fut>(&self, key: K, loader: impl FnOnce() -> Fut + Send + 'static, refresh: &Arc<TimeToRefresh<K>>)
+    where
+        E: std::error::Error + Send + Sync + 'static,
+        Fut: Future<Output = Result<V, E>> + Send + 'static,
+    {
+        if !refresh.try_start_refresh(&key) {
+            self.telemetry.record_refresh_suppressed(self.name);
+            return;
+        }
+        let guard = DropGuard({
+            let refresh = Arc::clone(refresh);
+            let key = key.clone();
+            move || refresh.finish_refresh(&key)
+        });
+        let storage = self.storage.clone();
+        let clock = self.clock.clone();
+        let telemetry = self.telemetry.clone();
+        let name = self.name;
+        drop(refresh.spawner.spawn(async move {
+            let _guard = guard;
+            let request_id = next_request_id();
+            async {
+                let watch = clock.stopwatch();
+                if let Ok(value) = loader().await {
+                    telemetry.record_compute_succeeded(name);
+                    telemetry.record_refresh_hit(name, watch.elapsed(), false);
+                    if insert_computed_entry(&storage, &clock, &key, CacheEntry::new(value)).await.is_err() {
+                        telemetry.record_refresh_error(name, watch.elapsed(), false);
+                    }
+                } else {
+                    telemetry.record_compute_failed(name);
+                    telemetry.record_refresh_error(name, watch.elapsed(), false);
+                }
+                telemetry.complete_operation(request_id, name, "cache.refresh", watch.elapsed(), false);
+            }
+            .with_request_id(request_id)
+            .await;
+        }));
     }
 }
 
@@ -166,7 +213,7 @@ where
     }
 
     async fn handle_fallback_hit(&self, key: K, value: CacheEntry<V>, fetch_duration: Duration) {
-        self.telemetry.record_refresh_hit(self.name, fetch_duration);
+        self.telemetry.record_refresh_hit(self.name, fetch_duration, true);
 
         self.promote_to_primary(key, value).await;
     }
@@ -187,7 +234,7 @@ where
     }
 
     fn handle_fallback_error(&self, duration: Duration) {
-        self.telemetry.record_refresh_error(self.name, duration);
+        self.telemetry.record_refresh_error(self.name, duration, true);
     }
 }
 

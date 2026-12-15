@@ -26,6 +26,7 @@ pub struct FallbackBuilder<K, V, PB, FB> {
     pub(crate) refresh: Option<TimeToRefresh<K>>,
     pub(crate) telemetry: CacheTelemetry,
     pub(crate) stampede_protection: bool,
+    pub(crate) loader_refresh: Option<TimeToRefresh<K>>,
     pub(crate) _phantom: PhantomData<(K, V)>,
 }
 
@@ -65,13 +66,14 @@ where
     /// L1 → L2 → L3 → Database
     ///
     /// Accepts either a `CacheBuilder` or another `FallbackBuilder` as the fallback.
-    pub fn fallback<FB2>(self, fallback: FB2) -> FallbackBuilder<K, V, Self, FB2>
+    pub fn fallback<FB2>(mut self, fallback: FB2) -> FallbackBuilder<K, V, Self, FB2>
     where
         FB2: CacheTierBuilder<K, V>,
     {
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
 
         FallbackBuilder {
             name: self.name,
@@ -81,6 +83,7 @@ where
             refresh: None,
             telemetry,
             stampede_protection,
+            loader_refresh,
             _phantom: PhantomData,
         }
     }

@@ -18,7 +18,7 @@ use crate::eviction::EvictionHook;
 use crate::policy::InsertPolicy;
 use crate::telemetry::CacheTelemetry;
 use crate::telemetry::handler::CacheEventHandler;
-use crate::{Cache, CacheTier};
+use crate::{Cache, CacheTier, TimeToRefresh};
 
 /// Builder for constructing a cache with a single tier.
 ///
@@ -48,6 +48,7 @@ pub struct CacheBuilder<K, V, CT = ()> {
     pub(crate) clock: Clock,
     pub(crate) telemetry: CacheTelemetry,
     pub(crate) stampede_protection: bool,
+    pub(crate) loader_refresh: Option<TimeToRefresh<K>>,
     #[cfg(any(test, feature = "memory"))]
     pub(crate) eviction_hook: Option<Arc<EvictionHook>>,
     pub(crate) _phantom: PhantomData<(K, V)>,
@@ -63,6 +64,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
             clock,
             telemetry: CacheTelemetry::new(),
             stampede_protection: false,
+            loader_refresh: None,
             #[cfg(any(test, feature = "memory"))]
             eviction_hook: None,
             _phantom: PhantomData,
@@ -98,6 +100,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
             clock: self.clock,
             telemetry: self.telemetry,
             stampede_protection: self.stampede_protection,
+            loader_refresh: self.loader_refresh,
             #[cfg(any(test, feature = "memory"))]
             eviction_hook: self.eviction_hook,
             _phantom: PhantomData,
@@ -201,6 +204,39 @@ impl<K, V> CacheBuilder<K, V, ()> {
 }
 
 impl<K, V, CT> CacheBuilder<K, V, CT> {
+    /// Configures background refresh with the loader supplied to each access.
+    ///
+    /// Only [`Cache::try_get_or_insert_refresh`] uses this configuration.
+    /// Existing get-or-insert methods and fallback refresh remain unchanged.
+    /// Set the refresh duration below the TTL to refresh entries before expiration.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "memory")]
+    /// # {
+    /// use std::time::Duration;
+    ///
+    /// use anyspawn::Spawner;
+    /// use cachet::{Cache, TimeToRefresh};
+    /// use tick::Clock;
+    ///
+    /// let cache = Cache::builder::<String, i32>(Clock::new_tokio())
+    ///     .loader_time_to_refresh(TimeToRefresh::new(
+    ///         Duration::from_secs(30),
+    ///         Spawner::new_tokio(None),
+    ///     ))
+    ///     .memory()
+    ///     .ttl(Duration::from_secs(60))
+    ///     .build();
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn loader_time_to_refresh(mut self, refresh: TimeToRefresh<K>) -> Self {
+        self.loader_refresh = Some(refresh);
+        self
+    }
+
     /// Sets a human-readable name for this cache tier, used in telemetry attributes.
     ///
     /// If not set, a name is derived from the storage type.
@@ -332,13 +368,14 @@ where
     /// and the result is inserted to the primary tier based on the insert policy.
     ///
     /// Accepts either a `CacheBuilder` or another `FallbackBuilder` as the fallback.
-    pub fn fallback<FB>(self, fallback: FB) -> FallbackBuilder<K, V, Self, FB>
+    pub fn fallback<FB>(mut self, fallback: FB) -> FallbackBuilder<K, V, Self, FB>
     where
         FB: CacheTierBuilder<K, V>,
     {
         let clock = self.clock.clone();
         let telemetry = self.telemetry.clone();
         let stampede_protection = self.stampede_protection;
+        let loader_refresh = self.loader_refresh.take();
 
         FallbackBuilder {
             name: self.name,
@@ -348,6 +385,7 @@ where
             refresh: None,
             telemetry,
             stampede_protection,
+            loader_refresh,
             _phantom: PhantomData,
         }
     }

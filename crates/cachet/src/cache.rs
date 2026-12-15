@@ -6,15 +6,16 @@
 use std::borrow::Borrow;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use cachet_tier::{CacheEntry, CacheTier, DynamicCache, InsertOutcome, SizeError};
 use tick::Clock;
 use uniflight::Merger;
 
-use crate::Error;
 use crate::builder::CacheBuilder;
 use crate::telemetry::CacheTelemetry;
 use crate::telemetry::cache::{WithRequestIdExt, next_request_id};
+use crate::{Error, TimeToRefresh};
 
 /// Type alias for cache names used in telemetry.
 ///
@@ -22,6 +23,30 @@ use crate::telemetry::cache::{WithRequestIdExt, next_request_id};
 /// fields (tracing events, handler callbacks) without allocating on every
 /// cache operation.
 pub type CacheName = &'static str;
+
+pub(crate) async fn insert_computed_entry<K, V>(
+    storage: &DynamicCache<K, V>,
+    clock: &Clock,
+    key: &K,
+    entry: CacheEntry<V>,
+) -> Result<CacheEntry<V>, Error>
+where
+    K: Clone + Send + Sync,
+    V: Clone + Send + Sync,
+{
+    let mut original = entry;
+    let mut candidate = original.clone();
+    let cached_at = clock.system_time();
+    candidate.ensure_cached_at(cached_at);
+
+    match storage.insert(key.clone(), candidate).await? {
+        InsertOutcome::Accepted => {
+            original.ensure_cached_at(cached_at);
+            Ok(original)
+        }
+        InsertOutcome::Rejected => Ok(original),
+    }
+}
 
 /// Mergers for stampede protection on all cache operations.
 /// Only created when `stampede_protection` is enabled.
@@ -116,6 +141,7 @@ pub struct Cache<K, V> {
     pub(crate) storage: DynamicCache<K, V>,
     pub(crate) clock: Clock,
     pub(crate) telemetry: CacheTelemetry,
+    pub(crate) loader_refresh: Option<Arc<TimeToRefresh<K>>>,
     /// Mergers for stampede protection on all operations.
     /// Only present when `stampede_protection` is enabled.
     mergers: Option<Mergers<K, V>>,
@@ -158,12 +184,14 @@ where
         clock: Clock,
         telemetry: CacheTelemetry,
         stampede_protection: bool,
+        loader_refresh: Option<TimeToRefresh<K>>,
     ) -> Self {
         Self {
             name,
             storage,
             clock,
             telemetry,
+            loader_refresh: loader_refresh.map(Arc::new),
             mergers: stampede_protection.then(Mergers::new),
         }
     }
@@ -305,18 +333,7 @@ where
     }
 
     async fn insert_computed_entry(&self, key: &K, entry: CacheEntry<V>) -> Result<CacheEntry<V>, Error> {
-        let mut original = entry;
-        let mut candidate = original.clone();
-        let cached_at = self.clock.system_time();
-        candidate.ensure_cached_at(cached_at);
-
-        match self.storage.insert(key.clone(), candidate).await? {
-            InsertOutcome::Accepted => {
-                original.ensure_cached_at(cached_at);
-                Ok(original)
-            }
-            InsertOutcome::Rejected => Ok(original),
-        }
+        insert_computed_entry(&self.storage, &self.clock, key, entry).await
     }
 
     /// Invalidates (removes) a value from the cache.
@@ -755,6 +772,95 @@ where
             };
             self.telemetry
                 .complete_operation(request_id, self.name, "cache.try_get_or_insert", watch.elapsed(), coalesced);
+            result
+        }
+        .with_request_id(request_id)
+        .await
+    }
+
+    /// Retrieves a value and refreshes unexpired hits with this access's loader.
+    ///
+    /// Configure [`CacheBuilder::loader_time_to_refresh`] to enable background refresh.
+    /// Before that threshold, a hit returns without invoking the loader.
+    /// After the threshold, an unexpired hit returns immediately while the loader runs
+    /// in the background. At most one background loader per key runs at a time,
+    /// even without stampede protection.
+    ///
+    /// Missing or expired entries await the loader, as in [`Self::try_get_or_insert`].
+    /// Without refresh configuration, this method behaves like that method.
+    /// The owned loader and its future must be `Send + 'static` for background execution.
+    /// Existing methods still accept borrowed loaders.
+    ///
+    /// A successful background load inserts a new entry through the normal insertion
+    /// policy. A failed load leaves the old value and expiration unchanged and emits
+    /// `cache.refresh_error` telemetry. Later accesses supply their own loaders.
+    /// Background loads do not coordinate with explicit writes or invalidation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same foreground errors as [`Self::try_get_or_insert`].
+    /// Background errors are reported through telemetry, not the returned value.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "memory")]
+    /// # {
+    /// use std::time::Duration;
+    ///
+    /// use anyspawn::Spawner;
+    /// use cachet::{Cache, TimeToRefresh};
+    /// use tick::Clock;
+    /// # async {
+    /// let cache = Cache::builder::<String, i32>(Clock::new_tokio())
+    ///     .memory()
+    ///     .ttl(Duration::from_secs(60))
+    ///     .loader_time_to_refresh(TimeToRefresh::new(
+    ///         Duration::from_secs(30),
+    ///         Spawner::new_tokio(None),
+    ///     ))
+    ///     .build();
+    /// let entry = cache
+    ///     .try_get_or_insert_refresh("key", || async { Ok::<_, std::io::Error>(42) })
+    ///     .await?;
+    /// # Ok::<(), cachet::Error>(())
+    /// # };
+    /// # }
+    /// ```
+    pub async fn try_get_or_insert_refresh<Q, E, Fut>(
+        &self,
+        key: &Q,
+        f: impl FnOnce() -> Fut + Send + 'static,
+    ) -> Result<CacheEntry<V>, Error>
+    where
+        K: Borrow<Q> + 'static,
+        V: 'static,
+        Q: Hash + Eq + ToOwned<Owned = K> + ?Sized + Send + Sync,
+        E: std::error::Error + Send + Sync + 'static,
+        Fut: Future<Output = Result<V, E>> + Send + 'static,
+    {
+        if self.loader_refresh.is_none() {
+            return self.try_get_or_insert(key, f).await;
+        }
+        let request_id = next_request_id();
+        let watch = self.clock.stopwatch();
+        async {
+            let owned = key.to_owned();
+            let result = match self.storage.get(&owned).await {
+                Ok(Some(entry)) => {
+                    if let Some(refresh) = &self.loader_refresh
+                        && let Some(cached_at) = entry.cached_at()
+                        && refresh.should_refresh(cached_at, self.clock.system_time())
+                    {
+                        self.refresh_from_loader(owned, f, refresh);
+                    }
+                    Ok(entry)
+                }
+                Ok(None) => self.try_get_or_insert(key, f).await,
+                Err(error) => Err(error),
+            };
+            self.telemetry
+                .complete_operation(request_id, self.name, "cache.try_get_or_insert_refresh", watch.elapsed(), false);
             result
         }
         .with_request_id(request_id)

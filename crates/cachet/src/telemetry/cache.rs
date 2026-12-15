@@ -310,16 +310,16 @@ impl CacheTelemetry {
         );
     }
 
-    /// Records a successful background refresh from the fallback tier.
-    pub(crate) fn record_refresh_hit(&self, cache_name: CacheName, duration: Duration) {
-        record_cache_event!(cache_name, true, CacheRefreshHit);
+    /// Records a successful background load.
+    pub(crate) fn record_refresh_hit(&self, cache_name: CacheName, duration: Duration, fallback: bool) {
+        record_cache_event!(cache_name, fallback, CacheRefreshHit);
         self.record_debug_with_duration(cache_name, attributes::EVENT_REFRESH_HIT, duration);
         self.emit_tier_event(
             Self::current_request_id(),
             cache_name,
             attributes::EVENT_REFRESH_HIT,
             duration,
-            true,
+            fallback,
         );
     }
 
@@ -336,16 +336,16 @@ impl CacheTelemetry {
         );
     }
 
-    /// Records a background refresh that failed to read from the fallback tier.
-    pub(crate) fn record_refresh_error(&self, cache_name: CacheName, duration: Duration) {
-        record_cache_event!(cache_name, true, CacheRefreshError);
+    /// Records a failed background refresh.
+    pub(crate) fn record_refresh_error(&self, cache_name: CacheName, duration: Duration, fallback: bool) {
+        record_cache_event!(cache_name, fallback, CacheRefreshError);
         self.record_error_with_duration(cache_name, attributes::EVENT_REFRESH_ERROR, duration);
         self.emit_tier_event(
             Self::current_request_id(),
             cache_name,
             attributes::EVENT_REFRESH_ERROR,
             duration,
-            true,
+            fallback,
         );
     }
 
@@ -650,7 +650,7 @@ mod tests {
         });
         assert_emits(attributes::EVENT_REFRESH_HIT, |t, request_id| {
             futures::executor::block_on(async {
-                async { t.record_refresh_hit("c", Duration::ZERO) }
+                async { t.record_refresh_hit("c", Duration::ZERO, true) }
                     .with_request_id(request_id)
                     .await;
             });
@@ -727,7 +727,7 @@ mod tests {
     fn refresh_error_helper_emits_error_event() {
         assert_emits(attributes::EVENT_REFRESH_ERROR, |telemetry, request_id| {
             futures::executor::block_on(async {
-                async { telemetry.record_refresh_error("c", Duration::ZERO) }
+                async { telemetry.record_refresh_error("c", Duration::ZERO, true) }
                     .with_request_id(request_id)
                     .await;
             });
