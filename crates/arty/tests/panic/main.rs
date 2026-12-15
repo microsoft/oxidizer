@@ -20,7 +20,6 @@ mod abandoned_payload_drop;
 #[cfg(not(miri))]
 mod blocking_shutdown;
 mod borrowed_wakers;
-#[cfg(not(miri))]
 mod cancellation;
 #[cfg(not(miri))]
 mod completion;
@@ -38,7 +37,6 @@ mod policy;
 mod rejected_borrowing;
 #[cfg(not(miri))]
 mod relocation;
-#[cfg(not(miri))]
 mod scoped;
 mod self_wake;
 #[cfg(not(miri))]
