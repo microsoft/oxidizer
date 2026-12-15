@@ -72,6 +72,7 @@ pub(super) const fn identity_note(family: Family) -> &'static str {
 
 pub(super) fn format_count(value: u64) -> String {
     let digits = value.to_string();
+    // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, literal.int_to_one, tag = "equivalent", reason = "The initial capacity does not affect the formatted count; String grows if it needs more space.")]
     let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index != 0 && (digits.len() - index).is_multiple_of(3) {
@@ -87,11 +88,11 @@ pub(super) fn format_bytes(bytes: u64) -> String {
     const MEBIBYTE: u64 = KIBIBYTE * 1024;
     const GIBIBYTE: u64 = MEBIBYTE * 1024;
     if bytes >= GIBIBYTE {
-        format_decimal(bytes, GIBIBYTE, "GiB", true)
+        format_decimal(bytes, GIBIBYTE, "GiB")
     } else if bytes >= MEBIBYTE {
-        format_decimal(bytes, MEBIBYTE, "MiB", true)
+        format_decimal(bytes, MEBIBYTE, "MiB")
     } else if bytes >= KIBIBYTE {
-        format_decimal(bytes, KIBIBYTE, "KiB", true)
+        format_decimal(bytes, KIBIBYTE, "KiB")
     } else {
         format!("{bytes} B")
     }
@@ -102,7 +103,10 @@ pub(super) fn format_runtime_duration(nanos: u64) -> String {
 }
 
 pub(super) fn format_histogram_durations(nanos: &[u64]) -> Vec<String> {
-    for precision in 0..=9 {
+    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Jiff clamps precision to nine, so passing ten produces the same labels.")]
+    let max_precision = 9;
+    // #[gamma::skip(range.exclusive_to_inclusive, tag = "equivalent", reason = "The additional precisions print the same labels as the fallback.")]
+    for precision in 0..max_precision {
         let labels = nanos
             .iter()
             .map(|nanos| format_duration(*nanos, Spacing::None, Some(precision)))
@@ -111,7 +115,10 @@ pub(super) fn format_histogram_durations(nanos: &[u64]) -> Vec<String> {
             return labels;
         }
     }
-    nanos.iter().map(|nanos| format_duration(*nanos, Spacing::None, Some(9))).collect()
+    nanos
+        .iter()
+        .map(|nanos| format_duration(*nanos, Spacing::None, Some(max_precision)))
+        .collect()
 }
 
 fn format_duration(nanos: u64, spacing: Spacing, precision: Option<u8>) -> String {
@@ -144,16 +151,37 @@ fn format_duration(nanos: u64, spacing: Spacing, precision: Option<u8>) -> Strin
         .duration_to_string(&duration)
 }
 
-fn format_decimal(value: u64, unit: u64, suffix: &str, space: bool) -> String {
+fn format_decimal(value: u64, unit: u64, suffix: &str) -> String {
     let whole = value / unit;
     let hundredths = value % unit * 100 / unit;
-    let separator = if space { " " } else { "" };
-    format!("{whole}.{hundredths:02}{separator}{suffix}")
+    format!("{whole}.{hundredths:02} {suffix}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn count_separators_never_precede_the_first_digit() {
+        assert_eq!(format_count(999), "999");
+        assert_eq!(format_count(123_456), "123,456");
+    }
+
+    #[test]
+    fn bytes_use_the_largest_whole_binary_unit_and_truncate_hundredths() {
+        for (bytes, expected) in [
+            (1_023, "1023 B"),
+            (1_024, "1.00 KiB"),
+            (1_535, "1.49 KiB"),
+            (1_048_575, "1023.99 KiB"),
+            (1_048_576, "1.00 MiB"),
+            (1_073_741_823, "1023.99 MiB"),
+            (1_073_741_824, "1.00 GiB"),
+            (2_147_483_647, "1.99 GiB"),
+        ] {
+            assert_eq!(format_bytes(bytes), expected);
+        }
+    }
 
     #[test]
     fn histogram_labels_increase_precision_and_preserve_units() {
@@ -176,6 +204,23 @@ mod tests {
                 1_250_824_833,
             ]),
             ["1.25056s", "1.25061s", "1.25066s", "1.25071s", "1.25077s", "1.25082s"]
+        );
+    }
+
+    #[test]
+    fn histogram_labels_preserve_nanoseconds_for_close_or_duplicate_bounds() {
+        assert_eq!(format_histogram_durations(&[1_000_000_000, 2_000_000_000]), ["1s", "2s"]);
+        assert_eq!(
+            format_histogram_durations(&[1_000_000_010, 1_000_000_011]),
+            ["1.000000010s", "1.000000011s"]
+        );
+        assert_eq!(
+            format_histogram_durations(&[1_000_000_010, 1_000_000_020]),
+            ["1.00000001s", "1.00000002s"]
+        );
+        assert_eq!(
+            format_histogram_durations(&[1_000_000_010, 1_000_000_010]),
+            ["1.000000010s", "1.000000010s"]
         );
     }
 

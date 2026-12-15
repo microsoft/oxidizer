@@ -78,10 +78,11 @@ pub(crate) fn view(args: ViewArgs) -> Result<(), Error> {
     let ViewArgs { snapshot_file } = args;
     // Open before entering raw mode so missing files also fail in redirected shells.
     let file = std::fs::File::open(&snapshot_file).map_err(|error| Error::snapshot_file(&snapshot_file, error))?;
+    let terminal = NativeTerminal::enter()?;
     let app = app::App::offline(snapshot_file.clone());
     // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Loader::start fails only when the operating system refuses to create its worker thread; thread creation failure is not deterministically injectable here.")]
     let loader = offline::Loader::start(snapshot_file, file)?;
-    run_terminal(app, SnapshotLoad::Pending(loader), NativeTerminal::enter()?)
+    run_terminal(app, SnapshotLoad::Pending(loader), terminal)
 }
 
 /// Runs the live monitor TUI.

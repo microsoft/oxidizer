@@ -15,6 +15,14 @@ to that check:
 
 ## Miri selection
 
+PR and scheduled Miri use the same bounded workloads and test-level exclusions.
+PR Miri runs when changed Rust files contain unsafe code.
+Scheduled validation runs all four Miri profiles across the whole workspace.
+Careful and Loom run in scheduled validation, not in the PR tier.
+Native tests and `cargo careful` retain the exhaustive input combinations.
+The generated helper exports profile-specific `MIRIFLAGS` and `RUSTFLAGS`.
+Cargo Each passes both variables to compilation and test execution.
+
 Use `[package.metadata.anvil.miri] exclude = true` when a package contains no
 runtime `unsafe` code, does not provide a unique path into an unsafe dependency,
 and interpreting its suite would mostly repeat functional coverage. The package
@@ -51,6 +59,14 @@ and safe integration scenarios may be excluded from Miri when direct tests
 continue to exercise the unsafe implementation or dependency path they cover.
 The native and `cargo careful` suites remain authoritative for the excluded
 stress breadth.
+
+The `multitude` slice-ownership matrix uses a 4-KiB normal-allocation limit
+under Miri. Its largest input still crosses that limit. The separate
+chunk-boundary tests retain allocations over 64 KiB.
+The `http_headers` authorization matrix keeps lengths around block boundaries
+and checks invalid bytes at the first, middle, and final positions under Miri.
+Its exhaustive quality matrix runs natively and under `cargo careful`.
+Native tests and `cargo careful` retain every original input.
 
 The `rest_over_grpc` descriptor-building integration tests check safe build-time
 code generation. They run natively and under `cargo careful`, not Miri.
@@ -202,13 +218,12 @@ exclude = true
 It does not expose supported package metadata for excluding individual test
 targets. Consequently, `--all-features --tests` may compile and replay empty
 Loom or Bolero executables whose source is disabled by `cfg(loom)` or
-`cfg(not(miri))`. Do not hand-edit generated `justfiles/anvil/**` to remove
+`cfg(not(miri))`. Do not hand-edit generated `.anvil/checks.just` to remove
 them. Target-level omission requires a cargo-anvil catalog enhancement.
 
 The Bolero recipe likewise has no supported manifest target-exclusion metadata.
 On Linux it discovers every selected `bolero::check!` target and runs each with
-libFuzzer. Fuzzing runs in the separate `anvil-pr-fuzzing` group, not in
-`anvil-pr-runtime-analysis`.
+libFuzzer. Fuzzing runs in the separate `anvil-pr-fuzzing` group.
 The PR campaign uses 30,000 iterations per target and the fixed seed `2027`.
 The scheduled campaign uses 90 seconds per target without a fixed seed.
 `anvil-scheduled-test` selects that campaign and the whole workspace.
@@ -224,7 +239,7 @@ complete validation boundary:
 
 ```powershell
 $env:ANVIL_IMPACT = 'off'
-just anvil-pr-runtime-analysis
+just anvil-scheduled-runtime-analysis
 ```
 
 Run the whole-workspace PR fuzzing campaign separately:

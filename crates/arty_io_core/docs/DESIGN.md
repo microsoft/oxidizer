@@ -105,9 +105,8 @@ When the runtime shuts down an async worker, it stops calling
 owned by that worker.
 
 Each driver closes its context to new operations. It can cancel or disrupt
-in-flight operations. Cleanup must make progress independently and use a finite
-limit. The runtime reports returned errors. It also attempts to shut down the
-remaining drivers.
+in-flight operations. Cleanup must make progress independently. The runtime
+reports returned errors. It also attempts to shut down the remaining drivers.
 
 Contexts and their clones can outlive their driver and host. They must reject
 new operations after the driver closes them. These live contexts must not

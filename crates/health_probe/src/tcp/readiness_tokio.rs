@@ -59,31 +59,28 @@ impl HealthMonitor for Monitor {
 struct TokioTcp;
 
 fn is_peer_accept_error(error: &io::Error) -> bool {
-    let standard_kind = matches!(
+    let peer_error = matches!(
         error.kind(),
         io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
     );
 
     #[cfg(target_os = "linux")]
-    {
-        standard_kind
-            || matches!(
-                error.raw_os_error(),
-                Some(
-                    libc::ENETDOWN
-                        | libc::EPROTO
-                        | libc::ENOPROTOOPT
-                        | libc::EHOSTDOWN
-                        | libc::ENONET
-                        | libc::EHOSTUNREACH
-                        | libc::EOPNOTSUPP
-                        | libc::ENETUNREACH
-                )
+    let peer_error = peer_error
+        || matches!(
+            error.raw_os_error(),
+            Some(
+                libc::ENETDOWN
+                    | libc::EPROTO
+                    | libc::ENOPROTOOPT
+                    | libc::EHOSTDOWN
+                    | libc::ENONET
+                    | libc::EHOSTUNREACH
+                    | libc::EOPNOTSUPP
+                    | libc::ENETUNREACH
             )
-    }
+        );
 
-    #[cfg(not(target_os = "linux"))]
-    standard_kind
+    peer_error
 }
 
 impl TcpIo for TokioTcp {

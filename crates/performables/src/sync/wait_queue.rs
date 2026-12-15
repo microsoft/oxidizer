@@ -51,6 +51,7 @@ pub(super) fn block_on<F: Future>(future: F) -> F::Output {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(output) => return output,
             // #[gamma::skip(call.replace_with_default, tag = "timeout", reason = "November 4 campaign: removing the pending-future park exceeded the test timeout.")]
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The park still runs and returns unit, which is also its default result.")]
             Poll::Pending => park_current(deadline),
         }
     }

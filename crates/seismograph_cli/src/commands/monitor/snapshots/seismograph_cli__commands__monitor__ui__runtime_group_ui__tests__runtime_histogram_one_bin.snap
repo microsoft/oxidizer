@@ -1,0 +1,12 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_group_ui.rs
+expression: buffer_text(&terminal)
+---
+10x7
+┌ Time ──┐
+│█████   │
+│█████   │
+│█████   │
+│█48██   │
+│ 1µs    │
+└ n48 1.0┘
