@@ -764,7 +764,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb2u7Gh3wB3Z8bS_N7Zl8pt90bHKY5QngLQ6kbrXrYekfDNDFhZIaCaGJ5dGVzYnVmZjAuMTYuMIJlZmV0Y2hmMC4yMy4wgm9odHRwX2V4dGVuc2lvbnNmMC4xNy4wgmdsYXllcmVkZjAuMy4xMYJoc2VhdGJlbHRmMC4xNC4wgm10ZW1wbGF0ZWRfdXJpZTAuOC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb9tmZJwnYdzkbXVwafy0nmX8bVGGTEmsQ2nobgNsVAuU0H8NhZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
  [__link0]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient::put
@@ -794,13 +794,13 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link32]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpRequestBuilder::fetch_text_body
  [__link33]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpRequestBuilder::fetch_bytes_body
  [__link34]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpRequestBuilder::fetch_json_body
- [__link35]: https://crates.io/crates/templated_uri/0.8.0
+ [__link35]: https://docs.rs/templated_uri/latest/templated_uri/
  [__link36]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
  [__link37]: https://datatracker.ietf.org/doc/html/rfc6570
  [__link38]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
  [__link39]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
  [__link4]: https://docs.rs/fetch/0.23.0/fetch/?search=custom::create_builder
- [__link40]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=PathAndQueryTemplate
+ [__link40]: https://docs.rs/templated_uri/latest/templated_uri/trait.PathAndQueryTemplate.html
  [__link41]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpRequestBuilder::json
  [__link42]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpRequestBuilder::fetch_json
  [__link43]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpRequestBuilder::fetch_json_ref
@@ -820,23 +820,23 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link56]: https://docs.rs/fetch/0.23.0/fetch/?search=handlers::Dispatch
  [__link57]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=RequestHandler
  [__link58]: https://docs.rs/fetch/0.23.0/fetch/?search=fake::FakeHandler
- [__link59]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
+ [__link59]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link6]: https://docs.rs/hyper/
  [__link60]: https://docs.rs/bytes
- [__link61]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
+ [__link61]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link62]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
- [__link63]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
+ [__link63]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesBuf.html
  [__link64]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
- [__link65]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
+ [__link65]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link66]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient
  [__link67]: https://docs.rs/templated_uri/0.8.0/templated_uri/?search=Uri
- [__link68]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
- [__link69]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
+ [__link68]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+ [__link69]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link7]: https://docs.rs/fetch/0.23.0/fetch/custom/index.html
  [__link70]: https://docs.rs/fetch/0.23.0/fetch/http/index.html
- [__link71]: https://crates.io/crates/http_extensions/0.17.0
- [__link72]: https://crates.io/crates/seatbelt/0.14.0
- [__link73]: https://docs.rs/layered/0.3.11/layered/?search=Service
+ [__link71]: https://docs.rs/http_extensions/latest/http_extensions/
+ [__link72]: https://docs.rs/seatbelt/latest/seatbelt/
+ [__link73]: https://docs.rs/layered/latest/layered/trait.Service.html
  [__link74]: https://docs.rs/fetch/0.23.0/fetch/?search=pipeline::StandardRequestPipeline
  [__link75]: https://docs.rs/rustls
  [__link76]: https://docs.rs/aws-lc-rs

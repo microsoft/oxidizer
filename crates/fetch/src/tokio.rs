@@ -5,7 +5,7 @@
 //!
 //! [`TokioDeps`][crate::tokio::TokioDeps] contains runtime dependencies.
 //! [`TokioTransportOptions`][crate::tokio::TokioTransportOptions] contains transport-specific
-//! options. The factory methods create clients that use Tokio and [`fetch_hyper`].
+//! options. The factory methods create clients that use Tokio and [`fetch_hyper`](https://docs.rs/fetch_hyper/latest/fetch_hyper/).
 //!
 //! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 

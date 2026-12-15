@@ -3,7 +3,7 @@
 
 //! TLS configuration for HTTP clients.
 //!
-//! [`fetch_tls`] defines the TLS types. This module re-exports them. The `rustls` and `native-tls`
+//! [`fetch_tls`](https://docs.rs/fetch_tls/latest/fetch_tls/) defines the TLS types. This module re-exports them. The `rustls` and `native-tls`
 //! Cargo features select the available backends.
 
 #[cfg(any(

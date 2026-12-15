@@ -44,7 +44,7 @@
 //!
 //! # Resilience telemetry
 //!
-//! The resilience layers emit the [events of `seatbelt`](seatbelt#telemetry), such as
+//! The resilience layers emit the [events of `seatbelt`](https://docs.rs/seatbelt/latest/seatbelt/#telemetry), such as
 //! `seatbelt.retry`, through the sink of the deps. A layer that a custom pipeline creates from
 //! [`PipelineContext::resilience_context`](crate::pipeline::PipelineContext::resilience_context)
 //! uses the same sink. The `resilience.pipeline.name` field of each event is the client name.

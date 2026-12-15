@@ -366,7 +366,7 @@
 //!
 //! # URL Handling
 //!
-//! The HTTP client uses [`templated_uri`] for URLs. [`Uri`] supports dynamic path segments and
+//! The HTTP client uses [`templated_uri`](https://docs.rs/templated_uri/latest/templated_uri/) for URLs. [`Uri`] supports dynamic path segments and
 //! query parameters through templates.
 //!
 //! Templates follow [RFC 6570](https://datatracker.ietf.org/doc/html/rfc6570) level 3. [`Uri`] and
@@ -408,7 +408,7 @@
 //! ## Classification in URLs
 //!
 //! `templated_uri` uses `data_privacy` to classify URL paths and queries. The `classified` attribute
-//! lets a [`PathAndQueryTemplate`](templated_uri::PathAndQueryTemplate) use classified
+//! lets a [`PathAndQueryTemplate`](https://docs.rs/templated_uri/latest/templated_uri/trait.PathAndQueryTemplate.html) use classified
 //! `data_privacy` types.
 //!
 //! ```
@@ -678,8 +678,8 @@
 //!
 //! This representation reduces memory use and copies for large bodies.
 //!
-//! [`BytesView`]: bytesbuf::BytesView
-//! [`BytesBuf`]: bytesbuf::BytesBuf
+//! [`BytesView`]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
+//! [`BytesBuf`]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesBuf.html
 //! [`Buf`]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
 //! [`BufMut`]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
 //! [`bytes`]: https://docs.rs/bytes
@@ -713,14 +713,14 @@
 //!
 //! # Integration with the HTTP Ecosystem
 //!
-//! `fetch` uses types from [`http`] and extensions from [`http_extensions`]. It re-exports common
+//! `fetch` uses types from [`http`] and extensions from [`http_extensions`](https://docs.rs/http_extensions/latest/http_extensions/). It re-exports common
 //! types from both crates.
 //!
 //! # Resilience
 //!
-//! The [`seatbelt`] crate provides the built-in resilience layers.
+//! The [`seatbelt`](https://docs.rs/seatbelt/latest/seatbelt/) crate provides the built-in resilience layers.
 //!
-//! Client handlers and seatbelt middleware implement [`Service`][`layered::Service`], so the
+//! Client handlers and seatbelt middleware implement [`Service`](https://docs.rs/layered/latest/layered/trait.Service.html), so the
 //! pipeline can combine them without an adapter.
 //!
 //! The available patterns include:

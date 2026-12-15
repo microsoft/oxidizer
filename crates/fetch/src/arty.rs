@@ -9,7 +9,7 @@
 //! Production services construct [`ArtyDeps`] with [`ArtyDeps::from_context`], supplying an
 //! application-owned memory provider and telemetry sink, and pass the dependencies to
 //! [`HttpClient::builder_arty`]. Examples and demos may pass an Arty task
-//! [`Context`] directly to [`HttpClient::new_arty`] or
+//! [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) directly to [`HttpClient::new_arty`] or
 //! [`HttpClient::builder_arty`].
 //!
 //! This module requires the `arty` feature and at least one TLS backend: `rustls` (or its `tls`
@@ -35,11 +35,11 @@ use crate::{HttpClient, HttpClientBuilder};
 
 /// Dependencies for running [`HttpClient`] operations on the Arty runtime.
 ///
-/// Arty supplies the clock, scheduler, and I/O service from the task [`Context`]. The application
+/// Arty supplies the clock, scheduler, and I/O service from the task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html). The application
 /// owns and supplies the memory provider and telemetry sink.
 ///
 /// Cloning these dependencies clones the memory provider and runtime handles. Thread-aware
-/// relocation through [`ThreadAware`] forwards to those fields so worker-local services and the
+/// relocation through [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html) forwards to those fields so worker-local services and the
 /// memory provider move to the destination worker.
 ///
 /// Production services should create these dependencies with [`ArtyDeps::from_context`], supplying
@@ -73,7 +73,7 @@ impl fmt::Debug for ArtyDeps {
 }
 
 impl ArtyDeps {
-    /// Creates [`ArtyDeps`] from an Arty task [`Context`].
+    /// Creates [`ArtyDeps`] from an Arty task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html).
     ///
     /// This pairs Arty's clock, scheduler, and I/O service with the caller's memory provider and
     /// telemetry sink. It is the recommended constructor for production services when combined with
@@ -126,7 +126,7 @@ impl HttpClient {
     /// (`rustls` or `native-tls`) are enabled.
     ///
     /// Production services should pass dependencies created with [`ArtyDeps::from_context`] and
-    /// application-owned memory and telemetry. Passing an Arty task [`Context`] directly is a
+    /// application-owned memory and telemetry. Passing an Arty task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) directly is a
     /// convenience path for examples and demos.
     ///
     /// A client built on or relocated to an Arty worker uses isolated per-worker pipelines and that
@@ -143,9 +143,9 @@ impl HttpClient {
     /// driver creation fails; or TLS certificate verifier initialization or TLS backend
     /// construction fails.
     ///
-    /// Supply dependencies from the current Arty task's [`Context`], or build on an external thread
+    /// Supply dependencies from the current Arty task's [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html), or build on an external thread
     /// while the assigned worker remains active. When transferring dependencies or a client to
-    /// another worker, use Arty-aware relocation through [`ThreadAware`] rather than an ordinary
+    /// another worker, use Arty-aware relocation through [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html) rather than an ordinary
     /// clone.
     ///
     /// # Examples
@@ -206,8 +206,8 @@ impl HttpClient {
     /// async worker accesses the assigned I/O context; or I/O driver creation, TLS certificate
     /// verifier initialization, or TLS backend construction fails.
     ///
-    /// Pass dependencies from the current task's [`Context`], or call from an external thread while
-    /// the assigned worker remains active. Use Arty-aware relocation through [`ThreadAware`] when
+    /// Pass dependencies from the current task's [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html), or call from an external thread while
+    /// the assigned worker remains active. Use Arty-aware relocation through [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html) when
     /// moving dependencies or clients to another worker.
     #[must_use]
     pub fn new_arty(deps: impl Into<ArtyDeps>) -> Self {
