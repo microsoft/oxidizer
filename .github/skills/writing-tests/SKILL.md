@@ -29,16 +29,31 @@ executables before invoking the test runner and pass their exact paths. Keep all
 runtime filesystem writes in isolated OS temporary directories outside the Git
 worktree.
 
-Expose a public `test-util` feature only for customer-useful fakes. Keep this
-feature disabled by default. Keep internal unit-test mocks private with
-`#[cfg(test)]`.
+A private crate is always private API. A crate is private when it has
+`publish = false`, or when its documentation defines its API as internal-only.
+This remains true when the crate is published so that a public facade crate can
+re-export parts of it. A published crate that users are meant to use directly is
+a public API crate.
 
-Host shared internal fixtures that depend on the crate under test in the
-implementation package behind `private-test-util`. This avoids a dependency
-cycle. For shared internal fixtures that do not depend on the crate under test,
-use a separate `publish = false` testing package for a public package. Use
-`private-test-util` for a private package. Do not compile a shared helper module
-under `tests/` into multiple integration test binaries.
+Follow these rules when the tests need shared support:
+
+- A public API crate exposes a non-default `test-util` feature only for
+  customer-facing fakes. These fakes help users test their own code. Do not
+  expand the public API only to support the crate's own integration tests.
+- Put shared internal integration-test helpers that do not depend on the public
+  API crate under test in a separate `publish = false` testing crate, such as
+  `foo_testing`. Add this crate only as a dev-dependency. The whole crate is
+  private test-only API, so it does not need a feature gate.
+- Put shared internal fixtures that depend on the public API crate under test in
+  the private implementation crate. Expose them as `pub` items behind a
+  non-default `private-test-util` feature. This avoids a dependency cycle.
+- A private API crate can expose shared internal test helpers as `pub` items
+  behind a non-default `private-test-util` feature. A dedicated `publish = false`
+  testing-only crate can expose those helpers directly without a feature gate.
+- Keep unit-test mocks in `#[cfg(test)]` in every crate.
+
+Do not compile a shared helper module under `tests/` into multiple integration
+test binaries. Use a shared support crate instead.
 
 Never let conditionally compiled test-only code alter unconditional production
 behavior.
