@@ -382,27 +382,35 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         self.cache_class.store(new_class.raw(), Ordering::Release);
         let new_min_total = new_class.bytes();
         // Detach the freelist; racing pushers target the empty head.
-        let mut cur = self.cache.swap(ptr::null_mut(), Ordering::AcqRel);
-        // SAFETY: each linked chunk is a refcount-zero, uniquely-owned
-        // chunk we just detached; we walk the list, re-push survivors,
-        // and destroy below-floor stragglers.
-        unsafe {
-            while !cur.is_null() {
-                let fat = Chunk::<A>::header_to_fat(cur);
-                let chunk_nn = NonNull::new_unchecked(fat);
-                let link = Chunk::cache_link(chunk_nn);
-                let next = (*link).load(Ordering::Acquire);
-                let total =
-                    Chunk::<A>::footprint((*chunk_nn.as_ptr()).capacity()).expect("evicted chunk's layout was valid when it was allocated");
-                #[cfg(any(test, feature = "stats"))]
-                self.record_cache_remove(total);
+        let mut drain = CachedChunkDrain {
+            provider: self,
+            next: self.cache.swap(ptr::null_mut(), Ordering::AcqRel),
+        };
+        while !drain.next.is_null() {
+            let current = drain.next;
+            // SAFETY: the drain guard owns every remaining uniquely cached
+            // chunk and advances its tail before re-caching or deallocating it.
+            let fat = unsafe { Chunk::<A>::header_to_fat(current) };
+            // SAFETY: `current` identifies a live cached chunk from this provider.
+            let chunk_nn = unsafe { NonNull::new_unchecked(fat) };
+            // SAFETY: the cached chunk is uniquely owned by this guard.
+            let link = unsafe { Chunk::cache_link(chunk_nn) };
+            // SAFETY: the link belongs to the live cached chunk.
+            drain.next = unsafe { (*link).load(Ordering::Acquire) };
+            // SAFETY: the drain guard owns the initialized live cached chunk.
+            let total = Chunk::<A>::footprint(unsafe { chunk_nn.as_ref() }.capacity())
+                .expect("evicted chunk's layout was valid when it was allocated");
+            #[cfg(any(test, feature = "stats"))]
+            self.record_cache_remove(total);
+            // SAFETY: the guard already owns the remaining detached tail.
+            unsafe {
                 if total >= new_min_total {
                     self.push(chunk_nn);
                 } else {
                     self.destroy_and_release(chunk_nn, total);
                 }
-                cur = next;
             }
+            debug_assert_ne!(drain.next, current, "cache floor eviction must advance ownership before release");
         }
     }
 
@@ -1226,6 +1234,40 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(allocator.live.get(), 0);
         assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
+        assert!(provider.cache.load(Ordering::Relaxed).is_null());
+    }
+
+    #[test]
+    fn provider_floor_eviction_panics_after_releasing_every_cached_chunk() {
+        let allocator = PanicOnceDeallocator {
+            live: Rc::new(Cell::new(0)),
+            panic_next: Rc::new(Cell::new(true)),
+        };
+        let provider = ChunkProvider::new(allocator.clone(), ChunkProviderConfig::default());
+
+        for _ in 0..3 {
+            let chunk = provider.allocate_fresh(SizeClass::ZERO).unwrap();
+            // SAFETY: This test owns the fresh chunk's sole reference and
+            // transfers that uniquely owned chunk into the provider cache.
+            unsafe {
+                assert!(Chunk::dec_ref(chunk));
+                provider.push(chunk);
+            }
+        }
+        assert_eq!(allocator.live.get(), 3);
+        assert_eq!(provider.cached_chunks(), 3);
+        assert!(provider.cached_bytes() > 0);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: this test is the provider's sole popper.
+            unsafe { provider.advance_cache_floor(SizeClass::new(1)) };
+        }));
+        assert!(result.is_err());
+        assert_eq!(allocator.live.get(), 0);
+        assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.bytes_allocated(), 0);
+        assert_eq!(provider.cached_chunks(), 0);
+        assert_eq!(provider.cached_bytes(), 0);
         assert!(provider.cache.load(Ordering::Relaxed).is_null());
     }
 

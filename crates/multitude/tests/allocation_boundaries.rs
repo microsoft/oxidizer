@@ -355,9 +355,10 @@ fn allocator_grow_reuses_last_allocation_with_weaker_alignment() {
         let grown = unsafe { allocator.grow(old, old_layout, new_layout) }.unwrap();
 
         assert_eq!(grown.cast::<u8>(), old);
+        assert_eq!(grown.len(), new_layout.size());
         // SAFETY: Successful grow preserves the sixteen initialized original bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), grown.len()) };
-        assert_eq!(&bytes[..16], &[0xA5; 16]);
+        let bytes = unsafe { std::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), old_layout.size()) };
+        assert_eq!(bytes, &[0xA5; 16]);
 
         // SAFETY: The successful grow transferred the allocation to the grown layout.
         unsafe { allocator.deallocate(grown.cast(), new_layout) };
