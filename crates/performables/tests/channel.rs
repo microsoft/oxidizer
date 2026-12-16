@@ -1233,3 +1233,18 @@ fn a_channel_of_zero_sized_values_has_no_buffer_to_release() {
     assert!(!receiver.release_idle_buffer());
     assert!(!sender.release_idle_buffer());
 }
+
+#[test]
+fn a_bounded_channel_is_full_until_a_receive_makes_room() {
+    let (sender, receiver) = bounded::<u32>(2);
+    sender.try_send(1).unwrap();
+    assert!(!sender.is_full());
+    sender.try_send(2).unwrap();
+    assert!(sender.is_full());
+    assert_eq!(receiver.try_recv(), Ok(1));
+    assert!(!sender.is_full());
+
+    let (sender, _receiver) = unbounded::<u32>();
+    sender.try_send(1).unwrap();
+    assert!(!sender.is_full());
+}
