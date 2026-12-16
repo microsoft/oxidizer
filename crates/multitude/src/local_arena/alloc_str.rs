@@ -198,6 +198,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             if let Some(u) = self.try_reserve_local_bytes(len) {
                 return Ok(u.init_copy_from_str(s));
             }
+            // #[gamma::skip(cond.always_true, reason = "A dedicated oversized chunk and a normal chunk preserve the same string bytes and arena lifetime")]
             if self.is_oversized(len) {
                 let ptr = self.alloc_oversized_local_with(len, |mutator| {
                     let ticket = mutator.try_alloc_bytes(len).expect("dedicated oversized chunk sized to fit string");

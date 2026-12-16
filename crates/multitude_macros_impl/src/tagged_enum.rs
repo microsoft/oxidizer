@@ -246,6 +246,10 @@ pub(super) fn local_tagged_enum_tokens(
     let serde = &names.serde;
     let enum_name = &input.ident;
     let deserialization_name = container.rename.clone().unwrap_or_else(|| enum_name.to_string());
+    // The enum-wide validation above already parsed every variant with this same
+    // container rename rule, so this repeat cannot produce an error for the
+    // unchanged input and rename rule.
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The preceding enum-wide field scan already validates every variant attribute with this rename rule")]
     let infos = variants_info(data, container.rename_all)?;
     let (internally_tagged, adjacent_content, untagged) = match representation {
         BufferedEnumRepresentation::Internal { .. } => (true, None, false),
@@ -359,4 +363,27 @@ pub(super) fn local_tagged_enum_tokens(
         #payload_definitions
         #implementation
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+    use syn::parse_quote;
+
+    #[test]
+    fn adjacent_enum_reports_duplicate_variant_names() {
+        let output = crate::derive_local_deserialize_in(
+            quote! {
+                #[serde(tag = "kind", content = "data")]
+                enum Input {
+                    #[serde(alias = "Second")]
+                    First,
+                    Second,
+                }
+            },
+            &parse_quote!(::multitude::de),
+        );
+
+        assert!(output.to_string().contains("duplicate deserialization variant name or alias"));
+    }
 }

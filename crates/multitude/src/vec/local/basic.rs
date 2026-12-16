@@ -295,6 +295,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         // `len <= cap` is a LocalVec invariant, so this subtraction never underflows
         // and avoids the `checked_add` overflow guard on the hot fast path.
         if cap - len < other.len() {
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "A valid Rust slice has at most isize::MAX elements and the vector invariant limits len the same way, so this sum cannot overflow for a conforming slice")]
             let needed = len.checked_add(other.len()).ok_or(AllocError::CAPACITY_OVERFLOW)?;
             self.try_grow_to(grow_target(cap, needed))?;
         }
@@ -397,6 +398,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
     fn try_grow_one(&mut self) -> Result<(), AllocError> {
         let cur = self.buf.cap();
         // #[gamma::skip(literal.int_increment, reason = "min-four doubled growth covers both cur plus one and cur plus two; either overflow path returns CAPACITY_OVERFLOW")]
+        // #[gamma::skip(try.propagate_to_unwrap, literal.int_decrement, reason = "This helper runs only when the buffer is full; a ZST has usize::MAX capacity and never enters it, while a smaller capacity can add one safely and zero still reaches the same required-capacity growth policy")]
         let target = grow_target(cur, cur.checked_add(1).ok_or(AllocError::CAPACITY_OVERFLOW)?);
         self.try_grow_to(target)
     }

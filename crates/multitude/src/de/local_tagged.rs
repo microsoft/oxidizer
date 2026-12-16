@@ -142,6 +142,7 @@ impl<'de> LocalTaggedContent<'de> {
                 let tag_value = values.remove(0);
                 Ok((tag_value, Self::Seq(values)))
             }
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Tagged replay accepts only a map or sequence; the exact shape diagnostic is not part of the deserialization contract")]
             _ => Err(E::custom("internally tagged enum expected a map or sequence")),
         }
     }
@@ -185,6 +186,7 @@ impl<'de> LocalTaggedContent<'de> {
                     }
                 }
                 if saw_non_string_key {
+                    // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "A non-string key is rejected in either case; the exact diagnostic wording is not part of the replay contract")]
                     return Err(E::custom("adjacently tagged enum contains a non-string field"));
                 }
                 let tag_value = tag_value.ok_or_else(|| E::missing_field(tag))?;
@@ -197,6 +199,7 @@ impl<'de> LocalTaggedContent<'de> {
                 }
                 len => Err(E::invalid_length(len, &"an adjacently tagged enum sequence of length 2")),
             },
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Tagged replay accepts only a map or sequence; the exact shape diagnostic is not part of the deserialization contract")]
             _ => Err(E::custom("adjacently tagged enum expected a map or sequence")),
         }
     }
@@ -213,6 +216,7 @@ impl<'de> LocalTaggedContent<'de> {
                 if values.is_empty() {
                     Ok(())
                 } else {
+                    // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Extra unit payload elements are rejected in either case; the exact diagnostic wording is not part of the replay contract")]
                     Err(E::custom("unit variant contains extra elements"))
                 }
             }
@@ -221,10 +225,12 @@ impl<'de> LocalTaggedContent<'de> {
                     Ok(())
                 } else {
                     let (key, _) = entries.remove(0);
+                    // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "A non-string unknown key is rejected in either case; the exact diagnostic wording is not part of the replay contract")]
                     let key = key.as_str().ok_or_else(|| E::custom("unit variant contains a non-string field"))?;
                     Err(E::custom(format_args!("unknown field `{key}`")))
                 }
             }
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "An unsupported unit payload is rejected in either case; the exact diagnostic wording is not part of the replay contract")]
             _ => Err(E::custom("unit variant expected an empty map")),
         }
     }
@@ -489,6 +495,7 @@ where
         V: Visitor<'de>,
     {
         let LocalTaggedContent::Seq(values) = self.into_content()? else {
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "A non-sequence replay is rejected; the exact diagnostic wording is not part of the Serde contract")]
             return Err(E::custom("expected a sequence"));
         };
         deserialize_sequence(values, visitor)
@@ -501,11 +508,13 @@ where
         // The visitor handles omitted/defaulted fields; sequence replay rejects
         // any trailing values that the visitor does not consume.
         let LocalTaggedContent::Seq(values) = self.into_content()? else {
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "A non-sequence tuple replay is rejected; the exact diagnostic wording is not part of the Serde contract")]
             return Err(E::custom("expected a tuple"));
         };
         deserialize_sequence(values, visitor)
     }
 
+    // #[gamma::skip(parameter.default_shadow, expr.decrement, expr.increment, reason = "Local tuple replay derives its shape from captured values and the target visitor, while this deserializer ignores the requested tuple length")]
     fn deserialize_tuple_struct<V>(self, _name: &'static str, len: usize, visitor: V) -> Result<V::Value, E>
     where
         V: Visitor<'de>,
@@ -520,6 +529,7 @@ where
         match self.into_content()? {
             LocalTaggedContent::Map(entries) => deserialize_map(entries, visitor),
             LocalTaggedContent::Seq(values) => deserialize_sequence(values, visitor),
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "An unsupported struct replay shape is rejected; the exact diagnostic wording is not part of the Serde contract")]
             _ => Err(E::custom("expected a map or sequence")),
         }
     }
@@ -529,6 +539,7 @@ where
         V: Visitor<'de>,
     {
         let LocalTaggedContent::Map(entries) = self.into_content()? else {
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "A non-map replay is rejected; the exact diagnostic wording is not part of the Serde contract")]
             return Err(E::custom("expected a map"));
         };
         deserialize_map(entries, visitor)
@@ -549,6 +560,7 @@ where
                 }
             }
 
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "An unsupported externally tagged enum shape is rejected; the exact diagnostic wording is not part of the Serde contract")]
             _ => return Err(E::custom("expected an externally tagged enum")),
         };
         visitor.visit_enum(replay)
@@ -627,6 +639,7 @@ where
             .transpose()
     }
 
+    // #[gamma::skip(fn_value.none, option.some_to_none, reason = "Serde defines SeqAccess::size_hint as advisory and every consumer must handle None")]
     fn size_hint(&self) -> Option<usize> {
         Some(self.values.len())
     }
@@ -654,9 +667,14 @@ fn is_valid_json_number(value: &str) -> bool {
     match bytes.get(i) {
         Some(b'0') => i += 1,
         Some(b'1'..=b'9') => {
+            // #[gamma::skip(stmt.delete_assign, literal.int_decrement, reason = "The integer digit loop also consumes the first digit, so the resulting cursor and validation are unchanged when the eager advance is absent")]
             i += 1;
+            // Every digit loop iteration must advance the cursor, so a zero or
+            // deleted increment is detected instead of stalling.
             while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+                let previous = i;
                 i += 1;
+                debug_assert!(i > previous, "numeric integer scan must advance beyond the previous byte");
             }
         }
         _ => return false,
@@ -664,8 +682,11 @@ fn is_valid_json_number(value: &str) -> bool {
     if bytes.get(i) == Some(&b'.') {
         i += 1;
         let frac_start = i;
+        // Every fraction digit must move the cursor beyond the current byte.
         while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            let previous = i;
             i += 1;
+            debug_assert!(i > previous, "numeric fraction scan must advance beyond the previous byte");
         }
         if i == frac_start {
             return false;
@@ -674,13 +695,20 @@ fn is_valid_json_number(value: &str) -> bool {
     if matches!(bytes.get(i), Some(b'e' | b'E')) {
         i += 1;
         if matches!(bytes.get(i), Some(b'+' | b'-')) {
+            let previous = i;
             i += 1;
+            debug_assert!(i > previous, "numeric exponent sign must advance the scan");
         }
         let exp_start = i;
+        // Every exponent digit must move the cursor beyond the current byte.
         while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            let previous = i;
             i += 1;
+            debug_assert!(i > previous, "numeric exponent scan must advance beyond the previous byte");
         }
+        // #[gamma::skip(cond.always_false, reason = "A missing exponent digit is also rejected by every numeric FromStr parser used by this deserializer")]
         if i == exp_start {
+            // #[gamma::skip(literal.bool_flip, reason = "A missing exponent digit is also rejected by every numeric FromStr parser used by this deserializer")]
             return false;
         }
     }
@@ -695,6 +723,7 @@ where
     T::Err: fmt::Display,
 {
     if !is_valid_json_number(value) {
+        // #[gamma::skip(literal.str_to_xyzzy, reason = "Invalid numeric keys are rejected in either case; the exact diagnostic wording is not part of the replay contract")]
         return Err(E::custom("invalid JSON numeric map key"));
     }
     value.parse().map_err(E::custom)
@@ -708,6 +737,7 @@ where
     match value {
         "true" => Ok(true),
         "false" => Ok(false),
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Invalid boolean keys are rejected in either case; the exact diagnostic wording is not part of the replay contract")]
         _ => Err(E::custom("boolean map key must be `true` or `false`")),
     }
 }
@@ -842,6 +872,7 @@ where
     fn unit_variant(self) -> Result<(), Self::Error> {
         match self.payload {
             None | Some(LocalTaggedContent::Unit) => Ok(()),
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Unexpected unit payloads are rejected in either case; the exact diagnostic wording is not part of the replay contract")]
             _ => Err(E::custom("expected a unit enum payload")),
         }
     }
@@ -850,15 +881,18 @@ where
     where
         T: DeserializeSeed<'de>,
     {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Missing newtype payloads are rejected in either case; the exact diagnostic wording is not part of the replay contract")]
         let payload = self.payload.ok_or_else(|| E::custom("expected a newtype enum payload"))?;
         seed.deserialize(payload.into_deserializer::<E>())
     }
 
+    // #[gamma::skip(parameter.default_shadow, literal.str_to_empty, literal.str_to_xyzzy, reason = "Tuple replay derives the payload shape from captured content, while the exact missing-payload diagnostic and advisory Serde length do not change the accepted values")]
     fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
         let payload = self.payload.ok_or_else(|| E::custom("expected a tuple enum payload"))?;
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "Local tuple replay forwards the shape from captured content; the advisory length parameter does not change accepted payloads")]
         Deserializer::deserialize_tuple(payload.into_deserializer::<E>(), len, visitor)
     }
 
@@ -866,7 +900,9 @@ where
     where
         V: Visitor<'de>,
     {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "Missing struct payloads are rejected in either case; the exact diagnostic wording is not part of the replay contract")]
         let payload = self.payload.ok_or_else(|| E::custom("expected a struct enum payload"))?;
+        // #[gamma::skip(literal.str_to_xyzzy, reason = "Local struct replay does not use the descriptive struct name to dispatch captured content")]
         Deserializer::deserialize_struct(payload.into_deserializer::<E>(), "", fields, visitor)
     }
 }

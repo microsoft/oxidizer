@@ -71,6 +71,7 @@ impl<A: Allocator + Clone> LocalString<'_, A> {
         impl<'de, A: Allocator + Clone> Visitor<'de> for StringVisitor<'_, '_, A> {
             type Value = ();
 
+            // #[gamma::skip(fn_value.ok_default, literal.str_to_empty, literal.str_to_xyzzy, reason = "The reuse API requires a string regardless of the advisory Serde expectation wording")]
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a string")
             }
@@ -140,6 +141,7 @@ impl<'arena, T, A: Allocator + Clone> LocalVec<'arena, T, A> {
         {
             type Value = ();
 
+            // #[gamma::skip(fn_value.ok_default, literal.str_to_empty, literal.str_to_xyzzy, reason = "The reuse API requires a sequence regardless of the advisory Serde expectation wording")]
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a sequence")
             }

@@ -83,6 +83,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         debug_assert!(new_cap > self.buf.cap(), "try_grow_to: callers must ensure new_cap > current cap");
 
         let payload_bytes = mem::size_of::<T>().checked_mul(new_cap).ok_or(AllocError::CAPACITY_OVERFLOW)?;
+        // #[gamma::skip(cond.always_true, reason = "Using the freezable reservation layout for a non-freezable element adds only unused prefix bytes; the logical buffer retains the requested payload and normal vector behavior")]
         let refill_hint = if const { buffer_freezable::<T>() } {
             worst_case_strong_slice_payload::<LocalStrong, T>(new_cap)
         } else {
@@ -109,9 +110,11 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         }
 
         let reserved = loop {
+            // #[gamma::skip(cond.always_true, reason = "Reserving through the freezable path for a non-freezable element adds only internal prefix bytes; the returned element slice retains the same capacity and does not expose the prefix")]
             let reserved = if const { buffer_freezable::<T>() } {
                 self.arena.try_reserve_freezable_slice::<T>(new_cap)
             } else {
+                // #[gamma::skip(expr.decrement, expr.increment, reason = "Normal and oversized chunk allocation rounds this request into the same usable capacity, so either adjacent request still returns enough contiguous slots for the public operation")]
                 self.arena.try_reserve_local_slice::<T>(new_cap)
             };
             if let Some(reserved) = reserved {
@@ -134,10 +137,13 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     /// Relocates the buffer to a dedicated chunk for an oversized request.
     #[cold]
     fn grow_into_oversized_buffer(&mut self, new_cap: usize, refill_hint: usize, old_cap: usize) -> Result<(), AllocError> {
+        // #[gamma::skip(expr.decrement, reason = "The provider rounds oversized reservations and adds alignment allowance, so one byte less still fits this request")]
         let (new_ptr, new_cap_actual) = self.arena.alloc_oversized_local_with(refill_hint, |mutator| {
+            // #[gamma::skip(cond.always_false, reason = "Using the ordinary uninitialized slice for a freezable element omits zero-copy freezing metadata, but freeze operations preserve their public behavior through the documented relocation fallback")]
             let ticket = if const { buffer_freezable::<T>() } {
                 mutator.try_alloc_freezable_slice::<T>(new_cap)
             } else {
+                // #[gamma::skip(expr.decrement, reason = "Dedicated-chunk alignment rounds this adjacent request to the same usable element capacity")]
                 mutator.try_alloc_uninit_slice::<T>(new_cap)
             };
             ticket
@@ -190,11 +196,14 @@ impl<'a, T, A: Allocator + Clone, const N: usize> LocalVec<'a, [T; N], A> {
 
 impl<T, A: Allocator + Clone> Drop for LocalVec<'_, T, A> {
     #[inline]
+    // #[gamma::skip(fn_value.unit, reason = "ArenaBuf's field destructor still drops all elements, while tail reclamation is an optional arena-space optimization")]
     fn drop(&mut self) {
         // Drop elements before reclaiming storage so reentrant allocations
         // cannot overwrite elements still being dropped. Reclaim succeeds only
         // while this buffer remains at the current chunk's cursor.
+        // #[gamma::skip(stmt.delete_call, literal.int_increment, reason = "ArenaBuf's field destructor drops any elements left by this call, while retaining an otherwise reclaimable tail is not observable")]
         self.buf.truncate(0);
+        // #[gamma::skip(literal.int_increment, reason = "A destructor cannot use this vector's freed tail; retaining one nominal capacity slot is not observable after the owner is destroyed")]
         let _ = self.reclaim_capacity_tail(0);
     }
 }

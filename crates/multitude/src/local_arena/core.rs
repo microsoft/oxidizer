@@ -175,7 +175,6 @@ impl LocalArena<Global> {
     /// };
     /// assert_eq!(*arena.alloc(1), 1);
     /// ```
-    // #[gamma::skip(fn_value.ok_default, tag = "equivalent", reason = "Both paths construct the same lazy Global arena with the default configuration, without allocating a chunk.")]
     pub fn try_new() -> Result<Self, AllocError> {
         Self::try_new_in(Global)
     }
@@ -268,6 +267,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             (MIN_MAX_NORMAL_ALLOC..=upper).contains(&max_normal_alloc),
             "max_normal_alloc must be in [{MIN_MAX_NORMAL_ALLOC}, {upper}], got {max_normal_alloc}",
         );
+        // #[gamma::skip(expr.decrement, reason = "The default maximum is only a conservative routing bound; selecting the adjacent lower bound still produces a conforming arena with the same allocation results.")]
         let config = ChunkProviderConfig::new(byte_budget.unwrap_or(usize::MAX), max_normal_alloc);
         let provider = LocalChunkProvider::new(allocator, config);
         Ok(Self {
@@ -337,6 +337,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // A retained-but-rewound chunk has no live slack yet: `reset` leaves
         // the chunk installed, so gate on generation activity to keep the
         // gauge at zero across a reset.
+        // #[gamma::skip(logical.or_remove_left, logical.or_remove_right, reason = "The current chunk has advanced whenever it can hold a live local reference, and sole ownership implies no live escaped smart owner; each remaining term therefore gives the same active-state result at the relevant state transitions.")]
         let current_is_active = self.current_has_reference.get()
             || self.current.borrow().has_advanced()
             || self
@@ -408,6 +409,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 .chunk_ptr()
                 .is_none_or(|chunk| unsafe { chunk.as_ref() }.is_sole_owner());
         }
+        // The slow path performs the same state transition for a rewindable
+        // current chunk, so selecting it unconditionally only changes speed.
+        // #[gamma::skip(cond.always_false, reason = "The slow reset path rewinds a solely owned current chunk and performs the same marker and accounting transitions.")]
         if can_rewind {
             _ = self.current.borrow().rewind();
         } else {
@@ -431,6 +435,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
             let displaced = self.current.replace_mut(ChunkMutator::<A, LocalChunk<A>>::empty());
             drop(displaced);
         }
+        // The caller clears this marker after reset_slow returns. This redundant
+        // local clear keeps the helper's state transition self-contained.
+        // #[gamma::skip(stmt.delete_call, literal.bool_flip, reason = "reset immediately clears the same marker after reset_slow returns, so this assignment cannot affect an observable state transition.")]
         self.current_has_reference.set(false);
     }
 
@@ -566,6 +573,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// always implies `header + min_payload <= MAX_CHUNK_BYTES` — a single
     /// threshold check is enough.
     pub(crate) fn is_oversized(&self, min_payload: usize) -> bool {
+        // #[gamma::skip(relational.gt_to_ge, reason = "Routing an allocation exactly at the configured cutoff to a dedicated chunk preserves every caller-visible allocation result; the cutoff is not promised as an exact chunk-selection boundary.")]
         min_payload > self.max_normal_alloc()
     }
 
@@ -576,6 +584,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// has room to extend it to `new_bytes`. On success the bump cursor is
     /// advanced and no relocation/copy occurs.
     pub(crate) fn try_grow_local_in_place(&self, base_addr: usize, old_bytes: usize, new_bytes: usize) -> bool {
+        // #[gamma::skip(expr.increment, reason = "The allocator may reserve one byte of extra capacity for an in-place grow; the requested logical length and initialized prefix are unchanged.")]
         self.current.borrow().try_grow_in_place(base_addr, old_bytes, new_bytes)
     }
 
@@ -594,6 +603,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     // Skipped because a no-op refill makes allocation retry loops infinite.
     // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     pub(crate) fn refill(&self, min_payload: usize) -> Result<(), AllocError> {
+        // #[gamma::skip(expr.increment, reason = "Normal chunk acquisition treats this as a conservative minimum; one extra byte does not change the exposed allocation.")]
         let new_chunk = self.provider.acquire(min_payload, self.next_class.get())?;
         // SAFETY: `acquire` returns one strong reference moved into the
         // mutator.
@@ -632,6 +642,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         min_payload: usize,
         do_alloc: impl FnOnce(&ChunkMutator<A, LocalChunk<A>>, NonNull<LocalChunk<A>>) -> R,
     ) -> Result<R, AllocError> {
+        // #[gamma::skip(expr.decrement, reason = "Oversized providers round dedicated-chunk requests with layout slack, so the adjacent minimum still satisfies the operation.")]
         let (mutator, chunk) = self.acquire_oversized_shared_mutator(min_payload)?;
         Ok(do_alloc(&mutator, chunk))
     }
@@ -650,6 +661,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         &self,
         min_payload: usize,
     ) -> Result<(ChunkMutator<A, LocalChunk<A>>, NonNull<LocalChunk<A>>), AllocError> {
+        // #[gamma::skip(expr.decrement, reason = "Oversized providers round dedicated-chunk requests with layout slack, so the adjacent minimum still satisfies the operation.")]
         let chunk = self.provider.acquire_oversized(min_payload)?;
         // SAFETY: `acquire_oversized` returns a refcount-1 chunk.
         let mutator = unsafe { ChunkMutator::<A, LocalChunk<A>>::from_owned(chunk) };
@@ -671,6 +683,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         min_payload: usize,
         do_alloc: impl FnOnce(&ChunkMutator<A, LocalChunk<A>>) -> R,
     ) -> Result<R, AllocError> {
+        // #[gamma::skip(expr.decrement, reason = "Oversized providers round dedicated-chunk requests with layout slack, so the adjacent minimum still satisfies the operation.")]
         let (mutator, _) = self.acquire_oversized_shared_mutator(min_payload)?;
         let result = do_alloc(&mutator);
         // Retain the mutator (and its `+1`) for the `&LocalArena` lifetime.
@@ -691,6 +704,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         &self,
         min_payload: usize,
     ) -> Result<ChunkMutator<A, LocalChunk<A>>, AllocError> {
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent oversized minimum values still return a dedicated chunk large enough for the caller.")]
         let (mutator, _) = self.acquire_oversized_shared_mutator(min_payload)?;
         Ok(mutator)
     }

@@ -42,7 +42,6 @@ fn set_reference_marker(marker: &Cell<bool>) {
 fn mark_local_reference(marker: &Cell<bool>) {
     // #[gamma::skip(cond.always_true, reason = "The marker helper only stores true in this same Cell; repeating that store after the first transition is idempotent")]
     if !marker.get() {
-        // #[gamma::skip(call_result.default, reason = "The reference marker is still updated and its result is unit")]
         set_reference_marker(marker);
     }
 }
@@ -81,6 +80,16 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
         // SAFETY: caller asserts `chunk` is live; `payload_range_for` only
         // dereferences `chunk` to read `payload_ptr()` and `capacity()`.
         let (start_addr, end_addr) = unsafe { Self::payload_range_for(chunk) };
+        // SAFETY: `from_owned` requires `chunk` to remain live for the call.
+        let actual_start = unsafe { C::payload_ptr(chunk) }.as_ptr() as usize;
+        // SAFETY: `from_owned` requires `chunk` to remain live for the call.
+        let actual_capacity = unsafe { C::capacity(chunk) };
+        debug_assert_eq!(start_addr, actual_start, "payload range must start at the chunk payload");
+        debug_assert_eq!(
+            end_addr - start_addr,
+            actual_capacity,
+            "payload range must cover exactly the chunk capacity"
+        );
         // SAFETY: caller asserts `chunk` is live.
         let start = unsafe { C::payload_ptr(chunk) };
         let end_offset = end_addr - start_addr;
@@ -206,17 +215,16 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
         self.try_alloc_before_commit(size, align, || {})
     }
 
-    // #[gamma::skip(fn_value.none, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     /// [`Self::try_alloc`] that also records the reservation in `marker`.
     /// See [`mark_local_reference`] for what the marker guarantees.
     #[inline]
     fn try_alloc_local(&self, size: usize, align: usize, marker: &Cell<bool>) -> Option<InChunk<u8>> {
-        // #[gamma::skip(call_result.default, reason = "The callback still marks the reference and its result is unit")]
         self.try_alloc_before_commit(size, align, || mark_local_reference(marker))
     }
 
     /// Shared allocation core with a success-only action immediately before the
     /// bump cursor is committed.
+    // #[gamma::skip(fn_value.none, tag = "timeout", reason = "Returning None from this refill-eligible core makes the caller retry indefinitely; deterministic progress belongs to the enclosing refill loop.")]
     #[inline]
     fn try_alloc_before_commit(&self, size: usize, align: usize, before_commit: impl FnOnce()) -> Option<InChunk<u8>> {
         debug_assert!(align.is_power_of_two(), "align must be a power of two");
@@ -224,6 +232,7 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
         // callers to size refill requests. Reject overflow as a reservation
         // miss instead of letting the debug-only assertion turn a fallible
         // allocation into a panic.
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "The following address and end checks enforce the actual bounds; changing this redundant conservative overflow check by one operand cannot admit a successful reservation.")]
         size.checked_add(align)?;
         let cur = self.bump.get();
         let cur_addr = cur.as_ptr() as usize;
@@ -302,7 +311,6 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
     /// `marker`. See [`mark_local_reference`].
     #[inline]
     pub(crate) fn try_alloc_bytes_local(&self, len: usize, marker: &Cell<bool>) -> Option<Uninit<'_, [u8]>> {
-        // #[gamma::skip(call_result.default, reason = "The callback still marks the reference and its result is unit")]
         self.try_alloc_bytes_before_commit(len, || mark_local_reference(marker))
     }
 
@@ -311,7 +319,6 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
         let cur = self.bump.get();
         let cur_addr = cur.as_ptr() as usize;
         let limit_addr = self.end.get().as_ptr() as usize;
-        // #[gamma::skip(call_result.default, reason = "The optimizer assumption still executes and its result is unit")]
         // #[gamma::skip(call.replace_with_default, stmt.delete_call, expr.decrement, expr.increment, reason = "The helper only supplies optimizer assumptions already guaranteed for this live lower-half chunk cursor and its adjacent bytes")]
         hint_chunk_cur_addr_nonnull(cur_addr);
         let end_addr = cur_addr.checked_add(len)?;
@@ -328,6 +335,7 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
     }
 
     /// [`Self::try_alloc_bytes`] paired with the owning chunk pointer.
+    // #[gamma::skip(fn_value.none, tag = "timeout", reason = "Returning None from this refill-eligible byte path makes the caller retry an allocation that still fits after refill; the enclosing refill loop cannot deterministically distinguish this defect from an ordinary miss.")]
     #[inline]
     pub(crate) fn try_alloc_bytes_with_chunk(&self, len: usize) -> Option<ByteAllocation<'_, C>> {
         let uninit = self.try_alloc_bytes(len)?;
@@ -429,7 +437,6 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
         meta_bytes: usize,
         marker: &Cell<bool>,
     ) -> Option<NonNull<u8>> {
-        // #[gamma::skip(call_result.default, reason = "The callback still marks the reference and its result is unit")]
         self.try_alloc_smart_prefixed_before_commit::<S>(payload_bytes, value_align, meta_bytes, || mark_local_reference(marker))
     }
 
@@ -520,6 +527,7 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
     ///
     /// `payload_bytes` must equal `size_of::<T>() * len` without overflow.
     #[inline]
+    // #[gamma::skip(fn_value.none, tag = "timeout", reason = "Returning None from this refill-eligible strong-slice path makes the caller retry indefinitely; deterministic progress must be checked by the enclosing refill loop.")]
     pub(crate) unsafe fn try_alloc_strong_prefixed_slice_with_size<S: Strong, T>(
         &self,
         len: usize,
@@ -824,6 +832,12 @@ fn align_up(value: usize, align: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use crate::internal::thin_dst::AtomicStrong;
+
+    #[test]
+    fn empty_mutator_has_not_advanced() {
+        let mutator = ChunkMutator::<allocator_api2::alloc::Global>::empty();
+        assert!(!mutator.has_advanced());
+    }
 
     #[test]
     fn prefixed_byte_slice_preserves_an_odd_cursor_without_padding() {

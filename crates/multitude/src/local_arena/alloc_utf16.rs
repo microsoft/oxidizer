@@ -340,6 +340,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// # }
     /// ```
     pub fn try_alloc_utf16_string_with_capacity(&self, cap: usize) -> Result<LocalUtf16String<'_, A>, AllocError> {
+        // #[gamma::skip(expr.increment, reason = "UTF-16 string capacity is a lower bound, so one extra code unit preserves the public contract")]
         LocalUtf16String::try_with_capacity_in(cap, self)
     }
 
@@ -366,27 +367,17 @@ impl<A: Allocator + Clone> LocalArena<A> {
                     let payload = reservation.init_payload(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact));
                     return Ok(payload);
                 }
+                // #[gamma::skip(cond.always_true, reason = "Using a dedicated chunk instead of a normal chunk preserves the exact transcoded UTF-16 payload")]
                 if self.is_oversized(total) {
-                    return self.alloc_oversized_shared_with(
-                        // #[gamma::skip(expr.increment, reason = "The usize prefix plus u16 payload is even; acquire_oversized adds word-minus-one slack and rounds to a word, so increasing this even minimum by one preserves the same rounded payload and allocation result")]
-                        total,
-                        |mutator, _chunk_ptr| {
-                            let (base, _chunk_unused) = mutator
-                                .try_alloc_with_chunk(
-                                    total,
-                                    // #[gamma::skip(expr.decrement, reason = "LocalChunk starts its fresh payload at u16 alignment, so requesting one instead of two preserves the first reservation address and size")]
-                                    elem_align,
-                                )
-                                .expect("dedicated oversized chunk sized to fit utf-16 payload");
-                            SmartReservation::from_oversized(base, mutator)
-                                .init_payload(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact))
-                        },
-                    );
+                    return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
+                        let (base, _chunk_unused) = mutator
+                            .try_alloc_with_chunk(total, elem_align)
+                            .expect("dedicated oversized chunk sized to fit utf-16 payload");
+                        SmartReservation::from_oversized(base, mutator)
+                            .init_payload(|ticket| transcode_utf16_into(ticket.as_non_null(), s, exact))
+                    });
                 }
-                self.refill(
-                    // #[gamma::skip(expr.decrement, reason = "The UTF16 prefix, payload, and chunk header are even, so subtracting one cannot cross a power-of-two normal size-class boundary; the ratchet floor is unchanged and the request remains normal")]
-                    total,
-                )?;
+                self.refill(total)?;
             }
         })
     }
@@ -424,6 +415,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<u16>(exact) {
                 return Ok(reservation.init_payload(|ticket| ticket.init_from_iter_ptr(s.encode_utf16())));
             }
+            // #[gamma::skip(cond.always_true, reason = "Dedicated and normal chunks expose the same LocalRc UTF-16 payload")]
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let (ticket, _chunk) = mutator

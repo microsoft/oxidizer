@@ -132,6 +132,7 @@ impl<I: Iterator, A: Allocator + Clone> Drop for LocalSplice<'_, '_, I, A> {
         let lower = self.replace_with.size_hint().0;
         let before = vec.len();
         let rotation = LocalSpliceRotationGuard { vec, insert_at, before };
+        // #[gamma::skip(stmt.delete_call, reason = "The lower-bound reservation is only an optimization; pushes retain the same replacement elements and surface allocation failure later")]
         rotation.vec.reserve(lower);
         for item in self.replace_with.by_ref() {
             rotation.vec.push(item);

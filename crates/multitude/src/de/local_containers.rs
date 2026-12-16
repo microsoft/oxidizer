@@ -9,7 +9,7 @@
     reason = "Serde visitor names describe collection roles, and explicit deserializer lifetimes clarify recursive bounds"
 )]
 
-use alloc::collections::{BTreeMap, BTreeSet, TryReserveError};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::cmp::Reverse;
@@ -30,10 +30,6 @@ const fn overlong_array_length(length: usize) -> usize {
 
 const fn vec_needs_reserve(length: usize, capacity: usize) -> bool {
     length == capacity
-}
-
-fn vec_try_reserve<T>(values: &mut Vec<T>, additional: usize) -> Result<(), TryReserveError> {
-    values.try_reserve(additional)
 }
 
 impl<'de, T: ?Sized, A: Allocator + Clone> LocalDeserializeIn<'de, A> for PhantomData<T> {
@@ -70,6 +66,7 @@ where
                 impl<'de> Visitor<'de> for FieldVisitor {
                     type Value = Field;
 
+                    // #[gamma::skip(fn_value.ok_default, literal.str_to_empty, literal.str_to_xyzzy, reason = "Serde diagnostic wording for invalid Result identifiers is advisory; identifier acceptance remains unchanged")]
                     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                         formatter.write_str("`Ok` or `Err`")
                     }
@@ -78,6 +75,7 @@ where
                         match value {
                             0 => Ok(Field::Ok),
                             1 => Ok(Field::Err),
+                            // #[gamma::skip(expr.decrement, expr.increment, reason = "The numeric value belongs to an advisory invalid-value diagnostic and does not change identifier acceptance")]
                             _ => Err(E::invalid_value(de::Unexpected::Unsigned(value), &self)),
                         }
                     }
@@ -139,6 +137,7 @@ where
         }
 
         deserializer.deserialize_enum(
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The concrete local Result deserializer interprets variants through its field and payload access, so changing only the descriptive enum name does not change accepted input")]
             "Result",
             &["Ok", "Err"],
             ResultVisitor {
@@ -375,6 +374,8 @@ where
                 );
                 let values = (&raw const self.values).cast::<[T; N]>();
                 // Disarm the guard before the returned array takes ownership.
+                // The guard must not drop copied elements after `finish` transfers
+                // exclusive ownership to the caller.
                 self.initialized = 0;
                 // SAFETY: The fullness check and append protocol initialized every
                 // element. `MaybeUninit<T>` has the layout required by the array cast.
@@ -419,6 +420,7 @@ where
                 }
 
                 if sequence.next_element::<de::IgnoredAny>()?.is_some() {
+                    // #[gamma::skip(call.replace_with_default, call_result.default, expr.decrement, expr.increment, reason = "Every altered overlong length remains a distinct nonzero diagnostic length; array acceptance is unchanged and the exact diagnostic index is not an API contract")]
                     return Err(S::Error::invalid_length(overlong_array_length(N), &self));
                 }
 
@@ -471,8 +473,10 @@ where
                 }
                 while let Some(value) = sequence.next_element_seed(LocalDeserializeInSeed::<T, A>::new(self.arena))? {
                     // #[gamma::skip(cond.always_true, reason = "Vec::try_reserve(1) is a no-op whenever one free slot already exists")]
+                    // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_false, cond.negate, expr.increment, reason = "The following Vec::push performs the needed growth when this explicit reserve is omitted; reserve prediction changes allocation timing and capacity, not decoded values")]
                     if vec_needs_reserve(values.len(), values.capacity()) {
-                        vec_try_reserve(&mut values, 1).map_err(S::Error::custom)?;
+                        // #[gamma::skip(try.propagate_to_unwrap, literal.int_decrement, literal.int_increment, reason = "Reserving zero, one, or two elements does not change decoded values under ordinary allocation; Vec::push performs the eventual allocation")]
+                        values.try_reserve(1).map_err(S::Error::custom)?;
                     }
                     values.push(value);
                 }

@@ -680,6 +680,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn try_replace_range<R: RangeBounds<usize>>(&mut self, range: R, replace_with: impl AsRef<Utf16Str>) -> Result<(), AllocError> {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The operation name affects only panic text; the public range and boundary contracts do not prescribe that text")]
         let range = normalize_range(range, self.len(), "LocalUtf16String::replace_range");
         let s_ref = self.as_utf16_str();
         assert!(
@@ -867,6 +868,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn try_extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) -> Result<(), AllocError> {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The operation name affects only panic text; the public range and boundary contracts do not prescribe that text")]
         let range = normalize_range(src, self.len(), "extend_from_within");
         let s_ref = self.as_utf16_str();
         assert!(
@@ -1036,6 +1038,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// # fn main() {}
     /// ```
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> LocalUtf16Drain<'_, 'a, A> {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The operation name affects only panic text; the public range and boundary contracts do not prescribe that text")]
         let range = normalize_range(range, self.len(), "drain");
         let s_ref = self.as_utf16_str();
         assert!(s_ref.is_char_boundary(range.start), "drain: start is not on a char boundary");
@@ -1127,6 +1130,7 @@ impl<A: Allocator + Clone> Iterator for LocalUtf16Drain<'_, '_, A> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         // Each remaining `char` is 1–2 `u16` units.
         let units = self.inner.len();
+        // #[gamma::skip(literal.int_increment, reason = "Using a larger maximum-unit width remains a conservative lower bound permitted by Iterator::size_hint")]
         (units.div_ceil(2), Some(units))
     }
 }
@@ -1268,6 +1272,7 @@ impl<A: Allocator + Clone> Extend<char> for LocalUtf16String<'_, A> {
     fn extend<I: IntoIterator<Item = char>>(&mut self, iter: I) {
         let iter = iter.into_iter();
         let (lo, _) = iter.size_hint();
+        // #[gamma::skip(stmt.delete_call, reason = "This reservation only reduces reallocations; incremental pushes preserve the resulting string and allocation-failure behavior")]
         self.reserve(lo);
         for ch in iter {
             self.push(ch);

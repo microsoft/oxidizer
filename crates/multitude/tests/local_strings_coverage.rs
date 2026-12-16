@@ -40,8 +40,23 @@ mod utf8 {
 
         text.push_str("hello");
         text.truncate(text.len());
+        text.truncate(usize::MAX);
         text.truncate(3);
         assert_eq!(text, "hel");
+    }
+
+    #[test]
+    fn local_string_retention_and_range_boundaries_preserve_bytes() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_string();
+        text.push_str("1a🦀");
+        text.retain(|ch| ch != '1');
+        assert_eq!(text, "a🦀");
+
+        let mut ascii = arena.alloc_string();
+        ascii.push_str("abcd");
+        ascii.extend_from_within((Bound::Excluded(0), Bound::Included(1)));
+        assert_eq!(ascii, "abcdb");
     }
 
     #[test]
@@ -353,6 +368,7 @@ mod utf8 {
         assert_eq!(left, equal);
         assert_eq!(left.partial_cmp(&right), Some(Ordering::Less));
         assert_eq!(left.cmp(&right), Ordering::Less);
+        assert_eq!(right.cmp(&left), Ordering::Greater);
         assert_eq!(hash_of(&left), {
             let mut hasher = DefaultHasher::new();
             "alpha".hash(&mut hasher);
@@ -367,6 +383,14 @@ mod utf8 {
         let borrowed = Cow::Borrowed("alpha");
         assert_eq!(left, borrowed);
         assert_eq!(borrowed, left);
+
+        assert_ne!(left, right);
+        assert!(<LocalString<'_> as PartialEq<str>>::ne(&left, "beta"));
+        assert!(<str as PartialEq<LocalString<'_>>>::ne("beta", &left));
+        assert!(<LocalString<'_> as PartialEq<&str>>::ne(&left, &"beta"));
+        assert!(<&str as PartialEq<LocalString<'_>>>::ne(&"beta", &left));
+        assert!(<LocalString<'_> as PartialEq<Cow<'_, str>>>::ne(&left, &Cow::Borrowed("beta")));
+        assert!(<Cow<'_, str> as PartialEq<LocalString<'_>>>::ne(&Cow::Borrowed("beta"), &left));
     }
 
     #[test]
@@ -479,6 +503,26 @@ mod utf8 {
         assert_eq!(drain.next(), None);
         drop(drain);
         assert_eq!(text, "ac");
+
+        let mut single = arena.alloc_string();
+        single.push('🦀');
+        let drain = single.drain(..);
+        assert_eq!(drain.size_hint(), (1, Some(4)));
+    }
+
+    #[test]
+    fn local_string_fallible_freezes_propagate_allocation_failure() {
+        for is_box in [false, true] {
+            let arena = LocalArena::builder_in(FailingAllocator::new(1)).max_normal_alloc(4096).build();
+            let mut full = arena.alloc_string_with_capacity(3000);
+            full.push_str("x".repeat(3000));
+            let tail = full.split_off(1);
+            if is_box {
+                _ = tail.try_into_boxed_str().unwrap_err();
+            } else {
+                _ = tail.try_into_rc_str().unwrap_err();
+            }
+        }
     }
 
     #[test]
@@ -510,6 +554,8 @@ mod utf8 {
         assert_eq!(shared.as_str(), "shared");
         assert!(<LocalRc<str> as PartialEq<str>>::eq(&shared, "shared"));
         assert!(<LocalRc<str> as PartialEq<&str>>::eq(&shared, &"shared"));
+        assert!(<LocalRc<str> as PartialEq<str>>::ne(&shared, "different"));
+        assert!(<LocalRc<str> as PartialEq<&str>>::ne(&shared, &"different"));
         let shared_bytes: LocalRc<[u8]> = shared.into();
         assert_eq!(&*shared_bytes, b"shared");
 
@@ -518,6 +564,8 @@ mod utf8 {
         assert_eq!(&*boxed, "BOXED");
         assert!(<LocalBox<str> as PartialEq<str>>::eq(&boxed, "BOXED"));
         assert!(<LocalBox<str> as PartialEq<&str>>::eq(&boxed, &"BOXED"));
+        assert!(<LocalBox<str> as PartialEq<str>>::ne(&boxed, "different"));
+        assert!(<LocalBox<str> as PartialEq<&str>>::ne(&boxed, &"different"));
         let boxed_bytes: LocalBox<[u8]> = boxed.into();
         assert_eq!(&*boxed_bytes, b"BOXED");
     }
@@ -587,8 +635,23 @@ mod utf16 {
         let mut text = arena.alloc_utf16_string();
         text.push_str(utf16str!("A🦀B"));
         text.truncate(text.len());
+        text.truncate(usize::MAX);
         text.truncate(3);
         assert_eq!(text.as_utf16_str(), utf16str!("A🦀"));
+    }
+
+    #[test]
+    fn local_utf16_retention_preserves_surrogate_and_range_boundaries() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_utf16_string();
+        text.push_str(utf16str!("1a🦀"));
+        text.retain(|ch| ch != '1');
+        assert_eq!(text.as_utf16_str(), utf16str!("a🦀"));
+
+        let mut ascii = arena.alloc_utf16_string();
+        ascii.push_str(utf16str!("abcd"));
+        ascii.extend_from_within((core::ops::Bound::Excluded(0), core::ops::Bound::Included(1)));
+        assert_eq!(ascii.as_utf16_str(), utf16str!("abcdb"));
     }
 
     #[test]
@@ -630,6 +693,7 @@ mod utf16 {
         let mut failing = failing_arena.alloc_utf16_string();
         assert!(failing.try_push('x').is_err());
         assert!(failing.try_push_str(utf16str!("x")).is_err());
+        assert!(failing.try_push_from_str("x").is_err());
     }
 
     #[test]
@@ -716,6 +780,15 @@ mod utf16 {
 
         assert!(result.is_err());
         assert_eq!(text.as_utf16_str(), utf16str!("a"));
+
+        for expected in ['\u{10000}', '\u{103FF}', '\u{10FFFF}'] {
+            let mut text = arena.alloc_utf16_string();
+            text.push(expected);
+            let mut drain = text.drain(..);
+            assert_eq!(drain.next(), Some(expected));
+            drop(drain);
+            assert!(text.is_empty());
+        }
     }
 
     #[test]
@@ -913,6 +986,27 @@ mod utf16 {
     }
 
     #[test]
+    fn local_utf16_drain_preserves_surrogate_boundary_code_points() {
+        let arena = LocalArena::new();
+        let mut text = arena.alloc_utf16_string();
+        text.extend(['\u{D7FF}', 'x']);
+        let mut drain = text.drain(..);
+
+        assert_eq!(drain.next(), Some('\u{D7FF}'));
+        assert_eq!(drain.next(), Some('x'));
+
+        for expected in ['\u{10000}', '\u{10FFFF}', '\u{E000}'] {
+            let arena = LocalArena::new();
+            let mut text = arena.alloc_utf16_string();
+            text.extend(['x', expected]);
+            let mut drain = text.drain(..);
+
+            assert_eq!(drain.next_back(), Some(expected));
+            assert_eq!(drain.next_back(), Some('x'));
+        }
+    }
+
+    #[test]
     fn local_utf16_string_implements_borrow_mutation_and_formatting_traits() {
         let arena = LocalArena::new();
         let mut text = arena.alloc_utf16_string();
@@ -947,6 +1041,7 @@ mod utf16 {
         assert_eq!(left, equal);
         assert_eq!(left.partial_cmp(&right), Some(Ordering::Less));
         assert_eq!(left.cmp(&right), Ordering::Less);
+        assert_eq!(right.cmp(&left), Ordering::Greater);
         assert_eq!(hash_of(&left), {
             let mut hasher = DefaultHasher::new();
             utf16str!("alpha").hash(&mut hasher);
@@ -956,6 +1051,12 @@ mod utf16 {
         assert!(<WideUtf16Str as PartialEq<LocalUtf16String<'_>>>::eq(utf16str!("alpha"), &left));
         assert!(<LocalUtf16String<'_> as PartialEq<&WideUtf16Str>>::eq(&left, &utf16str!("alpha")));
         assert!(<&WideUtf16Str as PartialEq<LocalUtf16String<'_>>>::eq(&utf16str!("alpha"), &left));
+
+        assert_ne!(left, right);
+        assert!(<LocalUtf16String<'_> as PartialEq<WideUtf16Str>>::ne(&left, utf16str!("beta")));
+        assert!(<WideUtf16Str as PartialEq<LocalUtf16String<'_>>>::ne(utf16str!("beta"), &left));
+        assert!(<LocalUtf16String<'_> as PartialEq<&WideUtf16Str>>::ne(&left, &utf16str!("beta")));
+        assert!(<&WideUtf16Str as PartialEq<LocalUtf16String<'_>>>::ne(&utf16str!("beta"), &left));
     }
 
     #[test]
@@ -1066,6 +1167,21 @@ mod utf16 {
         let mut failing = failing_arena.alloc_utf16_string();
         assert!(failing.try_reserve(1).is_err());
         assert!(failing.try_reserve_exact(1).is_err());
+    }
+
+    #[test]
+    fn local_utf16_string_fallible_freezes_propagate_allocation_failure() {
+        for is_box in [false, true] {
+            let arena = LocalArena::builder_in(FailingAllocator::new(1)).max_normal_alloc(4096).build();
+            let mut full = arena.alloc_utf16_string_with_capacity(3000);
+            full.push_str(WideUtf16Str::from_slice(&vec![u16::from(b'x'); 3000]).unwrap());
+            let tail = full.split_off(1);
+            if is_box {
+                _ = tail.try_into_boxed_utf16_str().unwrap_err();
+            } else {
+                _ = tail.try_into_rc_utf16_str().unwrap_err();
+            }
+        }
     }
 
     #[test]

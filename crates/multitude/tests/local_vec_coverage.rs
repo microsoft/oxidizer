@@ -147,6 +147,38 @@ fn insertion_removal_and_bounds_checks_match_vector_contract() {
 }
 
 #[test]
+fn mutation_and_iteration_edge_cases_obey_collection_contracts() {
+    let arena = LocalArena::new();
+
+    let mut unique = arena.alloc_vec::<i32>();
+    unique.extend([10, 11, 20, 21]);
+    unique.dedup_by_key(|value| *value / 10);
+    assert_eq!(unique.as_slice(), &[10, 20]);
+
+    let mut resized = arena.alloc_vec_with_capacity::<i32>(1);
+    resized.try_resize(4, 7).unwrap();
+    assert_eq!(resized.as_slice(), &[7, 7, 7, 7]);
+    let calls = Cell::new(0);
+    resized
+        .try_resize_with(6, || {
+            calls.set(calls.get() + 1);
+            9
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert_eq!(resized.as_slice(), &[7, 7, 7, 7, 9, 9]);
+
+    let mut empty = arena.alloc_vec::<i32>();
+    assert_eq!(empty.pop_if(|_| true), None);
+
+    let mut ranged = arena.alloc_vec::<u8>();
+    ranged.extend([1, 2, 3, 4]);
+    let removed: Vec<_> = ranged.drain((Bound::Excluded(0), Bound::Included(1))).collect();
+    assert_eq!(removed, [2]);
+    assert_eq!(ranged.as_slice(), &[1, 3, 4]);
+}
+
+#[test]
 fn insertion_reports_allocator_failure_without_changing_the_vector() {
     let arena = LocalArena::new_in(FailingAllocator::new(0));
     let mut values = arena.alloc_vec::<u8>();
@@ -173,6 +205,17 @@ fn string_replacement_exercises_longer_equal_and_shorter_vector_replacements() {
     let mut unchanged = failing.alloc_string();
     assert!(unchanged.try_replace_range(0..0, "x").is_err());
     assert!(unchanged.is_empty());
+}
+
+#[test]
+fn shrinking_string_replacement_moves_the_tail_to_the_exact_new_offset() {
+    let arena = LocalArena::new();
+    let mut value = arena.alloc_string();
+    value.push_str("abcdef");
+
+    value.replace_range(1..4, "X");
+
+    assert_eq!(value.as_str(), "aXef");
 }
 
 #[test]
@@ -240,6 +283,17 @@ fn range_extension_reserves_and_checks_every_range_boundary() {
 }
 
 #[test]
+fn range_extension_reserves_only_the_selected_element_count() {
+    let arena = LocalArena::new_in(FailingAllocator::new(1));
+    let mut values = arena.alloc_vec_with_capacity::<u8>(4);
+    values.extend([1, 2]);
+
+    values.try_extend_from_within(1..2).unwrap();
+
+    assert_eq!(values.as_slice(), &[1, 2, 2]);
+}
+
+#[test]
 fn append_covers_empty_absorption_zst_and_relocation_paths() {
     let arena = LocalArena::new();
     let mut left = arena.alloc_vec::<u8>();
@@ -274,6 +328,77 @@ fn append_covers_empty_absorption_zst_and_relocation_paths() {
 }
 
 #[test]
+fn drop_paths_release_every_owned_element_exactly_once() {
+    #[derive(Debug)]
+    struct Counted(Rc<Cell<usize>>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let arena = LocalArena::new();
+    let drops = Rc::new(Cell::new(0));
+    {
+        let mut values = arena.alloc_vec::<Counted>();
+        values.extend((0..4).map(|_| Counted(Rc::clone(&drops))));
+    }
+    assert_eq!(drops.get(), 4);
+
+    let drops = Rc::new(Cell::new(0));
+    {
+        let mut values = arena.alloc_vec::<Counted>();
+        values.extend((0..4).map(|_| Counted(Rc::clone(&drops))));
+        drop(values.drain(1..3));
+        assert_eq!(drops.get(), 2);
+    }
+    assert_eq!(drops.get(), 4);
+
+    let drops = Rc::new(Cell::new(0));
+    {
+        let mut values = arena.alloc_vec::<Counted>();
+        values.extend((0..2).map(|_| Counted(Rc::clone(&drops))));
+        drop(values.drain(1..2));
+        assert_eq!(drops.get(), 1);
+    }
+    assert_eq!(drops.get(), 2);
+
+    let drops = Rc::new(Cell::new(0));
+    {
+        let mut values = arena.alloc_vec::<Counted>();
+        values.extend((0..3).map(|_| Counted(Rc::clone(&drops))));
+        drop(values.splice(1..3, core::iter::empty()));
+        assert_eq!(drops.get(), 2);
+    }
+    assert_eq!(drops.get(), 3);
+}
+
+#[test]
+fn splice_drops_removed_elements_before_moving_its_tail() {
+    struct Counted<'a> {
+        index: usize,
+        drops: &'a [Cell<usize>],
+    }
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.drops[self.index].set(self.drops[self.index].get() + 1);
+        }
+    }
+
+    let arena = LocalArena::new();
+    let drops = [Cell::new(0), Cell::new(0), Cell::new(0)];
+    {
+        let mut values = arena.alloc_vec::<Counted<'_>>();
+        values.extend((0..3).map(|index| Counted { index, drops: &drops }));
+        drop(values.splice(0..2, core::iter::empty()));
+    }
+
+    assert!(drops.into_iter().all(|count| count.get() == 1));
+}
+
+#[test]
 fn append_reports_failure_and_preserves_the_source() {
     let successful = LocalArena::new_in(FailingAllocator::new(1));
     let failing = LocalArena::new_in(FailingAllocator::new(0));
@@ -286,6 +411,37 @@ fn append_reports_failure_and_preserves_the_source() {
     assert!(left.is_empty());
     assert_eq!(right.as_slice(), &[9]);
     assert!(panic_message(|| left.append(&mut right)).contains("allocation failed"));
+}
+
+#[test]
+fn fallible_resize_reports_failure_without_partial_growth() {
+    for with_generator in [false, true] {
+        let arena = LocalArena::new_in(FailingAllocator::new(0));
+        let mut values = arena.alloc_vec::<u8>();
+        let result = if with_generator {
+            values.try_resize_with(2, || 7)
+        } else {
+            values.try_resize(2, 7)
+        };
+        assert!(result.is_err());
+        assert!(values.is_empty());
+    }
+}
+
+#[test]
+fn infallible_resize_with_uses_the_requested_length() {
+    let arena = LocalArena::new();
+    let mut values = arena.alloc_vec::<u8>();
+    values.push(1);
+    let calls = Cell::new(0);
+
+    values.resize_with(4, || {
+        calls.set(calls.get() + 1);
+        7
+    });
+
+    assert_eq!(calls.get(), 3);
+    assert_eq!(values.as_slice(), &[1, 7, 7, 7]);
 }
 
 #[test]
@@ -311,6 +467,32 @@ fn reserve_and_resize_cover_exact_growth_shrink_and_overflow() {
     let error = values.try_reserve_exact(usize::MAX).unwrap_err();
     assert!(error.is_capacity_overflow());
     assert!(panic_message(|| values.reserve_exact(usize::MAX)).contains("addressable limit"));
+}
+
+#[test]
+fn exact_reserve_reports_each_capacity_overflow_as_an_error() {
+    let arena = LocalArena::new();
+    let mut bytes = arena.alloc_vec::<u8>();
+    _ = bytes.try_reserve_exact(usize::MAX).unwrap_err();
+
+    let mut words = arena.alloc_vec::<u16>();
+    _ = words.try_reserve_exact(usize::MAX).unwrap_err();
+}
+
+#[test]
+fn exact_reserve_rejects_refill_hint_overflow_without_panicking() {
+    #[repr(align(32768))]
+    struct TooAligned {
+        _value: u8,
+    }
+
+    let arena = LocalArena::new();
+    let mut values = arena.alloc_vec::<TooAligned>();
+    let payload_capacity = usize::MAX / core::mem::size_of::<TooAligned>();
+
+    let error = values.try_reserve_exact(payload_capacity).unwrap_err();
+
+    assert!(error.is_capacity_overflow());
 }
 
 #[test]
@@ -389,6 +571,10 @@ fn shrink_split_pop_and_flatten_cover_storage_boundaries() {
     let tail = split.split_off(2);
     assert_eq!(split.as_slice(), &[1, 2]);
     assert_eq!(tail.as_slice(), &[3, 4]);
+    let mut one_tail = arena.alloc_vec::<u16>();
+    one_tail.extend([5, 6]);
+    let one_tail = one_tail.split_off(1);
+    assert_eq!(one_tail.as_slice(), &[6]);
     assert!(
         panic_message(|| {
             _ = split.split_off(3);
@@ -407,8 +593,21 @@ fn shrink_split_pop_and_flatten_cover_storage_boundaries() {
     let zst_flat = zst_source.into_flattened();
     assert_eq!(zst_flat.len(), 2);
     assert_eq!(zst_flat.capacity(), usize::MAX);
+
+    let mut reclaimable = arena.alloc_vec_with_capacity::<u16>(16);
+    reclaimable.shrink_to_fit();
+    assert_eq!(reclaimable.capacity(), 0);
+    reclaimable.reserve_exact(16);
+    reclaimable.extend([5, 8, 13]);
+    reclaimable.shrink_to(32);
+    assert_eq!(reclaimable.capacity(), 16);
+    reclaimable.shrink_to(8);
+    assert_eq!(reclaimable.capacity(), 8);
+    reclaimable.shrink_to_fit();
+    assert_eq!(reclaimable.capacity(), reclaimable.len());
 }
 
+#[cfg(feature = "stats")]
 #[test]
 fn growth_covers_in_place_relocation_and_oversized_storage() {
     #[derive(Clone, Copy)]
@@ -421,20 +620,49 @@ fn growth_covers_in_place_relocation_and_oversized_storage() {
     }
 
     let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let mut initial = arena.alloc_vec::<u8>();
+    let initial_stats = arena.stats();
+    initial.reserve_exact(1);
+    assert_eq!(arena.stats().relocations, initial_stats.relocations);
+
     let mut growing_in_place = arena.alloc_vec::<u8>();
     growing_in_place.try_reserve_exact(8).unwrap();
     growing_in_place.extend(0..8);
+    let relocations = arena.stats().relocations;
     growing_in_place.push(8);
     assert_eq!(growing_in_place.as_slice(), &(0..9).collect::<Vec<_>>());
+    assert_eq!(arena.stats().relocations, relocations);
+
+    let mut one_slot = arena.alloc_vec_with_capacity::<u8>(1);
+    one_slot.push(1);
+    let relocations = arena.stats().relocations;
+    one_slot.push(2);
+    assert_eq!(arena.stats().relocations, relocations);
+    let mut one_slot = arena.alloc_vec_with_capacity::<u8>(1);
+    assert_eq!(one_slot.capacity(), 1);
+    one_slot.push(1);
+    let relocations = arena.stats().relocations;
+    one_slot.reserve_exact(8192);
+    assert_eq!(arena.stats().relocations, relocations + 1);
+    let mut one_slot = arena.alloc_vec_with_capacity::<u8>(1);
+    one_slot.push(1);
+    let _barrier = arena.alloc(2_u8);
+    let relocations = arena.stats().relocations;
+    one_slot.push(2);
+    assert_eq!(arena.stats().relocations, relocations + 1);
 
     let mut relocating = arena.alloc_vec::<u8>();
     relocating.try_reserve_exact(8).unwrap();
     relocating.extend(10..18);
+    let oversized_chunks = arena.stats().oversized_chunks_allocated;
     let _barrier = arena.alloc(99_u8);
     relocating.push(18);
     assert_eq!(relocating.as_slice(), &(10..19).collect::<Vec<_>>());
+    assert_eq!(arena.stats().oversized_chunks_allocated, oversized_chunks);
 
+    let relocations = arena.stats().relocations;
     let mut oversized = arena.alloc_vec_with_capacity::<u8>(8192);
+    assert_eq!(arena.stats().relocations, relocations);
     oversized.extend([1, 2, 3]);
     oversized.push(4);
     oversized.shrink_to_fit();
@@ -442,8 +670,11 @@ fn growth_covers_in_place_relocation_and_oversized_storage() {
 
     let mut relocating_to_oversized = arena.alloc_vec_with_capacity::<u8>(8);
     relocating_to_oversized.extend(0..8);
+    let relocations = arena.stats().relocations;
     relocating_to_oversized.reserve_exact(8192);
+    assert!(relocating_to_oversized.capacity() >= 8192);
     assert_eq!(relocating_to_oversized.as_slice(), &(0..8).collect::<Vec<_>>());
+    assert!(arena.stats().relocations > relocations);
 
     let mut non_freezable = arena.alloc_vec_with_capacity::<Aligned>(8192);
     non_freezable.push(Aligned(5));
@@ -455,6 +686,13 @@ fn growth_covers_in_place_relocation_and_oversized_storage() {
     over_aligned.try_reserve(2).unwrap();
     assert!(over_aligned.capacity() >= 2);
     assert!(over_aligned.is_empty());
+
+    let stats_before = arena.stats();
+    let mut tracked = arena.alloc_vec_with_capacity::<u8>(8);
+    tracked.extend(0..8);
+    let _barrier = arena.alloc(1_u8);
+    tracked.reserve_exact(16);
+    assert!(arena.stats().relocations > stats_before.relocations);
 }
 
 #[test]
@@ -679,9 +917,23 @@ fn standard_collection_traits_delegate_to_slice_behavior() {
     assert_eq!(Cow::Borrowed(&[1_i32, 2, 3][..]), same);
     assert_eq!(same.partial_cmp(&lesser), Some(Ordering::Greater));
     assert_eq!(same.cmp(&lesser), Ordering::Greater);
+    assert_eq!(lesser.cmp(&same), Ordering::Less);
 
     assert!(<[i32] as PartialEq<LocalVec<'_, i32>>>::eq(&[1, 2, 3], &same));
     assert!(<LocalVec<'_, i32> as PartialEq<LocalVec<'_, i32>>>::eq(&same, &same));
+    assert_ne!(same, lesser);
+    assert!(<[i32] as PartialEq<LocalVec<'_, i32>>>::ne(&[0, 9], &same));
+    assert!(<LocalVec<'_, i32> as PartialEq<[i32]>>::ne(&same, &[0, 9]));
+    assert!(<LocalVec<'_, i32> as PartialEq<&[i32]>>::ne(&same, &&[0_i32, 9][..]));
+    assert!(<&[i32] as PartialEq<LocalVec<'_, i32>>>::ne(&&[0_i32, 9][..], &same));
+    assert!(<LocalVec<'_, i32> as PartialEq<&mut [i32]>>::ne(&same, &&mut [0_i32, 9][..]));
+    assert!(<&mut [i32] as PartialEq<LocalVec<'_, i32>>>::ne(&&mut [0_i32, 9][..], &same));
+    assert!(<LocalVec<'_, i32> as PartialEq<[i32; 2]>>::ne(&same, &[0, 9]));
+    assert!(<LocalVec<'_, i32> as PartialEq<&[i32; 2]>>::ne(&same, &&[0, 9]));
+    assert!(<Cow<'_, [i32]> as PartialEq<LocalVec<'_, i32>>>::ne(
+        &Cow::Borrowed(&[0_i32, 9][..]),
+        &same
+    ));
     let shared: &[i32] = &[1, 2, 3];
     assert!(<LocalVec<'_, i32> as PartialEq<&[i32]>>::eq(&same, &shared));
     assert!(<&[i32] as PartialEq<LocalVec<'_, i32>>>::eq(&shared, &same));
@@ -709,6 +961,25 @@ fn array_conversion_returns_mismatches_and_moves_equal_vectors() {
     mismatch.push(40);
     let original = <[u16; 2]>::try_from(mismatch).unwrap_err();
     assert_eq!(original.as_slice(), &[40]);
+
+    {
+        #[derive(Debug)]
+        struct Counted(Rc<Cell<usize>>);
+
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let drops = Rc::new(Cell::new(0));
+        let mut counted = arena.alloc_vec::<Counted>();
+        counted.push(Counted(Rc::clone(&drops)));
+        let [value]: [Counted; 1] = counted.try_into().unwrap();
+        assert_eq!(drops.get(), 0);
+        drop(value);
+        assert_eq!(drops.get(), 1);
+    }
 }
 
 #[test]

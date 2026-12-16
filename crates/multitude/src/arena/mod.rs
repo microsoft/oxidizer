@@ -205,7 +205,6 @@ impl Arena<Global> {
     /// }
     /// example().unwrap();
     /// ```
-    // #[gamma::skip(fn_value.ok_default, tag = "equivalent", reason = "Both paths construct the same lazy Global arena with the default configuration, without allocating a chunk.")]
     #[inline]
     pub fn try_new() -> Result<Self, AllocError> {
         Self::try_new_in(Global)

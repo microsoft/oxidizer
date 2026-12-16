@@ -680,6 +680,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// # }
     /// ```
     pub fn try_extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) -> Result<(), AllocError> {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The operation name affects only panic text; the public range and boundary contracts do not prescribe that text")]
         let range = normalize_range(src, self.len(), "extend_from_within");
         let s_ref = self.as_str();
         assert!(
@@ -716,6 +717,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// assert_eq!(value.as_str(), "ab");
     /// ```
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> LocalDrain<'_, 'a, A> {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "The operation name affects only panic text; the public range and boundary contracts do not prescribe that text")]
         let range = normalize_range(range, self.len(), "drain");
         let s_ref = self.as_str();
         assert!(s_ref.is_char_boundary(range.start), "drain: start is not on a char boundary");
@@ -987,6 +989,7 @@ impl<A: Allocator + Clone> Extend<char> for LocalString<'_, A> {
     fn extend<I: IntoIterator<Item = char>>(&mut self, iter: I) {
         let iter = iter.into_iter();
         let (lo, _) = iter.size_hint();
+        // #[gamma::skip(stmt.delete_call, reason = "This reservation only reduces reallocations; incremental pushes preserve the resulting string and allocation-failure behavior")]
         self.reserve(lo);
         for ch in iter {
             // #[gamma::skip(literal.int_increment, reason = "encode_utf8 overwrites the entire returned prefix and no uninitialized suffix is used")]

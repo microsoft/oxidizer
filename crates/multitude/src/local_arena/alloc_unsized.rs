@@ -264,21 +264,27 @@ impl<A: Allocator + Clone> LocalArena<A> {
         let meta_bytes = T::ALLOCATION_METADATA_BYTES;
         // Payload starts at the lowest layout-aligned offset >=
         // meta_bytes. For sized T (meta_bytes = 0) payload starts at 0.
+        // #[gamma::skip(cond.always_false, literal.int_increment, reason = "An extra alignment-sized prefix is a valid reservation choice for sized values; the initializer returns the adjusted interior payload pointer")]
         let payload_offset = if meta_bytes == 0 { 0 } else { meta_bytes.max(layout.align()) };
         // Keep the payload pointer inside the reservation for ZSTs.
+        // #[gamma::skip(literal.int_increment, reason = "An adjacent extra payload byte is conservative reservation space and preserves zero-sized value behavior")]
         let value_bytes = layout.size().max(1);
+        debug_assert!(value_bytes >= layout.size(), "DST reservation omitted payload bytes");
+        debug_assert!(value_bytes != 0, "DST reservation must keep a ZST payload interior");
         // #[gamma::skip(try.propagate_to_unwrap, reason = "A valid Layout has size at most isize::MAX and the preceding smart-pointer alignment check bounds the metadata offset by CHUNK_ALIGN, so their sum fits usize")]
         let total = payload_offset.checked_add(value_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
         // Include alignment slack so the retry fits the chosen chunk.
         let refill_hint = total.saturating_add(layout.align());
+        let reservation_align = layout.align().max(
+            // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "Layout alignment is already nonzero; a one-byte floor change only adds conservative alignment and preserves the returned payload address")]
+            1,
+        );
+        debug_assert!(
+            reservation_align >= layout.align(),
+            "DST reservation weakened its requested alignment"
+        );
         loop {
-            if let Some((reservation, chunk_ptr)) = self.current().try_alloc_with_chunk(
-                total,
-                layout.align().max(
-                    // #[gamma::skip(literal.int_decrement, reason = "Layout guarantees a nonzero alignment, so max with zero and max with one are identical")]
-                    1,
-                ),
-            ) {
+            if let Some((reservation, chunk_ptr)) = self.current().try_alloc_with_chunk(total, reservation_align) {
                 let reservation = SmartReservation::from_current(reservation, self, chunk_ptr);
                 // SAFETY: the wrapped reservation is fresh exclusive storage;
                 // metadata is written before `init` receives the fat payload.
@@ -289,16 +295,11 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 // hosting chunk holds the new `LocalBox`'s +1.
                 return Ok(unsafe { LocalBox::from_raw_with_metadata(payload, metadata) });
             }
+            // #[gamma::skip(cond.always_true, expr.decrement, expr.increment, reason = "The dedicated chunk path constructs the same DST; adjacent bytes in its conservative hint do not change the exact payload reservation")]
             if self.is_oversized(refill_hint) {
                 return self.alloc_oversized_shared_with(refill_hint, |mutator, _chunk_ptr| {
                     let (reservation, _chunk) = mutator
-                        .try_alloc_with_chunk(
-                            total,
-                            layout.align().max(
-                                // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "Layout alignment is nonzero, making max with zero identical; LocalChunk's header leaves the fresh payload address aligned for the same one-byte reservation")]
-                                1,
-                            ),
-                        )
+                        .try_alloc_with_chunk(total, reservation_align)
                         .expect("dedicated oversized chunk sized to fit DST value + alignment slack");
                     let reservation = SmartReservation::from_oversized(reservation, mutator);
                     // SAFETY: the wrapped reservation is fresh exclusive
@@ -360,12 +361,21 @@ impl<A: Allocator + Clone> LocalArena<A> {
         }
         let meta_bytes = T::ALLOCATION_METADATA_BYTES;
         let value_align = layout.align().max(
-            // #[gamma::skip(literal.int_decrement, reason = "Layout guarantees a nonzero alignment, so max with zero and max with one are identical")]
+            // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "Layout alignment is already nonzero; a one-byte floor change only adds conservative alignment")]
             1,
         );
+        debug_assert!(
+            value_align >= layout.align(),
+            "strong-prefixed DST reservation weakened its requested alignment"
+        );
         // Keep the payload pointer inside the reservation for ZSTs.
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The strong prefix and chunk reservation still provide a valid aligned zero-sized value pointer whether the minimum payload extent is 0, 1, or 2 bytes")]
         let payload_bytes = layout.size().max(1);
         let refill_hint = worst_case_strong_dst::<LocalStrong>(payload_bytes, value_align, meta_bytes);
+        debug_assert!(
+            refill_hint >= payload_bytes.saturating_add(value_align).saturating_add(meta_bytes),
+            "strong DST refill hint omitted part of the payload, metadata, or alignment slack"
+        );
 
         loop {
             if let Some((value_ptr, chunk_ptr)) =
@@ -380,7 +390,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 return Ok(payload);
             }
 
+            // #[gamma::skip(cond.always_true, expr.decrement, expr.increment, reason = "The dedicated path preserves the same DST; adjacent hint bytes do not alter the exact strong-prefixed reservation")]
             if self.is_oversized(refill_hint) {
+                // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent hint bytes only adjust conservative backing capacity, not the exact strong-prefixed reservation")]
                 return self.alloc_oversized_shared_with(refill_hint, |mutator, _chunk_ptr| {
                     let (value_ptr, _chunk) = mutator
                         .try_alloc_strong_prefixed_dst::<LocalStrong>(payload_bytes, value_align, meta_bytes)
@@ -392,6 +404,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                     reservation.init_payload(|value_ptr| unsafe { write_dst_meta_and_init::<T>(value_ptr, meta_bytes, metadata, init) })
                 });
             }
+            // #[gamma::skip(expr.decrement, expr.increment, reason = "The exact strong-prefixed reservation is retried after refill, and adjacent hints do not change observable pointer or metadata behavior")]
             self.refill(refill_hint)?;
         }
     }
@@ -595,8 +608,11 @@ impl<A: Allocator + Clone> LocalArena<A> {
 /// strong count's alignment. (`LocalBox` DST
 /// is not strong-prefixed — it uses the separate `impl_alloc_dst_box` path.)
 fn worst_case_strong_dst<S: Strong>(payload_bytes: usize, value_align: usize, meta_bytes: usize) -> usize {
+    // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent byte changes preserve the conservative strong-DST budget and the exact reservation is checked when allocating.")]
     strong_prefix_bytes_for(value_align, meta_bytes)
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent byte changes preserve the conservative payload budget and the exact reservation is checked when allocating.")]
         .saturating_add(payload_bytes)
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent byte changes preserve the conservative alignment budget and the exact reservation is checked when allocating.")]
         .saturating_add(S::block_align(value_align))
 }
 

@@ -69,6 +69,7 @@ where
             type Value = ();
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                // #[gamma::skip(fn_value.ok_default, literal.str_to_empty, literal.str_to_xyzzy, reason = "The JSON stream requires a sequence regardless of the advisory Serde expectation wording")]
                 formatter.write_str("a sequence")
             }
 
@@ -79,6 +80,7 @@ where
                 deserialize_each::<T, A, _, _>(seq, self.arena, |item| {
                     if let Err(error) = (self.callback)(item) {
                         *self.callback_error = Some(error);
+                        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "This private sentinel error is replaced by the caller's saved callback error before it crosses the public API")]
                         Err(S::Error::custom("JSON element callback failed"))
                     } else {
                         Ok(())
@@ -123,6 +125,7 @@ where
             type Value = ();
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                // #[gamma::skip(fn_value.ok_default, literal.str_to_empty, literal.str_to_xyzzy, reason = "The JSON stream requires a sequence regardless of the advisory Serde expectation wording")]
                 formatter.write_str("a sequence")
             }
 

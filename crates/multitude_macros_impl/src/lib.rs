@@ -432,6 +432,9 @@ fn helper_generics(original: &Generics, arena: &Lifetime, root: &Path, names: &I
 
 fn helper_impl_generics(bounded: &Generics, arena: &Lifetime) -> Generics {
     let mut generics = bounded.clone();
+    // The arena lifetime selected by internal_names is fresh, so every lifetime
+    // either differs from it or the helper is being exercised directly.
+    // #[gamma::skip(cond.always_true, iter.any_to_all, reason = "All production callers use a fresh arena lifetime that cannot appear in bounded generics, so either predicate always inserts the lifetime once; the direct-helper cases preserve the no-duplicate invariant")]
     if !generics.lifetimes().any(|param| param.lifetime == *arena) {
         generics.params.insert(1, GenericParam::Lifetime(LifetimeParam::new(arena.clone())));
     }
@@ -1837,6 +1840,60 @@ mod tests {
         assert!(text.contains("deserialize_unit_struct"));
         assert!(text.contains("a supported local payload"));
         assert!(!text.contains("__MultitudeVariantForE"));
+    }
+
+    #[test]
+    fn custom_field_seed_uses_the_same_generated_index_at_definition_and_call() {
+        let output = expand(
+            r#"struct S {
+                #[serde(deserialize_with = "decode")]
+                value: u8,
+                other: u16,
+            }"#,
+        );
+        let compact: String = output.split_whitespace().collect();
+
+        assert_eq!(compact.matches("__MultitudeVisitorForSField0Seed").count(), 4);
+        assert!(!compact.contains("__MultitudeVisitorForSField1Seed"));
+    }
+
+    #[test]
+    fn local_tagged_expansion_preserves_payload_shape_and_capture_ownership() {
+        let adjacent: DeriveInput = parse_str(
+            r#"
+            #[serde(tag = "kind", content = "data")]
+            enum Adjacent {
+                Unit,
+                Value(u8, u16),
+                Pair(#[serde(skip)] u8, u16),
+            }
+            "#,
+        )
+        .unwrap();
+        let output = expand_for(&adjacent, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
+        let compact: String = output.to_string().split_whitespace().collect();
+        let unit_arm = compact.split("::Variant0=>").nth(1).unwrap().split("::Variant1=>").next().unwrap();
+        assert!(unit_arm.contains("let__payload=__payload.unwrap_or"));
+        assert!(compact.contains("deserialize_tuple_struct(__payload,stringify!(Value),2usize,"));
+        assert!(compact.contains("deserialize_tuple_struct(__payload,stringify!(Pair),1usize,"));
+
+        let untagged: DeriveInput = parse_str(
+            r"
+            #[serde(untagged)]
+            enum Untagged {
+                First,
+                Second(u8),
+                Third { value: u16 },
+            }
+            ",
+        )
+        .unwrap();
+        let output = expand_for(&untagged, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
+        let compact: String = output.to_string().split_whitespace().collect();
+
+        assert_eq!(compact.matches("let__payload=__captured.clone();").count(), 2);
+        assert_eq!(compact.matches("let__payload=__captured;").count(), 1);
+        assert!(compact.rfind("let__payload=__captured.clone();").unwrap() < compact.find("let__payload=__captured;").unwrap());
     }
 
     #[test]

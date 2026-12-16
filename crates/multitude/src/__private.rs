@@ -84,6 +84,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for Arena<A> {
     }
 
     fn alloc_vec_from_elem<T: Clone + 'a>(&'a self, element: T, count: usize) -> Self::Vec<T> {
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "The initial capacity is only a performance hint; resize establishes the exact contracted length")]
         let mut values = self.alloc_vec_with_capacity(count);
         values.resize(count, element);
         values
@@ -123,6 +124,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for LocalArena<A> {
     }
 
     fn alloc_vec_from_elem<T: Clone + 'a>(&'a self, element: T, count: usize) -> Self::Vec<T> {
+        // #[gamma::skip(expr.increment, reason = "The initial capacity is only a performance hint; resize establishes the exact contracted length")]
         let mut values = self.alloc_vec_with_capacity(count);
         values.resize(count, element);
         values

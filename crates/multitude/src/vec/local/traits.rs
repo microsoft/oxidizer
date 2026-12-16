@@ -55,6 +55,7 @@ impl<T, A: Allocator + Clone> Extend<T> for LocalVec<'_, T, A> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
         let iter = iter.into_iter();
         let (lower, _) = iter.size_hint();
+        // #[gamma::skip(stmt.delete_call, reason = "The lower-bound reservation is only an optimization; incremental pushes preserve the resulting vector and allocation behavior")]
         self.reserve(lower);
         for item in iter {
             self.push(item);
@@ -69,6 +70,7 @@ where
     fn extend<I: IntoIterator<Item = &'b T>>(&mut self, iter: I) {
         let iter = iter.into_iter();
         let (lower, _) = iter.size_hint();
+        // #[gamma::skip(stmt.delete_call, reason = "The lower-bound reservation is only an optimization; incremental pushes preserve the resulting vector and allocation behavior")]
         self.reserve(lower);
         for item in iter {
             self.push(*item);

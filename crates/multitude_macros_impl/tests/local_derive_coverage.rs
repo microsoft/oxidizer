@@ -22,6 +22,12 @@ fn assert_contains(output: &TokenStream, expected: impl ToTokens) {
     assert!(output.to_string().contains(&expected.to_string()), "missing {expected} in {output}");
 }
 
+fn assert_occurrences(output: &TokenStream, expected: impl ToTokens, count: usize) {
+    let expected = expected.into_token_stream().to_string();
+    let actual = output.to_string().matches(&expected).count();
+    assert_eq!(actual, count, "expected {expected} to occur {count} times in {output}");
+}
+
 #[test]
 fn local_internal_enum_generates_unit_and_named_payload_decoders() {
     let output = local_expansion(
@@ -41,6 +47,8 @@ fn local_internal_enum_generates_unit_and_named_payload_decoders() {
                 #[serde(alias = "old_value")]
                 named_value: u64,
             },
+            #[serde(deserialize_with = "decode_custom_unit")]
+            CustomUnit,
             #[serde(skip)]
             Hidden,
         }
@@ -92,11 +100,23 @@ fn local_internal_enum_generates_unit_and_named_payload_decoders() {
         &output,
         quote! { "legacy_record" => ::core::result::Result::Ok(__MultitudeVariantForInput::Variant1) },
     );
+    assert_contains(
+        &output,
+        quote! {
+            __Serde::de::DeserializeSeed::deserialize(
+                __MultitudeVisitorForInputVariant2Seed {
+                    arena,
+                    marker: ::core::marker::PhantomData
+                },
+                __payload.into_deserializer::<__D::Error>(),
+            )?
+        },
+    );
+    assert_contains(&output, quote! { decode_custom_unit(deserializer) });
 }
 
-#[test]
-fn local_adjacent_enum_generates_each_variant_shape_and_custom_seed() {
-    let output = local_expansion(
+fn local_adjacent_enum_expansion() -> TokenStream {
+    local_expansion(
         r#"
         #[serde(rename_all = "SCREAMING_SNAKE_CASE", tag = "kind", content = "data")]
         enum Input {
@@ -108,6 +128,8 @@ fn local_adjacent_enum_generates_each_variant_shape_and_custom_seed() {
             CustomVariant(u8, u16),
             #[serde(rename_all = "camelCase")]
             Named {
+                #[multitude(deserialize_with = "decode_named_field")]
+                custom_value: u32,
                 #[serde(
                     rename = "wireValue",
                     alias = "legacy_value",
@@ -115,18 +137,38 @@ fn local_adjacent_enum_generates_each_variant_shape_and_custom_seed() {
                 )]
                 named_value: u64,
             },
+            PairWithSkippedFirst(#[serde(skip)] u8, u16),
+            SkippedSingleton(#[serde(skip)] u32),
             #[serde(skip)]
             Hidden,
         }
         "#,
-    );
+    )
+}
 
+#[test]
+fn local_adjacent_enum_generates_unit_newtype_and_tuple_visitors() {
+    let output = local_adjacent_enum_expansion();
     assert_contains(
         &output,
         quote! {
             let __payload = __payload
                 .unwrap_or(::multitude::de::__local_private::LocalTaggedContent::Unit)
                 .into_deserializer::<__D::Error>();
+        },
+    );
+    assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant0<'de, __A> });
+    assert_contains(
+        &output,
+        quote! {
+            __Serde::Deserializer::deserialize_unit_struct(
+                __payload,
+                stringify!(Unit),
+                __MultitudeVisitorForInputVariant0 {
+                    arena,
+                    marker: ::core::marker::PhantomData
+                },
+            )
         },
     );
     assert_contains(
@@ -137,6 +179,34 @@ fn local_adjacent_enum_generates_each_variant_shape_and_custom_seed() {
     );
     assert_contains(&output, quote! { decode_field(self.arena, deserializer) });
     assert_contains(&output, quote! { decode_variant(deserializer) });
+    assert_contains(
+        &output,
+        quote! {
+            struct __MultitudeVisitorForInputVariant1Field0Seed<'de, __A>
+        },
+    );
+    assert_contains(
+        &output,
+        quote! {
+            __Serde::de::DeserializeSeed::deserialize(
+                __MultitudeVisitorForInputVariant1Field0Seed {
+                    arena: arena,
+                    marker: ::core::marker::PhantomData
+                },
+                __payload,
+            )?
+        },
+    );
+    assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant4Seed<'de, __A> });
+    assert_contains(
+        &output,
+        quote! {
+            __MultitudeVisitorForInputVariant4Seed {
+                arena,
+                marker: ::core::marker::PhantomData
+            }
+        },
+    );
     assert_contains(&output, quote! { Input::CustomVariant(__value.0, __value.1) });
     assert_contains(
         &output,
@@ -152,19 +222,47 @@ fn local_adjacent_enum_generates_each_variant_shape_and_custom_seed() {
             )
         },
     );
+    assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant3<'de, __A> });
     assert_contains(
         &output,
         quote! { "UNIT" => ::core::result::Result::Ok(__MultitudeVariantForInput::Variant0) },
     );
+}
+
+#[test]
+fn local_adjacent_enum_preserves_named_and_skipped_fields() {
+    let output = local_adjacent_enum_expansion();
     assert_contains(
         &output,
-        quote! { "wireValue" => ::core::result::Result::Ok(__MultitudeFieldForInputVariant5::Field0) },
+        quote! { "wireValue" => ::core::result::Result::Ok(__MultitudeFieldForInputVariant5::Field1) },
     );
     assert_contains(
         &output,
-        quote! { "legacy_value" => ::core::result::Result::Ok(__MultitudeFieldForInputVariant5::Field0) },
+        quote! { "legacy_value" => ::core::result::Result::Ok(__MultitudeFieldForInputVariant5::Field1) },
     );
+    assert_contains(
+        &output,
+        quote! { __MultitudeVisitorForInputVariant5Field0Seed { arena: self.arena, marker: ::core::marker::PhantomData } },
+    );
+    assert_contains(&output, quote! { decode_named_field(self.arena, deserializer) });
+    assert_contains(
+        &output,
+        quote! {
+            __Serde::Deserializer::deserialize_tuple_struct(
+                __payload,
+                stringify!(PairWithSkippedFirst),
+                1usize,
+                __MultitudeVisitorForInputVariant6 {
+                    arena,
+                    marker: ::core::marker::PhantomData
+                },
+            )
+        },
+    );
+    assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant6<'de, __A> });
+    assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant7<'de, __A> });
     assert_contains(&output, quote! { make_default() });
+    assert!(!output.to_string().contains("visit_none"), "{output}");
 }
 
 #[test]
@@ -172,12 +270,12 @@ fn local_untagged_enum_accepts_absent_unit_payload_and_reports_custom_expectatio
     let output = local_expansion(
         r#"
         #[serde(untagged, rename_all = "kebab-case", expecting = "a local input")]
-        enum Input<T> {
+        enum Input<'a, T> {
             #[serde(alias = "nothing")]
             UnitVariant,
             Data {
                 #[serde(rename = "wire_value", default)]
-                value: T,
+                value: (&'a T, T),
             },
             #[serde(skip)]
             Hidden,
@@ -199,11 +297,27 @@ fn local_untagged_enum_accepts_absent_unit_payload_and_reports_custom_expectatio
     assert_contains(
         &output,
         quote! {
+            __Serde::Deserializer::deserialize_unit_struct(
+                __payload.into_deserializer::<__D::Error>(),
+                stringify!(UnitVariant),
+                __MultitudeVisitorForInputVariant0 {
+                    arena,
+                    marker: ::core::marker::PhantomData
+                },
+            )
+        },
+    );
+    assert_contains(
+        &output,
+        quote! {
             let __captured =
                 ::multitude::de::__local_private::LocalTaggedContent::deserialize(deserializer)?;
         },
     );
     assert_contains(&output, quote! { let __payload = __captured.clone(); });
+    assert_contains(&output, quote! { let __payload = __captured; });
+    assert_occurrences(&output, quote! { let __payload = __captured.clone(); }, 1);
+    assert_occurrences(&output, quote! { let __payload = __captured; }, 1);
     assert_contains(
         &output,
         quote! {
@@ -214,6 +328,34 @@ fn local_untagged_enum_accepts_absent_unit_payload_and_reports_custom_expectatio
             )
         },
     );
+}
+
+#[test]
+fn local_untagged_enum_reports_the_default_expectation_and_preserves_last_payload() {
+    let output = local_expansion(
+        r"
+        #[serde(untagged)]
+        enum Input {
+            First(u8),
+            Second(u16),
+            #[serde(skip)]
+            Hidden,
+        }
+        ",
+    );
+
+    assert_contains(
+        &output,
+        quote! {
+            ::core::result::Result::Err(
+                <__D::Error as __Serde::de::Error>::custom(
+                    "data did not match any enum variant"
+                )
+            )
+        },
+    );
+    assert_occurrences(&output, quote! { let __payload = __captured.clone(); }, 1);
+    assert_occurrences(&output, quote! { let __payload = __captured; }, 1);
 }
 
 #[test]
@@ -251,6 +393,16 @@ fn public_entrypoints_report_invalid_local_and_buffered_inputs() {
                 }
             },
             "duplicate deserialization field name or alias `second`",
+        ),
+        (
+            quote! {
+                #[serde(tag = "kind")]
+                enum Input {
+                    #[serde(deserialize_with = "decode")]
+                    Custom(#[serde(default, default)] u8),
+                }
+            },
+            "duplicate default",
         ),
     ];
 

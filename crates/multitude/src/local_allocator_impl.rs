@@ -43,6 +43,11 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
             let dangling = layout.dangling_ptr();
             return Ok(NonNull::slice_from_raw_parts(dangling, 0));
         }
+        debug_assert_ne!(
+            layout.size(),
+            0,
+            "zero-sized layouts returned through the dangling-pointer path above"
+        );
         // Refill / oversized hint includes one alignment slack so
         // `try_alloc(size, align)` always succeeds inside a chunk sized
         // for this allocation, regardless of the bump cursor's pre-alignment.
@@ -89,6 +94,7 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         // A pointer aligned for the old layout also satisfies a weaker
         // alignment. A nonempty old block is required because a dangling
         // zero-sized pointer does not identify a retained chunk.
+        // #[gamma::skip(cond.always_false, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.ne_to_eq, relational.le_to_lt, literal.int_increment, expr.decrement, reason = "All these mutations disable the fast path or make it miss; the grow contract permits the allocation-copy fallback for a valid result.")]
         if old_layout.size() != 0
             && new_layout.align() <= old_layout.align()
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
@@ -117,6 +123,7 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
     }
 
     unsafe fn grow_zeroed(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, literal.int_increment, reason = "These mutations disable in-place growth or make the fast-path candidate miss; reallocating and copying is equivalent under the allocator contract.")]
         if old_layout.size() != 0
             && new_layout.align() <= old_layout.align()
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
@@ -149,12 +156,14 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         // Keeping a larger bump block is legal: `new_layout` fits it, and
         // deallocation does not require the original size. Avoiding a fresh
         // allocation also avoids abandoning both the old and copied blocks.
+        // #[gamma::skip(cond.always_false, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.ne_to_eq, relational.le_to_lt, literal.int_increment, reason = "These mutations choose the allocation-copy path instead of reuse; both satisfy the shrink contract and preserve the retained prefix.")]
         if new_layout.size() != 0 && new_layout.align() <= old_layout.align() {
             return Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()));
         }
 
         let new = self.allocate(new_layout)?;
         // #[gamma::skip(cond.always_true, reason = "The added zero-sized u8 copy has valid aligned nonnull pointers and copies no bytes")]
+        // #[gamma::skip(literal.int_increment, reason = "Changing the zero test to one only enables an equivalent zero-byte copy for zero-sized destinations")]
         if new_layout.size() != 0 {
             // SAFETY: the shrink contract guarantees the old block covers
             // `new_layout.size()` bytes; the allocations do not overlap.

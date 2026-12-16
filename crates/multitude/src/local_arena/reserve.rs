@@ -139,6 +139,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// The returned reservation owns the guarded chunk reference through
     /// initialization. On success, initialization transfers that reference to
     /// the smart-pointer owner; on unwind, the guard releases it.
+    // The outer allocation loop retries `None`; returning it after consuming
+    // this reservation would therefore spin without restoring progress.
+    // #[gamma::skip(fn_value.none, reason = "Returning None after a successful bump reservation causes caller retry loops to consume no reusable state and spin forever.")]
     #[inline(always)]
     pub(in crate::local_arena) fn try_reserve_shared<T>(&self) -> Option<SmartReservation<Uninit<'_, T>, A>> {
         let mutator = self.current();
@@ -149,6 +152,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // SAFETY: the current chunk remains installed for this borrow, and the
         // reservation acquired ownership through `from_current` before return.
         let ticket = unsafe { ticket.rebind() };
+        // Returning `None` here discards a consumed bump reservation and makes
+        // the caller retry without progress.
+        // #[gamma::skip(option.some_to_none, reason = "Replacing the successful reservation with None makes the outer smart-allocation retry loop spin after consuming current-chunk capacity.")]
         Some(SmartReservation::from_current(ticket, self, chunk_ptr))
     }
 

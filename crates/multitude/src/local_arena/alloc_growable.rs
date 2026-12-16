@@ -72,6 +72,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     #[inline]
     pub fn try_alloc_string_with_capacity(&self, cap: usize) -> Result<LocalString<'_, A>, AllocError> {
+        // #[gamma::skip(expr.increment, reason = "Capacity is a lower bound; constructing with one extra byte satisfies the same API contract")]
         LocalString::try_with_capacity_in(cap, self)
     }
 
@@ -429,6 +430,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         if !bytes.len().is_multiple_of(2) {
             return Err(FromUtf16Error::odd_byte_length());
         }
+        // #[gamma::skip(arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, reason = "This allocation is only an initial capacity estimate; the decoded output and subsequent vector growth do not depend on the estimate")]
         let mut out = self.alloc_string_with_capacity(bytes.len() / 2);
         let units = bytes.as_chunks::<2>().0.iter().map(|&raw| {
             if big_endian {
@@ -457,6 +459,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // The extra byte is an initial estimate. It is not guaranteed
         // capacity because replacement characters can require more UTF-8
         // bytes than the decoded input.
+        // #[gamma::skip(arith.add_to_mul, arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, reason = "The initial UTF-16 lossy capacity estimate is not part of the contract; pushing replacement text grows as needed")]
         let mut out = self.try_alloc_string_with_capacity(bytes.len() / 2 + 1)?;
         let units = bytes.as_chunks::<2>().0.iter().map(|&raw| {
             if big_endian {

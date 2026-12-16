@@ -81,6 +81,9 @@ impl<A: Allocator + Clone> LocalChunk<A> {
             ),
             ChunkAcquisition::OneShot { payload_size } => (payload_size, true),
         };
+        // Rounding to `Self::value_align()` makes the adjacent header size
+        // select the same backing layout.
+        // #[gamma::skip(expr.decrement, reason = "The one-byte-smaller header still rounds to the same backing footprint and does not change the fixed payload length.")]
         let (raw, _) = alloc_chunk_raw(
             provider.allocator(),
             Self::header_size(),
@@ -104,6 +107,9 @@ impl<A: Allocator + Clone> LocalChunk<A> {
 
     /// Returns the rounded backing allocation footprint.
     pub(crate) fn footprint(payload: usize) -> Result<usize, AllocError> {
+        // The footprint rounds to the field alignment, so the adjacent header
+        // size cannot change any reachable normal or oversized layout.
+        // #[gamma::skip(expr.decrement, reason = "The one-byte-smaller header has the same rounded value-aligned footprint for every reachable chunk layout.")]
         chunk_alloc_size(Self::header_size(), payload, Self::value_align())
     }
 
@@ -238,6 +244,9 @@ impl<A: Allocator + Clone> LocalChunk<A> {
         // SAFETY: each field belongs to the live, exclusively-owned header.
         unsafe {
             ptr::drop_in_place(&raw mut (*chunk.as_ptr()).provider);
+            // The rounded deallocation layout is unchanged by a one-byte
+            // difference in the header input.
+            // #[gamma::skip(expr.decrement, reason = "The one-byte-smaller header still computes the same aligned layout used by allocation.")]
             let layout = chunk_layout(Self::header_size(), capacity, Self::value_align(), Self::struct_align())
                 .expect("the local chunk layout matched the allocation call");
             allocator.deallocate(NonNull::new_unchecked(chunk.as_ptr().cast::<u8>()), layout);
@@ -337,11 +346,93 @@ pub(crate) const fn max_bump_extent<A: Allocator + Clone>() -> usize {
 
 #[cfg(test)]
 mod tests {
+    use core::alloc::Layout;
+
     use allocator_api2::alloc::Global;
 
     use super::*;
     use crate::internal::chunk_provider::ChunkProviderConfig;
     use crate::internal::constants::SizeClass;
+
+    /// Allocates from the global allocator after poisoning unused storage.
+    #[derive(Clone)]
+    struct PoisoningAllocator {
+        last_allocated: Rc<Cell<(usize, usize)>>,
+        last_deallocated: Rc<Cell<(usize, usize)>>,
+    }
+
+    // SAFETY: allocation and deallocation forward unchanged to Global. The
+    // poison write stays inside every successful allocation.
+    unsafe impl Allocator for PoisoningAllocator {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+            let allocation = Global.allocate(layout)?;
+            self.last_allocated.set((layout.size(), layout.align()));
+            // SAFETY: `allocation` spans the bytes described by `layout`.
+            unsafe { allocation.as_ptr().cast::<u8>().write_bytes(0xa5, layout.size()) };
+            Ok(allocation)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            self.last_deallocated.set((layout.size(), layout.align()));
+            // SAFETY: forwarding the exact allocation and layout from `Global`.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
+    }
+
+    #[test]
+    fn allocation_initializes_exact_chunk_layout_and_link() {
+        let allocated = Rc::new(Cell::new((0, 0)));
+        let deallocated = Rc::new(Cell::new((0, 0)));
+        let allocator = PoisoningAllocator {
+            last_allocated: Rc::clone(&allocated),
+            last_deallocated: Rc::clone(&deallocated),
+        };
+        let provider = LocalChunkProvider::new(allocator, ChunkProviderConfig::default());
+        let weak_count = Rc::weak_count(&provider);
+        let chunk = provider.acquire(1, SizeClass::ZERO).unwrap();
+        let capacity = SizeClass::ZERO.bytes() - LocalChunk::<PoisoningAllocator>::header_size();
+
+        assert_eq!(allocated.get().0, SizeClass::ZERO.bytes());
+        // SAFETY: the acquired chunk is live and belongs exclusively to this test.
+        assert_eq!(unsafe { chunk.as_ref() }.capacity(), capacity);
+        // SAFETY: the acquired chunk is live and its link was initialized.
+        assert!(unsafe { LocalChunk::next(chunk) }.is_null());
+        // SAFETY: the acquired chunk is live for the trait read.
+        assert_eq!(
+            unsafe { <LocalChunk<PoisoningAllocator> as ChunkOps<PoisoningAllocator>>::capacity(chunk) },
+            capacity
+        );
+        assert_eq!(
+            LocalChunk::<PoisoningAllocator>::footprint(capacity).unwrap(),
+            SizeClass::ZERO.bytes()
+        );
+        assert_eq!(Rc::weak_count(&provider), weak_count + 1);
+
+        // SAFETY: the test owns the only reference and transfers it to direct destruction.
+        unsafe {
+            assert!(LocalChunk::dec_ref(chunk));
+            LocalChunk::destroy(chunk);
+        }
+        assert_eq!(Rc::weak_count(&provider), weak_count);
+        assert_eq!(deallocated.get(), allocated.get());
+    }
+
+    #[test]
+    fn record_retire_reports_and_releases_exact_waste() {
+        let provider = LocalChunkProvider::new(Global, ChunkProviderConfig::default());
+        let chunk = provider.acquire(1, SizeClass::ZERO).unwrap();
+
+        // SAFETY: the test owns the live chunk reference.
+        unsafe { LocalChunk::record_retire(chunk, 7) };
+        assert_eq!(provider.wasted_tail_bytes(), 7);
+        // SAFETY: the test releases its only reference before returning the
+        // uniquely owned chunk to its provider.
+        unsafe {
+            assert!(LocalChunk::dec_ref(chunk));
+            provider.release(chunk);
+        }
+        assert_eq!(provider.wasted_tail_bytes(), 0);
+    }
 
     #[test]
     fn record_retire_preserves_waste_after_provider_drops() {

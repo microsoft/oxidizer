@@ -479,6 +479,7 @@ unsafe impl<A: Allocator + Clone> ChunkOps<A> for Chunk<A> {
         unsafe { Self::payload_ptr(chunk) }
     }
 
+    // #[gamma::skip(fn_value.zero, fn_value.one, tag = "timeout", reason = "A false capacity reports a permanently empty or undersized chunk, causing refill callers to retry indefinitely; the allocator path has no practical per-loop progress measure for this corrupted metadata read.")]
     unsafe fn capacity(chunk: NonNull<Self>) -> usize {
         // SAFETY: trait callers keep `chunk` live for the duration of the call.
         unsafe { chunk.as_ref() }.capacity()

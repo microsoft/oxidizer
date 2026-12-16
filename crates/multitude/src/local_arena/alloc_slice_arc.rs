@@ -381,10 +381,15 @@ impl<A: Allocator + Clone> LocalArena<A> {
         f: F,
     ) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
         let bytes_needed = worst_case_strong_slice_payload::<LocalStrong, T>(len);
+        debug_assert!(
+            bytes_needed >= core::mem::size_of::<T>().saturating_mul(len),
+            "strong-prefixed slice refill hint omitted payload bytes"
+        );
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<T>(len) {
                 return Ok(reservation.init_payload(|ticket| ticket.init_with_ptr(f)));
             }
+            // #[gamma::skip(cond.always_true, reason = "A dedicated oversized chunk and a normal chunk produce the same LocalRc slice layout and ownership")]
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let (ticket, _chunk) = mutator

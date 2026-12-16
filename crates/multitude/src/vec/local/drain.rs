@@ -169,6 +169,7 @@ impl<'a, T, A: Allocator + Clone> LocalDrain<'_, 'a, T, A> {
             }
             vec.buf.set_len(start + self.tail_len);
             self.tail_len = 0;
+            // #[gamma::skip(stmt.delete_assign, reason = "The restored tail length is zero, so the stale start is never used by the later Drop path")]
             self.tail_start = start;
             (self.vec, start)
         }
@@ -209,6 +210,7 @@ impl<T, A: Allocator + Clone> Drop for LocalDrain<'_, '_, T, A> {
         let drop_len = iter.len();
         let mut vec = self.vec;
         let _guard = TailGuard(self);
+        // #[gamma::skip(cond.always_false, reason = "Calling drop_in_place for an empty slice is valid and leaves no elements to observe")]
         if drop_len == 0 {
             return;
         }

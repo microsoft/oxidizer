@@ -30,7 +30,7 @@ use std::rc::Rc;
 use allocator_api2::alloc::{Allocator, Global};
 use multitude::LocalArena;
 
-use crate::common::FailingAllocator;
+use crate::common::{FailingAllocator, TrackingAllocator};
 
 #[test]
 fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
@@ -57,6 +57,43 @@ fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
     let wrapped = ArenaRef(&local);
     let wrapped_values = MacroArena::alloc_vec_from_elem(&wrapped, 7_u32, 2);
     assert_eq!(&*wrapped_values, &[7, 7]);
+    let wrapped_reserved = MacroArena::alloc_vec_with_capacity::<u8>(&wrapped, 11);
+    assert_eq!(wrapped_reserved.capacity(), 11);
+
+    let empty = MacroArena::alloc_vec_from_elem(&local, 9_u32, 0);
+    assert!(empty.is_empty());
+    let reserved = MacroArena::alloc_vec_with_capacity::<u16>(&local, 7);
+    assert_eq!(reserved.capacity(), 7);
+    let default_vec = MacroArena::alloc_vec::<u8>(&local);
+    assert!(default_vec.is_empty());
+    let string = MacroArena::alloc_string(&local);
+    assert!(string.is_empty());
+}
+
+#[test]
+fn builder_rejects_invalid_ranges_and_preserves_exact_capacity() {
+    for invalid in [0, 1, 4095] {
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = LocalArena::builder().max_normal_alloc(invalid).build();
+            }))
+            .is_err()
+        );
+    }
+
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _ = LocalArena::builder().with_capacity(1).build();
+        }))
+        .is_err()
+    );
+
+    let mut local = LocalArena::builder().with_capacity(512).build();
+    assert_eq!(*local.alloc(1_u8), 1);
+    local.reset();
+
+    let values = local.alloc_vec_with_capacity::<u16>(13);
+    assert_eq!(values.capacity(), 13);
 }
 
 #[test]
@@ -117,6 +154,7 @@ fn fallible_scalar_and_owner_allocations_report_backing_failure() {
     assert!(arena.try_alloc_box_pin_with(|| 8_u32).is_err());
     assert!(arena.try_alloc_rc_pin(9_u32).is_err());
     assert!(arena.try_alloc_rc_pin_with(|| 10_u32).is_err());
+    _ = arena.try_alloc_box(()).unwrap_err();
 }
 
 #[test]
@@ -162,14 +200,22 @@ fn oversized_aligned_and_zero_sized_values_use_owned_chunks() {
 
 #[test]
 fn detached_owners_keep_their_chunks_after_the_arena_drops() {
-    let (boxed, shared) = {
-        let arena = LocalArena::new();
-        (arena.alloc_box(41_u32), arena.alloc_rc(43_u32))
+    let (boxed, shared, large_boxed, large_shared) = {
+        let arena = LocalArena::builder().max_normal_alloc(4096).build();
+        (
+            arena.alloc_box(41_u32),
+            arena.alloc_rc(43_u32),
+            arena.alloc_box([5_u8; 8192]),
+            arena.alloc_rc([7_u8; 8192]),
+        )
     };
 
     assert_eq!((*boxed, *shared), (41, 43));
+    assert_eq!((large_boxed[0], large_shared[8191]), (5, 7));
     drop(boxed);
     drop(shared);
+    drop(large_boxed);
+    drop(large_shared);
 }
 
 #[test]
@@ -192,6 +238,16 @@ fn string_owners_cover_empty_normal_oversized_and_failure_paths() {
     assert!(failing.try_alloc_str("x").is_err());
     assert!(failing.try_alloc_str_rc("x").is_err());
     assert!(failing.try_alloc_str_box("x").is_err());
+    _ = failing.try_alloc_str("x".repeat(8192)).unwrap_err();
+}
+
+#[test]
+fn oversized_string_allocation_reports_backing_failure() {
+    let arena = LocalArena::builder_in(FailingAllocator::new(0))
+        .max_normal_alloc(4096)
+        .build();
+
+    _ = arena.try_alloc_str("x".repeat(8192)).unwrap_err();
 }
 
 #[test]
@@ -240,6 +296,98 @@ fn oversized_slices_cover_copy_clone_closure_and_iterator_refills() {
     assert_eq!(arena.alloc_slice_fill_iter_rc(0_u32..5000).len(), 5000);
 }
 
+#[cfg(feature = "stats")]
+#[test]
+fn copied_slice_refill_hint_honors_the_normal_allocation_cutoff() {
+    let normal = LocalArena::builder().max_normal_alloc(4096).build();
+    let normal_value = normal.try_alloc_slice_copy(vec![7_u8; 4095]).unwrap();
+    assert_eq!(normal_value[4094], 7);
+    assert_eq!(normal.stats().normal_chunks_allocated, 1);
+    assert_eq!(normal.stats().oversized_chunks_allocated, 0);
+
+    let oversized = LocalArena::builder().max_normal_alloc(4096).build();
+    let oversized_value = oversized.try_alloc_slice_copy(vec![9_u8; 4096]).unwrap();
+    assert_eq!(oversized_value[4095], 9);
+    assert_eq!(oversized.stats().normal_chunks_allocated, 0);
+    assert_eq!(oversized.stats().oversized_chunks_allocated, 1);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn closure_filled_slice_refill_hint_honors_the_normal_allocation_cutoff() {
+    let normal = LocalArena::builder().max_normal_alloc(4096).build();
+    let normal_value = normal.try_alloc_slice_fill_with(4095, |index| index as u8).unwrap();
+    assert_eq!(normal_value[4094], 254);
+    assert_eq!(normal.stats().normal_chunks_allocated, 1);
+    assert_eq!(normal.stats().oversized_chunks_allocated, 0);
+
+    let oversized = LocalArena::builder().max_normal_alloc(4096).build();
+    let oversized_value = oversized.try_alloc_slice_fill_with(4096, |index| index as u8).unwrap();
+    assert_eq!(oversized_value[4095], 255);
+    assert_eq!(oversized.stats().normal_chunks_allocated, 0);
+    assert_eq!(oversized.stats().oversized_chunks_allocated, 1);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn iterator_filled_slice_refill_hint_honors_the_normal_allocation_cutoff() {
+    let normal = LocalArena::builder().max_normal_alloc(4096).build();
+    let normal_value = normal.try_alloc_slice_fill_iter((0_u32..4095).map(|_| 0_u8)).unwrap();
+    assert_eq!(normal_value.len(), 4095);
+    assert_eq!(normal.stats().normal_chunks_allocated, 1);
+    assert_eq!(normal.stats().oversized_chunks_allocated, 0);
+
+    let oversized = LocalArena::builder().max_normal_alloc(4096).build();
+    let oversized_value = oversized.try_alloc_slice_fill_iter((0_u32..4096).map(|_| 0_u8)).unwrap();
+    assert_eq!(oversized_value.len(), 4096);
+    assert_eq!(oversized.stats().normal_chunks_allocated, 0);
+    assert_eq!(oversized.stats().oversized_chunks_allocated, 1);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn scalar_refill_hints_honor_the_normal_allocation_cutoff() {
+    let normal = LocalArena::builder().max_normal_alloc(4096).build();
+    let normal_value = normal.try_alloc([3_u8; 4095]).unwrap();
+    assert_eq!(normal_value[4094], 3);
+    assert_eq!(normal.stats().normal_chunks_allocated, 1);
+    assert_eq!(normal.stats().oversized_chunks_allocated, 0);
+
+    let oversized = LocalArena::builder().max_normal_alloc(4096).build();
+    let oversized_value = oversized.try_alloc([5_u8; 4096]).unwrap();
+    assert_eq!(oversized_value[4095], 5);
+    assert_eq!(oversized.stats().normal_chunks_allocated, 0);
+    assert_eq!(oversized.stats().oversized_chunks_allocated, 1);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn smart_scalar_refill_hints_honor_the_normal_allocation_cutoff() {
+    let normal_box = LocalArena::builder().max_normal_alloc(4096).build();
+    let normal_value = normal_box.try_alloc_box([3_u8; 4095]).unwrap();
+    assert_eq!(normal_value[4094], 3);
+    assert_eq!(normal_box.stats().normal_chunks_allocated, 1);
+    assert_eq!(normal_box.stats().oversized_chunks_allocated, 0);
+
+    let oversized_box = LocalArena::builder().max_normal_alloc(4096).build();
+    let oversized_value = oversized_box.try_alloc_box([5_u8; 4096]).unwrap();
+    assert_eq!(oversized_value[4095], 5);
+    assert_eq!(oversized_box.stats().normal_chunks_allocated, 0);
+    assert_eq!(oversized_box.stats().oversized_chunks_allocated, 1);
+
+    let normal_rc = LocalArena::builder().max_normal_alloc(4096).build();
+    let normal_value = normal_rc.try_alloc_rc([7_u8; 4091]).unwrap();
+    assert_eq!(normal_value[4090], 7);
+    assert_eq!(normal_rc.stats().normal_chunks_allocated, 1);
+    assert_eq!(normal_rc.stats().oversized_chunks_allocated, 0);
+
+    let oversized_rc = LocalArena::builder().max_normal_alloc(4096).build();
+    let oversized_value = oversized_rc.try_alloc_rc([11_u8; 4092]).unwrap();
+    assert_eq!(oversized_value[4091], 11);
+    assert_eq!(oversized_rc.stats().normal_chunks_allocated, 0);
+    assert_eq!(oversized_rc.stats().oversized_chunks_allocated, 1);
+}
+
 #[test]
 fn oversized_owned_copy_and_noncopy_slices_preserve_contents() {
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,6 +418,183 @@ fn failing_slice_allocations_report_errors_without_initializing() {
     assert!(arena.try_alloc_slice_clone_rc(&[String::from("a")]).is_err());
     assert!(arena.try_alloc_slice_fill_with_rc::<u32, _>(1, |_| 1).is_err());
     assert!(arena.try_alloc_slice_fill_iter_rc(1_u32..2).is_err());
+}
+
+#[test]
+fn oversized_fallible_allocations_propagate_errors() {
+    let arena = LocalArena::builder_in(FailingAllocator::new(0)).max_normal_alloc(4096).build();
+    let source: Vec<u8> = vec![9; 8192];
+
+    assert!(arena.try_alloc_slice_copy(&source).is_err());
+    assert!(arena.try_alloc_slice_clone(&source).is_err());
+    assert!(arena.try_alloc_slice_fill_with::<u8, _>(8192, |_| 1).is_err());
+    assert!(arena.try_alloc_slice_fill_iter(0_u32..2049).is_err());
+    assert!(arena.try_alloc_slice_copy_box(&source).is_err());
+    assert!(arena.try_alloc_slice_clone_box(&source).is_err());
+    assert!(arena.try_alloc_slice_fill_with_box(8192, |_| 1_u8).is_err());
+    assert!(arena.try_alloc_slice_fill_iter_box(0_u32..2049).is_err());
+    assert!(arena.try_alloc_slice_copy_rc(&source).is_err());
+    assert!(arena.try_alloc_slice_clone_rc(&source).is_err());
+    assert!(arena.try_alloc_slice_fill_with_rc(8192, |_| 1_u8).is_err());
+    assert!(arena.try_alloc_slice_fill_iter_rc(0_u32..2049).is_err());
+    assert!(arena.try_alloc([3_u8; 8192]).is_err());
+    assert!(arena.try_alloc_box([4_u8; 8192]).is_err());
+    assert!(arena.try_alloc_rc([5_u8; 8192]).is_err());
+}
+
+#[test]
+fn oversized_reference_allocations_retain_their_backing_chunks() {
+    let tracker = TrackingAllocator::new();
+    {
+        let arena = LocalArena::builder_in(tracker.clone()).max_normal_alloc(4096).build();
+        let value = arena.try_alloc([13_u8; 8192]).unwrap();
+        let slice = arena.try_alloc_slice_copy([17_u8; 5000]).unwrap();
+        assert_eq!((value[0], slice[4999]), (13, 17));
+        assert!(tracker.live_chunks() >= 2);
+    }
+
+    assert_eq!(tracker.live_chunks(), 0);
+}
+
+#[test]
+fn over_aligned_zero_sized_values_are_rejected_by_slice_entry_points() {
+    #[repr(align(65536))]
+    #[derive(Clone, Copy)]
+    struct Rejected([u8; 0]);
+
+    let value = Rejected([]);
+    let arena = LocalArena::new();
+    assert!(arena.try_alloc_slice_copy([value]).is_err());
+    assert!(arena.try_alloc_slice_clone([value]).is_err());
+    assert!(arena.try_alloc_slice_fill_with(1, |_| value).is_err());
+    assert!(arena.try_alloc_slice_fill_iter([value]).is_err());
+    assert!(arena.try_alloc_slice_copy_box([value]).is_err());
+    assert!(arena.try_alloc_slice_clone_box([value]).is_err());
+    assert!(arena.try_alloc_slice_copy_rc([value]).is_err());
+    assert!(arena.try_alloc_slice_clone_rc([value]).is_err());
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn statistics_report_exact_generation_and_relocation_transitions() {
+    use multitude::ArenaStats;
+
+    let mut arena = LocalArena::new();
+    assert_eq!(arena.stats(), ArenaStats::default());
+
+    let mut values = arena.alloc_vec_with_capacity::<u8>(1);
+    values.push(1);
+    let barrier = arena.alloc(2_u8);
+    values.push(3);
+    assert_eq!(values.as_slice(), [1, 3]);
+    let before_reset = arena.stats();
+    assert_eq!(before_reset.relocations, 1);
+    assert_eq!(before_reset.relocations_since_reset, 1);
+    assert_eq!(before_reset.resets, 0);
+
+    drop(barrier);
+    drop(values);
+    arena.reset();
+    let after_first_reset = arena.stats();
+    assert_eq!(after_first_reset.resets, 1);
+    assert_eq!(after_first_reset.relocations, 1);
+    assert_eq!(after_first_reset.relocations_since_reset, 0);
+    assert_eq!(after_first_reset.wasted_tail_bytes, 0);
+
+    arena.reset();
+    let after_second_reset = arena.stats();
+    assert_eq!(after_second_reset.resets, 2);
+    assert_eq!(after_second_reset.relocations, 1);
+    assert_eq!(after_second_reset.relocations_since_reset, 0);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn aligned_zero_sized_box_honors_the_exact_refill_boundary() {
+    #[repr(align(8192))]
+    struct WideZst;
+
+    let arena = LocalArena::builder().max_normal_alloc(8192).build();
+    let before = arena.stats();
+    let boxed = arena.try_alloc_box(WideZst).unwrap();
+    let after = arena.stats();
+
+    assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated + 1);
+    assert_eq!(after.normal_chunks_reused, before.normal_chunks_reused);
+    assert_eq!(after.oversized_chunks_allocated, before.oversized_chunks_allocated);
+    assert_eq!(boxed.as_ptr().addr() % 8192, 0);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn exhausted_zero_sized_tag_advances_before_oversized_routing() {
+    #[repr(align(8192))]
+    struct WideZst;
+
+    let arena = LocalArena::builder().with_capacity(512).max_normal_alloc(8191).build();
+    drop(arena.alloc_box(()));
+
+    let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
+    drop(arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+    assert_eq!(arena.stats().wasted_tail_bytes, 1);
+    let before = arena.stats();
+
+    let first = arena.alloc_box(WideZst);
+    let after_first = arena.stats();
+    assert_eq!(after_first.oversized_chunks_allocated, before.oversized_chunks_allocated + 1);
+    assert_eq!(after_first.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after_first.normal_chunks_reused, before.normal_chunks_reused);
+    assert_eq!(first.as_ptr().addr() % 8192, 0);
+    drop(first);
+
+    let second = arena.alloc_box(WideZst);
+    let after_second = arena.stats();
+    assert_eq!(after_second.oversized_chunks_allocated, after_first.oversized_chunks_allocated + 1);
+    assert_eq!(after_second.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after_second.normal_chunks_reused, before.normal_chunks_reused);
+    assert_eq!(second.as_ptr().addr() % 8192, 0);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn smart_owner_reservations_keep_payload_pointers_strictly_inside_the_chunk() {
+    let zst_arena = LocalArena::builder().with_capacity(512).max_normal_alloc(8191).build();
+    drop(zst_arena.alloc_box(()));
+    let remaining = usize::try_from(zst_arena.stats().wasted_tail_bytes).unwrap();
+    drop(zst_arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+    let before = zst_arena.stats();
+    let zst = zst_arena.try_alloc_box(()).unwrap();
+    let after = zst_arena.stats();
+    // The ZST tag consumes the final byte. Its zero-sized payload still needs
+    // a probe byte inside the chunk for smart-pointer header recovery, so the
+    // reservation refills instead of accepting a tail one-past pointer.
+    assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated + 1);
+    assert_eq!(after.oversized_chunks_allocated, before.oversized_chunks_allocated);
+    assert_eq!(core::mem::size_of_val(&*zst), 0);
+
+    let byte_arena = LocalArena::builder().with_capacity(512).max_normal_alloc(8191).build();
+    drop(byte_arena.alloc_box(()));
+    let remaining = usize::try_from(byte_arena.stats().wasted_tail_bytes).unwrap();
+    drop(byte_arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+    let before = byte_arena.stats();
+    let byte = byte_arena.try_alloc_box(17_u8).unwrap();
+    let after = byte_arena.stats();
+    // A `u8` needs only its payload byte, so the exact remaining byte is used.
+    assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after.oversized_chunks_allocated, before.oversized_chunks_allocated);
+    assert_eq!(*byte, 17);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn builder_preallocation_count_matches_capacity_resolution() {
+    let arena = LocalArena::builder().with_capacity(512).build();
+    assert_eq!(arena.stats().cached_chunks, 1);
+    assert_eq!(arena.stats().cached_bytes, 512);
+
+    let arena = LocalArena::builder().with_capacity(513).build();
+    assert_eq!(arena.stats().cached_chunks, 1);
+    assert_eq!(arena.stats().cached_bytes, 1024);
 }
 
 #[test]
@@ -437,6 +762,17 @@ fn growable_utf8_conversions_handle_valid_lossy_and_invalid_inputs() {
 }
 
 #[test]
+fn byte_utf16_lossy_decoder_reports_trailing_unit_growth_failure() {
+    let input = std::iter::repeat_n(0x0041_u16, 400)
+        .flat_map(u16::to_le_bytes)
+        .chain([0xff])
+        .collect::<std::vec::Vec<_>>();
+    let arena = LocalArena::builder().byte_budget(512).with_capacity(512).build();
+
+    _ = arena.try_alloc_string_from_utf16le_lossy(input).unwrap_err();
+}
+
+#[test]
 fn allocator_trait_supports_zeroed_grow_shrink_and_deallocate_paths() {
     let arena = LocalArena::builder().max_normal_alloc(4096).build();
     let arena_ref = &arena;
@@ -518,7 +854,7 @@ fn alloc_slice_clone_refills_normal_chunk_and_retries() {
     let arena = LocalArena::builder().with_capacity(4096).max_normal_alloc(4096).build();
     _ = arena.alloc([0_u8; 3000]);
     let source = [7_u32; 500];
-    let cloned = arena.alloc_slice_clone(&source);
+    let cloned = arena.alloc_slice_clone(source);
     assert_eq!(&*cloned, &source);
 }
 
@@ -725,4 +1061,24 @@ fn unsized_owners_cover_direct_dst_pinning_coercion_and_failures() {
         }
         .is_err()
     );
+}
+
+#[cfg(all(feature = "dst", feature = "stats"))]
+#[test]
+fn strong_prefixed_dst_refill_hint_honors_the_normal_allocation_cutoff() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let len = 4084;
+    let layout = Layout::array::<u8>(len).unwrap();
+
+    let value = unsafe {
+        arena
+            .try_alloc_dst_rc::<[u8]>(layout, len, |pointer: *mut [u8]| {
+                pointer.cast::<u8>().write_bytes(23, len);
+            })
+            .unwrap()
+    };
+
+    assert_eq!(value[len - 1], 23);
+    assert_eq!(arena.stats().normal_chunks_allocated, 0);
+    assert_eq!(arena.stats().oversized_chunks_allocated, 1);
 }

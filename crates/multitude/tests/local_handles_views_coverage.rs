@@ -33,6 +33,38 @@ unsafe impl Allocator for FailingAllocator {
     }
 }
 
+/// A test allocator that allows a fixed number of backing allocations.
+#[derive(Clone)]
+struct LimitedAllocator {
+    remaining: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl LimitedAllocator {
+    /// Creates an allocator that succeeds for `allow_n_allocs` backing requests.
+    fn new(allow_n_allocs: usize) -> Self {
+        Self {
+            remaining: std::rc::Rc::new(std::cell::Cell::new(allow_n_allocs)),
+        }
+    }
+}
+
+// SAFETY: successful requests and matching deallocations forward to Global.
+unsafe impl Allocator for LimitedAllocator {
+    fn allocate(&self, layout: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
+        let remaining = self.remaining.get();
+        if remaining == 0 {
+            return Err(AllocError);
+        }
+        self.remaining.set(remaining - 1);
+        allocator_api2::alloc::Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
+        // SAFETY: `ptr` came from Global through this allocator.
+        unsafe { allocator_api2::alloc::Global.deallocate(ptr, layout) };
+    }
+}
+
 /// Computes a stable per-process hash for trait forwarding checks.
 fn hash_value<T: Hash + ?Sized>(value: &T) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -79,6 +111,189 @@ fn allocator_grows_a_zero_sized_local_allocation() {
 }
 
 #[test]
+fn allocator_reports_backing_failure_without_panicking() {
+    use std::alloc::Layout;
+
+    let arena = LocalArena::new_in(FailingAllocator);
+    _ = <&LocalArena<_> as Allocator>::allocate(&&arena, Layout::new::<u8>()).unwrap_err();
+    _ = arena.try_alloc_str_box("x".repeat(9000)).unwrap_err();
+}
+
+#[test]
+fn growable_allocators_propagate_growth_failures_from_replacement_chunks() {
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    let mut invalid_then_valid = std::vec![b'a'; 5001];
+    invalid_then_valid[0] = 0xff;
+    _ = arena.try_alloc_string_from_utf8_lossy(invalid_then_valid).unwrap_err();
+
+    let mut odd_little_endian = [0_u8; 401];
+    for pair in odd_little_endian[..400].chunks_exact_mut(2) {
+        pair[1] = 0xd8;
+    }
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    _ = arena.try_alloc_string_from_utf16le_lossy(odd_little_endian).unwrap_err();
+
+    let mut odd_big_endian = [0_u8; 401];
+    for pair in odd_big_endian[..400].chunks_exact_mut(2) {
+        pair[0] = 0xd8;
+    }
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    _ = arena.try_alloc_string_from_utf16be_lossy(odd_big_endian).unwrap_err();
+}
+
+#[test]
+fn vector_repetition_macro_preserves_the_requested_length() {
+    let shared = multitude::Arena::new();
+    let shared_values = multitude::vec::vec![in &shared; 7_u16; 4];
+    assert_eq!(shared_values.as_slice(), &[7_u16; 4]);
+
+    let local = LocalArena::new();
+    let local_values = multitude::vec::vec![in &local; 11_u16; 3];
+    assert_eq!(local_values.as_slice(), &[11_u16; 3]);
+}
+
+#[test]
+fn strong_prefixed_refill_hint_covers_large_source_elements() {
+    let arena = LocalArena::new();
+    let source = [[0xA5_u8; 65]];
+
+    let values = arena.try_alloc_slice_copy_rc(source).unwrap();
+
+    assert_eq!(&*values, &source);
+}
+
+#[test]
+fn allocator_resizes_preserve_alignment_bytes_and_zero_extension() {
+    use std::alloc::Layout;
+
+    let arena = LocalArena::new();
+    let allocator = &arena;
+
+    let old_layout = Layout::from_size_align(1, 1).unwrap();
+    let blocker = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    // SAFETY: the allocation owns this byte.
+    unsafe { original.as_ptr().write(0x91) };
+    let stricter = [2, 4, 8, 16, 32]
+        .into_iter()
+        .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+        .unwrap();
+    let new_layout = Layout::from_size_align(16, stricter).unwrap();
+    // SAFETY: `original` owns `old_layout`, and `new_layout` is larger.
+    let grown = unsafe { allocator.grow(original, old_layout, new_layout) }.unwrap();
+    assert!(grown.cast::<u8>().as_ptr().addr().is_multiple_of(stricter));
+    // SAFETY: grow preserves the initialized prefix.
+    assert_eq!(unsafe { *grown.cast::<u8>().as_ptr() }, 0x91);
+
+    // SAFETY: `grown` owns `new_layout`.
+    unsafe { allocator.deallocate(grown.cast(), new_layout) };
+    // SAFETY: `blocker` still owns its original one-byte layout.
+    unsafe { allocator.deallocate(blocker, old_layout) };
+
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    // SAFETY: the allocation owns this byte.
+    unsafe { original.as_ptr().write(0xA2) };
+    let stricter = [2, 4, 8, 16, 32]
+        .into_iter()
+        .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+        .unwrap();
+    let new_layout = Layout::from_size_align(16, stricter).unwrap();
+    // SAFETY: `original` owns `old_layout`, and `new_layout` is larger.
+    let grown = unsafe { allocator.grow_zeroed(original, old_layout, new_layout) }.unwrap();
+    // SAFETY: grow_zeroed initializes the complete returned slice.
+    let bytes = unsafe { grown.as_ref() };
+    assert_eq!(bytes[0], 0xA2);
+    assert!(bytes[1..].iter().all(|byte| *byte == 0));
+
+    let shrink_layout = Layout::from_size_align(1, 4096).unwrap();
+    // SAFETY: `grown` owns `new_layout`, and the one-byte destination layout fits.
+    let shrunk = unsafe { allocator.shrink(grown.cast(), new_layout, shrink_layout) }.unwrap();
+    assert!(shrunk.cast::<u8>().as_ptr().addr().is_multiple_of(4096));
+    // SAFETY: shrink preserves the retained byte.
+    assert_eq!(unsafe { *shrunk.cast::<u8>().as_ptr() }, 0xA2);
+    // SAFETY: `shrunk` owns `shrink_layout`.
+    unsafe { allocator.deallocate(shrunk.cast(), shrink_layout) };
+}
+
+#[test]
+fn zeroed_growth_replaces_blocks_that_need_stricter_alignment() {
+    use std::alloc::Layout;
+
+    let arena = LocalArena::new();
+    let allocator = &arena;
+    let byte_layout = Layout::from_size_align(1, 1).unwrap();
+    let blocker = allocator.allocate(byte_layout).unwrap().cast::<u8>();
+    let original = allocator.allocate(byte_layout).unwrap().cast::<u8>();
+    // SAFETY: `original` owns the one-byte allocation.
+    unsafe { original.as_ptr().write(0x6B) };
+    let stricter = [2, 4, 8, 16, 32]
+        .into_iter()
+        .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+        .unwrap();
+    let grown_layout = Layout::from_size_align(16, stricter).unwrap();
+
+    // SAFETY: `original` came from this allocator with `byte_layout`.
+    let grown = unsafe { allocator.grow_zeroed(original, byte_layout, grown_layout) }.unwrap();
+
+    assert!(grown.cast::<u8>().as_ptr().addr().is_multiple_of(stricter));
+    // SAFETY: `grow_zeroed` preserves the initialized prefix and zeroes the tail.
+    let bytes = unsafe { grown.as_ref() };
+    assert_eq!(bytes[0], 0x6B);
+    assert!(bytes[1..].iter().all(|byte| *byte == 0));
+    // SAFETY: both allocations came from this allocator with their matching
+    // layouts.
+    unsafe {
+        allocator.deallocate(grown.cast(), grown_layout);
+        allocator.deallocate(blocker, byte_layout);
+    }
+}
+
+#[test]
+fn allocator_resize_reports_budget_failure_instead_of_panicking() {
+    use std::alloc::Layout;
+
+    let grow_arena = LocalArena::builder().with_capacity(512).byte_budget(512).build();
+    let allocator = &grow_arena;
+    let old_layout = Layout::new::<u8>();
+    let blocker = allocator.allocate(Layout::new::<u8>()).unwrap();
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    let realigned = Layout::from_size_align(4096, 4096).unwrap();
+    // SAFETY: `original` owns `old_layout`.
+    _ = unsafe { allocator.grow(original, old_layout, realigned) }.unwrap_err();
+    // SAFETY: results remain owned by their matching layouts.
+    unsafe {
+        allocator.deallocate(original, old_layout);
+        allocator.deallocate(blocker.cast(), Layout::new::<u8>());
+    }
+
+    let zeroed_arena = LocalArena::builder().with_capacity(512).byte_budget(512).build();
+    let allocator = &zeroed_arena;
+    let blocker = allocator.allocate(Layout::new::<u8>()).unwrap();
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    // SAFETY: `original` owns `old_layout`.
+    _ = unsafe { allocator.grow_zeroed(original, old_layout, realigned) }.unwrap_err();
+    // SAFETY: results remain owned by their matching layouts.
+    unsafe {
+        allocator.deallocate(original, old_layout);
+        allocator.deallocate(blocker.cast(), Layout::new::<u8>());
+    }
+
+    let shrink_arena = LocalArena::builder().with_capacity(512).byte_budget(512).build();
+    let allocator = &shrink_arena;
+    let old_layout = Layout::from_size_align(8, 1).unwrap();
+    let blocker = allocator.allocate(Layout::new::<u8>()).unwrap();
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    let shrink_layout = Layout::from_size_align(1, 4096).unwrap();
+    // SAFETY: `original` owns `old_layout`.
+    _ = unsafe { allocator.shrink(original, old_layout, shrink_layout) }.unwrap_err();
+    // SAFETY: failed resize leaves the original allocation live.
+    unsafe {
+        allocator.deallocate(original, old_layout);
+        allocator.deallocate(blocker.cast(), Layout::new::<u8>());
+    }
+}
+
+#[test]
 fn local_box_forwards_formatting_comparison_and_hashing() {
     let arena = LocalArena::new();
     let first = arena.alloc_box(7_u32);
@@ -110,6 +325,7 @@ fn local_box_pins_and_converts_from_owned_form() {
 fn local_box_forwards_iterator_operations() {
     let arena = LocalArena::new();
     let mut iterator = arena.alloc_box(0_u32..8);
+    assert_eq!(ExactSizeIterator::len(&iterator), 8);
     assert_eq!(iterator.size_hint(), (8, Some(8)));
     assert_eq!(iterator.nth(2), Some(2));
     assert_eq!(iterator.next(), Some(3));
@@ -386,6 +602,9 @@ fn local_cow_borrowed_and_owned_values_forward_common_traits() {
     assert_eq!(PartialOrd::partial_cmp(&borrowed, &owned), Some(Ordering::Less));
     assert_eq!(hash_value(&borrowed), hash_value("alpha"));
     assert_eq!(borrowed, LocalCow::Borrowed("alpha"));
+    assert_ne!(borrowed, owned);
+    assert!(owned > borrowed);
+    assert_eq!(Ord::cmp(&owned, &borrowed), Ordering::Greater);
 }
 
 #[test]
@@ -397,6 +616,152 @@ fn local_cow_converts_from_borrowed_references_and_boxes() {
     let from_box: LocalCow<'_, u8> = arena.alloc_box(8).into();
     assert!(from_box.is_owned());
     assert_eq!(*from_box, 8);
+}
+
+#[test]
+fn local_collection_constructors_preserve_requested_capacity() {
+    let arena = LocalArena::new();
+    assert!(arena.try_alloc_string_with_capacity(37).unwrap().capacity() >= 37);
+    assert!(arena.try_alloc_vec_with_capacity::<u8>(41).unwrap().capacity() >= 41);
+}
+
+#[cfg(feature = "hashbrown")]
+#[test]
+fn local_hash_collections_preserve_requested_capacity() {
+    let arena = LocalArena::new();
+    assert!(arena.alloc_hash_map_with_capacity::<u32, u32>(32).capacity() >= 32);
+    assert!(arena.alloc_set_with_capacity::<u32>(48).capacity() >= 48);
+}
+
+#[test]
+fn local_uninitialized_slice_wrappers_preserve_requested_lengths() {
+    let arena = LocalArena::new();
+    assert_eq!(arena.try_alloc_uninit_slice::<u32>(3).unwrap().len(), 3);
+    assert_eq!(arena.alloc_zeroed_slice::<u32>(4).len(), 4);
+    assert_eq!(arena.try_alloc_zeroed_slice::<u32>(4).unwrap().len(), 4);
+    assert_eq!(arena.try_alloc_uninit_slice_rc::<u32>(5).unwrap().len(), 5);
+    assert_eq!(arena.try_alloc_zeroed_slice_rc::<u32>(6).unwrap().len(), 6);
+    assert_eq!(arena.try_alloc_uninit_slice_box::<u32>(7).unwrap().len(), 7);
+    assert_eq!(arena.try_alloc_zeroed_slice_box::<u32>(8).unwrap().len(), 8);
+}
+
+#[test]
+fn local_smart_slices_preserve_source_lengths_and_values() {
+    let arena = LocalArena::new();
+    assert_eq!(&*arena.try_alloc_slice_copy_box([11_u16, 22, 33]).unwrap(), &[11, 22, 33]);
+    assert_eq!(&*arena.try_alloc_slice_copy_rc([44_u16, 55, 66, 77]).unwrap(), &[44, 55, 66, 77]);
+}
+
+#[test]
+fn local_lossy_string_decoders_report_growth_failure() {
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    _ = arena.try_alloc_string_from_utf8_lossy([0xff; 5000]).unwrap_err();
+
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    _ = arena.try_alloc_string_from_utf16_lossy([0xd800_u16; 400]).unwrap_err();
+
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    _ = arena
+        .try_alloc_string_from_utf16le_lossy(
+            [0xd800_u16; 400]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<std::vec::Vec<_>>(),
+        )
+        .unwrap_err();
+    let arena = LocalArena::new_in(LimitedAllocator::new(1));
+    _ = arena
+        .try_alloc_string_from_utf16be_lossy(
+            [0xd800_u16; 400]
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<std::vec::Vec<_>>(),
+        )
+        .unwrap_err();
+}
+
+#[test]
+fn local_lossy_string_decoders_keep_empty_values_allocation_free() {
+    let arena = LocalArena::new_in(FailingAllocator);
+    assert_eq!(&*arena.try_alloc_string_from_utf16le_lossy([]).unwrap(), "");
+    assert_eq!(&*arena.try_alloc_string_from_utf16be_lossy([]).unwrap(), "");
+}
+
+#[cfg(feature = "utf16")]
+#[test]
+fn local_utf16_smart_allocations_transcode_and_preserve_capacity() {
+    let arena = LocalArena::new();
+    let text = "A😀B";
+    assert_eq!(
+        arena.try_alloc_utf16_str_box_from_str(text).unwrap().as_slice(),
+        text.encode_utf16().collect::<std::vec::Vec<_>>()
+    );
+    assert_eq!(
+        arena.try_alloc_utf16_str_rc_from_str(text).unwrap().as_slice(),
+        text.encode_utf16().collect::<std::vec::Vec<_>>()
+    );
+    assert!(arena.try_alloc_utf16_string_with_capacity(43).unwrap().capacity() >= 43);
+    assert_eq!(&*arena.try_alloc_string_from_utf16le_lossy([b'A', 0]).unwrap(), "A");
+    assert_eq!(&*arena.try_alloc_string_from_utf16be_lossy([0, b'A']).unwrap(), "A");
+}
+
+#[cfg(feature = "dst")]
+#[test]
+fn local_dst_allocations_preserve_high_alignment_and_metadata() {
+    use std::alloc::Layout;
+
+    #[repr(align(8192))]
+    struct AlignedZst;
+
+    let arena = LocalArena::new();
+    let _box_cursor_shift = arena.alloc_box(0_u8);
+    // SAFETY: the ZST initializer requires no writes, and the layout and unit
+    // metadata exactly describe `AlignedZst`.
+    let boxed = unsafe {
+        arena
+            .try_alloc_dst_box::<AlignedZst>(Layout::new::<AlignedZst>(), (), |_| {})
+            .unwrap()
+    };
+    assert!(
+        core::ptr::from_ref(&*boxed)
+            .addr()
+            .is_multiple_of(core::mem::align_of::<AlignedZst>())
+    );
+    let _rc_cursor_shift = arena.alloc_box(0_u8);
+    // SAFETY: the ZST initializer requires no writes, and the layout and unit
+    // metadata exactly describe `AlignedZst`.
+    let shared = unsafe {
+        arena
+            .try_alloc_dst_rc::<AlignedZst>(Layout::new::<AlignedZst>(), (), |_| {})
+            .unwrap()
+    };
+    assert!(
+        core::ptr::from_ref(&*shared)
+            .addr()
+            .is_multiple_of(core::mem::align_of::<AlignedZst>())
+    );
+
+    let source = [10_u16, 20, 30];
+    let layout = Layout::array::<u16>(source.len()).unwrap();
+    // SAFETY: `layout`, length metadata, and the copy initialize the complete
+    // `[u16]` payload.
+    let values = unsafe {
+        arena.try_alloc_dst_box::<[u16]>(layout, source.len(), |dst| {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), dst.cast::<u16>(), source.len());
+        })
+    }
+    .unwrap();
+    assert_eq!(&*values, &source);
+
+    {
+        #[derive(Debug)]
+        #[repr(align(32768))]
+        struct RejectedZst([u8; 0]);
+
+        // SAFETY: the allocation is rejected before the initializer runs.
+        let rejected = unsafe { arena.try_alloc_dst_box::<RejectedZst>(Layout::new::<RejectedZst>(), (), |_| panic!("initializer ran")) };
+        _ = rejected.unwrap_err();
+    }
 }
 
 #[cfg(feature = "serde")]

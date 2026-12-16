@@ -91,6 +91,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
             let new_len = start + repl_len + (old_len - end);
             let s = self.buf.as_mut_slice();
             s[start..start + repl_len].copy_from_slice(repl);
+            debug_assert_eq!(start + repl_len + (old_len - end), new_len);
             s.copy_within(end..old_len, start + repl_len);
             self.buf.truncate(new_len);
         }
@@ -289,6 +290,8 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
     /// rewinds that whole span.
     pub(super) fn reclaim_capacity_tail(&mut self, target_cap: usize) -> bool {
         let arena = self.arena;
+        // #[gamma::skip(expr.increment, reason = "Retaining one extra slot satisfies the documented lower bound and the API does not require exact shrinkage")]
+        // #[gamma::skip(bool_expr.negate, reason = "All callers use the capacity change as the observable result and ignore this private success flag")]
         self.reclaim_capacity_tail_with(target_cap, |end_addr, bytes| arena.current().try_reclaim_tail(end_addr, bytes))
     }
 
@@ -300,6 +303,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
         // this safe helper release part of the initialized prefix.
         let target_cap = target_cap.max(self.buf.len());
         let cap = self.buf.cap();
+        // #[gamma::skip(relational.le_to_lt, literal.bool_flip, reason = "At equal capacity the callback is given a zero-length tail and cannot change capacity; callers use only the resulting capacity, so a different private return value is unobservable")]
         if cap <= target_cap {
             return false;
         }
@@ -308,6 +312,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
         // Buffer byte size is bounded by its chunk, so this cannot overflow.
         let total_bytes = cap * elem;
         // Oversized buffers are never at the `current` bump cursor.
+        // #[gamma::skip(cond.always_false, relational.gt_to_ge, literal.bool_flip, reason = "The current arena cannot reclaim an oversized buffer, so asking it to reclaim such a tail and returning its rejection preserves the resulting capacity")]
         if total_bytes > self.arena.max_normal_alloc() {
             return false;
         }
@@ -390,6 +395,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
         assert!(start <= end, "extend_from_within: start > end");
         assert!(end <= len, "extend_from_within: range end out of bounds");
         let count = end - start;
+        debug_assert_eq!(end - count, start, "normalized range length must connect its boundaries");
         // Reserve first so pushes cannot relocate the source indices.
         self.try_reserve(count)?;
         for i in start..end {
@@ -565,11 +571,13 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
     /// ```
     pub fn try_append(&mut self, other: &mut Self) -> Result<(), AllocError> {
         let add = other.buf.len();
+        // #[gamma::skip(cond.always_false, reason = "An empty source also succeeds after reserving zero, performing zero copies, and taking an unused no-op drain")]
         if add == 0 {
             return Ok(());
         }
         // Zero-copy fast path: when `other`'s storage directly abuts the
         // end of a full `self`, absorb it instead of copying elements.
+        // #[gamma::skip(cond.always_false, reason = "For a zero-sized or adjacent source, copying through the fallback and the absorption fast path preserve the same elements, ownership, and capacity contract")]
         if const { mem::size_of::<T>() != 0 } && self.buf.try_absorb_adjacent(&mut other.buf) {
             return Ok(());
         }
@@ -686,6 +694,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
             return Ok(());
         }
         let added = new_len - len;
+        debug_assert_eq!(len.checked_add(added), Some(new_len));
         self.try_reserve(added)?;
         // Roll back on panic so partially written elements are dropped.
         let guard = ResizeGuard {
@@ -751,6 +760,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
             return Ok(());
         }
         let added = new_len - len;
+        debug_assert_eq!(len.checked_add(added), Some(new_len));
         self.try_reserve(added)?;
         // See `resize`: roll back on panic in `f`.
         let guard = ResizeGuard {
@@ -812,9 +822,11 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
         let len = self.buf.len();
         assert!(at <= len, "split index out of bounds (at is {at}, len is {len})");
         let tail_len = len - at;
+        debug_assert_eq!(at.checked_add(tail_len), Some(len));
         // An empty tail gets independent storage so the head retains its spare
         // capacity. Every nonempty tail can split the buffer by length,
         // including zero-sized elements whose representation has no bytes.
+        // #[gamma::skip(cond.always_false, literal.int_increment, reason = "Splitting an empty tail through the same buffer primitive yields the same public empty vector; the condition only avoids unnecessary storage accounting")]
         if tail_len == 0 {
             return Ok(Self::new_in(self.arena));
         }

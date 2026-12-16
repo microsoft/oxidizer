@@ -251,6 +251,78 @@ impl<'de> Deserializer<'de> for LateFailingStrDeserializer {
     }
 }
 
+/// Supplies a fixed sequence and can report an access error after its values.
+struct ScriptedSequence<'de> {
+    values: std::vec::IntoIter<Visit<'de>>,
+    fail_after_values: bool,
+    hint: Option<usize>,
+}
+
+impl<'de> ScriptedSequence<'de> {
+    fn new(values: impl IntoIterator<Item = Visit<'de>>, hint: Option<usize>) -> Self {
+        Self {
+            values: values.into_iter().collect::<Vec<_>>().into_iter(),
+            fail_after_values: false,
+            hint,
+        }
+    }
+
+    fn failing_after(values: impl IntoIterator<Item = Visit<'de>>, hint: Option<usize>) -> Self {
+        Self {
+            values: values.into_iter().collect::<Vec<_>>().into_iter(),
+            fail_after_values: true,
+            hint,
+        }
+    }
+}
+
+impl<'de> SeqAccess<'de> for ScriptedSequence<'de> {
+    type Error = ValueError;
+
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: DeserializeSeed<'de>,
+    {
+        if let Some(value) = self.values.next() {
+            return seed.deserialize(value).map(Some);
+        }
+        if core::mem::take(&mut self.fail_after_values) {
+            return Err(serde::de::Error::custom("scripted sequence access failed"));
+        }
+        Ok(None)
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.hint
+    }
+}
+
+std::thread_local! {
+    static LOCAL_ARRAY_DROPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Records drops of array elements decoded during a failing sequence.
+#[derive(Debug)]
+struct LocalArrayDropProbe;
+
+impl Drop for LocalArrayDropProbe {
+    fn drop(&mut self) {
+        LOCAL_ARRAY_DROPS.set(LOCAL_ARRAY_DROPS.get() + 1);
+    }
+}
+
+impl<'de, A> LocalDeserializeIn<'de, A> for LocalArrayDropProbe
+where
+    A: Allocator + Clone,
+{
+    fn deserialize_in<D>(arena: &'de LocalArena<A>, deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        <u8 as LocalDeserializeIn<'de, A>>::deserialize_in(arena, deserializer).map(|_| Self)
+    }
+}
+
 #[test]
 fn local_primitive_pointer_cow_and_seed_adapters_cover_callbacks() {
     let arena = LocalArena::new();
@@ -290,6 +362,7 @@ fn local_primitive_pointer_cow_and_seed_adapters_cover_callbacks() {
     assert!(cow.is_owned());
     let cow: LocalCow<'_, str> = LocalCow::deserialize_in(&arena, StringDeserializer::<ValueError>::new("owned".to_owned())).unwrap();
     assert!(cow.is_owned());
+    assert_eq!(&*cow, "owned");
 
     let bytes: LocalCow<'_, [u8]> = LocalCow::deserialize_in(&arena, BorrowedBytesDeserializer::<ValueError>::new(&[1, 2])).unwrap();
     assert!(bytes.is_borrowed());
@@ -298,6 +371,7 @@ fn local_primitive_pointer_cow_and_seed_adapters_cover_callbacks() {
     assert!(bytes.is_owned());
     let bytes: LocalCow<'_, [u8]> = LocalCow::deserialize_in(&arena, ByteBufDeserializer(vec![5, 6])).unwrap();
     assert!(bytes.is_owned());
+    assert_eq!(&*bytes, &[5, 6]);
     let bytes: LocalCow<'_, [u8]> = LocalCow::deserialize_in(&arena, SeqDeserializer::<_, ValueError>::new([7_u8, 8].into_iter())).unwrap();
     assert_eq!(&*bytes, &[7, 8]);
 
@@ -399,7 +473,8 @@ fn local_pointer_and_reuse_errors_are_reported_by_public_apis() {
         .deserialize_reusing(SeqDeserializer::<_, ValueError>::new([1, 2, 3].into_iter()))
         .unwrap();
     assert_eq!(values.as_slice(), &[1, 2, 3]);
-    assert!(values.deserialize_reusing(BoolDeserializer::<ValueError>::new(true)).is_err());
+    let error = values.deserialize_reusing(BoolDeserializer::<ValueError>::new(true)).unwrap_err();
+    assert!(error.to_string().contains("sequence"));
     let limited = DeserializationLimits::unlimited().with_max_sequence_len(0);
     assert!(
         values
@@ -500,8 +575,10 @@ fn local_core_container_impls_decode_all_tuple_arities_arrays_and_wrappers() {
     assert!(missing.to_string().contains("tuple"));
     assert!(arena.deserialize_json::<[u8; 0], _>("[]").unwrap().is_empty());
     assert_eq!(arena.deserialize_json::<[u8; 3], _>("[1,2,3]").unwrap(), [1, 2, 3]);
-    assert!(arena.deserialize_json::<[u8; 2], _>("[1]").is_err());
-    assert!(arena.deserialize_json::<[u8; 2], _>("[1,2,3]").is_err());
+    let short = arena.deserialize_json::<[u8; 2], _>("[1]").unwrap_err();
+    assert!(short.to_string().contains("array of length 2"));
+    let overlong = arena.deserialize_json::<[u8; 2], _>("[1,2,3]").unwrap_err();
+    assert!(overlong.to_string().contains("invalid length 3"));
     assert!(arena.deserialize_json::<[u8; 2], _>("[1,false]").is_err());
     assert!(arena.deserialize_json::<[u8; 1], _>("[false]").is_err());
 
@@ -809,6 +886,82 @@ fn local_result_adapter_accepts_serde_identifier_forms_and_reports_invalid_forms
     ] {
         assert!(<Result<u64, u64> as LocalDeserializeIn<'_, _>>::deserialize_in(&arena, ResultDeserializer { field, value: 0 }).is_err());
     }
+
+    for (field, expected) in [(ResultField::U64(0), Ok(5)), (ResultField::U64(1), Err(5))] {
+        let actual =
+            <Result<u64, u64> as LocalDeserializeIn<'_, _>>::deserialize_in(&arena, ResultDeserializer { field, value: 5 }).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn local_sequence_errors_preserve_failures_and_drop_initialized_array_values() {
+    let arena = LocalArena::new();
+
+    let error = <LocalCow<'_, [u8]> as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::failing_after([], None)),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("scripted sequence access failed"));
+
+    let error = <[u8; 1] as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::failing_after([Visit::U8(1)], None)),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("scripted sequence access failed"));
+
+    LOCAL_ARRAY_DROPS.set(0);
+    let error = <[LocalArrayDropProbe; 2] as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::failing_after([Visit::U8(7)], None)),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("scripted sequence access failed"));
+    assert_eq!(LOCAL_ARRAY_DROPS.get(), 1);
+
+    let values = <[LocalArrayDropProbe; 2] as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::new([Visit::U8(1), Visit::U8(2)], Some(2))),
+    )
+    .unwrap();
+    assert_eq!(LOCAL_ARRAY_DROPS.get(), 1);
+    drop(values);
+    assert_eq!(LOCAL_ARRAY_DROPS.get(), 3);
+
+    let error = <BTreeSet<u8> as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::failing_after([Visit::U8(1)], None)),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("scripted sequence access failed"));
+
+    let error = <Vec<u8> as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::failing_after([Visit::U8(1)], None)),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("scripted sequence access failed"));
+
+    let failing = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(
+        <LocalCow<'_, [u8], _> as LocalDeserializeIn<'_, _>>::deserialize_in(
+            &failing,
+            seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::new([Visit::U8(1)], None)),
+        )
+        .is_err()
+    );
+
+    let mut values: LocalVec<'_, u8, _> = failing.alloc_vec();
+    assert!(
+        values
+            .deserialize_reusing(seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::new(
+                [Visit::U8(1)],
+                None
+            )))
+            .is_err()
+    );
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -912,8 +1065,121 @@ impl<'de> Deserialize<'de> for ReplayBytes {
     }
 }
 
+/// Fails while a local enum replay capture descends into nested Serde access.
+enum CaptureFailure {
+    Some,
+    Newtype,
+    Sequence,
+    MapKey,
+    MapValue,
+}
+
+/// Deserializer that always reports a source error.
+struct SourceFailure;
+
+impl<'de> Deserializer<'de> for SourceFailure {
+    type Error = ValueError;
+
+    fn deserialize_any<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        Err(serde::de::Error::custom("source capture failed"))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map struct enum identifier ignored_any
+    }
+}
+
+impl<'de> Deserializer<'de> for CaptureFailure {
+    type Error = ValueError;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        match self {
+            Self::Some => visitor.visit_some(SourceFailure),
+            Self::Newtype => visitor.visit_newtype_struct(SourceFailure),
+            Self::Sequence => visitor.visit_seq(FailingSequenceAccess),
+            Self::MapKey | Self::MapValue => visitor.visit_map(FailingMapAccess {
+                fail_value: matches!(self, Self::MapValue),
+                key_sent: false,
+            }),
+        }
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map struct enum identifier ignored_any
+    }
+}
+
+/// Reports an error from the first sequence element access.
+struct FailingSequenceAccess;
+
+impl<'de> SeqAccess<'de> for FailingSequenceAccess {
+    type Error = ValueError;
+
+    fn next_element_seed<T>(&mut self, _seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: DeserializeSeed<'de>,
+    {
+        Err(serde::de::Error::custom("source capture failed"))
+    }
+}
+
+/// Reports an error while replay captures a map key or value.
+struct FailingMapAccess {
+    fail_value: bool,
+    key_sent: bool,
+}
+
+impl<'de> MapAccess<'de> for FailingMapAccess {
+    type Error = ValueError;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: DeserializeSeed<'de>,
+    {
+        if self.key_sent || self.fail_value {
+            if self.fail_value && !self.key_sent {
+                self.key_sent = true;
+                return seed.deserialize(BorrowedStrDeserializer::<ValueError>::new("key")).map(Some);
+            }
+            return Ok(None);
+        }
+        Err(serde::de::Error::custom("source capture failed"))
+    }
+
+    fn next_value_seed<V>(&mut self, _seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        Err(serde::de::Error::custom("source capture failed"))
+    }
+}
+
 fn captured<'de>(value: Visit<'de>) -> LocalTaggedContent<'de> {
     LocalTaggedContent::deserialize(value).unwrap()
+}
+
+#[test]
+fn local_tagged_capture_preserves_nested_source_failures() {
+    for failure in [
+        CaptureFailure::Some,
+        CaptureFailure::Newtype,
+        CaptureFailure::Sequence,
+        CaptureFailure::MapKey,
+        CaptureFailure::MapValue,
+    ] {
+        let error = LocalTaggedContent::deserialize(failure).unwrap_err();
+        assert!(error.to_string().contains("source capture failed"));
+    }
 }
 
 #[test]
@@ -1194,6 +1460,7 @@ fn local_tagged_replay_reports_shape_and_consumption_errors() {
     assert!(u8::deserialize(missing).is_err());
 
     assert!(Vec::<u8>::deserialize(LocalTaggedContent::Unit.into_deserializer::<ValueError>()).is_err());
+    _ = <(u8,)>::deserialize(LocalTaggedContent::Seq(vec![LocalTaggedContent::Bool(true)]).into_deserializer::<ValueError>()).unwrap_err();
     assert!(<(u8,)>::deserialize(LocalTaggedContent::Unit.into_deserializer::<ValueError>()).is_err());
     assert!(ReplayRecord::deserialize(LocalTaggedContent::Unit.into_deserializer::<ValueError>()).is_err());
     assert!(BTreeMap::<String, u8>::deserialize(LocalTaggedContent::Unit.into_deserializer::<ValueError>()).is_err());
@@ -1242,6 +1509,26 @@ fn local_tagged_replay_reports_shape_and_consumption_errors() {
         )
         .is_err()
     );
+    assert!(<(u8,)>::deserialize(LocalTaggedContent::missing_field_deserializer::<ValueError>("item")).is_err());
+    _ = ReplayNewtype::deserialize(LocalTaggedContent::missing_field_deserializer::<ValueError>("newtype")).unwrap_err();
+    assert!(ReplayRecord::deserialize(LocalTaggedContent::missing_field_deserializer::<ValueError>("record")).is_err());
+    assert!(BTreeMap::<String, u8>::deserialize(LocalTaggedContent::missing_field_deserializer::<ValueError>("map")).is_err());
+    assert!(ReplayEnum::deserialize(LocalTaggedContent::missing_field_deserializer::<ValueError>("enum")).is_err());
+    assert!(Vec::<u8>::deserialize(LocalTaggedContent::missing_field_deserializer::<ValueError>("sequence")).is_err());
+    assert!(ReplayEnum::deserialize(LocalTaggedContent::Map(Vec::new()).into_deserializer::<ValueError>()).is_err());
+    assert!(
+        ReplayEnum::deserialize(
+            LocalTaggedContent::Map(vec![
+                (LocalTaggedContent::Str("Unit"), LocalTaggedContent::Unit),
+                (LocalTaggedContent::Str("New"), LocalTaggedContent::U8(1)),
+            ])
+            .into_deserializer::<ValueError>()
+        )
+        .is_err()
+    );
+    assert!(ReplayEnum::deserialize(LocalTaggedContent::Str("Unknown").into_deserializer::<ValueError>()).is_err());
+    assert!(ReplayEnum::deserialize(LocalTaggedContent::Str("Tuple").into_deserializer::<ValueError>()).is_err());
+    assert!(ReplayEnum::deserialize(LocalTaggedContent::Str("Record").into_deserializer::<ValueError>()).is_err());
 
     let invalid_utf8 = LocalTaggedContent::ByteBuf(vec![0xff]);
     assert!(
@@ -1306,6 +1593,28 @@ fn local_tagged_splitting_helpers_enforce_tag_shapes_and_duplicates() {
         LocalTaggedContent::Seq(vec![LocalTaggedContent::Str("One"), LocalTaggedContent::U8(7)])
             .into_adjacently_tagged::<ValueError>("kind", "data", true)
             .is_ok()
+    );
+    for key in [
+        LocalTaggedContent::String("kind".to_owned()),
+        LocalTaggedContent::ByteBuf(b"kind".to_vec()),
+        LocalTaggedContent::Bytes(b"kind"),
+    ] {
+        let (tag, content) = LocalTaggedContent::Map(vec![
+            (key, LocalTaggedContent::Str("One")),
+            (LocalTaggedContent::Str("data"), LocalTaggedContent::U8(7)),
+        ])
+        .into_adjacently_tagged::<ValueError>("kind", "data", true)
+        .unwrap();
+        assert_eq!(format!("{tag:?}"), "Str(3)");
+        assert!(matches!(content, Some(LocalTaggedContent::U8(7))));
+    }
+    assert!(
+        LocalTaggedContent::Map(vec![
+            (LocalTaggedContent::Str("kind"), LocalTaggedContent::Str("One")),
+            (LocalTaggedContent::Bool(true), LocalTaggedContent::Unit),
+        ])
+        .into_adjacently_tagged::<ValueError>("kind", "data", false)
+        .is_ok()
     );
     for content in [
         LocalTaggedContent::Unit,
@@ -1401,11 +1710,14 @@ fn local_tagged_numeric_and_boolean_map_keys_match_format_scalar_rules() {
     parse_number!(u8, LocalTaggedContent::Str("6"), 6);
     parse_number!(u16, LocalTaggedContent::String("7".to_owned()), 7);
     parse_number!(u32, LocalTaggedContent::U32(8), 8);
+    parse_number!(u32, LocalTaggedContent::Str("42"), 42);
     parse_number!(u64, LocalTaggedContent::U64(9), 9);
     parse_number!(u128, LocalTaggedContent::U128(10), 10);
     parse_number!(FloatKey32, LocalTaggedContent::Str("1.5"), FloatKey32(1.5_f32.to_bits()));
     parse_number!(FloatKey64, LocalTaggedContent::Str("2.5"), FloatKey64(2.5_f64.to_bits()));
     parse_number!(FloatKey64, LocalTaggedContent::Str("1e2"), FloatKey64(100_f64.to_bits()));
+    parse_number!(u8, LocalTaggedContent::Str("0"), 0);
+    parse_number!(FloatKey64, LocalTaggedContent::Str("1e+2"), FloatKey64(100_f64.to_bits()));
 
     for (key, value) in [
         (LocalTaggedContent::String("true".to_owned()), true),
@@ -1427,15 +1739,19 @@ fn local_tagged_numeric_and_boolean_map_keys_match_format_scalar_rules() {
         );
         assert!(result.is_err());
     }
-    assert!(
-        BTreeMap::<FloatKey64, u8>::deserialize(
-            LocalTaggedContent::Map(vec![(LocalTaggedContent::Str("1e"), LocalTaggedContent::U8(1))]).into_deserializer::<ValueError>(),
-        )
-        .is_err()
-    );
+    for bad in ["1.", "1e"] {
+        assert!(
+            BTreeMap::<FloatKey64, u8>::deserialize(
+                LocalTaggedContent::Map(vec![(LocalTaggedContent::Str(bad), LocalTaggedContent::U8(1))]).into_deserializer::<ValueError>(),
+            )
+            .is_err()
+        );
+    }
     for bad in [
         LocalTaggedContent::Str("TRUE"),
         LocalTaggedContent::String("yes".to_owned()),
+        LocalTaggedContent::ByteBuf(b"TRUE".to_vec()),
+        LocalTaggedContent::Bytes(b"yes"),
         LocalTaggedContent::ByteBuf(vec![0xff]),
         LocalTaggedContent::Bytes(&[0xff]),
     ] {
@@ -1497,12 +1813,14 @@ fn local_json_helpers_cover_roots_limits_streaming_allocations_and_errors() {
     assert_eq!((value, *allocated), (3, 4));
     assert!(arena.deserialize_json::<u64, _>("1 trailing").is_err());
     assert!(arena.deserialize_json_alloc::<u64, _>("1 trailing").is_err());
+    assert!(arena.deserialize_json_alloc::<u64, _>("true").is_err());
     assert!(arena.deserialize_json_with_limits::<u64, _>("1 trailing", unlimited()).is_err());
     assert!(
         arena
             .deserialize_json_alloc_with_limits::<u64, _>("1 trailing", unlimited())
             .is_err()
     );
+    assert!(arena.deserialize_json_alloc_with_limits::<u64, _>("true", unlimited()).is_err());
     assert!(
         arena
             .deserialize_json_with_limits::<LocalBox<[u8]>, _>("[1,2]", DeserializationLimits::unlimited().with_max_sequence_len(1))
@@ -1516,7 +1834,13 @@ fn local_json_helpers_cover_roots_limits_streaming_allocations_and_errors() {
     let mut visited = Vec::new();
     arena.deserialize_json_each("[1,2,3]", |value: u64| visited.push(value)).unwrap();
     assert_eq!(visited, [1, 2, 3]);
-    assert!(arena.deserialize_json_each("1", |_: u64| {}).is_err());
+    assert!(
+        arena
+            .deserialize_json_each("1", |_: u64| {})
+            .unwrap_err()
+            .to_string()
+            .contains("sequence")
+    );
     assert!(arena.deserialize_json_each("[1] trailing", |_: u64| {}).is_err());
     assert!(
         arena
@@ -1544,7 +1868,10 @@ fn local_json_helpers_cover_roots_limits_streaming_allocations_and_errors() {
         .unwrap_err();
     assert!(matches!(error, JsonEachError::Callback("stop")));
     arena.try_deserialize_json_each("[1]", |_: u64| Result::<(), &str>::Ok(())).unwrap();
-    assert!(arena.try_deserialize_json_each("1", |_: u64| Result::<(), &str>::Ok(())).is_err());
+    let error = arena
+        .try_deserialize_json_each("1", |_: u64| Result::<(), &str>::Ok(()))
+        .unwrap_err();
+    assert!(error.to_string().contains("sequence"));
     assert!(
         arena
             .try_deserialize_json_each("[1] trailing", |_: u64| Result::<(), &str>::Ok(()))
@@ -1583,11 +1910,11 @@ fn local_json_helpers_cover_roots_limits_streaming_allocations_and_errors() {
     assert_eq!(values.as_slice(), &[1]);
     assert!(values.deserialize_json_reusing("[1,false]").is_err());
     assert_eq!(values.as_slice(), &[1]);
-    assert!(
-        values
-            .deserialize_json_reusing_with_limits("[1,2,3]", DeserializationLimits::unlimited().with_max_sequence_len(2))
-            .is_err()
-    );
+    let error = values
+        .deserialize_json_reusing_with_limits("[1,2,3]", DeserializationLimits::unlimited().with_max_sequence_len(2))
+        .unwrap_err();
+    assert!(error.is_limit_exceeded());
+    assert_eq!(values.as_slice(), &[1, 2]);
     assert!(values.deserialize_json_reusing_with_limits("[1] trailing", unlimited()).is_err());
 }
 

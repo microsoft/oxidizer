@@ -47,6 +47,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// chunk for empty strings, which header recovery requires.
     #[inline(always)]
     pub(in crate::local_arena) fn impl_alloc_prefixed_shared_bytes(&self, src: &[u8]) -> Result<LocalPayload<A>, AllocError> {
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The allocation also contains a nonempty usize length prefix, so small floor changes keep the empty payload interior and do not change the exposed string")]
         let payload_bytes = src.len().max(1);
         // #[gamma::skip(try.propagate_to_unwrap, reason = "A valid byte slice has at most isize::MAX bytes, leaving room for the one-word prefix within usize")]
         let total = PREFIX_BYTES.checked_add(payload_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
@@ -59,6 +60,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 });
                 return Ok(payload);
             }
+            // #[gamma::skip(cond.always_true, reason = "Routing through a dedicated chunk instead of a normal chunk does not change allocation or smart-pointer behavior")]
             if self.is_oversized(total) {
                 return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
                     let ticket = mutator
@@ -101,6 +103,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // recovery invariant used by the smart pointers' `Drop`.
         // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The byte size of a valid input slice fits in isize, so this product cannot overflow usize.")]
         let payload_bytes = len.checked_mul(elem_size).ok_or(AllocError::CAPACITY_OVERFLOW)?.max(elem_align);
+        debug_assert!(
+            payload_bytes >= len.saturating_mul(elem_size),
+            "prefixed payload reservation omitted source bytes"
+        );
         // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The payload is at most isize::MAX and the prefix is one machine word, so the sum fits in usize.")]
         let total = PREFIX_BYTES.checked_add(payload_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
         // A fresh chunk's payload is `value_align`-aligned and `elem_align` is
@@ -114,6 +120,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 let payload = reservation.init_payload(|uninit| write_prefixed_payload::<T>(uninit.as_non_null(), src));
                 return Ok(payload);
             }
+            // #[gamma::skip(cond.always_true, reason = "Routing through a dedicated chunk instead of a normal chunk does not change the initialized payload or ownership transfer")]
             if self.is_oversized(total) {
                 return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
                     let (base, _chunk_unused) = mutator
@@ -154,15 +161,24 @@ impl<A: Allocator + Clone> LocalArena<A> {
         len: usize,
         payload_bytes: usize,
     ) -> Result<LocalPayload<A>, AllocError> {
+        // The refill hint must include every payload byte; otherwise an
+        // undersized normal chunk can be selected repeatedly without progress.
+        // #[gamma::skip(expr.increment, reason = "Increasing this conservative hint can only select an equal or larger chunk; the exact reservation still determines the initialized result.")]
         let bytes_needed = worst_case_strong_slice_payload::<LocalStrong, T>(len);
+        debug_assert!(
+            bytes_needed >= payload_bytes,
+            "strong-prefixed refill hint must cover the complete source payload"
+        );
         loop {
             // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
             let reserved = unsafe { self.try_reserve_strong_prefixed_slice_with_size::<T>(len, payload_bytes) };
             if let Some(reservation) = reserved {
                 return Ok(reservation.init_payload(|ticket| ticket.init_copy_from_slice_ptr(src)));
             }
+            // #[gamma::skip(cond.always_true, expr.decrement, expr.increment, reason = "Routing through a dedicated chunk or adjusting its conservative one-byte hint does not change the requested slice layout or initialized result")]
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
+                    // #[gamma::skip(expr.decrement, expr.increment, reason = "The reservation hint may conservatively differ by one byte without changing the requested slice layout or initialized result")]
                     let (ticket, _chunk) = mutator
                         .try_alloc_strong_prefixed_slice::<LocalStrong, T>(len)
                         .expect("dedicated oversized chunk sized to fit strong-prefixed payload");
@@ -170,6 +186,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
                     reservation.init_payload(|ticket| ticket.init_copy_from_slice_ptr(src))
                 });
             }
+            // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent byte hints are rounded by the refill size-class policy and the retry always rechecks the exact slice reservation")]
             self.refill(bytes_needed)?;
         }
     }

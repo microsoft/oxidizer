@@ -205,6 +205,7 @@ impl<'de, A: Allocator + Clone> LocalDeserializeIn<'de, A> for LocalCow<'de, [u8
             {
                 let mut bytes = self
                     .0
+                    // #[gamma::skip(literal.int_increment, reason = "A missing size hint uses capacity zero; choosing one only changes the initial reservation and does not change the decoded bytes")]
                     .try_alloc_vec_with_capacity(sequence.size_hint().unwrap_or(0))
                     .map_err(S::Error::custom)?;
                 while let Some(byte) = sequence.next_element::<u8>()? {
@@ -423,12 +424,15 @@ impl<'de, A: Allocator + Clone> LocalDeserializeIn<'de, A> for crate::strings::L
         impl<'de, A: Allocator + Clone> Visitor<'de> for Utf16Visitor<'de, A> {
             type Value = crate::strings::LocalUtf16String<'de, A>;
 
+            // #[gamma::skip(fn_value.ok_default, literal.str_to_empty, literal.str_to_xyzzy, reason = "Serde error diagnostic wording is advisory and does not change whether UTF-16 string input is accepted")]
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a UTF-16 string")
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                // #[gamma::skip(expr.decrement, expr.increment, reason = "The UTF-8 byte length is an initial-capacity hint for a growable UTF-16 buffer; changing it by one only changes reservation size")]
                 let mut result = crate::strings::LocalUtf16String::try_with_capacity_in(value.len(), self.0).map_err(E::custom)?;
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "The initial capacity is at least the number of UTF-16 code units required by the valid UTF-8 input, so extending cannot allocate")]
                 result.try_push_from_str(value).map_err(E::custom)?;
                 Ok(result)
             }

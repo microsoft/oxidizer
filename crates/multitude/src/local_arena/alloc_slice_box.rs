@@ -231,6 +231,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// `LocalBox::drop` drops the slice eagerly.
     #[inline]
     fn impl_alloc_slice_box_copy<T: Copy>(&self, src: &[T]) -> Result<LocalBox<[T], A>, AllocError> {
+        // #[gamma::skip(expr.decrement, expr.increment, reason = "The check intentionally ignores the length; alignment alone governs boxed-slice compatibility")]
         check_slice_box_layout::<T, _>(self, src.len())?;
         let len = src.len();
         // Precompute byte size so the reservation helper skips checked_mul.
@@ -290,6 +291,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         debug_assert_eq!(payload_bytes, mem::size_of::<T>().wrapping_mul(len));
         // Width budget includes prefix + payload alignment slack +
         // payload bytes.
+        // #[gamma::skip(expr.increment, reason = "One extra byte is conservative hint slack and does not affect the exact boxed-slice reservation or exposed length")]
         let bytes_needed = worst_case_thin_slice_payload::<T>(len);
         loop {
             // SAFETY: `payload_bytes == size_of::<T>() * len` per caller contract.
@@ -297,6 +299,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
             if let Some(reservation) = reserved {
                 return Ok(reservation.init_payload(init));
             }
+            // #[gamma::skip(cond.always_true, reason = "A dedicated oversized chunk and a normal chunk produce the same boxed-slice layout and ownership")]
             if self.is_oversized(bytes_needed) {
                 return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let ticket = mutator
@@ -366,7 +369,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
 /// The slice length uses a full-width prefix and over-alignment would prevent
 /// smart-pointer header recovery.
 #[inline]
-// #[gamma::skip(parameter.default_shadow, reason = "Only element alignment is checked; the unused length is stored at full width in the allocation prefix")]
 fn check_slice_box_layout<T, A: Allocator + Clone>(arena: &LocalArena<A>, _len: usize) -> Result<(), AllocError> {
     if arena.rejects_smart_ptr_align(mem::align_of::<T>()) {
         return Err(AllocError::ALIGNMENT_TOO_LARGE);
