@@ -9,13 +9,12 @@
 #![allow(clippy::items_after_statements, reason = "test-local helpers are clearer beside their use")]
 #![allow(clippy::unwrap_used, reason = "coverage tests")]
 
-mod common;
-
 use core::fmt::Debug;
 
 use common::{FailingAllocator, SyncFailingAllocator};
 use multitude::de::{DeserializationLimits, DeserializeIn, DeserializeInSeed};
 use multitude::{Arc, Arena, Box, Cow, Rc};
+use multitude_testing as common;
 use serde::de::value::{BorrowedStrDeserializer, Error as ValueError, SeqDeserializer, StringDeserializer, U64Deserializer};
 use serde::de::{DeserializeSeed as _, Deserializer, Visitor};
 

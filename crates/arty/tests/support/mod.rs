@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use arty::runtime::thread::{self, BlockingTask, Pool, Registry, RemoteRequest, RemoteTask};
 use arty::runtime::{Runtime, RuntimeBuilder, RuntimeControl, ThreadPool};
 use arty::task::{Context, JoinError, JoinHandle};
-use testing_aids::TEST_TIMEOUT;
+use testing::TEST_TIMEOUT;
 
 /// A thread pool that also gives its registry to the test, so that a test thread can attach.
 ///

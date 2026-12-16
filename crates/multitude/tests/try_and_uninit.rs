@@ -10,11 +10,10 @@
 #![allow(clippy::assertions_on_result_states, reason = "tests assert Result states directly")]
 #![allow(clippy::cast_possible_truncation, reason = "test code casts small known-bounded indices")]
 
-mod common;
-
 use common::{FailingAllocator, SendFailingAllocator};
 use multitude::Arena;
 use multitude::vec::Vec as MVec;
+use multitude_testing as common;
 
 // ===========================================================================
 // A. Local uninit / zeroed family

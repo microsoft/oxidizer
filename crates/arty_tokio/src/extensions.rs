@@ -370,7 +370,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::task::{Wake, Waker};
 
-    use testing_aids::TEST_TIMEOUT;
+    use testing::TEST_TIMEOUT;
 
     use super::{InstallationBarrier, RuntimeCreationError, RuntimeState, TokioSupport};
     use crate::TokioHandle;

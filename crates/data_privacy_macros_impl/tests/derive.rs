@@ -6,7 +6,7 @@
 use data_privacy_macros_impl::derive::{redacted_debug, redacted_display};
 use insta::assert_snapshot;
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
 
 macro_rules! test_derive {
     ($input:expr, $derive_fn:path) => {{

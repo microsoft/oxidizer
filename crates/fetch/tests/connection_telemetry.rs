@@ -62,4 +62,4 @@ async fn tokio_transport_emits_connection_events() {
     );
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

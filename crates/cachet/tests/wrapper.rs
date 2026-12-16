@@ -255,4 +255,4 @@ async fn wrapper_tier_ttl_expires_entry_without_per_entry_ttl() {
     assert!(result.is_none(), "entry should be expired by tier TTL alone");
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

@@ -3,10 +3,6 @@
 
 //! Contracts shared by compact blocking and async-capable synchronization.
 
-#[cfg(feature = "serde")]
-#[path = "support/serializer.rs"]
-mod serializer_support;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -16,7 +12,8 @@ use performables::sync::barrier::Barrier;
 use performables::sync::condition::Condvar;
 use performables::sync::lock::RwLock;
 use performables::sync::mutex::{Mutex, MutexGuard};
-use testing_aids::is_mutation_testing;
+use performables_testing::serializer as serializer_support;
+use testing::is_mutation_testing;
 
 #[cfg(miri)]
 const DEADLINE: Duration = Duration::from_secs(120);
@@ -626,7 +623,6 @@ fn synchronous_barrier_rejects_zero_participants() {
     let _barrier = Barrier::<sync::Sync>::new(0);
 }
 
-#[cfg(feature = "serde")]
 #[test]
 fn serde_supports_both_mutex_modes() {
     use serde::de::value::{Error, U64Deserializer};

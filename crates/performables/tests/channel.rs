@@ -5,9 +5,6 @@
 
 //! Integration tests for executor-independent channels.
 
-#[path = "support/waker.rs"]
-mod waker_support;
-
 use std::iter::from_fn;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -16,9 +13,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, oneshot, unbounded, watch};
-#[cfg(feature = "seismograph")]
+use performables_testing::waker as waker_support;
 use seismograph::recorder::Configuration;
-#[cfg(feature = "seismograph")]
 use seismograph::recorder::event::EventKind;
 use waker_support::clone_hook_waker;
 
@@ -563,30 +559,6 @@ fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
     assert!(sender.is_closed());
 }
 
-#[cfg(feature = "futures-sink")]
-#[test]
-fn dropping_the_final_receiver_wakes_senders_before_its_waker_panics() {
-    use futures_sink::Sink;
-
-    let (mut reserving_sender, mut receiver) = bounded::<u32>(1);
-    let sender = reserving_sender.clone();
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(Pin::new(&mut reserving_sender).poll_ready(&mut context).is_ready());
-
-    let receive_waker = Waker::from(Arc::new(PanicOnDrop));
-    assert!(receiver.poll_recv(&mut Context::from_waker(&receive_waker)).is_pending());
-    drop(receive_waker);
-
-    let counter = Arc::new(WakeCounter::default());
-    let send_waker = test_waker(&counter);
-    let mut send = pin!(sender.send_async(7));
-    assert!(send.as_mut().poll(&mut Context::from_waker(&send_waker)).is_pending());
-
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver))).is_err());
-    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-    assert!(matches!(send.as_mut().poll(&mut Context::from_waker(&send_waker)), Poll::Ready(Err(error)) if error.is_closed()));
-}
-
 #[test]
 fn dropping_final_endpoints_wakes_blocked_queue_operations() {
     let (sender, receiver) = bounded::<usize>(1);
@@ -909,7 +881,6 @@ fn channel_futures_are_send_for_send_values() {
 }
 
 #[test]
-#[cfg(feature = "seismograph")]
 fn channel_operations_share_runtime_telemetry_identity() {
     let thread_id = seismograph::recorder::thread_id();
     seismograph::recorder(

@@ -3,8 +3,6 @@
 
 //! Exact event counts for repeated polls, successful completion and final closure.
 
-#![cfg(feature = "seismograph")]
-
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
@@ -16,12 +14,10 @@ use performables::sync::mutex::Mutex;
 use performables::sync::notify::Notify;
 use performables::sync::once::OnceLock;
 use performables::sync::{Async, Sync};
+use performables_testing::waker as waker_support;
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use serial_test::serial;
-
-#[path = "support/waker.rs"]
-mod waker_support;
 
 /// Turns on event recording for one test.
 ///

@@ -2,8 +2,6 @@
 // Licensed under the MIT License.
 
 //! Public async and blocking task monitoring contracts.
-
-#![cfg(feature = "rt")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 mod support;
@@ -20,7 +18,7 @@ use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{JoinError, JoinHandle};
 use seismograph::recorder::event::{Event, EventKind};
 use seismograph::recorder::runtime::{RuntimeId, TaskId};
-use testing_aids::TEST_TIMEOUT;
+use testing::TEST_TIMEOUT;
 
 use crate::support::WithBlocking;
 
@@ -309,7 +307,7 @@ fn wait_until_async_worker_parks(runtime_id: RuntimeId) {
             return;
         }
         assert!(
-            testing_aids::is_mutation_testing() || std::time::Instant::now() < deadline,
+            testing::is_mutation_testing() || std::time::Instant::now() < deadline,
             "async worker did not park before shutdown"
         );
         std::thread::yield_now();

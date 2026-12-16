@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use cachet::{Cache, CacheEventHandler, CacheOperationEvent, CacheTierEvent, MockCache};
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 #[derive(Clone)]
 struct Requests(Arc<Mutex<Vec<u64>>>);
