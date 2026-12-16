@@ -12,7 +12,7 @@
 
 #![cfg(feature = "utf16")]
 
-mod common;
+use multitude_testing as common;
 
 mod utf16_smoke {
 

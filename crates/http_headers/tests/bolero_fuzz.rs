@@ -3,9 +3,8 @@
 
 //! Bounded Bolero properties for header parsing and encoding.
 
-#![cfg(feature = "headers-all")]
-
 use std::any::type_name;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 use std::{iter, slice, str};
@@ -20,12 +19,8 @@ use http_headers::headers::{
     SetCookie, SetCookieOwned, StrictTransportSecurity, UserAgent, UserAgentOwned, Vary, XContentTypeOptions,
 };
 use http_headers::sink::{EncodedValues, FieldSink, InsertError};
-use http_headers::source::{FieldSource, MAX_CUSTOM_LIST_ITEMS};
+use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_LIST_ITEMS};
 use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef};
-
-use self::common::TestMap;
-
-mod common;
 
 const BOUNDED_ITERATIONS: usize = 2_048;
 const BOUNDED_TEST_TIME: Duration = Duration::from_millis(400);
@@ -35,7 +30,40 @@ const MAX_FIELD_LINES_U8: u8 = 3;
 static COMMA_LIST: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-comma-list"));
 static SEMICOLON_LIST: LazyLock<FieldName> = LazyLock::new(|| FieldName::from_static("x-semicolon-list"));
 
+#[derive(Default)]
+struct TestMap(HashMap<FieldName, Vec<FieldValue>>);
+
+impl FieldSource for TestMap {
+    fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
+        FieldLines::from_slice(name, self.0.get(name).map_or(&[], Vec::as_slice))
+    }
+}
+
+impl FieldSink for TestMap {
+    fn set_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+        if values.is_empty() {
+            self.0.remove(name);
+        } else {
+            self.0.insert(name.clone(), values.into_iter().collect());
+        }
+        Ok(())
+    }
+
+    fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+        self.0.entry(name.clone()).or_default().extend(values);
+        Ok(())
+    }
+
+    fn remove_values(&mut self, name: &'static FieldName) {
+        self.0.remove(name);
+    }
+}
+
 impl TestMap {
+    fn get_all(&self, name: &FieldName) -> &[FieldValue] {
+        self.0.get(name).map_or(&[], Vec::as_slice)
+    }
+
     fn new() -> Self {
         Self::default()
     }

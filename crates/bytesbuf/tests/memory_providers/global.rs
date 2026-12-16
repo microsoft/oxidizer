@@ -78,7 +78,7 @@ fn piece_by_piece() {
 fn large_content_survives_trip() {
     const SIZE_10MB: usize = 10 * 1024 * 1024;
 
-    let pattern = testing_aids::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
+    let pattern = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
     let memory = GlobalPool::new();
 
@@ -98,11 +98,9 @@ fn large_content_survives_trip() {
 fn two_large_views_different_patterns() {
     const SIZE_10MB: usize = 10 * 1024 * 1024;
 
-    let pattern1 = testing_aids::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
+    let pattern1 = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
-    let pattern2 = testing_aids::repeating_reverse_incrementing_bytes()
-        .take(SIZE_10MB)
-        .collect::<Vec<_>>();
+    let pattern2 = testing::repeating_reverse_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
     let memory = GlobalPool::new();
 

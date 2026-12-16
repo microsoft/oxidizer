@@ -16,7 +16,7 @@ use performables::sync::lock::RwLock;
 use performables::sync::mutex::Mutex;
 use performables::sync::{Async, Mode, Sync};
 use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 #[derive(Debug)]
 struct Payload(Arc<AtomicUsize>);
@@ -413,7 +413,4 @@ fn repolling_many_barrier_waiters_does_not_duplicate_arrivals_between_generation
         assert_eq!(task.wakes(), generation * (participants - 1));
     }
 }
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::{edge_cases as support, waker as waker_support};

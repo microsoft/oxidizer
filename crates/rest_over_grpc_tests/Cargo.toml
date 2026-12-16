@@ -18,21 +18,12 @@ homepage.workspace = true
 [package.metadata.cargo_check_external_types]
 allowed_external_types = ["*"]
 
-# These dependencies are consumed by build.rs, generated Rust included from
-# OUT_DIR, or rustdoc links, which cargo-machete's source scan cannot attribute.
+# These dependencies are consumed only by build.rs or generated Rust included
+# from OUT_DIR, which cargo-machete's source scan cannot attribute.
 [package.metadata.cargo-machete]
 ignored = [
-    "http-body",
-    "http_path_template",
     "pbjson",
-    "pbjson-build",
-    "prost",
     "prost-build",
-    "protox",
-    "routerama",
-    "serde",
-    "tonic-prost",
-    "tonic-prost-build",
 ]
 
 # This fixture crate is excluded from repository coverage; production coverage
@@ -58,7 +49,6 @@ prost-build = { workspace = true }
 protox = { workspace = true }
 rest_over_grpc = { workspace = true, features = ["build-openapi", "private-test-util"] }
 routerama = { workspace = true }
-tonic-prost-build = { workspace = true }
 
 [dev-dependencies]
 bytes = { workspace = true }
@@ -66,13 +56,18 @@ criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
+http_path_template = { path = "../http_path_template" }
 matchit = { workspace = true }
 metabench = { path = "../metabench" }
+pbjson-build = { workspace = true }
 protox = { workspace = true }
-rest_over_grpc = { path = "../rest_over_grpc", features = ["build-openapi"] }
+rest_over_grpc = { path = "../rest_over_grpc", features = ["build-openapi", "private-test-util"] }
+routerama = { path = "../routerama" }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "net", "sync"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
+tonic-prost-build = { workspace = true }
 tower-service = { workspace = true }
 
 [[bench]]

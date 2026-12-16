@@ -9,8 +9,6 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::collection_is_never_read, reason = "tests retain smart pointers to keep chunks alive")]
 
-mod common;
-
 use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use multitude::{Arena, Box};

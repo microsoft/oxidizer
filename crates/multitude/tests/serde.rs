@@ -7,9 +7,8 @@
 #![allow(clippy::std_instead_of_core, reason = "tests use std")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use multitude::Arena;
+use multitude_testing as common;
 
 #[test]
 fn arena_arc_str_serializes_to_string() {

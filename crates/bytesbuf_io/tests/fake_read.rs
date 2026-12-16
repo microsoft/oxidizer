@@ -18,7 +18,7 @@ mod testing_fake_read {
     use bytesbuf_io::testing::FakeRead;
     use bytesbuf_io::{Read, ReadExt};
     use new_zealand::nz;
-    use testing_aids::async_test;
+    use testing::async_test;
 
     #[test]
     fn smoke_test() {

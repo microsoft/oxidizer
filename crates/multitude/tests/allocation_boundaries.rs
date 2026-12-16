@@ -7,8 +7,7 @@ use std::cell::Cell;
 use std::mem::MaybeUninit;
 
 use multitude::Arena;
-
-mod common;
+use multitude_testing as common;
 
 #[cfg(feature = "stats")]
 #[test]

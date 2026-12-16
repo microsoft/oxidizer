@@ -20,7 +20,7 @@ mod read_ext {
     use bytesbuf::{BytesBuf, BytesView};
     use bytesbuf_io::{ReadExt, ReadInspectDecision};
     use new_zealand::nz;
-    use testing_aids::async_test;
+    use testing::async_test;
 
     use crate::read_fixture::FakeRead;
 

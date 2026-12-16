@@ -2,8 +2,6 @@
 // Licensed under the MIT License.
 
 //! Public construction, context, ownership, service, and join contracts.
-
-#![cfg(feature = "rt")]
 #![cfg(test)]
 
 mod support;
@@ -20,10 +18,9 @@ use arty::runtime::hook::TaskPanic;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{Context, Scheduler};
 use arty::time::Clock;
-#[cfg(feature = "macros")]
 use futures::future::join_all;
 use support::JoinHandleExt as _;
-use testing_aids::TEST_TIMEOUT;
+use testing::TEST_TIMEOUT;
 use thread_aware::Unaware;
 
 fn runtime(workers: usize) -> Runtime {
@@ -355,8 +352,6 @@ async fn worker_services_are_ready_before_spawning(cx: Context) {
 
     assert_eq!(actual, expected);
 }
-
-#[cfg(feature = "test-util")]
 #[test]
 fn configured_clock_control_remains_the_worker_time_source() {
     use std::time::Duration;
@@ -438,8 +433,6 @@ fn dropping_another_runtime_from_a_worker_panics() {
     assert_eq!(callback.join().unwrap(), 42);
     caller.stop().unwrap();
 }
-
-#[cfg(feature = "macros")]
 #[arty::test]
 async fn application_errors_remain_results_for_async_and_blocking_tasks(cx: Context) {
     assert_eq!(
@@ -490,8 +483,6 @@ fn rejected_remote_joins_report_shutdown_then_reject_repolling() {
     catch_unwind(AssertUnwindSafe(|| task.as_mut().poll(&mut PollContext::from_waker(Waker::noop())))).unwrap_err();
     runtime.stop().unwrap();
 }
-
-#[cfg(feature = "macros")]
 mod entry_points {
     #[arty::main(workers = 1)]
     async fn application_error() -> Result<(), &'static str> {

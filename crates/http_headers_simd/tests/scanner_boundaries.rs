@@ -7,11 +7,7 @@ use http_headers_simd::{
     EmptyMembers, TokenListScan, all_base64_alphabet, as_simple_uri_reference, ascii_str, eq_ignore_ascii_case, find_either,
     find_interesting, is_field_value, is_simple_uri_path, is_token, is_token68, scan_byte_range_set, scan_token_list,
 };
-
-#[path = "../src/test_support.rs"]
-mod test_support;
-
-use self::test_support::{case_partners, lane_bytes, lanes};
+use http_headers_simd_testing::{case_partners, lane_bytes, lanes};
 
 #[test]
 fn portable_reference_branches_preserve_positive_and_negative_cases() {
@@ -25,7 +21,7 @@ fn portable_reference_branches_preserve_positive_and_negative_cases() {
     assert!(!is_simple_uri_path(&path));
 }
 
-#[cfg(feature = "benchmarking")]
+#[cfg(feature = "private-test-util")]
 #[test]
 fn neon_wrapper_reports_eligibility_and_validation() {
     use http_headers_simd::benchmarking;
@@ -50,7 +46,7 @@ fn range_payload_occupies_every_mask_lane() {
     assert!(scan_byte_range_set(b"123456789012345-", 0));
     assert!(scan_byte_range_set(b"bytes=0-", 6));
     assert!(!scan_byte_range_set(b"bytes=0-", 7));
-    #[cfg(feature = "benchmarking")]
+    #[cfg(feature = "private-test-util")]
     {
         assert!(http_headers_simd::benchmarking::scan_byte_range_set_scalar(b"123456789012345-", 0));
         assert!(http_headers_simd::benchmarking::scan_byte_range_set_scalar(b"bytes=0-", 6));
@@ -274,7 +270,7 @@ fn range_numeric_order_offsets_and_padding() {
     }
 }
 
-#[cfg(feature = "benchmarking")]
+#[cfg(feature = "private-test-util")]
 #[test]
 fn benchmark_wrappers_report_eligibility() {
     use http_headers_simd::benchmarking;

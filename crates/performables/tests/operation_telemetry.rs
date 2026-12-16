@@ -3,8 +3,6 @@
 
 //! Exact event counts for uncontended, contended, and terminal operations.
 
-#![cfg(feature = "seismograph")]
-
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 

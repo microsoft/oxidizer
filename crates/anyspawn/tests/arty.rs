@@ -4,7 +4,7 @@
 #![allow(missing_docs, reason = "test code")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 use std::error::Error as _;
 use std::future;

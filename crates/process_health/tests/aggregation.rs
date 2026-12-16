@@ -15,7 +15,7 @@ use futures::executor::block_on;
 use health::{Aggregator, Attribute, Component, Health, Monitor, Publisher, Report, Signal};
 use observed::Sink;
 use static_assertions::assert_impl_all;
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 use thread_aware::{ThreadAware, ThreadBuilder};
 
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });

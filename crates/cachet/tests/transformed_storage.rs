@@ -5,7 +5,7 @@
 
 #![cfg(test)]
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 mod transform_tier {
     fn transform_cache<K, V, KT, VT>(

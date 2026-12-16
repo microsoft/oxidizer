@@ -9,11 +9,10 @@ use core::marker::PhantomData;
 
 use multitude::de::{DeserializationLimits, DeserializationResource, DeserializeIn, Entry, EnumValue, Number, Value};
 use multitude::{Arena, Box};
+use multitude_testing as common;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ReplayError;
-
-mod common;
 
 #[test]
 fn integer_widths_and_all_boundaries() {

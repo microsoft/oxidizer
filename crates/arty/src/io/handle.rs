@@ -284,7 +284,7 @@ mod tests {
         .join()
         .unwrap();
 
-        observed.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap();
+        observed.recv_timeout(testing::TEST_TIMEOUT).unwrap();
         runtime.stop().unwrap();
     }
 

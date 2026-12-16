@@ -419,4 +419,4 @@ fn durations(processor: &MockProcessor) -> Vec<(String, f64)> {
         .collect()
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

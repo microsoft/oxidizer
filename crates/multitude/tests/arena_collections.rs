@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use allocator_api2::alloc::Allocator;
 use multitude::{Arena, Cow};
-
-mod common;
+use multitude_testing as common;
 
 #[derive(Clone)]
 struct DropValue(Shared<AtomicUsize>, usize);

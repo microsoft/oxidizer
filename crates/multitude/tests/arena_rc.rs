@@ -10,8 +10,6 @@
 #![allow(clippy::cast_possible_truncation, reason = "test data is small")]
 #![allow(clippy::multiple_unsafe_ops_per_block, reason = "test code groups related unsafe ops")]
 
-mod common;
-
 use core::cell::Cell;
 use core::pin::Pin;
 use std::rc::Rc as StdRc;

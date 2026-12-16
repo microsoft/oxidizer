@@ -23,9 +23,8 @@
 #![allow(clippy::used_underscore_binding, reason = "intentional drop-after binding")]
 #![allow(unused_results, reason = "test code")]
 
-mod common;
-
 use multitude::Arena;
+use multitude_testing as common;
 
 #[test]
 fn alloc_returns_mutable_reference() {

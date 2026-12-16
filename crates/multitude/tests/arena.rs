@@ -21,8 +21,7 @@
 #![allow(clippy::needless_borrows_for_generic_args, reason = "explicit borrows clarify intent in tests")]
 
 use multitude::Arena;
-
-mod common;
+use multitude_testing as common;
 
 #[test]
 fn allocator_accessor() {

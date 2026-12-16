@@ -15,13 +15,12 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::approx_constant, reason = "test uses 3.14 intentionally as a display value")]
 
-mod common;
-
 use core::cmp::Ordering;
 
 use multitude::strings::String;
 use multitude::vec::CollectIn;
 use multitude::{Arena, FromIn};
+use multitude_testing as common;
 
 #[test]
 fn clear_and_reuse() {

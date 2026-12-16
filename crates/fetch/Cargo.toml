@@ -43,7 +43,7 @@ allowed_external_types = [
 [package.metadata.docs.rs]
 all-features = true
 
-# `testing_aids::init_tracing!` expands to `#[::ctor::ctor]`. cargo-machete does not scan
+# `testing::init_tracing!` expands to `#[::ctor::ctor]`. cargo-machete does not scan
 # macro expansions, so it reports `ctor` as unused.
 [package.metadata.cargo-machete]
 ignored = ["ctor"]
@@ -176,7 +176,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }
 static_assertions = { workspace = true }
 tempfile = { workspace = true, features = ["getrandom"] }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
 tick = { path = "../tick", features = [
     "test-util",

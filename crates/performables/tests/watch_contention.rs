@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use performables::sync::channel::{WatchReceiver, WatchRef, WatchSender, watch};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 10 });
 
@@ -379,5 +379,4 @@ fn unwinding_a_value_modification_releases_the_internal_hal_lock() {
     assert_eq!(receiver.has_changed(), Ok(true));
     assert_eq!(*receiver.borrow(), 13);
 }
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::waker as waker_support;
