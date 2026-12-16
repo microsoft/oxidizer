@@ -230,27 +230,46 @@ mod tests {
 
     #[test]
     fn executes_task_spawn_hooks_concurrently_with_push_and_clear() {
+        #[derive(Clone)]
+        struct HookSync {
+            calls: Arc<AtomicUsize>,
+            entered: Arc<std::sync::Barrier>,
+            release: Arc<std::sync::Barrier>,
+        }
+
+        impl ThreadAware for HookSync {
+            fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+        }
+
         let calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
         let hooks = Arc::new(RetainedHooks::new(vec![registration(HookFn::<TaskSpawn, _>::new(
-            Calls(Arc::clone(&calls)),
-            |_event, calls| {
-                calls.0.fetch_add(1, Ordering::Relaxed);
+            HookSync {
+                calls: Arc::clone(&calls),
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            },
+            |_event, sync| {
+                sync.calls.fetch_add(1, Ordering::Relaxed);
+                sync.entered.wait();
+                sync.release.wait();
                 Ok(())
             },
         ))]));
 
         let reader_hooks = Arc::clone(&hooks);
         let reader = std::thread::spawn(move || {
-            for _ in 0..4 {
-                let _ = reader_hooks.execute_task_spawn(|| {
-                    TaskSpawn::new(
-                        None,
-                        seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
-                    )
-                });
-            }
+            let result = reader_hooks.execute_task_spawn(|| {
+                TaskSpawn::new(
+                    None,
+                    seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
+                )
+            });
+            assert!(result.unwrap().is_none());
         });
 
+        entered.wait();
         assert!(hooks.push(registration(HookFn::<TaskSpawn, _>::new(
             Calls(Arc::clone(&calls)),
             |_event, calls| {
@@ -259,7 +278,10 @@ mod tests {
             },
         ))));
         let cleared = hooks.clear();
+        release.wait();
         reader.join().unwrap();
         drop(cleared);
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }
