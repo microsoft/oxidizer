@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures small-read and `WouldBlock` polling on a loopback `MioStream`.
+//! Measures loopback reads and blocked read polls.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
@@ -23,24 +23,24 @@ use hyper::rt::{Read as _, ReadBuf};
 use layered::Service as _;
 use templated_uri::BaseUri;
 
-/// Identifies the read-path benchmark group.
+/// Names the read-path benchmark group.
 const GROUP: &str = "fetch_mio_read_path/read";
-/// Provides a small caller read-buffer capacity.
+/// Supplies the small buffer case.
 const LOW_CAPACITY: NonZeroUsize = NonZeroUsize::new(1_024).unwrap();
-/// Provides a large caller read buffer for capacity-dependent measurements.
+/// Supplies the large buffer case.
 const HIGH_CAPACITY: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
-/// Defines the low and high parameterized read-buffer cases.
+/// Defines the parameterized buffer cases.
 const CASES: [(&str, NonZeroUsize); 2] = [("low", LOW_CAPACITY), ("high", HIGH_CAPACITY)];
 
-/// Retains a loopback stream and reusable read buffer for benchmark iterations.
+/// Retains a stream and reusable read buffer.
 struct ReadState {
-    /// Drives the connector and stream on one Arty worker.
+    /// Drives the connector and stream.
     runtime: Option<Runtime>,
-    /// Provides the production Hyper read path under measurement.
+    /// Supplies the measured stream path.
     stream: Option<MioStream>,
-    /// Controls which bytes become readable on the loopback peer.
+    /// Makes peer bytes readable.
     peer: StdTcpStream,
-    /// Supplies reusable initialized storage for reads.
+    /// Stores reusable read capacity.
     destination: Box<[u8]>,
 }
 
@@ -74,7 +74,7 @@ impl ReadState {
         }
     }
 
-    /// Polls the stream once with the reusable read buffer.
+    /// Polls one read with reusable storage.
     fn poll_read(&mut self) -> Poll<io::Result<usize>> {
         let mut destination = ReadBuf::new(&mut self.destination);
         Pin::new(self.stream.as_mut().unwrap())
@@ -82,12 +82,12 @@ impl ReadState {
             .map(|result| result.map(|()| destination.filled().len()))
     }
 
-    /// Makes one byte available to the stream.
+    /// Makes one peer byte available.
     fn prefill(&mut self) {
         self.peer.write_all(&[42]).unwrap();
     }
 
-    /// Waits until the peer's byte can be read through the stream.
+    /// Reads one peer byte.
     fn read_one(&mut self) -> Poll<io::Result<usize>> {
         self.prefill();
         loop {

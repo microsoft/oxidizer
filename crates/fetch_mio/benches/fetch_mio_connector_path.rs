@@ -1,8 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures scripted connector address ordering and dial scheduling without
-//! operating-system DNS or socket I/O.
+//! Measures connector ordering and dial scheduling without operating-system I/O.
 
 #![allow(missing_docs, reason = "benchmark code")]
 
@@ -11,7 +10,7 @@ use std::hint::black_box;
 use criterion::{BatchSize, BenchmarkId, Criterion};
 use fetch_mio::benchmark::{Harness, Output, Scenario, run};
 
-/// Identifies the benchmark group for scripted connector-path measurements.
+/// Names the connector-path benchmark group.
 const GROUP: &str = "fetch_mio_connector_path/scripted_address_and_dial";
 
 #[metabench::benchmark(ONE_ADDRESS, GROUP, "one_address")]
@@ -44,7 +43,7 @@ fn all_failures(harness: Harness) -> Output {
     run(harness)
 }
 
-/// Maps each scripted scenario to its Criterion benchmark name and case.
+/// Maps scenarios to Criterion benchmark names.
 const CASES: [(Scenario, &str, &str); 5] = [
     (Scenario::OneAddress, "one_address", "one"),
     (Scenario::TwoAddressesFirstSuccess, "two_addresses_first_success", "two"),

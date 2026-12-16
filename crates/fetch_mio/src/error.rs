@@ -11,52 +11,48 @@ use http_extensions::HttpError;
 use ohno::ErrorLabel;
 use seatbelt::RecoveryInfo;
 
-/// Labels TCP connection-establishment and handshake-completion failures.
+/// Labels connection failures.
 pub(crate) const LABEL_CONNECT: ErrorLabel = ErrorLabel::from_static("connect");
-/// Labels hostname-resolution failures and empty address results.
+/// Labels resolution failures.
 pub(crate) const LABEL_DNS: ErrorLabel = ErrorLabel::from_static("dns");
-/// Labels the registration stage within a connection failure.
+/// Labels registration failures.
 pub(crate) const LABEL_REGISTRATION: ErrorLabel = ErrorLabel::from_static("registration");
-/// Labels blocking-pool join failures and missing attempt results.
+/// Labels runtime failures.
 pub(crate) const LABEL_RUNTIME: ErrorLabel = ErrorLabel::from_static("runtime");
-/// Labels endpoint URIs that use an unsupported scheme.
+/// Labels unsupported endpoint schemes.
 pub(crate) const LABEL_SCHEME_NOT_ALLOWED: ErrorLabel = ErrorLabel::from_static("scheme_not_allowed");
-/// Labels the socket-option stage within a connection failure.
+/// Labels socket-option failures.
 pub(crate) const LABEL_SOCKET_OPTION: ErrorLabel = ErrorLabel::from_static("socket_option");
 
-/// Records one failed address attempt and its causal context.
+/// Records one failed address attempt.
 ///
-/// The error retains the target address, connector stage, precomputed recovery
-/// classification, and underlying cause (see `docs/implementation.md`, "Error
-/// labels and recovery propagation").
+/// Ref: `docs/implementation.md`, "Error labels and recovery propagation".
 #[ohno::error]
 #[display("{phase} failed for {address}")]
 #[derive(Clone)]
 pub(crate) struct AttemptFailure {
-    /// Resolved target address for this attempt.
+    /// Attempted address.
     address: SocketAddr,
-    /// Connector stage in which this attempt failed.
+    /// Failed connector stage.
     phase: AttemptPhase,
-    /// Recovery classification computed while the causal error was in scope.
+    /// Recovery derived from the cause.
     recovery: RecoveryInfo,
 }
 
 impl AttemptFailure {
-    /// Builds a failure from a direct I/O error and derives recovery from its
-    /// error kind.
+    /// Builds a failure from an I/O error.
     pub(crate) fn from_io(address: SocketAddr, phase: AttemptPhase, error: io::Error) -> Self {
         let recovery = RecoveryInfo::from(error.kind());
         Self::caused_by(address, phase, recovery, error)
     }
 
-    /// Builds a registration-stage failure and derives recovery from an I/O
-    /// error in the registration error's source chain.
+    /// Builds a registration failure.
     pub(crate) fn from_registration(address: SocketAddr, error: RegisterError) -> Self {
         let recovery = register_recovery(&error);
         Self::caused_by(address, AttemptPhase::Registration, recovery, error)
     }
 
-    /// Builds a socket-option failure and derives recovery from its I/O cause.
+    /// Builds a socket-option failure.
     pub(crate) fn from_socket_option(address: SocketAddr, error: SocketOptionFailure) -> Self {
         let recovery = error
             .source()
@@ -65,34 +61,32 @@ impl AttemptFailure {
         Self::caused_by(address, AttemptPhase::SocketOption, recovery, error)
     }
 
-    /// Returns the stage in which the attempt failed.
+    /// Returns the failed stage.
     pub(crate) const fn phase(&self) -> &AttemptPhase {
         &self.phase
     }
 
-    /// Returns the precomputed recovery classification.
+    /// Returns the derived recovery information.
     pub(crate) const fn recovery(&self) -> &RecoveryInfo {
         &self.recovery
     }
 }
 
-/// Retains every failed address attempt in connector attempt order.
+/// Retains failed attempts in attempt order.
 ///
-/// The aggregate exposes the last indexed attempt as its error source (see
+/// The final indexed attempt supplies the aggregate source. Ref:
 /// `docs/implementation.md`, "Name resolution, address ordering, and
-/// deterministic failure identity").
+/// deterministic failure identity".
 #[ohno::error]
 #[display("connection attempts failed: {}", failures.len())]
 pub(crate) struct ConnectFailures {
-    /// All recorded failures in connector attempt order.
+    /// Failures in attempt order.
     failures: Vec<AttemptFailure>,
 }
 
-/// Builds the public error after all address attempts fail.
+/// Builds the public aggregate connection error.
 ///
-/// The last indexed attempt supplies the representative cause, label, and
-/// recovery classification. An empty list produces a runtime error with
-/// `ConnectionAttemptsMissingResult`.
+/// The last indexed attempt selects the representative cause and recovery.
 pub(crate) fn connect_failures(failures: Vec<AttemptFailure>) -> HttpError {
     let Some(last) = failures.last().cloned() else {
         return HttpError::other(ConnectionAttemptsMissingResult::new(), RecoveryInfo::unavailable(), LABEL_RUNTIME);
@@ -105,26 +99,25 @@ pub(crate) fn connect_failures(failures: Vec<AttemptFailure>) -> HttpError {
     HttpError::other(ConnectFailures::caused_by(failures, last), recovery, label)
 }
 
-/// Wraps an I/O error with recovery derived from its error kind and the supplied
-/// label.
+/// Builds a labeled public error from an I/O cause.
 pub(crate) fn io_error(error: io::Error, label: ErrorLabel) -> HttpError {
     let recovery = RecoveryInfo::from(error.kind());
     HttpError::other(error, recovery, label)
 }
 
-/// Identifies the connector stage in which one address attempt failed.
+/// Identifies a failed connector stage.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum AttemptPhase {
-    /// Connection establishment or handshake completion failed.
+    /// TCP connection or handshake failed.
     Connect,
-    /// Mio registration with an Arty worker failed.
+    /// Worker registration failed.
     Registration,
-    /// A configured socket option failed to apply.
+    /// A socket setting failed.
     SocketOption,
 }
 
 impl AttemptPhase {
-    /// Maps the stage to its error-label component.
+    /// Selects the stage's label component.
     const fn label(&self) -> ErrorLabel {
         match self {
             Self::Connect => LABEL_CONNECT,
@@ -144,14 +137,14 @@ impl fmt::Display for AttemptPhase {
     }
 }
 
-/// Identifies the configured TCP socket setting that failed to apply.
+/// Identifies a rejected socket setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SocketOptionKind {
-    /// Receive buffer size.
+    /// Receive-buffer size.
     ReceiveBufferSize,
-    /// Send buffer size.
+    /// Send-buffer size.
     SendBufferSize,
-    /// `TCP_NODELAY` state.
+    /// `TCP_NODELAY`.
     NoDelay,
 }
 
@@ -165,12 +158,12 @@ impl fmt::Display for SocketOptionKind {
     }
 }
 
-/// Stores the requested value for a socket-option diagnostic.
+/// Stores a rejected socket-option value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SocketOptionValue {
-    /// Requested byte count for a socket buffer.
+    /// Socket-buffer byte count.
     Bytes(usize),
-    /// Requested state for a Boolean socket option.
+    /// Boolean option state.
     Enabled(bool),
 }
 
@@ -183,67 +176,66 @@ impl fmt::Display for SocketOptionValue {
     }
 }
 
-/// Pairs a rejected socket setting and requested value with its I/O cause.
+/// Describes one rejected socket setting.
 #[ohno::error]
 #[display("failed to set {kind} to {value}")]
 pub(crate) struct SocketOptionFailure {
-    /// Socket setting rejected by the operating system.
+    /// Rejected setting.
     kind: SocketOptionKind,
-    /// Requested value for the rejected setting.
+    /// Rejected value.
     value: SocketOptionValue,
 }
 
 impl SocketOptionFailure {
-    /// Builds a receive-buffer failure.
+    /// Builds a receive-buffer error.
     pub(crate) fn receive_buffer_size(value: usize, error: io::Error) -> Self {
         Self::caused_by(SocketOptionKind::ReceiveBufferSize, SocketOptionValue::Bytes(value), error)
     }
 
-    /// Builds a send-buffer failure.
+    /// Builds a send-buffer error.
     pub(crate) fn send_buffer_size(value: usize, error: io::Error) -> Self {
         Self::caused_by(SocketOptionKind::SendBufferSize, SocketOptionValue::Bytes(value), error)
     }
 
-    /// Builds a `TCP_NODELAY` failure.
+    /// Builds a `TCP_NODELAY` error.
     pub(crate) fn no_delay(value: bool, error: io::Error) -> Self {
         Self::caused_by(SocketOptionKind::NoDelay, SocketOptionValue::Enabled(value), error)
     }
 
     #[cfg(test)]
-    /// Returns the socket setting that failed.
+    /// Returns the rejected setting.
     pub(crate) const fn kind(&self) -> SocketOptionKind {
         self.kind
     }
 
     #[cfg(test)]
-    /// Returns the requested setting value.
+    /// Returns the rejected value.
     pub(crate) const fn value(&self) -> SocketOptionValue {
         self.value
     }
 }
 
-/// Reports an endpoint scheme other than `http` or `https`.
+/// Reports an unsupported endpoint scheme.
 #[ohno::error]
 #[display("the connector does not support the '{scheme}' scheme; only http and https are supported")]
 pub(crate) struct UnsupportedScheme {
-    /// Rejected URI scheme.
+    /// Unsupported scheme.
     scheme: String,
 }
 
-/// Reports that name resolution produced an empty address set.
+/// Reports empty resolver output.
 #[ohno::error]
 #[display("DNS resolution returned no socket addresses")]
 pub(crate) struct NoSocketAddresses;
 
-/// Reports an empty failure list passed to `connect_failures`.
+/// Reports a missing connection-attempt result.
 #[ohno::error]
 #[display("connection attempts ended without a result")]
 pub(crate) struct ConnectionAttemptsMissingResult;
 
-/// Classifies recovery from an I/O error in a registration error's source chain.
+/// Derives recovery from a registration error.
 ///
-/// Registration errors without an I/O cause are unavailable (see
-/// `docs/implementation.md`, "Error labels and recovery propagation").
+/// Ref: `docs/implementation.md`, "Error labels and recovery propagation".
 fn register_recovery(error: &RegisterError) -> RecoveryInfo {
     successors(Some(error as &(dyn Error + 'static)), |source| (*source).source())
         .find_map(|source| source.downcast_ref::<io::Error>())
@@ -264,7 +256,7 @@ mod tests {
 
     use super::*;
 
-    /// Supplies no-op Mio registration callbacks without operating-system I/O.
+    /// Supplies no-op registration callbacks.
     struct DummySource;
 
     impl Source for DummySource {
@@ -281,7 +273,7 @@ mod tests {
         }
     }
 
-    /// Makes Mio registration fail with an I/O error for recovery tests.
+    /// Supplies a registration failure for recovery tests.
     struct FailingSource;
 
     impl Source for FailingSource {

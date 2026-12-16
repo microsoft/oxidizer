@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures the immediate no-op `poll_flush` path on `StreamCore`.
+//! Measures the immediate raw-TCP flush path.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(
@@ -18,7 +18,7 @@ use std::task::{Context, Poll};
 use criterion::Criterion;
 use production::{StreamCore, StreamIo};
 
-/// Identifies the benchmark group for raw TCP flush measurements.
+/// Names the flush benchmark group.
 const FLUSH_GROUP: &str = "fetch_mio_flush/raw_tcp";
 
 const fn flush_input() -> RawTcpIo {
@@ -43,7 +43,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     group.finish();
 }
 
-/// Supplies a minimal `StreamIo` implementation for flush-only measurements.
+/// Supplies I/O for the flush-only benchmark.
 struct RawTcpIo;
 
 // SAFETY: Every method that can report success never does so from `read`, so

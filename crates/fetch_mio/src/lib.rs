@@ -5,31 +5,20 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Provides an Arty Mio TCP connector and Hyper-compatible asynchronous stream
-//! for the [`fetch_hyper`] transport.
+//! Connects HTTP endpoints over Arty Mio and bridges the sockets to Hyper.
 //!
-//! [`MioConnector`] validates `http` and `https` endpoint URIs, resolves
-//! host names off Arty's asynchronous workers, and opens nonblocking TCP streams
-//! through `arty_mio`. For host names, it interleaves resolved IPv4 and IPv6
-//! addresses and dials them with staggered parallel attempts. A connector
-//! returns the first successful connection.
+//! [`MioConnector`] accepts `http` and `https` URIs, resolves host names off
+//! Arty's asynchronous workers, and races suitable addresses with Happy
+//! Eyeballs. It returns the first connection that completes.
 //!
-//! [`MioConnector`] returns a raw, unencrypted [`MioStream`] for both `http` and
-//! `https`. A layer above the connector, such as [`fetch_hyper`], performs TLS
-//! negotiation. [`MioConnectorOptions`] configures receive and send buffer
-//! sizes and `TCP_NODELAY` through
-//! [`SocketOptions`](https://docs.rs/fetch_options/latest/fetch_options/struct.SocketOptions.html).
-//! Every option is initially unset, so the operating system chooses the
-//! default.
+//! Every successful connection is a raw, unencrypted [`MioStream`]. Add TLS in
+//! the transport layer for `https`; [`fetch_hyper`] can provide that layer.
+//! [`MioConnectorOptions`] controls receive and send buffer sizes and
+//! `TCP_NODELAY`. Unset socket options keep the operating-system defaults.
 //!
-//! Construct and invoke a connector on its intended Arty worker. New
-//! registrations prefer the calling worker's driver and fall back to the
-//! retained `MioContext` attachment when that worker has no matching active
-//! driver. [`MioConnector`] implements `Clone` for Hyper's service model. Cloning preserves the retained context; it does not retarget
-//! the clone or move existing registrations. The connector intentionally does
-//! not implement `ThreadAware`, the trait for relocating values across threads.
-//! Once connected, a [`MioStream`] remains bound to its registration for its
-//! entire lifetime.
+//! Construct and invoke the connector on the intended Arty worker. Clones keep
+//! the same retained Mio context and do not move existing registrations.
+//! A connected stream keeps its registration for its lifetime.
 //!
 //! # Examples
 //!

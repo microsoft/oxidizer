@@ -1,8 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Exercises `MioConnector`, `MioConnectorOptions`, and `MioStream` against
-//! loopback sockets and TLS backends.
+//! Exercises the public connector and stream behavior over loopback.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -54,7 +53,7 @@ assert_not_impl_any!(MioConnectorOptions: Copy);
 assert_not_impl_any!(MioOptions: Copy);
 assert_not_impl_any!(MioStream: ThreadAware);
 
-/// Gives loopback I/O and readiness notifications ample time to complete.
+/// Bounds loopback fixture waits when a test cannot make further progress.
 const LOOPBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[arty::test]
@@ -373,8 +372,7 @@ async fn closed_registration_propagates_through_all_stream_operations(context: C
     drop(peer);
 }
 
-/// Executes one HTTP/1.1 request through `HyperTransportBuilder` with a
-/// `MioConnector` and the supplied `TlsBackend`.
+/// Executes an HTTP/1.1 request with the supplied TLS backend.
 async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extensions::HttpResponse {
     let mut options = TransportOptions::default();
     options.request_filter = RequestFilter::HttpAndHttps;
@@ -394,7 +392,7 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extens
     handler.execute(request).await.unwrap()
 }
 
-/// Creates a `MioConnector` on the test task's Arty worker with `SocketOptions`.
+/// Creates a connector on the test task's Arty worker.
 fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
     MioConnector::new(
         context.io().context::<MioContext>(&MioOptions::default()),
@@ -404,7 +402,7 @@ fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
     )
 }
 
-/// Starts the loopback TLS server shared by the `native-tls` and `rustls` paths.
+/// Starts the loopback TLS server used by both TLS backends.
 ///
 /// The self-signed certificate identifies the loopback address, and the server
 /// negotiates HTTP/1.1 through ALPN.
@@ -446,7 +444,7 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, JoinHandle<
     (port, certificate_der, server)
 }
 
-/// Connects a `MioStream` to an accepted loopback peer.
+/// Connects a stream to an accepted loopback peer.
 async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -458,7 +456,7 @@ async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStrea
     (stream, peer)
 }
 
-/// Creates a `MioContext` and primary worker I/O driver for direct test control.
+/// Creates a Mio context and primary driver for direct control.
 fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
     let mut context = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(thread::current().id());
@@ -469,7 +467,7 @@ fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
     (context, driver)
 }
 
-/// Checks the full `Error::source()` chain for an `io::ErrorKind`.
+/// Searches an error source chain for an I/O kind.
 fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io::ErrorKind) -> bool {
     loop {
         if error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == expected) {
@@ -482,15 +480,15 @@ fn error_chain_contains_io_kind(mut error: &(dyn Error + 'static), expected: io:
     }
 }
 
-/// Verifies that the stream error is `BrokenPipe` and retains `RegistrationClosed`.
+/// Verifies the closed-registration stream error contract.
 fn assert_closed_stream_error(error: &io::Error) {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     assert!(error.get_ref().unwrap().downcast_ref::<RegistrationClosed>().is_some());
 }
 
-/// Extracts a ready result from a direct stream poll.
+/// Extracts direct stream poll results.
 trait PollReadyExt<T> {
-    /// Returns the ready value and panics if the poll remains pending.
+    /// Fails the test if the poll remains pending.
     fn unwrap_ready(self) -> T;
 }
 
@@ -504,11 +502,11 @@ impl<T> PollReadyExt<T> for Poll<T> {
     }
 }
 
-/// Records each readiness wake before forwarding it to the waiting task.
+/// Records and forwards readiness wakes.
 struct WakeForwarder {
-    /// Sends a notification for each forwarded wake.
+    /// Notifies the test of each forwarded wake.
     sender: mpsc::Sender<()>,
-    /// Delivers the forwarded wake to the waiting task.
+    /// Carries the task waker.
     inner: Waker,
 }
 
