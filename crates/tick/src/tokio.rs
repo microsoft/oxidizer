@@ -329,7 +329,10 @@ mod tests {
         drop(clock);
     }
 
-    #[cfg_attr(miri, ignore)] // The logic we call talks to the real OS, which Miri cannot do.
+    #[cfg_attr(
+        miri,
+        ignore = "Tokio's hidden driver runs native reactor I/O that Miri cannot execute; native and cargo careful cover driver completion"
+    )]
     #[test]
     fn hidden_driver_task_finishes_when_clock_is_dropped() {
         run_runtime_test(async {

@@ -3,18 +3,21 @@
 
 //! Verifies warmed spawn-and-complete operations reuse storage.
 
-#![cfg(not(miri))]
 #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+#[cfg(not(miri))]
 use std::alloc::System;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use alloc_tracker::{Allocator, Session};
+#[cfg(not(miri))]
+use alloc_tracker::Allocator;
+use alloc_tracker::Session;
 use arty_executor::{CycleOutcome, Executor, ShutdownCause, TaskCompletion, TaskPanicPayload, TaskSet, discard_task_panic_payload};
 use seismograph_runtime::TaskIdentity;
 
+#[cfg(not(miri))]
 #[global_allocator]
 static ALLOCATOR: Allocator<System> = Allocator::system();
 
@@ -55,6 +58,10 @@ fn allocation_totals(session: &Session, operation_name: &str) -> (u64, u64) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "native global allocation measurement is unavailable under Miri; native and cargo careful retain allocation counts"
+)]
 fn spawn_and_complete_one_reuses_all_storage() {
     let mut executor = Executor::builder().build();
     let tasks = executor.tasks();
@@ -89,5 +96,19 @@ fn spawn_and_complete_one_reuses_all_storage() {
     assert_eq!(completed.get(), MEASURED_OPERATIONS);
     assert!(!executor.has_tasks());
     executor.shutdown().trigger(arty_executor::ShutdownCause::default());
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+}
+
+#[test]
+fn completion_and_shutdown_run_without_allocator_measurement() {
+    let mut executor = Executor::builder().build();
+    let tasks = executor.tasks();
+    let completed = Rc::new(Cell::new(0));
+
+    spawn_complete_once(&mut executor, &tasks, &completed);
+
+    assert_eq!(completed.get(), 1);
+    assert!(!executor.has_tasks());
+    executor.shutdown().trigger(ShutdownCause::default());
     assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
 }

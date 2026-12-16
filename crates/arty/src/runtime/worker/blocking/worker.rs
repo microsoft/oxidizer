@@ -778,7 +778,6 @@ mod tests {
         assert!(!is_overloaded(&pool));
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn runtime_releases_pool_even_when_a_scheduler_is_retained() {
         execute_or_abandon(|| {

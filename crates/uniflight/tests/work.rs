@@ -31,7 +31,6 @@ impl Wake for CountingWaker {
     }
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn direct_call() {
     let group = Merger::<String, String, _>::new_per_process();
@@ -39,7 +38,6 @@ fn direct_call() {
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn parallel_call() {
     let call_counter = Arc::new(AtomicUsize::default());
@@ -86,7 +84,6 @@ fn parallel_call() {
     assert_eq!(call_counter.load(Acquire), 1);
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn call_with_static_str_key() {
     let group = Merger::<String, String, _>::new_per_process();
@@ -94,7 +91,6 @@ fn call_with_static_str_key() {
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn call_with_static_string_key() {
     let group = Merger::<String, String, _>::new_per_process();
@@ -102,7 +98,6 @@ fn call_with_static_string_key() {
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn call_with_custom_key() {
     #[derive(Clone, PartialEq, Eq, Hash)]
@@ -112,7 +107,6 @@ fn call_with_custom_key() {
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn late_wait() {
     let group = Merger::<String, String, _>::new_per_process();
@@ -131,7 +125,6 @@ fn late_wait() {
     assert_eq!(late.as_mut().unwrap_ready(), Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn cancel() {
     let group = Merger::<String, String, _>::new_per_process();
@@ -145,7 +138,6 @@ fn cancel() {
     assert_eq!(fut_late.unwrap_ready(), Ok("Result2".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn pending_leader_is_not_cancelled() {
     let group = Merger::<String, String, _>::new_per_process();
@@ -162,7 +154,6 @@ fn pending_leader_is_not_cancelled() {
     assert_eq!(follower.as_mut().unwrap_ready(), Ok("Result1".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn leader_panic_returns_error_to_all() {
     let group: Merger<String, String> = Merger::new();
@@ -190,7 +181,6 @@ fn leader_panic_returns_error_to_all() {
     assert_eq!(follower_err.message(), "leader panicked");
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn debug_impl() {
     let group: Merger<String, String> = Merger::new();
@@ -208,31 +198,27 @@ fn debug_impl() {
     assert_eq!(future.as_mut().unwrap_ready(), Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn per_process_strategy() {
+#[test]
+fn per_process_strategy() {
     let group = Merger::<String, String, _>::new_per_process();
-    let result = group.execute("key", || async { "Result".to_string() }).await;
+    let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn per_numa_strategy() {
+#[test]
+fn per_numa_strategy() {
     let group = Merger::<String, String, _>::new_per_numa();
-    let result = group.execute("key", || async { "Result".to_string() }).await;
+    let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn per_thread_strategy() {
+#[test]
+fn per_thread_strategy() {
     let group = Merger::<String, String, _>::new_per_thread();
-    let result = group.execute("key", || async { "Result".to_string() }).await;
+    let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn clone_shares_state() {
     let group1 = Merger::<String, String, _>::new_per_process();
@@ -266,12 +252,11 @@ fn clone_shares_state() {
     assert_eq!(call_counter.load(Acquire), 1);
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn leader_panicked_error_traits() {
+#[test]
+fn leader_panicked_error_traits() {
     // Create an error by triggering a panic
     let group: Merger<String, String> = Merger::new();
-    let result = group.execute("key", || async { panic!("test message") }).await;
+    let result = group.execute("key", || async { panic!("test message") }).unwrap_ready();
     let Err(error) = result else {
         panic!("expected Err");
     };
@@ -300,38 +285,35 @@ async fn leader_panicked_error_traits() {
     assert!(std_error.source().is_none());
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn retry_after_panic_succeeds() {
+#[test]
+fn retry_after_panic_succeeds() {
     let group: Merger<String, String> = Merger::new();
 
     // First call panics
-    let result = group.execute("key", || async { panic!("intentional panic") }).await;
+    let result = group.execute("key", || async { panic!("intentional panic") }).unwrap_ready();
     let Err(err) = result else {
         panic!("expected Err");
     };
     assert_eq!(err.message(), "intentional panic");
 
     // Retry with the same key should succeed
-    let result = group.execute("key", || async { "success".to_string() }).await;
+    let result = group.execute("key", || async { "success".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("success".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn default_impl() {
+#[test]
+fn default_impl() {
     // Test that Default::default() works the same as new()
     let group1: Merger<String, String> = Merger::default();
     let group2: Merger<String, String> = Merger::new();
 
-    let result1 = group1.execute("key", || async { "value".to_string() }).await;
-    let result2 = group2.execute("key", || async { "value".to_string() }).await;
+    let result1 = group1.execute("key", || async { "value".to_string() }).unwrap_ready();
+    let result2 = group2.execute("key", || async { "value".to_string() }).unwrap_ready();
 
     assert_eq!(result1, Ok("value".to_string()));
     assert_eq!(result2, Ok("value".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn mixed_panic_and_success() {
     let group: Merger<String, String> = Merger::new();
@@ -359,7 +341,6 @@ fn mixed_panic_and_success() {
     assert_eq!(success_fut.as_mut().unwrap_ready(), Ok("success".to_string()));
 }
 
-#[cfg_attr(miri, ignore)]
 #[test]
 fn follower_closure_not_called_on_panic() {
     let group: Merger<String, String> = Merger::new();

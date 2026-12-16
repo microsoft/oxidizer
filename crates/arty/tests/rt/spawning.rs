@@ -12,11 +12,8 @@ use std::task::Poll;
 use std::thread;
 
 use arty::core::{Thread, ThreadAware};
-use arty::runtime::Runtime;
-#[cfg(not(miri))]
-use arty::runtime::ThreadPool;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Scheduler;
-#[cfg(not(miri))]
 use many_cpus::SystemHardware;
 use testing::YieldFuture;
 
@@ -164,7 +161,10 @@ fn relocating_factories_remain_deferred_and_preserve_future_borrows() {
 }
 
 #[test]
-#[cfg(not(miri))]
+#[cfg_attr(
+    miri,
+    ignore = "processor-affinity queries require native OS integration; native platform tests and cargo careful cover worker pinning"
+)]
 fn test_worker_affinity() {
     if SystemHardware::current().processors().len() < 6 {
         eprintln!("requires six processors; two-worker affinity is covered by runtime_contracts");
