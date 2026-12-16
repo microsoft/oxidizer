@@ -50,7 +50,6 @@ const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | 
 /// Read and write readiness support at most one pending waiter each. Canceling
 /// a wait does not unregister the source.
 ///
-/// [`Self::token`] identifies the registration within its driver.
 /// [`Self::read_ready`] and [`Self::write_ready`] deliver independent progress
 /// hints. [`Self::poll_read_ready`] and [`Self::poll_write_ready`] provide the
 /// corresponding polling APIs.
@@ -132,16 +131,6 @@ where
             token,
             entry,
         }
-    }
-
-    /// Returns the [`Token`](https://docs.rs/mio/latest/mio/struct.Token.html) assigned by the driver.
-    ///
-    /// The token identifies this registration uniquely within that driver and
-    /// is never reused by that driver. It is not a runtime-wide identifier.
-    #[must_use]
-    #[inline]
-    pub const fn token(&self) -> Token {
-        self.token
     }
 
     /// Borrows the source while the registration remains open.

@@ -129,7 +129,6 @@ fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
 fn dropping_driver_closes_live_registrations() {
     let (io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let mut registration = io.register(recording_source(), Interest::READABLE).unwrap();
-    _ = registration.token();
     assert!(format!("{registration:?}").contains("Registered"));
 
     drop(driver);

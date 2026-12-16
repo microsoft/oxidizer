@@ -24,7 +24,6 @@ allowed_external_types = [
     "arty_io_core::*",
     "mio::event::source::Source",
     "mio::interest::Interest",
-    "mio::token::Token",
     "observed::sink::core::Sink",
     "ohno::enrichable::Enrichable",
     "ohno::error_ext::ErrorExt",
