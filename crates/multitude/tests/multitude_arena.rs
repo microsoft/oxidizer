@@ -54,7 +54,9 @@ fn builder_max_normal_alloc_below_min_rejected() {
 
 #[test]
 fn failed_backing_allocation_returns_byte_budget_reservation() {
-    let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(4096).build();
+    // One initial SizeClass::ZERO chunk is 512 bytes, so the retry only fits if
+    // the failed allocation returned its reservation.
+    let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(512).build();
 
     _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
     assert_eq!(*arena.try_alloc(2_u8).expect("first failure must return the one-chunk budget"), 2);
@@ -64,7 +66,10 @@ fn failed_backing_allocation_returns_byte_budget_reservation() {
 fn backing_allocator_panic_returns_shared_reservations() {
     for oversized in [false, true] {
         let allocator = common::PanicOnceAllocator::new(0);
-        let arena = Arena::builder_in(allocator).byte_budget(16 * 1024).max_normal_alloc(4096).build();
+        // Tight one-allocation budget: 512 bytes fits one initial chunk and
+        // 16 KiB fits one 8 KiB oversized chunk (two exceed the budget).
+        let budget = if oversized { 16 * 1024 } else { 512 };
+        let arena = Arena::builder_in(allocator).byte_budget(budget).max_normal_alloc(4096).build();
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if oversized {
