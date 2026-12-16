@@ -84,6 +84,14 @@ pub(crate) struct ConnectFailures {
     failures: Vec<AttemptFailure>,
 }
 
+impl ConnectFailures {
+    #[cfg(test)]
+    /// Returns the failed attempts in attempt order.
+    pub(crate) fn failures(&self) -> &[AttemptFailure] {
+        &self.failures
+    }
+}
+
 /// Builds the public aggregate connection error.
 ///
 /// The last indexed attempt selects the representative cause and recovery.
@@ -304,6 +312,39 @@ mod tests {
         assert_eq!(last.phase(), &AttemptPhase::Registration);
         let cause = last.source().unwrap().downcast_ref::<io::Error>().unwrap();
         assert_eq!(cause.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn attempt_phases_format_for_diagnostics() {
+        assert_eq!(AttemptPhase::Connect.to_string(), "connect");
+        assert_eq!(AttemptPhase::Registration.to_string(), "registration");
+        assert_eq!(AttemptPhase::SocketOption.to_string(), "socket option");
+    }
+
+    #[test]
+    fn socket_option_kinds_format_for_diagnostics() {
+        assert_eq!(SocketOptionKind::ReceiveBufferSize.to_string(), "receive buffer size");
+        assert_eq!(SocketOptionKind::SendBufferSize.to_string(), "send buffer size");
+        assert_eq!(SocketOptionKind::NoDelay.to_string(), "TCP_NODELAY");
+    }
+
+    #[test]
+    fn socket_option_values_format_for_diagnostics() {
+        assert_eq!(SocketOptionValue::Bytes(4096).to_string(), "4096");
+        assert_eq!(SocketOptionValue::Enabled(true).to_string(), "true");
+        assert_eq!(SocketOptionValue::Enabled(false).to_string(), "false");
+    }
+
+    #[test]
+    fn socket_option_and_attempt_failures_format_for_diagnostics() {
+        let option = SocketOptionFailure::no_delay(true, io::Error::from(io::ErrorKind::PermissionDenied));
+        ohno::assert_error_message!(option, "failed to set TCP_NODELAY to true\ncaused by: permission denied");
+
+        let attempt = AttemptFailure::from_socket_option("192.0.2.1:443".parse().unwrap(), option);
+        ohno::assert_error_message!(
+            attempt,
+            "socket option failed for 192.0.2.1:443\ncaused by: failed to set TCP_NODELAY to true\ncaused by: permission denied"
+        );
     }
 
     #[test]

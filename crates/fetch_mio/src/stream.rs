@@ -277,13 +277,50 @@ pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
 mod tests {
     use std::collections::VecDeque;
     use std::mem::take;
+    use std::net::{TcpListener, TcpStream as StdTcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::task::{Wake, Waker};
 
+    use arty_io_core::{DriverOptions, DriverRole, IoContext};
+    use arty_mio::{MioContext, MioOptions};
     use hyper::rt::ReadBuf;
+    use thread_aware::{ThreadAware as _, ThreadBuilder};
 
     use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn debug_output_identifies_stream_and_registration_token() {
+        let (context, _driver) = manual_driver();
+        let (source, _peer) = connected_mio_stream();
+        let stream = MioStream::new(context.register(source, mio::Interest::READABLE).unwrap());
+
+        let output = format!("{stream:?}");
+
+        assert!(output.contains("MioStream"));
+        assert!(output.contains("token"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn registered_io_write_readiness_maps_driver_shutdown_to_broken_pipe() {
+        let (context, driver) = manual_driver();
+        let (source, _peer) = connected_mio_stream();
+        let io = RegisteredIo {
+            registration: context.register(source, mio::Interest::WRITABLE).unwrap(),
+        };
+        let mut context = Context::from_waker(Waker::noop());
+
+        // A live connected socket may report ready immediately or wait for the
+        // driver; either outcome proves the readiness call reached Mio.
+        assert!(matches!(io.poll_write_ready(&mut context), Poll::Pending | Poll::Ready(Ok(()))));
+
+        arty_io_core::Driver::shutdown(driver).unwrap();
+        let error = io.poll_write_ready(&mut context).unwrap_ready().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.get_ref().unwrap().downcast_ref::<arty_mio::RegistrationClosed>().is_some());
+    }
 
     #[test]
     fn spurious_readiness_retries_io_before_waiting_again() {
@@ -480,6 +517,26 @@ mod tests {
 
     fn poll_write_vectored<I: StreamIo>(core: &mut StreamCore<I>, waker: &Waker, buffers: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
         core.poll_write_vectored(&mut Context::from_waker(waker), buffers)
+    }
+
+    /// Creates a registered-socket fixture with a live loopback peer.
+    fn connected_mio_stream() -> (TcpStream, StdTcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        (TcpStream::from_std(stream), peer)
+    }
+
+    /// Creates a same-thread Mio context whose driver can be shut down directly.
+    fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
+        let mut context = MioContext::new(MioOptions::default());
+        let worker = ThreadBuilder::default().build(std::thread::current().id());
+        context.relocate(None, &worker);
+        let driver = context
+            .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
+            .unwrap();
+        (context, driver)
     }
 
     /// Extracts values from scripted polls.
