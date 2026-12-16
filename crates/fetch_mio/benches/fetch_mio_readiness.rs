@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Compares boxed readiness waits with `StreamCore`'s direct eager-retry loop.
+//! Compares boxed readiness waits with eager direct retries.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::panic, reason = "benchmark fixture failures provide sufficient context")]
@@ -17,47 +17,47 @@ use criterion::{BatchSize, Criterion};
 use hyper::rt::{ReadBuf, ReadBufCursor};
 use production::{StreamCore, StreamIo};
 
-/// Identifies the readiness benchmark group for reads.
+/// Names the read-readiness benchmark group.
 const READ_GROUP: &str = "fetch_mio_readiness/read";
-/// Identifies the readiness benchmark group for writes.
+/// Names the write-readiness benchmark group.
 const WRITE_GROUP: &str = "fetch_mio_readiness/write";
 
-/// Stores the heap-allocated readiness wait used by the baseline.
+/// Stores a boxed baseline readiness wait.
 type ReadinessFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'static>>;
 
-/// Carries the fixtures for one read-readiness iteration.
+/// Carries one read-readiness fixture.
 struct ReadInput<C> {
-    /// Executes the read path under measurement.
+    /// Runs the measured read path.
     core: C,
-    /// Controls read readiness.
+    /// Controls readiness.
     signal: Signal,
-    /// Receives the byte produced by the read.
+    /// Receives the read byte.
     destination: [u8; 1],
 }
 
-/// Carries the fixtures for one write-readiness iteration.
+/// Carries one write-readiness fixture.
 struct WriteInput<C> {
-    /// Executes the write path under measurement.
+    /// Runs the measured write path.
     core: C,
-    /// Controls write readiness.
+    /// Controls readiness.
     signal: Signal,
 }
 
-/// Retains read input and records pending-poll observations.
+/// Retains read input and pending-poll results.
 struct ReadOutput<C> {
-    /// Preserves the input until measurement and teardown finish.
+    /// Retains the measured input.
     input: ReadInput<C>,
-    /// Records the expected pending read-poll count.
+    /// Records pending read polls.
     pending_polls: usize,
 }
 
-/// Retains write input and records observable results.
+/// Retains write input and results.
 struct WriteOutput<C> {
-    /// Preserves the input until measurement and teardown finish.
+    /// Retains the measured input.
     input: WriteInput<C>,
-    /// Records the expected pending write-poll count.
+    /// Records pending write polls.
     pending_polls: usize,
-    /// Records the measured write length.
+    /// Records the written length.
     bytes_written: usize,
 }
 
@@ -239,13 +239,13 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     write.finish();
 }
 
-/// Implements the boxed-readiness baseline for comparison with `StreamCore`.
+/// Implements the boxed-readiness baseline.
 struct BoxedCore<I> {
-    /// Performs scripted stream operations.
+    /// Performs scripted I/O.
     io: I,
-    /// Retains a pending read-readiness future between polls.
+    /// Retains read readiness.
     read_wait: Option<ReadinessFuture>,
-    /// Retains a pending write-readiness future between polls.
+    /// Retains write readiness.
     write_wait: Option<ReadinessFuture>,
 }
 
@@ -320,15 +320,15 @@ impl BoxedCore<ScriptedIo> {
     }
 }
 
-/// Scripts one `WouldBlock` result before each I/O direction completes.
+/// Scripts a blocked operation before completion.
 struct ScriptedIo {
-    /// Selects would-block or data behavior for reads.
+    /// Selects read behavior.
     read_calls: usize,
-    /// Selects would-block or write behavior for writes.
+    /// Selects write behavior.
     write_calls: usize,
-    /// Signals read readiness.
+    /// Controls the read-ready signal.
     readable: Signal,
-    /// Signals write readiness.
+    /// Controls the write-ready signal.
     writable: Signal,
 }
 
@@ -397,19 +397,19 @@ unsafe impl StreamIo for ScriptedIo {
     }
 }
 
-/// Shares manually controlled readiness across benchmark polls.
+/// Shares controlled readiness across polls.
 #[derive(Clone, Default)]
 struct Signal {
-    /// Stores readiness and its registered waiter.
+    /// Stores signal state.
     state: Arc<Mutex<SignalState>>,
 }
 
-/// Holds mutable readiness state behind a shared `Signal`.
+/// Stores mutable readiness state.
 #[derive(Default)]
 struct SignalState {
-    /// Indicates that the next readiness poll can complete.
+    /// Marks the next poll ready.
     ready: bool,
-    /// Wakes the task waiting for readiness.
+    /// Stores the waiting task's waker.
     waker: Option<Waker>,
 }
 
@@ -443,9 +443,9 @@ impl Signal {
     }
 }
 
-/// Adapts a `Signal` to the boxed future baseline.
+/// Adapts a signal to a future.
 struct SignalFuture {
-    /// Supplies readiness to the future.
+    /// Supplies readiness.
     signal: Signal,
 }
 
@@ -457,12 +457,12 @@ impl Future for SignalFuture {
     }
 }
 
-/// Selects the I/O direction used by the readiness future.
+/// Selects the I/O direction.
 #[derive(Clone, Copy)]
 enum Direction {
-    /// Represents read readiness.
+    /// Selects reads.
     Read,
-    /// Represents write readiness.
+    /// Selects writes.
     Write,
 }
 

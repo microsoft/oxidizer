@@ -1,8 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Sends an HTTP/1.1 request over loopback with `MioConnector` and
-//! `HyperTransportBuilder` on a single-worker Arty runtime.
+//! Sends an HTTP/1.1 request through `MioConnector` on one Arty worker.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -23,7 +22,7 @@ use layered::Service;
 use observed::Sink;
 use ohno::{AppError, IntoAppError};
 
-/// Provides the response payload returned by the loopback server.
+/// Supplies the loopback response payload.
 const BODY: &str = "hello from fetch_mio";
 
 #[arty::main(workers = 1)]
@@ -49,10 +48,9 @@ async fn main(cx: Context) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Serves one loopback connection with a fixed HTTP/1.1 `200 OK` response.
+/// Serves one fixed HTTP/1.1 response.
 ///
-/// The function reads through the end of the request headers before writing
-/// the response.
+/// The server reads the complete request headers before responding.
 fn serve_one_request(listener: &TcpListener) -> io::Result<()> {
     let (mut stream, _) = listener.accept()?;
     let mut request = Vec::new();
@@ -77,9 +75,7 @@ fn serve_one_request(listener: &TcpListener) -> io::Result<()> {
     stream.flush()
 }
 
-/// Executes one `GET` request through a `MioConnector` transport.
-///
-/// The function returns the parsed response status and body text.
+/// Executes a `GET` request and returns its status and body.
 async fn request(cx: &Context, address: SocketAddr, tls: TlsBackend) -> Result<(StatusCode, String), AppError> {
     let connector = MioConnector::new(
         cx.io().context::<MioContext>(&MioOptions::default()),

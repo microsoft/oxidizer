@@ -31,70 +31,57 @@ use crate::error::{
 };
 use crate::stream::registration_closed;
 
-/// Sets the wait before another address attempt starts while an earlier one is pending.
+/// Sets the RFC 8305 Connection Attempt Delay.
 ///
-/// Uses the recommended default Connection Attempt Delay from RFC 8305 Section 5
-/// (see `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate
-/// cancellation").
+/// Ref: `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate cancellation".
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 
-/// Bounds consecutive interrupted socket-check retries in debug builds.
+/// Caps interrupted socket checks in debug builds.
 ///
-/// This arbitrary cap gives mutation testing a deterministic progress assertion
-/// without a clock. Release builds continue retrying interrupted checks.
+/// The cap turns progress-breaking mutations into deterministic failures.
 #[cfg(debug_assertions)]
 const MAX_INTERRUPT_RETRIES: u8 = 64;
 
-/// A cloneable [`Service`] for [`BaseUri`] that opens nonblocking TCP
-/// [`MioStream`] connections through `arty_mio`.
+/// Opens raw nonblocking TCP connections for a [`Service`] request.
 ///
-/// The connector accepts only `http` and `https` endpoint URIs and rejects other
-/// schemes before DNS resolution or socket creation. It returns an unencrypted
-/// TCP stream for either accepted scheme. Apply TLS in the layer above this
-/// connector.
+/// The connector accepts only `http` and `https` URIs. It rejects other schemes
+/// before resolution or dialing and returns an unencrypted [`MioStream`] for
+/// either accepted scheme. The transport above the connector owns TLS.
 ///
-/// Numeric IPv4 and IPv6 endpoints connect directly to their exact address.
-/// Host names resolve off Arty's asynchronous workers. The connector removes
-/// duplicate results in first-seen order, interleaves IPv4 and IPv6 starting
-/// with the first resolved family, and preserves order within each family. It
-/// starts staggered parallel attempts across the resulting addresses, starts
-/// the next address promptly after a failure or the stagger delay, and returns
-/// the first successful stream it observes. It drops all remaining local dial
-/// futures before returning; this does not specify when a remote peer observes
-/// cancellation.
+/// Numeric IP endpoints dial directly. Host names resolve off Arty's
+/// asynchronous workers, then eligible addresses race with staggered Happy
+/// Eyeballs attempts. The service returns the first success it observes while
+/// dropping losing local dial futures.
 ///
-/// Construct and invoke the connector on its intended Arty worker. New
-/// registrations prefer the calling worker's driver and fall back to the
-/// retained `MioContext` attachment when no matching driver is active on the
-/// calling thread. Cloning preserves the retained context without retargeting
-/// the clone or moving existing registrations. The connector does not
-/// implement `ThreadAware`.
+/// Construct and invoke the connector on its intended Arty worker. A new
+/// registration prefers that worker's driver and otherwise uses the retained
+/// Mio context. Cloning preserves that context; it does not move registrations
+/// or provide worker migration.
 ///
-/// The connector applies receive buffer, send buffer, and `TCP_NODELAY` settings
-/// from [`MioConnectorOptions`]. Unset options use operating-system defaults.
+/// [`MioConnectorOptions`] supplies socket settings. Unset settings keep the
+/// operating-system defaults.
 ///
 /// [`Service`]: https://docs.rs/layered/latest/layered/trait.Service.html
 /// [`BaseUri`]: https://docs.rs/templated_uri/latest/templated_uri/struct.BaseUri.html
 #[derive(Clone, Debug)]
 pub struct MioConnector {
-    /// Registers each new TCP socket with an Arty worker driver.
+    /// Selects the worker driver for new TCP registrations.
     context: MioContext,
-    /// Moves blocking hostname resolution off Arty's asynchronous workers.
+    /// Runs host-name resolution outside asynchronous workers.
     scheduler: Scheduler,
-    /// Schedules Happy Eyeballs delays between connection attempts.
+    /// Schedules delays between connection attempts.
     clock: Clock,
-    /// Supplies socket settings for every outbound TCP connection.
+    /// Supplies settings for outbound sockets.
     options: MioConnectorOptions,
 }
 
 impl MioConnector {
-    /// Creates a connector bound to a `MioContext`,
-    /// [`Scheduler`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html),
-    /// [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), and
-    /// [`MioConnectorOptions`].
+    /// Creates a connector from worker-owned runtime services and socket options.
     ///
-    /// The supplied `MioContext` must be associated with an active Mio driver
-    /// on the intended Arty worker.
+    /// The connector retains the supplied `MioContext`,
+    /// [`Scheduler`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html),
+    /// and [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html). Obtain
+    /// these values on the worker where the connector and its streams will run.
     ///
     /// # Examples
     ///
@@ -127,31 +114,18 @@ impl MioConnector {
 impl Service<BaseUri> for MioConnector {
     type Out = Result<MioStream>;
 
-    /// Opens a raw TCP [`MioStream`] to the endpoint identified by `input`.
+    /// Opens a raw TCP [`MioStream`] to `input`.
     ///
-    /// The service accepts `http` and `https` URIs and returns an unencrypted TCP
-    /// stream for both. It dials numeric IP literals directly. For host names, it
-    /// resolves names off Arty's asynchronous workers and races multiple
-    /// addresses with Happy Eyeballs.
-    ///
-    /// Before returning a successful stream, the service drops every remaining
-    /// local dial future. Dropping the returned future stops waiting and
-    /// prevents further dialing. It does not cancel an in-flight blocking name
-    /// lookup or specify when a peer observes a closed socket.
+    /// Both supported schemes return an unencrypted stream. Dropping this future
+    /// stops later local dialing, but does not cancel a blocking lookup that has
+    /// already started.
     ///
     /// # Errors
     ///
-    /// Returns a non-recoverable `scheme_not_allowed` error when `input` uses a
-    /// scheme other than `http` or `https`.
-    ///
-    /// Returns a DNS error when hostname resolution fails or produces no socket
-    /// addresses. Returns a runtime error when the blocking name-resolution
-    /// task fails to join.
-    ///
-    /// If every address attempt fails, returns an aggregate connection error
-    /// that covers socket connection, Mio registration, and socket-option
-    /// failures. The last indexed failure in attempt order supplies the
-    /// representative cause and controls error recovery classification.
+    /// Reports unsupported schemes, DNS or runtime failures, and failed
+    /// connection attempts. If every address attempt fails, the aggregate
+    /// retains each failure and uses the final failure in attempt order as its
+    /// representative cause.
     async fn execute(&self, input: BaseUri) -> Self::Out {
         validate_scheme(&input)?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "validate_scheme restricts the URI to http or https, both of which always have an effective port.")]
@@ -178,11 +152,10 @@ impl Service<BaseUri> for MioConnector {
     }
 }
 
-/// Configuration for outbound connections made by [`MioConnector`].
+/// Configures outbound connections made by [`MioConnector`].
 ///
-/// The connector applies these settings through [`Self::socket`]. Every setting
-/// starts unset, which leaves the corresponding operating-system TCP default in
-/// effect.
+/// Every setting starts unset. An unset setting keeps the operating-system TCP
+/// default.
 ///
 /// # Examples
 ///
@@ -195,13 +168,12 @@ impl Service<BaseUri> for MioConnector {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct MioConnectorOptions {
-    /// Receive buffer, send buffer, and `TCP_NODELAY` settings for every
-    /// outbound connection.
+    /// Socket settings applied to outbound connections.
     pub socket: SocketOptions,
 }
 
 impl MioConnectorOptions {
-    /// Replaces the socket settings applied to every outbound TCP connection.
+    /// Replaces the socket settings for outbound connections.
     ///
     /// # Examples
     ///
@@ -219,44 +191,38 @@ impl MioConnectorOptions {
     }
 }
 
-/// Defines name resolution for the shared connection path.
+/// Supplies ordered addresses for the shared connection path.
 ///
-/// This boundary lets production and scripted resolvers share `connect_with`
-/// (see `docs/implementation.md`, "Worker-bound construction and testability").
+/// Ref: `docs/implementation.md`, "Worker-bound construction and testability".
 trait Resolver {
-    /// Resolves `(host, port)` into a non-empty address set.
+    /// Resolves an endpoint into a non-empty address set.
     fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<ResolvedAddresses>> + Send + 'static;
 }
 
-/// Defines one-address dialing for the connection race.
+/// Starts one connection attempt for the shared race.
 ///
-/// Production and scripted connection components share the Happy Eyeballs state
-/// machine through this boundary (see `docs/implementation.md`, "Worker-bound
-/// construction and testability").
+/// Ref: `docs/implementation.md`, "Worker-bound construction and testability".
 trait Dialer {
-    /// Connected stream produced on success.
+    /// Stream produced by a successful attempt.
     type Stream;
-    /// Unpinned single-attempt future stored in the attempt set.
+    /// Future retained in the active-attempt set.
     type Future: Future<Output = std::result::Result<Self::Stream, AttemptFailure>> + Send + Unpin;
 
-    /// Starts one nonblocking connection attempt to `address`.
+    /// Starts a nonblocking attempt for one address.
     fn connect(&self, address: SocketAddr) -> Self::Future;
 }
 
-/// Holds the non-empty ordered address set produced by a resolver.
+/// Holds a resolver result in connection-attempt order.
 ///
-/// The resolver boundary maintains this invariant so the connection race does
-/// not need to re-check empty results (see `docs/implementation.md`, "Name
-/// resolution, address ordering, and deterministic failure identity").
+/// Ref: `docs/implementation.md`, "Name resolution, address ordering, and deterministic failure identity".
 #[derive(Debug)]
 struct ResolvedAddresses {
-    /// Non-empty address list in connection-attempt order.
+    /// Non-empty addresses in attempt order.
     addresses: Vec<SocketAddr>,
 }
 
 impl ResolvedAddresses {
-    /// Creates an address set, rejecting an empty list with
-    /// [`NoSocketAddresses`].
+    /// Validates that the resolver supplied at least one address.
     fn try_new(addresses: Vec<SocketAddr>) -> io::Result<Self> {
         if addresses.is_empty() {
             return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, NoSocketAddresses::new()));
@@ -266,11 +232,10 @@ impl ResolvedAddresses {
     }
 }
 
-/// Parses numeric hosts without entering the blocking DNS path.
+/// Parses numeric hosts without DNS.
 ///
-/// Accepts IPv6 with or without brackets, but does not accept bracketed IPv4
-/// (see `docs/implementation.md`, "Name resolution, address ordering, and
-/// deterministic failure identity").
+/// IPv6 accepts input with or without brackets; bracketed IPv4 does not parse.
+/// Ref: `docs/implementation.md`, "Name resolution, address ordering, and deterministic failure identity".
 fn parse_ip_literal(host: &str) -> Option<IpAddr> {
     if let Some(address) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
         return address.parse::<Ipv6Addr>().ok().map(IpAddr::V6);
@@ -279,8 +244,9 @@ fn parse_ip_literal(host: &str) -> Option<IpAddr> {
     host.parse().ok()
 }
 
-/// Enforces the `http`-and-`https` scheme contract before resolution or dialing
-/// (see `docs/design.md`, "Scheme validation and TLS boundary").
+/// Enforces the supported-scheme boundary before external I/O.
+///
+/// Ref: `docs/design.md`, "Scheme validation and TLS boundary".
 fn validate_scheme(input: &BaseUri) -> Result<()> {
     let scheme = input.scheme();
     if scheme == &Scheme::HTTP || scheme == &Scheme::HTTPS {
@@ -294,8 +260,9 @@ fn validate_scheme(input: &BaseUri) -> Result<()> {
     ))
 }
 
-/// Resolves a hostname and passes its ordered addresses to the connection race
-/// (see `docs/implementation.md`, "Worker-bound construction and testability").
+/// Resolves an endpoint and starts its connection race.
+///
+/// Ref: `docs/implementation.md`, "Worker-bound construction and testability".
 async fn connect_with<R, D>(clock: &Clock, host: String, port: u16, resolver: &R, dialer: &D) -> Result<D::Stream>
 where
     R: Resolver + Sync,
@@ -306,16 +273,14 @@ where
     race_connections(clock, addresses, dialer).await
 }
 
-/// Resolves names on Arty's blocking thread pool instead of its asynchronous
-/// workers.
+/// Resolves host names on Arty's blocking pool.
 ///
-/// Dropping the returned future stops waiting and prevents later dialing. It
-/// does not cancel a lookup already submitted to the blocking pool. See
-/// `docs/implementation.md`, "Name resolution, address ordering, and
-/// deterministic failure identity".
+/// Cancellation stops the connection path but cannot cancel a submitted
+/// blocking lookup. Ref: `docs/implementation.md`, "Name resolution, address
+/// ordering, and deterministic failure identity".
 #[derive(Clone, Copy)]
 struct SystemResolver<'a> {
-    /// Borrowed scheduler cloned for each blocking resolution task.
+    /// Starts blocking lookup tasks.
     scheduler: &'a Scheduler,
 }
 
@@ -336,14 +301,14 @@ impl Resolver for SystemResolver<'_> {
     }
 }
 
-/// Collects resolver output and applies the non-empty address-set invariant.
+/// Builds a non-empty address set from resolver output.
 fn collect_socket_addrs(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<ResolvedAddresses> {
     ResolvedAddresses::try_new(addresses.collect())
 }
 
-/// Validates and orders raw resolver output within the blocking resolution task
-/// (see `docs/implementation.md`, "Name resolution, address ordering, and
-/// deterministic failure identity").
+/// Validates and orders resolver output before dialing.
+///
+/// Ref: `docs/implementation.md`, "Name resolution, address ordering, and deterministic failure identity".
 fn prepare_socket_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<ResolvedAddresses> {
     let addresses = collect_socket_addrs(addresses)?;
     Ok(ResolvedAddresses {
@@ -351,19 +316,16 @@ fn prepare_socket_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::
     })
 }
 
-/// Maps a blocking-task join failure to a runtime `HttpError` with recovery
-/// marked unavailable.
+/// Labels a blocking-task join failure as a runtime error.
 fn blocking_join_error(error: JoinError) -> HttpError {
     HttpError::other(error, RecoveryInfo::unavailable(), LABEL_RUNTIME)
 }
 
-/// Removes duplicate resolver results and interleaves IPv4 and IPv6 in attempt
-/// order.
+/// Removes duplicate addresses and interleaves address families.
 ///
-/// The first unique address selects the leading family. The function preserves
-/// order within each family and returns zero- or one-element inputs without
-/// extra allocation (see `docs/implementation.md`, "Name resolution, address
-/// ordering, and deterministic failure identity").
+/// The first unique address selects the leading family. Ref:
+/// `docs/implementation.md`, "Name resolution, address ordering, and
+/// deterministic failure identity".
 fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     if addresses.len() <= 1 {
         return addresses;
@@ -396,13 +358,9 @@ fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     addresses
 }
 
-/// Runs staggered Happy Eyeballs attempts over all resolved addresses.
+/// Races resolved addresses with staggered Happy Eyeballs attempts.
 ///
-/// The race delegates single-address inputs to `dial_single`, launches
-/// addresses after failure or timer expiry, records failures by attempt order,
-/// and drops losing attempts synchronously on success (see
-/// `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate
-/// cancellation").
+/// Ref: `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate cancellation".
 async fn race_connections<D>(clock: &Clock, addresses: ResolvedAddresses, dialer: &D) -> Result<D::Stream>
 where
     D: Dialer + Sync,
@@ -465,20 +423,14 @@ where
     Err(finish_failures(failures))
 }
 
-/// Reports whether another resolved address has not started.
-///
-/// The connection race uses this check to avoid a trailing stagger timer after
-/// the final launch.
+/// Reports whether the race still has an address to launch.
 const fn has_unlaunched_addresses(next: usize, address_count: usize) -> bool {
     next < address_count
 }
 
-/// Connects a single address without allocating race state.
+/// Connects one address without the multi-address race.
 ///
-/// This fast path preserves the aggregate `ConnectFailures` error shape for
-/// numeric literals and single-address DNS results (see
-/// `docs/implementation.md`, "Name resolution, address ordering, and
-/// deterministic failure identity").
+/// Ref: `docs/implementation.md`, "Name resolution, address ordering, and deterministic failure identity".
 async fn dial_single<D>(dialer: &D, address: SocketAddr) -> Result<D::Stream>
 where
     D: Dialer + Sync,
@@ -487,12 +439,12 @@ where
     dialer.connect(address).await.map_err(finish_single_failure)
 }
 
-/// Wraps one failure with the same public error shape used by a failed race.
+/// Builds the aggregate error for one failed attempt.
 fn finish_single_failure(error: AttemptFailure) -> HttpError {
     connect_failures(vec![error])
 }
 
-/// Starts one dial attempt and stores it in its attempt-order slot.
+/// Starts and retains one address attempt.
 fn launch<D>(attempts: &mut Attempts<D::Stream, D::Future>, index: usize, address: SocketAddr, dialer: &D)
 where
     D: Dialer,
@@ -502,15 +454,13 @@ where
     attempts.insert(index, dialer.connect(address));
 }
 
-/// Builds production connection attempts from borrowed worker state.
+/// Starts production attempts from the connector's worker state.
 ///
-/// Borrowing shared state avoids cloning the connector context while each
-/// attempt races (see `docs/implementation.md`, "Staggered Happy Eyeballs loop
-/// and immediate cancellation").
+/// Ref: `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate cancellation".
 struct MioDialer<'a> {
-    /// Registers each attempted socket with the worker's Mio driver.
+    /// Registers attempted sockets with the worker driver.
     context: &'a MioContext,
-    /// Socket settings copied into each connection attempt.
+    /// Socket settings copied into each attempt.
     options: SocketOptions,
 }
 
@@ -527,32 +477,28 @@ impl<'context> Dialer for MioDialer<'context> {
     }
 }
 
-/// Drives one Mio TCP connection from socket creation to ready stream.
+/// Owns one Mio TCP connection attempt.
 ///
-/// The future stages buffer options before registration, completes the
-/// nonblocking handshake, and applies `TCP_NODELAY` before producing a
-/// `MioStream` (see `docs/implementation.md`, "Socket option staging and
-/// nonblocking connect completion").
+/// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
+/// connect completion".
 struct MioConnectFuture<'a> {
-    /// Target address for this attempt.
+    /// Target address.
     address: SocketAddr,
-    /// Settings applied before registration and after connection completion.
+    /// Settings staged around registration.
     options: SocketOptions,
-    /// Ensures the registered stream has one owner throughout the attempt.
+    /// Carries registration ownership through the attempt.
     state: MioConnectState<'a>,
 }
 
-/// Tracks sole ownership of one Mio connection attempt.
+/// Tracks ownership during one Mio connection attempt.
 ///
-/// These states prevent duplicate registration ownership and repeated polling
-/// after completion (see `docs/implementation.md`, "Staggered Happy Eyeballs
-/// loop and immediate cancellation").
+/// Ref: `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate cancellation".
 enum MioConnectState<'a> {
-    /// Initial state containing the context used to create and register a socket.
+    /// Context ready to create a socket.
     Start(&'a MioContext),
-    /// Registered nonblocking socket awaiting handshake completion.
+    /// Registered socket awaiting handshake completion.
     Connecting(Registered<TcpStream>),
-    /// Terminal state entered after the future returns ready.
+    /// Terminal state after completion.
     Done,
 }
 
@@ -586,11 +532,10 @@ impl Future for MioConnectFuture<'_> {
     }
 }
 
-/// Creates, configures, and registers one nonblocking TCP connection.
+/// Creates and registers one nonblocking TCP connection.
 ///
-/// Buffer options are staged before registration, which uses read and write
-/// interest (see `docs/implementation.md`, "Socket option staging and
-/// nonblocking connect completion").
+/// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
+/// connect completion".
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn start_connection(
     context: &MioContext,
@@ -606,9 +551,10 @@ fn start_connection(
         .map_err(|error| AttemptFailure::from_registration(address, error))
 }
 
-/// Applies `TCP_NODELAY` and transfers the registration into a `MioStream`
-/// (see `docs/implementation.md`, "Socket option staging and nonblocking connect
-/// completion").
+/// Applies final socket settings and creates the stream.
+///
+/// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
+/// connect completion".
 fn finish_connection(
     registration: Registered<TcpStream>,
     address: SocketAddr,
@@ -625,7 +571,7 @@ fn finish_connection(
     Ok(MioStream::new(registration))
 }
 
-/// Applies configured receive and send buffer sizes through `socket2::SockRef`.
+/// Applies configured socket buffer sizes.
 fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> std::result::Result<(), SocketOptionFailure> {
     let stream = SockRef::from(stream);
     apply_buffer_options_with(
@@ -643,8 +589,7 @@ fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> std::resu
     )
 }
 
-/// Applies configured buffer sizes through injected operations for deterministic
-/// testing.
+/// Applies configured buffer sizes through injected operations.
 fn apply_buffer_options_with<E>(
     options: SocketOptions,
     set_recv: impl FnOnce(usize) -> std::result::Result<(), E>,
@@ -659,21 +604,20 @@ fn apply_buffer_options_with<E>(
     Ok(())
 }
 
-/// Waits for and verifies completion of a registered nonblocking TCP handshake.
+/// Waits for a registered TCP handshake to complete.
 fn poll_complete_connect(registration: &Registered<TcpStream>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
     poll_complete_connect_with(registration, context)
 }
 
-/// Supplies readiness and state inspection for connection completion.
+/// Exposes socket operations needed to complete a connection.
 ///
-/// The abstraction lets deterministic tests drive the retry loop without real
-/// sockets (see `docs/implementation.md`, "Socket option staging and nonblocking
-/// connect completion").
+/// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
+/// connect completion".
 trait ConnectSocket {
-    /// Polls the registration for write readiness.
+    /// Polls for write readiness.
     fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 
-    /// Inspects the socket state after write readiness.
+    /// Inspects the connection state after readiness.
     fn check_connect(&self) -> ConnectStep;
 }
 
@@ -691,12 +635,10 @@ impl ConnectSocket for Registered<TcpStream> {
     }
 }
 
-/// Polls readiness and socket state until the handshake completes.
+/// Polls readiness and socket state until connection completion.
 ///
-/// The loop retries interrupted checks immediately, waits for another readiness
-/// notification while the handshake remains pending, and applies a debug-only
-/// deterministic bound (see `docs/implementation.md`, "Socket option staging and
-/// nonblocking connect completion").
+/// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
+/// connect completion".
 fn poll_complete_connect_with(socket: &impl ConnectSocket, context: &mut Context<'_>) -> Poll<io::Result<()>> {
     #[cfg(debug_assertions)]
     let mut interrupts = 0_u8;
@@ -736,19 +678,19 @@ fn poll_complete_connect_with(socket: &impl ConnectSocket, context: &mut Context
 }
 
 #[derive(Debug)]
-/// Selects the next action after inspecting a nonblocking TCP connection.
+/// Selects the next action after a connection-state check.
 enum ConnectStep {
-    /// Completes the handshake after the peer address becomes available.
+    /// Completes the connection.
     Ready,
-    /// Repeats the socket-state check immediately after an interruption.
+    /// Repeats the state check.
     Retry,
-    /// Waits for another readiness notification.
+    /// Waits for readiness.
     Wait,
-    /// Completes the attempt with the supplied error.
+    /// Completes the attempt with an error.
     Fail(io::Error),
 }
 
-/// Classifies socket error and peer-address results into a connection step.
+/// Evaluates socket error and peer-address results.
 fn evaluate_connect_step(take_error: io::Result<Option<io::Error>>, peer_addr: impl FnOnce() -> io::Result<SocketAddr>) -> ConnectStep {
     match take_error {
         Ok(Some(error)) | Err(error) => return connect_step_from_error(error),
@@ -761,7 +703,7 @@ fn evaluate_connect_step(take_error: io::Result<Option<io::Error>>, peer_addr: i
     }
 }
 
-/// Classifies an error as an immediate retry, pending handshake, or failure.
+/// Maps a connection error to the next state-machine step.
 fn connect_step_from_error(error: io::Error) -> ConnectStep {
     if error.kind() == io::ErrorKind::Interrupted {
         ConnectStep::Retry
@@ -772,19 +714,19 @@ fn connect_step_from_error(error: io::Error) -> ConnectStep {
     }
 }
 
-/// Reports whether an I/O error represents an in-progress TCP handshake.
+/// Reports whether an I/O error means that connection remains pending.
 fn is_connect_pending(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotConnected) || is_in_progress(error)
 }
 
 #[cfg(unix)]
-/// Checks for the Unix in-progress connect error.
+/// Checks for the Unix in-progress connection code.
 fn is_in_progress(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::EINPROGRESS)
 }
 
 #[cfg(windows)]
-/// Checks for the Windows in-progress connect error.
+/// Checks for the Windows in-progress connection code.
 fn is_in_progress(error: &io::Error) -> bool {
     // Defined in Windows `WinError.h` under Windows Sockets Error Codes.
     const WSAEINPROGRESS: i32 = 10_036;
@@ -792,27 +734,25 @@ fn is_in_progress(error: &io::Error) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-/// Reports no platform-specific in-progress error on unsupported platforms.
+/// Reports no platform-specific connection code.
 const fn is_in_progress(_error: &io::Error) -> bool {
     false
 }
 
-/// Compacts attempt-order failure slots into the public aggregate error.
+/// Compacts indexed failures into the public aggregate.
 fn finish_failures(failures: Vec<Option<AttemptFailure>>) -> HttpError {
     connect_failures(failures.into_iter().flatten().collect())
 }
 
-/// Owns in-flight dial futures in resolved attempt order.
+/// Owns active dial futures in attempt order.
 ///
-/// The fixed-capacity slots let the connection race drop every losing future
-/// when it returns (see `docs/implementation.md`, "Staggered Happy Eyeballs loop
-/// and immediate cancellation").
+/// Ref: `docs/implementation.md`, "Staggered Happy Eyeballs loop and immediate cancellation".
 struct Attempts<T, F> {
-    /// In-flight futures indexed by resolved attempt order.
+    /// Active futures indexed by attempt order.
     slots: Vec<Option<F>>,
-    /// Number of occupied slots that can still produce a result.
+    /// Number of occupied slots.
     active: usize,
-    /// Binds stream output type `T` to the collection.
+    /// Relates the collection's stream type to its future output.
     _stream: PhantomData<fn() -> T>,
 }
 
@@ -820,7 +760,7 @@ impl<T, F> Attempts<T, F>
 where
     F: Future<Output = std::result::Result<T, AttemptFailure>> + Unpin,
 {
-    /// Allocates one bounded slot for every resolved address.
+    /// Allocates fixed storage for the resolved addresses.
     fn new(capacity: usize) -> Self {
         Self {
             // #[gamma::skip(expr.increment, reason = "Extra unused None slots are ignored by active-count tracking and flatten().")]
@@ -830,7 +770,7 @@ where
         }
     }
 
-    /// Inserts a newly launched future into a bounded attempt-order slot.
+    /// Stores a newly launched attempt.
     fn insert(&mut self, index: usize, future: F) {
         // The caller supplies one launch index for each allocated slot. That
         // index never reaches the number of addresses because the race checks
@@ -839,13 +779,12 @@ where
         self.active += 1;
     }
 
-    /// Waits until one active attempt completes or all attempts finish.
+    /// Waits for the next attempt result.
     async fn next(&mut self) -> Option<(usize, std::result::Result<T, AttemptFailure>)> {
         poll_fn(|cx| self.poll_next(cx)).await
     }
 
-    /// Polls occupied slots in attempt order and removes the next completed
-    /// future.
+    /// Polls active attempts and removes the next completed future.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, std::result::Result<T, AttemptFailure>)>> {
         if self.active == 0 {
             return Poll::Ready(None);
@@ -876,11 +815,7 @@ where
         reason = "the normal feature build re-exports this module while unit tests compile it privately"
     )
 )]
-/// Provides a scripted connector benchmark harness with a controlled clock.
-///
-/// The harness measures address ordering and Happy Eyeballs scheduling without
-/// operating-system DNS or socket I/O (see `docs/implementation.md`, "Scripted
-/// connection benchmark").
+/// Provides a controlled harness for connector benchmarks.
 pub mod benchmark {
     use std::any::type_name;
     use std::hint::black_box;
@@ -896,21 +831,18 @@ pub mod benchmark {
     use crate::connector::{Dialer, HAPPY_EYEBALLS_DELAY, ResolvedAddresses, Resolver, connect_with, order_addresses};
     use crate::error::{AttemptFailure, AttemptPhase};
 
-    /// Identifies a deterministic connector path exercised by the benchmark
-    /// harness.
+    /// Selects a deterministic connector benchmark path.
     #[derive(Clone, Copy, Debug)]
     pub enum Scenario {
-        /// Connects one address, which succeeds immediately.
+        /// Connects one address immediately.
         OneAddress,
-        /// Connects the first of two addresses, which succeeds immediately.
+        /// Completes the first address attempt immediately.
         TwoAddressesFirstSuccess,
-        /// Keeps the first address pending until the Happy Eyeballs stagger delay
-        /// launches the second address.
+        /// Launches the second address after the stagger delay.
         DelayedSecondLaunch,
-        /// Fails the first address immediately, then connects the second
-        /// address.
+        /// Fails the first address, then connects the second.
         FastFailureThenSuccess,
-        /// Fails both resolved addresses.
+        /// Fails every resolved attempt.
         AllFailures,
     }
 
@@ -954,17 +886,17 @@ pub mod benchmark {
         }
     }
 
-    /// Holds the prepared deterministic state for one benchmark iteration.
+    /// Retains the state for one benchmark iteration.
     pub struct Harness {
-        /// Selects the connection path for this iteration.
+        /// Selects the benchmark path.
         scenario: Scenario,
-        /// Advances the controlled clock in delayed-launch scenarios.
+        /// Advances the controlled clock.
         control: ClockControl,
-        /// Supplies deterministic time to the connector.
+        /// Supplies deterministic time.
         clock: Clock,
-        /// Produces the scenario's addresses without network access.
+        /// Produces scenario addresses.
         resolver: ScriptedResolver,
-        /// Produces the scenario's scripted connection attempts.
+        /// Produces scripted connection attempts.
         dialer: ScriptedDialer,
     }
 
@@ -977,7 +909,7 @@ pub mod benchmark {
     }
 
     impl Harness {
-        /// Creates a fresh harness for `scenario`.
+        /// Prepares a benchmark harness for one scenario.
         #[must_use]
         pub fn new(scenario: Scenario) -> Self {
             let control = ClockControl::new();
@@ -994,13 +926,13 @@ pub mod benchmark {
         }
     }
 
-    /// Retains the result and launch count from a benchmark iteration.
+    /// Retains one benchmark result.
     pub struct Output {
-        /// Keeps the prepared state alive through result retention.
+        /// Retains prepared fixtures.
         harness: Harness,
-        /// Stores the connector result.
+        /// Stores the scripted connector outcome.
         result: Result<usize>,
-        /// Stores the number of attempts started.
+        /// Counts started attempts.
         launches: usize,
     }
 
@@ -1015,19 +947,19 @@ pub mod benchmark {
     }
 
     impl Output {
-        /// Returns the number of address attempts started during the run.
+        /// Returns the number of attempts started.
         #[must_use]
         pub const fn launches(&self) -> usize {
             self.launches
         }
 
-        /// Reports whether the connector produced a stream.
+        /// Reports whether the run connected.
         #[must_use]
         pub const fn succeeded(&self) -> bool {
             self.result.is_ok()
         }
 
-        /// Passes the retained state and result through `black_box`.
+        /// Keeps the retained state and result observable to the benchmark.
         // #[gamma::skip(fn_value.unit, stmt.delete_call, reason = "Black-box retention intentionally has no observable behavior.")]
         pub fn retain(self) {
             black_box(self.harness);
@@ -1035,12 +967,11 @@ pub mod benchmark {
         }
     }
 
-    /// Runs one scripted connector benchmark iteration synchronously.
+    /// Runs one connector benchmark iteration.
     ///
     /// # Panics
     ///
-    /// Panics if a scenario remains pending after its configured clock
-    /// advance.
+    /// Panics if the scenario remains pending after any configured time advance.
     #[must_use]
     pub fn run(harness: Harness) -> Output {
         let scenario = harness.scenario;
@@ -1065,8 +996,7 @@ pub mod benchmark {
         Output { harness, result, launches }
     }
 
-    /// Polls a benchmark future to completion, advancing the controlled clock
-    /// once when the scenario requires a stagger delay.
+    /// Polls a benchmark future and advances time when the scenario requires it.
     pub(super) fn poll_benchmark<T>(scenario: Scenario, control: &ClockControl, mut future: Pin<&mut impl Future<Output = T>>) -> T {
         match poll(future.as_mut()) {
             Poll::Ready(output) => output,
@@ -1078,13 +1008,13 @@ pub mod benchmark {
         }
     }
 
-    /// Polls a scripted future with a no-op waker.
+    /// Polls a future with a no-op waker.
     fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
         future.poll(&mut Context::from_waker(Waker::noop()))
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    /// Extracts a ready benchmark result or reports an unexpected pending state.
+    /// Extracts a ready benchmark result.
     fn expect_ready<T>(scenario: Scenario, poll: Poll<T>) -> T {
         match poll {
             Poll::Ready(value) => value,
@@ -1094,7 +1024,7 @@ pub mod benchmark {
 
     #[expect(clippy::panic, reason = "benchmark scripts fail fast when production behavior changes")]
     #[cfg_attr(coverage_nightly, coverage(off))]
-    /// Panics with the scenario's reason for remaining pending.
+    /// Reports an unexpected pending benchmark state.
     fn unexpected_pending(scenario: Scenario) -> ! {
         panic!(
             "scenario {scenario:?} remained pending even though {}",
@@ -1102,9 +1032,9 @@ pub mod benchmark {
         )
     }
 
-    /// Resolves benchmark host names from the selected scenario.
+    /// Supplies addresses selected by the benchmark scenario.
     struct ScriptedResolver {
-        /// Selects the ordered addresses returned by the resolver.
+        /// Selects ordered resolver output.
         scenario: Scenario,
     }
 
@@ -1119,25 +1049,22 @@ pub mod benchmark {
         }
     }
 
-    /// Describes the outcome of one deterministic benchmark attempt.
+    /// Selects one scripted attempt outcome.
     #[derive(Clone, Copy, Debug)]
     enum AttemptScript {
-        /// Keeps the attempt pending until the connector cancels it.
+        /// Keeps the attempt pending.
         Pending,
-        /// Completes the attempt successfully.
+        /// Completes successfully.
         Success,
-        /// Completes the attempt with a connection failure.
+        /// Completes with a connection failure.
         Failure,
     }
 
-    /// Starts benchmark attempts in scripted scenario order.
+    /// Starts benchmark attempts in script order.
     struct ScriptedDialer {
-        /// Defines the result of each attempt in launch order.
+        /// Selects results in launch order.
         scripts: &'static [AttemptScript],
-        /// Counts launches for a same-thread benchmark observation after polling.
-        ///
-        /// Relaxed ordering is sufficient because this counter does not publish
-        /// other state and is never used to synchronize the benchmark's polling.
+        /// Counts launches after synchronous benchmark polling.
         launches: AtomicUsize,
     }
 
@@ -1161,18 +1088,18 @@ pub mod benchmark {
         clippy::panic,
         reason = "benchmark scripts fail fast when connector launches exceed the scenario definition"
     )]
-    /// Panics when a connector launch exceeds the configured scripts.
+    /// Reports a launch that exceeds the scenario script.
     fn script_overflow(script_count: usize, index: usize, address: SocketAddr) -> ! {
         panic!("the scenario contains only {script_count} scripts and cannot launch attempt {index} for {address}")
     }
 
-    /// Represents one scripted in-progress connection.
+    /// Represents one scripted connection attempt.
     struct ScriptedAttempt {
-        /// Records the target address for failure diagnostics.
+        /// Target used in failure diagnostics.
         address: SocketAddr,
-        /// Identifies the stream returned on success.
+        /// Value returned on success.
         index: usize,
-        /// Selects the result produced by this future.
+        /// Selects the produced result.
         script: AttemptScript,
     }
 
@@ -1967,7 +1894,7 @@ mod tests {
         future.poll(&mut Context::from_waker(waker))
     }
 
-    /// Records wakes in single-threaded connection-loop tests.
+    /// Counts wakes in connection-loop tests.
     #[derive(Default)]
     struct WakeCounter(AtomicUsize);
 
@@ -1987,9 +1914,9 @@ mod tests {
         }
     }
 
-    /// Extends scripted polls with deterministic ready-value extraction.
+    /// Extracts values from scripted polls.
     trait PollReadyExt<T> {
-        /// Extracts a ready value and fails the test on `Pending`.
+        /// Fails the test if the poll remains pending.
         fn unwrap_ready(self) -> T;
     }
 
@@ -2002,11 +1929,11 @@ mod tests {
         }
     }
 
-    /// Scripts readiness and socket-state results for connection-loop tests.
+    /// Supplies scripted readiness and connection state.
     struct ScriptedConnectSocket {
-        /// Readiness results consumed in polling order.
+        /// Results consumed in readiness order.
         readiness: RefCell<VecDeque<Poll<io::Result<()>>>>,
-        /// Socket-state results consumed after successful readiness.
+        /// Results consumed after readiness succeeds.
         steps: RefCell<VecDeque<ConnectStep>>,
     }
 
@@ -2034,12 +1961,12 @@ mod tests {
         }
     }
 
-    /// Produces scripted DNS results while recording resolver requests.
+    /// Produces scripted DNS results and records requests.
     #[derive(Clone)]
     struct ScriptedResolver {
-        /// One-shot result consumed by the next request.
+        /// One-shot resolver result.
         result: Arc<Mutex<Option<Result<ResolvedAddresses>>>>,
-        /// Hosts and ports supplied to the resolver.
+        /// Resolver requests observed by tests.
         calls: Arc<Mutex<Vec<(String, u16)>>>,
     }
 
@@ -2084,24 +2011,24 @@ mod tests {
         }
     }
 
-    /// Selects the result produced by the next scripted connection attempt.
+    /// Selects one scripted connection result.
     enum AttemptScript {
-        /// Produces a future that remains pending until dropped.
+        /// Produces a future that stays pending.
         Pending(ManualAttemptFuture),
-        /// Produces the supplied stream value.
+        /// Produces a stream value.
         Success(&'static str),
-        /// Produces an error in the selected connection phase.
+        /// Produces an error in a selected phase.
         Failure(AttemptPhase, io::ErrorKind),
-        /// Produces an error after the selected number of pending polls.
+        /// Produces an error after pending polls.
         FailureAfterPolls(usize, AttemptPhase, io::ErrorKind),
     }
 
-    /// Delivers connection scripts and records each launched address.
+    /// Delivers scripts and records launched addresses.
     #[derive(Clone)]
     struct ScriptedDialer {
-        /// Remaining scripts in launch order.
+        /// Remaining scripts.
         scripts: Arc<Mutex<VecDeque<AttemptScript>>>,
-        /// Launched addresses used by assertions.
+        /// Addresses observed by tests.
         launches: Arc<Mutex<Vec<SocketAddr>>>,
     }
 
@@ -2150,17 +2077,17 @@ mod tests {
         }
     }
 
-    /// Converts a scripted connection outcome into a future.
+    /// Stores a scripted connection future's state.
     enum ScriptedAttemptFuture {
-        /// Delegates to a manually controlled pending future.
+        /// Delegates to a controlled pending future.
         Pending(ManualAttemptFuture),
-        /// Holds an immediate one-shot result.
+        /// Holds an immediate result.
         Ready(Option<std::result::Result<&'static str, AttemptFailure>>),
-        /// Delays one scripted failure for a fixed number of polls.
+        /// Delays a scripted failure.
         FailureAfterPolls {
-            /// Remaining polls before the failure becomes ready.
+            /// Polls remaining before failure.
             pending_polls: usize,
-            /// One-shot failure produced after pending polls finish.
+            /// Failure produced when polling completes.
             failure: Option<std::result::Result<&'static str, AttemptFailure>>,
         },
     }
@@ -2184,9 +2111,9 @@ mod tests {
         }
     }
 
-    /// Creates a pending attempt and observes its destruction.
+    /// Creates a pending attempt and records destruction.
     struct ManualAttempt {
-        /// Shared count of destruction observations for this handle's future.
+        /// Destruction count shared with the future.
         dropped: Arc<AtomicUsize>,
     }
 
@@ -2211,9 +2138,9 @@ mod tests {
         }
     }
 
-    /// Remains pending and records its destruction for connection-race tests.
+    /// Remains pending until dropped and records destruction.
     struct ManualAttemptFuture {
-        /// Shared destruction counter updated without locking.
+        /// Destruction count shared with the handle.
         dropped: Arc<AtomicUsize>,
     }
 
