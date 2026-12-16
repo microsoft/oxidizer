@@ -333,6 +333,10 @@ impl<T> QueueShared<T> {
         let mut status = state.published & !STATUS_FULL;
         if state.values.is_empty() {
             status &= !STATUS_NONEMPTY;
+            // `pop_front` leaves the head of an emptied deque after the taken
+            // value, so a queue that drains after each value walks through its
+            // whole buffer. `clear` moves the head back to the first slot.
+            state.values.clear();
         }
         self.publish_flags(state, status);
         Some((value, sender))
@@ -2290,6 +2294,17 @@ mod tests {
         let sending = Box::pin(sender.send_async(4)).as_mut().poll(&mut context);
         assert!(matches!(sending, Poll::Ready(Err(error)) if error.is_closed()));
         assert_eq!(crate::sync::effects::take().locks, 0);
+    }
+
+    #[test]
+    fn drained_queue_reuses_its_first_slot() {
+        let (sender, receiver) = super::bounded::<u32>(4);
+        let front = || std::ptr::from_ref(sender.shared.state().values.front().unwrap()).addr();
+        sender.try_send(1).unwrap();
+        let first = front();
+        assert_eq!(receiver.try_recv(), Ok(1));
+        sender.try_send(2).unwrap();
+        assert_eq!(front(), first);
     }
 
     #[test]
