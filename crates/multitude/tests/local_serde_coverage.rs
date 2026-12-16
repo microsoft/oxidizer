@@ -1944,6 +1944,108 @@ fn local_tagged_numeric_and_boolean_map_keys_match_format_scalar_rules() {
     }
 }
 
+#[test]
+fn local_tagged_map_keys_support_newtype_option_and_enum_wrappers() {
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, LocalDeserializeIn)]
+    struct Key(u32);
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, LocalDeserializeIn)]
+    enum KeyKind {
+        Alpha,
+        Beta,
+    }
+
+    let arena = LocalArena::new();
+
+    for (key, expected) in [
+        (LocalTaggedContent::Newtype(Box::new(LocalTaggedContent::Str("7"))), Key(7)),
+        (LocalTaggedContent::Str("8"), Key(8)),
+    ] {
+        let actual = <BTreeMap<Key, u8> as LocalDeserializeIn<'_, _>>::deserialize_in(
+            &arena,
+            LocalTaggedContent::Map(vec![(key, LocalTaggedContent::U8(1))]).into_deserializer::<ValueError>(),
+        )
+        .unwrap();
+        assert_eq!(actual, BTreeMap::from([(expected, 1)]));
+    }
+
+    for (key, expected) in [
+        (LocalTaggedContent::None, None),
+        (LocalTaggedContent::Unit, None),
+        (LocalTaggedContent::Some(Box::new(LocalTaggedContent::Str("9"))), Some(9)),
+        (LocalTaggedContent::Str("11"), Some(11)),
+    ] {
+        let actual = <BTreeMap<Option<u32>, u8> as LocalDeserializeIn<'_, _>>::deserialize_in(
+            &arena,
+            LocalTaggedContent::Map(vec![(key, LocalTaggedContent::U8(1))]).into_deserializer::<ValueError>(),
+        )
+        .unwrap();
+        assert_eq!(actual, BTreeMap::from([(expected, 1)]));
+    }
+
+    let enum_map = <BTreeMap<KeyKind, u8> as LocalDeserializeIn<'_, _>>::deserialize_in(
+        &arena,
+        LocalTaggedContent::Map(vec![(LocalTaggedContent::Str("Beta"), LocalTaggedContent::U8(4))]).into_deserializer::<ValueError>(),
+    )
+    .unwrap();
+    assert_eq!(enum_map, BTreeMap::from([(KeyKind::Beta, 4)]));
+}
+
+#[cfg(feature = "serde_json")]
+#[test]
+fn local_tagged_json_map_keys_support_newtype_option_and_enum_wrappers() {
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, LocalDeserializeIn)]
+    struct Key(u32);
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, LocalDeserializeIn)]
+    enum KeyKind {
+        Alpha,
+        Beta,
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(tag = "kind")]
+    enum Tagged {
+        Newtypes { entries: BTreeMap<Key, u8> },
+        Enums { entries: BTreeMap<KeyKind, u8> },
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(untagged)]
+    enum Untagged {
+        Nested { entries: BTreeMap<Option<Key>, u8> },
+    }
+
+    let arena = LocalArena::new();
+    let tagged = arena
+        .deserialize_json::<Tagged, _>(r#"{"kind":"Newtypes","entries":{"1":2}}"#)
+        .unwrap();
+    assert_eq!(
+        tagged,
+        Tagged::Newtypes {
+            entries: BTreeMap::from([(Key(1), 2)])
+        }
+    );
+
+    let tagged = arena
+        .deserialize_json::<Tagged, _>(r#"{"kind":"Enums","entries":{"Alpha":3}}"#)
+        .unwrap();
+    assert_eq!(
+        tagged,
+        Tagged::Enums {
+            entries: BTreeMap::from([(KeyKind::Alpha, 3)])
+        }
+    );
+
+    let untagged = arena.deserialize_json::<Untagged, _>(r#"{"entries":{"5":6}}"#).unwrap();
+    assert_eq!(
+        untagged,
+        Untagged::Nested {
+            entries: BTreeMap::from([(Some(Key(5)), 6)])
+        }
+    );
+}
+
 #[cfg(feature = "utf16")]
 #[test]
 fn local_utf16_adapters_cover_all_string_callbacks() {

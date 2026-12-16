@@ -810,10 +810,50 @@ where
     deserialize_key_number!(deserialize_f32, visit_f32, f32);
     deserialize_key_number!(deserialize_f64, visit_f64, f64);
 
+    fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::None | LocalTaggedContent::Unit => visitor.visit_none(),
+            LocalTaggedContent::Some(value) => visitor.visit_some(LocalTaggedKeyDeserializer {
+                content: *value,
+                marker: PhantomData,
+            }),
+            content => visitor.visit_some(LocalTaggedKeyDeserializer {
+                content,
+                marker: PhantomData,
+            }),
+        }
+    }
+
+    fn deserialize_newtype_struct<V>(self, _name: &'static str, visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        match self.content {
+            LocalTaggedContent::Newtype(value) => visitor.visit_newtype_struct(LocalTaggedKeyDeserializer {
+                content: *value,
+                marker: PhantomData,
+            }),
+            content => visitor.visit_newtype_struct(LocalTaggedKeyDeserializer {
+                content,
+                marker: PhantomData,
+            }),
+        }
+    }
+
+    fn deserialize_enum<V>(self, name: &'static str, variants: &'static [&'static str], visitor: V) -> Result<V::Value, E>
+    where
+        V: Visitor<'de>,
+    {
+        self.content.into_deserializer::<E>().deserialize_enum(name, variants, visitor)
+    }
+
     serde::forward_to_deserialize_any! {
         char str string
-        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
-        map struct enum identifier ignored_any
+        bytes byte_buf unit unit_struct seq tuple tuple_struct
+        map struct identifier ignored_any
     }
 }
 
