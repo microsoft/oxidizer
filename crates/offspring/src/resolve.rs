@@ -35,16 +35,29 @@ impl Resolution<'_> {
         }
 
         if self.has_separator() {
-            // `Path::join` keeps an absolute program as it is.
-            let path = self.base_dir.join(self.program);
+            let path = self.join_to_base(self.program);
             return self.candidates(&path).into_iter().find(|candidate| is_executable(candidate));
         }
 
         // A relative entry is relative to the working directory of the child.
         self.path_entries()
             .into_iter()
-            .flat_map(|dir| self.candidates(&self.base_dir.join(dir).join(self.program)))
+            .flat_map(|dir| self.candidates(&self.join_to_base(dir.as_os_str()).join(self.program)))
             .find(|candidate| is_executable(candidate))
+    }
+
+    /// Joins `path` to the base directory, and keeps an absolute `path` as it is.
+    ///
+    /// `Path::join` uses the rules of the host. A Windows drive or root path
+    /// is also kept on another host, so that the Windows rules give the same
+    /// result on every host.
+    fn join_to_base(&self, path: &OsStr) -> PathBuf {
+        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "On a Windows host, Path::join also keeps a drive or root path, and a Unix rule path never has a drive.")]
+        if self.windows && is_windows_rooted(path) {
+            PathBuf::from(path)
+        } else {
+            self.base_dir.join(path)
+        }
     }
 
     fn candidates(&self, path: &Path) -> Vec<PathBuf> {
@@ -68,17 +81,13 @@ impl Resolution<'_> {
         let Some(path) = self.path else {
             return Vec::new();
         };
-        let separator = if self.windows { ';' } else { ':' };
-        match path.to_str() {
-            Some(text) => text
-                .split(separator)
-                .map(|entry| if self.windows { entry.trim_matches('"') } else { entry })
-                .filter(|entry| !entry.is_empty())
-                .map(PathBuf::from)
-                .collect(),
+        let entries = match path.to_str() {
+            Some(text) if self.windows => split_windows_path(text),
+            Some(text) => text.split(':').map(str::to_owned).collect(),
             // Only a host value can be invalid Unicode, so the host rule applies.
-            None => std::env::split_paths(path).filter(|entry| !entry.as_os_str().is_empty()).collect(),
-        }
+            None => return std::env::split_paths(path).filter(|entry| !entry.as_os_str().is_empty()).collect(),
+        };
+        entries.into_iter().filter(|entry| !entry.is_empty()).map(PathBuf::from).collect()
     }
 
     fn has_separator(&self) -> bool {
@@ -87,6 +96,30 @@ impl Resolution<'_> {
             .iter()
             .any(|byte| *byte == b'/' || (self.windows && (*byte == b'\\' || *byte == b':')))
     }
+}
+
+/// Splits a Windows `PATH` at `;`, except inside double quotes, and removes the quotes.
+///
+/// This is the rule of `std::env::split_paths` on Windows.
+fn split_windows_path(text: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut entry = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => entries.push(std::mem::take(&mut entry)),
+            _ => entry.push(c),
+        }
+    }
+    entries.push(entry);
+    entries
+}
+
+/// Returns `true` if `path` starts with a root or a drive, by the Windows rules.
+fn is_windows_rooted(path: &OsStr) -> bool {
+    let bytes = path.as_encoded_bytes();
+    matches!(bytes.first(), Some(b'\\' | b'/')) || bytes.get(1) == Some(&b':')
 }
 
 /// Returns `true` if the last component of `path` has an extension, by the Windows rules.
@@ -219,12 +252,12 @@ mod tests {
     #[test]
     fn windows_drive_prefix_makes_a_path() {
         // A path is never searched in `PATH`, even without a slash.
-        let expected = Path::new("C:/work").join("C:tool.exe");
-        let expected = expected.to_str().unwrap();
-        assert!(resolve(&windows("C:tool", None, false), &[expected]).is_some());
+        assert_eq!(
+            resolve(&windows("C:tool", None, false), &["C:tool.exe"]).as_deref(),
+            Some("C:tool.exe")
+        );
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_absolute_paths_are_kept() {
         assert_eq!(
@@ -232,9 +265,30 @@ mod tests {
             Some("C:/x/tool.exe")
         );
         assert_eq!(
-            resolve(&windows("\\x\\tool.exe", None, false), &["C:\\x\\tool.exe"]).as_deref(),
-            Some("C:/x/tool.exe")
+            resolve(&windows("\\x\\tool.exe", None, false), &["\\x\\tool.exe"]).as_deref(),
+            Some("/x/tool.exe")
         );
+    }
+
+    #[test]
+    fn windows_path_keeps_quoted_separators_and_joins_relative_entries() {
+        let resolution = windows("git", Some("\"C:/a;b\";rel"), false);
+        assert_eq!(resolve(&resolution, &["C:/a;b/git.exe"]).as_deref(), Some("C:/a;b/git.exe"));
+        assert_eq!(resolve(&resolution, &["C:/a/git.exe", "b/git.exe"]), None);
+        assert_eq!(
+            resolve(&resolution, &["C:/work/rel/git.exe"]).as_deref(),
+            Some("C:/work/rel/git.exe")
+        );
+    }
+
+    #[test]
+    fn windows_rooted_paths_have_a_root_or_a_drive() {
+        for rooted in ["\\x", "/x", "C:x", "C:\\x"] {
+            assert!(is_windows_rooted(OsStr::new(rooted)), "{rooted}");
+        }
+        for relative in ["x", ":x", "Cx:", ""] {
+            assert!(!is_windows_rooted(OsStr::new(relative)), "{relative}");
+        }
     }
 
     #[test]

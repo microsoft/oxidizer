@@ -123,10 +123,11 @@ impl Captured {
         self.omitted_len() > 0
     }
 
-    /// Returns `false` if the stream was still open when the run completed.
+    /// Returns `false` if Offspring did not read the whole stream.
     ///
-    /// This occurs when a process outside the container keeps the pipe open.
-    /// The result then holds the bytes that arrived before the run completed.
+    /// This occurs when a process outside the container keeps the pipe open
+    /// after the run, or when a read from the pipe fails. The result then
+    /// holds the bytes that arrived before that point.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.complete
@@ -233,6 +234,7 @@ impl CaptureBuffer {
 pub(crate) struct CaptureSink {
     buffer: Mutex<CaptureBuffer>,
     done: AtomicBool,
+    failed: AtomicBool,
 }
 
 impl CaptureSink {
@@ -240,6 +242,7 @@ impl CaptureSink {
         Self {
             buffer: Mutex::new(CaptureBuffer::new(limit)),
             done: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
         }
     }
 
@@ -248,7 +251,8 @@ impl CaptureSink {
         self.lock().push(data);
     }
 
-    /// Reads `reader` to its end. A read error ends the stream.
+    /// Reads `reader` to its end. A read error ends the stream, and the
+    /// capture is then incomplete.
     pub(crate) fn drain(&self, mut reader: impl Read) {
         // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only the bytes that a read writes are pushed, so the initial value is never seen.")]
         let mut chunk = [0_u8; 8192];
@@ -258,7 +262,10 @@ impl CaptureSink {
                 Ok(0) => break,
                 Ok(read) => self.push(&chunk[..read]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => break,
+                Err(_) => {
+                    self.failed.store(true, Ordering::Release);
+                    break;
+                }
             }
         }
         self.done.store(true, Ordering::Release);
@@ -269,7 +276,7 @@ impl CaptureSink {
     }
 
     pub(crate) fn snapshot(&self) -> Captured {
-        let complete = self.is_done();
+        let complete = self.is_done() && !self.failed.load(Ordering::Acquire);
         self.lock().snapshot(complete)
     }
 
@@ -404,8 +411,20 @@ mod tests {
             Ok(b"never".to_vec()),
         ]));
         let captured = sink.snapshot();
-        assert!(captured.is_complete());
+        // The read error lost the rest of the stream.
+        assert!(sink.is_done());
+        assert!(!captured.is_complete());
         assert_eq!(captured.to_bytes(), b"onetwo");
+    }
+
+    #[test]
+    fn sink_that_reaches_end_is_complete() {
+        let sink = CaptureSink::new(CaptureLimit::default());
+        sink.drain(ScriptedReader(vec![
+            Ok(b"one".to_vec()),
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+        ]));
+        assert!(sink.snapshot().is_complete());
     }
 
     #[test]

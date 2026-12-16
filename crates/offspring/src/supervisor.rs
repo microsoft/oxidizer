@@ -243,15 +243,17 @@ fn wait(platform: &dyn Platform, process: &mut dyn Process, command: &Command) -
 }
 
 /// Waits up to `grace_period` for the captured streams to close.
+///
+/// A grace period too long for the clock has no limit, as in `wait`.
 fn wait_for_streams(platform: &dyn Platform, sinks: &Sinks, grace_period: Duration) {
     let clock = platform.clock();
-    let Some(until) = clock.instant().checked_add(grace_period) else {
-        return;
-    };
+    let until = clock.instant().checked_add(grace_period);
     // #[gamma::skip(logical.and_remove_right, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
     // #[gamma::skip(relational.lt_to_le, tag = "timeout", reason = "The mutant pauses zero time at the end of the grace period, so fake time stops and the test hangs.")]
-    while !sinks.all_done() && clock.instant() < until {
-        let pause = until.saturating_duration_since(clock.instant()).min(POLL_INTERVAL);
+    while !sinks.all_done() && until.is_none_or(|until| clock.instant() < until) {
+        let pause = until.map_or(POLL_INTERVAL, |until| {
+            until.saturating_duration_since(clock.instant()).min(POLL_INTERVAL)
+        });
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
         platform.pause(pause);
     }
@@ -487,6 +489,94 @@ mod tests {
         let command = Command::new("tool").grace_period(Duration::from_millis(5));
         let (_, elapsed) = fake_run(&fake, &command);
         assert_eq!(elapsed, Duration::from_millis(5));
+    }
+
+    /// A platform whose child exits at once and closes stdout after `close_after` of fake time.
+    #[derive(Debug)]
+    struct LateClose {
+        control: ClockControl,
+        clock: SimpleClock,
+        start: Instant,
+        close_after: Duration,
+        sink: Arc<std::sync::Mutex<Option<Arc<CaptureSink>>>>,
+    }
+
+    impl Platform for LateClose {
+        fn is_windows(&self) -> bool {
+            false
+        }
+
+        fn parent_env(&self) -> Vec<EnvVar> {
+            vec![("PATH".into(), "/bin".into())]
+        }
+
+        fn current_dir(&self) -> io::Result<PathBuf> {
+            Ok(PathBuf::from("/cwd"))
+        }
+
+        fn is_executable(&self, _path: &Path) -> bool {
+            true
+        }
+
+        fn is_dir(&self, _path: &Path) -> bool {
+            true
+        }
+
+        fn spawn(&self, _request: &SpawnRequest) -> io::Result<Box<dyn Process>> {
+            Ok(Box::new(LateCloseProcess(Arc::clone(&self.sink))))
+        }
+
+        fn clock(&self) -> &SimpleClock {
+            &self.clock
+        }
+
+        fn pause(&self, duration: Duration) {
+            self.control.advance(duration);
+            if self.clock.instant() - self.start >= self.close_after
+                && let Some(sink) = self.sink.lock().unwrap().take()
+            {
+                sink.drain(io::empty());
+            }
+        }
+    }
+
+    struct LateCloseProcess(Arc<std::sync::Mutex<Option<Arc<CaptureSink>>>>);
+
+    impl Process for LateCloseProcess {
+        fn start_stdin(&mut self, _bytes: Vec<u8>) {}
+
+        fn start_capture(&mut self, _stream: Stream, sink: Arc<CaptureSink>) {
+            *self.0.lock().unwrap() = Some(sink);
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(Some(ExitStatus::from_code(0)))
+        }
+
+        fn terminate(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unlimited_grace_period_waits_for_streams() {
+        let control = ClockControl::new();
+        let clock = control.to_simple_clock();
+        let platform = LateClose {
+            start: clock.instant(),
+            control,
+            clock,
+            close_after: Duration::from_mins(1),
+            sink: Arc::default(),
+        };
+        let command = Command::new("tool").stderr(crate::Stdio::null()).grace_period(Duration::MAX);
+        let output = run(&platform, &command).unwrap();
+        assert!(output.stdout().is_complete());
+        assert_eq!(platform.clock.instant() - platform.start, Duration::from_mins(1));
     }
 
     #[test]

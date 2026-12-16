@@ -181,8 +181,9 @@ the operating system. These rules apply:
   parent.
 - Otherwise, Offspring searches the `PATH` entries of the child environment, in
   sequence. It skips empty entries. A relative entry is relative to the working
-  directory of the child. It does not search the directory of the running
-  executable or the working directory.
+  directory of the child. On Windows, a `;` inside double quotes is part of the
+  entry, as in `std::env::split_paths`. It does not search the directory of the
+  running executable or the working directory.
 - On Windows, a bare name gets the extensions `.exe` and `.com`. Scripts with
   the extensions `.cmd` and `.bat` are found only if you call
   `Command::allow_scripts`. The standard library escapes the arguments of
