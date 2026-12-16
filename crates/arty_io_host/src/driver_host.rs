@@ -652,8 +652,7 @@ mod tests {
     fn context_error_unavailable_display_explains_initialization_failure() {
         let message = ContextError::<StdIoError>::Unavailable.to_string();
 
-        assert!(message.contains("unavailable"));
-        assert!(message.contains("initialization failed"));
+        assert_eq!(message, "I/O context is unavailable because initialization failed");
     }
 
     #[test]

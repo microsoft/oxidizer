@@ -3,7 +3,8 @@
 
 //! I/O access from ordinary threads and non-Arty runtimes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use crate::*;
 
@@ -72,6 +73,86 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     assert!(scenario.option_workers().is_empty());
     runtime.stop().unwrap();
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
+}
+
+/// Options that must stay on the worker where the provider creates them.
+struct NonSendOptions {
+    local: Rc<Cell<usize>>,
+    provider_thread: thread::ThreadId,
+}
+
+static_assertions::assert_not_impl_any!(NonSendOptions: Send, Clone);
+
+/// A sendable context that records where its non-send options were consumed.
+#[derive(Clone)]
+struct NonSendOptionsContext {
+    consumed_value: usize,
+    provider_thread: thread::ThreadId,
+    constructor_thread: thread::ThreadId,
+}
+
+impl ThreadAware for NonSendOptionsContext {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+impl IoContext for NonSendOptionsContext {
+    type ContextOptions = NonSendOptions;
+    type Driver = NonSendOptionsDriver;
+
+    fn new(options: Self::ContextOptions) -> Self {
+        options.local.set(options.local.get() + 1);
+        Self {
+            consumed_value: options.local.get(),
+            provider_thread: options.provider_thread,
+            constructor_thread: thread::current().id(),
+        }
+    }
+
+    fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+        Ok(NonSendOptionsDriver)
+    }
+}
+
+/// A no-op driver for the non-send options dispatch test.
+struct NonSendOptionsDriver;
+
+impl Driver for NonSendOptionsDriver {
+    fn waker(&self) -> Waker {
+        Waker::noop().clone()
+    }
+
+    fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn shutdown(self) -> Result<(), DriverError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn non_send_options_are_constructed_and_consumed_on_assigned_worker() {
+    let runtime = runtime(1);
+    let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
+    let worker = cx.thread().id();
+
+    let context = thread::spawn(move || {
+        cx.io()
+            .context::<NonSendOptionsContext>(|| {
+                Ok(NonSendOptions {
+                    local: Rc::new(Cell::new(0)),
+                    provider_thread: thread::current().id(),
+                })
+            })
+            .unwrap()
+    })
+    .join()
+    .unwrap();
+
+    assert_eq!(context.provider_thread, worker);
+    assert_eq!(context.constructor_thread, worker);
+    assert_eq!(context.consumed_value, 1);
+    runtime.stop().unwrap();
 }
 
 #[test]
