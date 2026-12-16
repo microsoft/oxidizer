@@ -223,6 +223,8 @@ Apply these rules:
 
 Do not compile a shared helper module under `tests/` into multiple integration test binaries. Use a shared support crate instead.
 
+Prefer a dedicated `publish = false` `foo_testing` crate, or `private-test-util` on a private crate, over merging integration test binaries with different feature requirements. Merge integration test binaries only when all consumers have the exact same Cargo `required-features`. Do not gate test cases in an integration test binary with `#[cfg(feature = "...")]`, because this hides skipped tests when the feature is disabled. Declare feature requirements with Cargo `[[test]] required-features` instead.
+
 Markers: Expected: customer-facing fakes behind a non-default `test-util` feature on a public API crate, `pub` test helpers in a `publish = false` testing-only crate, or `pub` helpers behind `private-test-util` on a private API crate. Violations: other test-only `pub` items on a public API crate outside `#[cfg(test)]`, or test features enabled by `default =` in `[features]`.
 
 ### Runtime
