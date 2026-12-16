@@ -87,7 +87,7 @@
 //! [#3644](https://github.com/tokio-rs/tracing/issues/3644).
 
 #[cfg(test)]
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 pub use bridge::EnrichedTracingBridge;
 

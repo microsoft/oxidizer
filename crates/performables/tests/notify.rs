@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use performables::sync::notify::Notify;
 use performables::sync::{Async, Sync};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });
 
@@ -250,5 +250,4 @@ fn notification_types_and_future_are_send_and_sync() {
     send(notify.wait_async());
     assert!(format!("{notify:?}").contains("Notify"));
 }
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::waker as waker_support;

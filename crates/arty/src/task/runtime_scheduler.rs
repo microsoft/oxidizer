@@ -198,7 +198,7 @@ mod tests {
     use std::task::Waker;
     use std::thread::{self, ThreadId};
 
-    use testing_aids::TEST_TIMEOUT;
+    use testing::TEST_TIMEOUT;
 
     use super::*;
     use crate::runtime::Runtime;

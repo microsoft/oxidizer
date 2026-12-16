@@ -200,7 +200,7 @@ In example code, prefer `.expect()` unless it gets too verbose - `.unwrap()` is 
 
 How to test `tracing` output without cross-test pollution. In packages that declare
 a direct normal or dev-dependency on `tracing`, every Cargo unit-test and
-integration-test executable must invoke `testing_aids::init_tracing!()` before tests run.
+integration-test executable must invoke `testing::init_tracing!()` before tests run.
 Also initialize specific targets that explicitly test or capture tracing through a
 dependency. Build-only and procedural-macro host dependencies do not qualify a consumer.
 Apply the rule across declared features and platforms. Transitive presence alone

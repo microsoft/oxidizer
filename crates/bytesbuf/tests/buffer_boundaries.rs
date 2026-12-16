@@ -3,7 +3,7 @@
 
 //! Tests buffer ranges, writes, reads, and shared memory lifetimes.
 
-#![cfg(all(test, feature = "test-util"))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 #[cfg(not(miri))]
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -441,8 +441,6 @@ fn pool_reservation_and_live_clone_reuse() {
     assert!(rendered.starts_with("CallbackMemory { reserve_fn: "));
     assert!(rendered.ends_with(", .. }"));
 }
-
-#[cfg(feature = "bytes-compat")]
 #[test]
 fn bytes_owner_lifetime_and_segmented_roundtrip() {
     use std::sync::Arc;

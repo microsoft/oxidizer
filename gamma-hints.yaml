@@ -190016,48 +190016,48 @@ files:
     killer: 5
   - id: f094dfe01256
     killer: 3
-- path: crates/testing_aids/src/lib.rs
+- path: crates/testing/src/lib.rs
   killers:
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::abandon_decision_runs_exactly_one_foreground_or_background_path
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::mutation_mode_parses_only_one_from_the_exact_named_variable
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::native_watchdog_join_observes_an_actual_thread_failure_instead_of_detaching_it
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::watchdog_orchestration_signals_then_joins_after_success_or_panic
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::watchdog_terminates_only_unsuccessful_completion_with_the_exact_code
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::mutation_mode_runs_the_callback_on_the_calling_thread_without_a_watchdog
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::public_mode_query_and_abandon_routing_use_the_injected_environment
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::public_watchdog_wrapper_signals_and_joins_the_injected_watchdog
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::watchdog_completion_selects_native_termination_only_for_failure_with_code_112
-  - package: testing_aids
+  - package: testing
     target: test:harness_wrappers
     test: public_abandon_wrapper_returns_the_supplied_completion
-  - package: testing_aids
+  - package: testing
     target: test:harness_wrappers
     test: public_async_wrapper_constructs_polls_and_finishes_the_original_future
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: byte_generators_repeat_all_256_values_in_order
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
     test: captured_span_recording_allows_nested_events
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
     test: concurrent_recording_preserves_both_updates
   mutants:
@@ -190237,13 +190237,13 @@ files:
     killer: 6
   - id: ff19d932b08c
     killer: 4
-- path: crates/testing_aids/src/macro_expansion.rs
+- path: crates/testing/src/macro_expansion.rs
   killers:
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: macro_expansion::tests::an_expansion_is_rendered_as_formatted_source
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: macro_expansion::tests::lossy_rendering_falls_back_to_the_raw_tokens
   mutants:
   - id: 4c8dee69dd5e
@@ -190254,15 +190254,15 @@ files:
     killer: 1
   - id: c0719dd43364
     killer: 0
-- path: crates/testing_aids/src/metrics.rs
+- path: crates/testing/src/metrics.rs
   killers:
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: collection_flushes_recorded_attributes
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: containment_rejects_an_absent_attribute - should panic
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: exact_assertion_checks_the_requested_count - should panic
   mutants:
@@ -190284,15 +190284,15 @@ files:
     killer: 2
   - id: dabc451556cd
     killer: 1
-- path: crates/testing_aids/src/tracing_logs/capture.rs
+- path: crates/testing/src/tracing_logs/capture.rs
   killers:
-  - package: testing_aids
+  - package: testing
     target: test:capture_initialization
     test: thread_local_capture_requires_initialization - should panic
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: capture_assert_contains_rejects_missing_output_and_span_spacing_is_exact
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
     test: captured_formatting_panics_do_not_leak_partial_events
   mutants:
@@ -190314,21 +190314,21 @@ files:
     killer: 2
   - id: f2c7841aef5f
     killer: 2
-- path: crates/testing_aids/src/tracing_logs/format.rs
+- path: crates/testing/src/tracing_logs/format.rs
   killers:
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_route_filters_levels_after_activation
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: event_formatting_propagates_fmt_errors_without_panicking
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: capture_assert_contains_rejects_missing_output_and_span_spacing_is_exact
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: capture_is_empty_after_guard_detaches
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: captures_span_fields_recorded_before_capture_begins
   mutants:
@@ -190386,75 +190386,75 @@ files:
     killer: 4
   - id: fb175f19b773
     killer: 4
-- path: crates/testing_aids/src/tracing_logs/output.rs
+- path: crates/testing/src/tracing_logs/output.rs
   killers:
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::drop_flushes_a_final_line_without_a_trailing_newline
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::buffer_guard_drop_and_consumption_clear_the_published_flag
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::consumed_guard_drop_does_not_detach_a_replacement_buffer
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::file_creation_error_is_reported_before_returning_a_guard - should panic
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::file_scope_preserves_active_output_and_detaches_all_published_state
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::log_directory_creation_is_conditional_and_receives_the_exact_path
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_decision_enables_only_nonmutation_diagnostics
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::uninitialized_stdout_and_file_modes_reject_before_publishing_or_writing
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::workspace_and_log_paths_use_the_actual_workspace_root
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::absent_buffer_discards_bytes_and_reports_full_write_length
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::fake_file_guard_drop_never_requires_an_active_file
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::log_writer_flush_forwards_the_in_memory_failure_instead_of_reporting_success
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::mutation_stdout_mode_does_not_require_initialization_or_enable_output
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::public_stdout_switch_matches_the_current_mutation_mode_without_writing
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_route_filters_levels_after_activation
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_route_stays_silent_during_mutation_testing
-  - package: testing_aids
+  - package: testing
     target: test:capture_initialization
     test: process_buffer_requires_initialization - should panic
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: capture_is_empty_after_guard_detaches
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: capture_works_after_prior_debug_emission_without_capture
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: captures_span_fields_recorded_before_capture_begins
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: formats_once_with_stdout_file_and_buffer_enabled
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: formatting_can_emit_nested_events_and_inspect_capture
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: global_capture_discards_partial_events_after_formatting_panics
   mutants:
@@ -190816,9 +190816,9 @@ files:
     killer: 16
   - id: ff69f849f436
     killer: 8
-- path: crates/testing_aids/src/yielding.rs
+- path: crates/testing/src/yielding.rs
   killers:
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: yield_wakes_once_and_completes_on_second_poll
   mutants:
@@ -214358,145 +214358,145 @@ generalized:
   - package: templated_uri_macros_impl
     target: test:template_expansion
     test: unredacted_container_applies_to_every_field
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::abandon_decision_runs_exactly_one_foreground_or_background_path
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::mutation_mode_parses_only_one_from_the_exact_named_variable
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::native_watchdog_join_observes_an_actual_thread_failure_instead_of_detaching_it
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::watchdog_orchestration_signals_then_joins_after_success_or_panic
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::watchdog_terminates_only_unsuccessful_completion_with_the_exact_code
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::mutation_mode_runs_the_callback_on_the_calling_thread_without_a_watchdog
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::public_mode_query_and_abandon_routing_use_the_injected_environment
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::public_watchdog_wrapper_signals_and_joins_the_injected_watchdog
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: harness_tests::watchdog_completion_selects_native_termination_only_for_failure_with_code_112
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: macro_expansion::tests::an_expansion_is_rendered_as_formatted_source
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: macro_expansion::tests::lossy_rendering_falls_back_to_the_raw_tokens
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::drop_flushes_a_final_line_without_a_trailing_newline
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::buffer_guard_drop_and_consumption_clear_the_published_flag
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::consumed_guard_drop_does_not_detach_a_replacement_buffer
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::file_creation_error_is_reported_before_returning_a_guard - should panic
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::file_scope_preserves_active_output_and_detaches_all_published_state
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::log_directory_creation_is_conditional_and_receives_the_exact_path
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_decision_enables_only_nonmutation_diagnostics
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::uninitialized_stdout_and_file_modes_reject_before_publishing_or_writing
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::workspace_and_log_paths_use_the_actual_workspace_root
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::absent_buffer_discards_bytes_and_reports_full_write_length
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::fake_file_guard_drop_never_requires_an_active_file
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::log_writer_flush_forwards_the_in_memory_failure_instead_of_reporting_success
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::mutation_stdout_mode_does_not_require_initialization_or_enable_output
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::public_stdout_switch_matches_the_current_mutation_mode_without_writing
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_route_filters_levels_after_activation
-  - package: testing_aids
-    target: lib:testing_aids
+  - package: testing
+    target: lib:testing
     test: tracing_logs::output::tests::stdout_route_stays_silent_during_mutation_testing
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: collection_flushes_recorded_attributes
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: containment_rejects_an_absent_attribute - should panic
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: event_formatting_propagates_fmt_errors_without_panicking
-  - package: testing_aids
+  - package: testing
     target: test:metric_assertions
     test: exact_assertion_checks_the_requested_count - should panic
-  - package: testing_aids
+  - package: testing
     target: test:capture_initialization
     test: process_buffer_requires_initialization - should panic
-  - package: testing_aids
+  - package: testing
     target: test:capture_initialization
     test: thread_local_capture_requires_initialization - should panic
-  - package: testing_aids
+  - package: testing
     target: test:harness_wrappers
     test: public_abandon_wrapper_returns_the_supplied_completion
-  - package: testing_aids
+  - package: testing
     target: test:harness_wrappers
     test: public_async_wrapper_constructs_polls_and_finishes_the_original_future
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: byte_generators_repeat_all_256_values_in_order
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: capture_assert_contains_rejects_missing_output_and_span_spacing_is_exact
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
     test: yield_wakes_once_and_completes_on_second_poll
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: capture_is_empty_after_guard_detaches
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: capture_works_after_prior_debug_emission_without_capture
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: captures_span_fields_recorded_before_capture_begins
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: formats_once_with_stdout_file_and_buffer_enabled
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: formatting_can_emit_nested_events_and_inspect_capture
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
     test: global_capture_discards_partial_events_after_formatting_panics
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
     test: captured_formatting_panics_do_not_leak_partial_events
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
     test: captured_span_recording_allows_nested_events
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
     test: concurrent_recording_preserves_both_updates
   - package: thread_aware
@@ -215950,19 +215950,19 @@ generalized:
     target: lib:templated_uri_macros_impl
   - package: templated_uri_macros_impl
     target: test:template_expansion
-  - package: testing_aids
-    target: lib:testing_aids
-  - package: testing_aids
+  - package: testing
+    target: lib:testing
+  - package: testing
     target: test:metric_assertions
-  - package: testing_aids
+  - package: testing
     target: test:capture_initialization
-  - package: testing_aids
+  - package: testing
     target: test:harness_wrappers
-  - package: testing_aids
+  - package: testing
     target: test:harness_contracts
-  - package: testing_aids
+  - package: testing
     target: test:log_buffer
-  - package: testing_aids
+  - package: testing
     target: test:silent_tracing
   - package: thread_aware
     target: lib:thread_aware
@@ -364437,7 +364437,7 @@ generalized:
       measuredMs: 24080
       samples: 13
       order: 35
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: Watchdog::join
     candidates:
     - candidate: 7094
@@ -364454,7 +364454,7 @@ generalized:
       measuredMs: 3986
       samples: 5
       order: 272
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: async_test
     candidates:
     - candidate: 7121
@@ -364464,7 +364464,7 @@ generalized:
       measuredMs: 29149
       samples: 32
       order: 97
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: complete_watchdog
     candidates:
     - candidate: 7095
@@ -364474,7 +364474,7 @@ generalized:
       measuredMs: 19754
       samples: 20
       order: 192
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: execute_or_abandon
     candidates:
     - candidate: 7120
@@ -364491,7 +364491,7 @@ generalized:
       measuredMs: 18608
       samples: 20
       order: 178
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: execute_or_abandon_mode
     candidates:
     - candidate: 7120
@@ -364508,7 +364508,7 @@ generalized:
       measuredMs: 5233
       samples: 6
       order: 198
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: execute_or_abandon_with
     candidates:
     - candidate: 7120
@@ -364525,7 +364525,7 @@ generalized:
       measuredMs: 29242
       samples: 31
       order: 87
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: execute_or_terminate_process
     candidates:
     - candidate: 7133
@@ -364535,7 +364535,7 @@ generalized:
       measuredMs: 11210
       samples: 26
       order: 24
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: execute_or_terminate_with
     candidates:
     - candidate: 7090
@@ -364545,7 +364545,7 @@ generalized:
       measuredMs: 37665
       samples: 39
       order: 92
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: finish_watchdog
     candidates:
     - candidate: 7091
@@ -364555,7 +364555,7 @@ generalized:
       measuredMs: 73165
       samples: 79
       order: 58
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: is_mutation_testing
     candidates:
     - candidate: 7093
@@ -364565,7 +364565,7 @@ generalized:
       measuredMs: 29873
       samples: 34
       order: 172
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: join_watchdog
     candidates:
     - candidate: 7089
@@ -364575,7 +364575,7 @@ generalized:
       measuredMs: 14915
       samples: 15
       order: 114
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: mutation_testing_from
     candidates:
     - candidate: 7088
@@ -364585,7 +364585,7 @@ generalized:
       measuredMs: 65350
       samples: 71
       order: 70
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: repeating_incrementing_bytes
     candidates:
     - candidate: 7122
@@ -364595,7 +364595,7 @@ generalized:
       measuredMs: 58328
       samples: 62
       order: 41
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: repeating_reverse_incrementing_bytes
     candidates:
     - candidate: 7122
@@ -364605,7 +364605,7 @@ generalized:
       measuredMs: 64502
       samples: 71
       order: 33
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: run_async_test
     candidates:
     - candidate: 7121
@@ -364615,7 +364615,7 @@ generalized:
       measuredMs: 14427
       samples: 15
       order: 116
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: run_background
     candidates:
     - candidate: 7120
@@ -364625,7 +364625,7 @@ generalized:
       measuredMs: 87961
       samples: 20
       order: 181
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: start_watchdog
     candidates:
     - candidate: 7132
@@ -364635,7 +364635,7 @@ generalized:
       measuredMs: 1710
       samples: 3
       order: 199
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: terminate_watchdog
     candidates:
     - candidate: 7095
@@ -364645,7 +364645,7 @@ generalized:
       measuredMs: 16438
       samples: 20
       order: 195
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     item: watchdog_builder
     candidates:
     - candidate: 7090
@@ -364655,7 +364655,7 @@ generalized:
       measuredMs: 15007
       samples: 15
       order: 111
-  - file: crates/testing_aids/src/macro_expansion.rs
+  - file: crates/testing/src/macro_expansion.rs
     item: render_expansion
     candidates:
     - candidate: 7096
@@ -364665,7 +364665,7 @@ generalized:
       measuredMs: 18765
       samples: 19
       order: 1
-  - file: crates/testing_aids/src/macro_expansion.rs
+  - file: crates/testing/src/macro_expansion.rs
     item: render_tokens_lossy
     candidates:
     - candidate: 7097
@@ -364675,7 +364675,7 @@ generalized:
       measuredMs: 17668
       samples: 19
       order: 3
-  - file: crates/testing_aids/src/metrics.rs
+  - file: crates/testing/src/metrics.rs
     item: MetricTester::assert_attributes
     candidates:
     - candidate: 7117
@@ -364685,7 +364685,7 @@ generalized:
       measuredMs: 16337
       samples: 15
       order: 5
-  - file: crates/testing_aids/src/metrics.rs
+  - file: crates/testing/src/metrics.rs
     item: MetricTester::assert_attributes_contain
     candidates:
     - candidate: 7115
@@ -364695,7 +364695,7 @@ generalized:
       measuredMs: 8056
       samples: 7
       order: 7
-  - file: crates/testing_aids/src/metrics.rs
+  - file: crates/testing/src/metrics.rs
     item: MetricTester::collect_attributes
     candidates:
     - candidate: 7114
@@ -364705,7 +364705,7 @@ generalized:
       measuredMs: 30860
       samples: 31
       order: 1
-  - file: crates/testing_aids/src/metrics.rs
+  - file: crates/testing/src/metrics.rs
     item: collect_attributes
     candidates:
     - candidate: 7114
@@ -364715,7 +364715,7 @@ generalized:
       measuredMs: 7146
       samples: 7
       order: 8
-  - file: crates/testing_aids/src/metrics.rs
+  - file: crates/testing/src/metrics.rs
     item: collect_attributes_for_metric
     candidates:
     - candidate: 7114
@@ -364725,7 +364725,7 @@ generalized:
       measuredMs: 6975
       samples: 7
       order: 9
-  - file: crates/testing_aids/src/tracing_logs/capture.rs
+  - file: crates/testing/src/tracing_logs/capture.rs
     item: <CaptureWriter as Write>::write
     candidates:
     - candidate: 7131
@@ -364735,7 +364735,7 @@ generalized:
       measuredMs: 50784
       samples: 49
       order: 1
-  - file: crates/testing_aids/src/tracing_logs/capture.rs
+  - file: crates/testing/src/tracing_logs/capture.rs
     item: Capture::assert_contains
     candidates:
     - candidate: 7123
@@ -364745,7 +364745,7 @@ generalized:
       measuredMs: 7858
       samples: 8
       order: 16
-  - file: crates/testing_aids/src/tracing_logs/capture.rs
+  - file: crates/testing/src/tracing_logs/capture.rs
     item: Capture::output
     candidates:
     - candidate: 7131
@@ -364755,7 +364755,7 @@ generalized:
       measuredMs: 17918
       samples: 19
       order: 6
-  - file: crates/testing_aids/src/tracing_logs/capture.rs
+  - file: crates/testing/src/tracing_logs/capture.rs
     item: Capture::subscriber
     candidates:
     - candidate: 7119
@@ -364765,7 +364765,7 @@ generalized:
       measuredMs: 7244
       samples: 7
       order: 32
-  - file: crates/testing_aids/src/tracing_logs/format.rs
+  - file: crates/testing/src/tracing_logs/format.rs
     item: <CompleteEvent as FormatEvent<S,N>>::format_event
     candidates:
     - candidate: 7125
@@ -364782,7 +364782,7 @@ generalized:
       measuredMs: 15453
       samples: 15
       order: 85
-  - file: crates/testing_aids/src/tracing_logs/format.rs
+  - file: crates/testing/src/tracing_logs/format.rs
     item: <FormattingLayer<S,W> as Layer<S>>::on_event
     candidates:
     - candidate: 7112
@@ -364792,7 +364792,7 @@ generalized:
       measuredMs: 18174
       samples: 19
       order: 31
-  - file: crates/testing_aids/src/tracing_logs/format.rs
+  - file: crates/testing/src/tracing_logs/format.rs
     item: <FormattingLayer<S,W> as Layer<S>>::on_new_span
     candidates:
     - candidate: 7127
@@ -364802,7 +364802,7 @@ generalized:
       measuredMs: 37576
       samples: 39
       order: 20
-  - file: crates/testing_aids/src/tracing_logs/format.rs
+  - file: crates/testing/src/tracing_logs/format.rs
     item: <FormattingLayer<S,W> as Layer<S>>::on_record
     candidates:
     - candidate: 7127
@@ -364819,7 +364819,7 @@ generalized:
       measuredMs: 33574
       samples: 35
       order: 55
-  - file: crates/testing_aids/src/tracing_logs/format.rs
+  - file: crates/testing/src/tracing_logs/format.rs
     item: format_fields
     candidates:
     - candidate: 7127
@@ -364829,7 +364829,7 @@ generalized:
       measuredMs: 29076
       samples: 29
       order: 24
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <BufferGuard as Drop>::drop
     candidates:
     - candidate: 7099
@@ -364846,7 +364846,7 @@ generalized:
       measuredMs: 7283
       samples: 7
       order: 368
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <BufferWriter as Drop>::drop
     candidates:
     - candidate: 7126
@@ -364856,7 +364856,7 @@ generalized:
       measuredMs: 18278
       samples: 19
       order: 68
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <BufferWriter as Write>::write
     candidates:
     - candidate: 7126
@@ -364880,7 +364880,7 @@ generalized:
       measuredMs: 8284
       samples: 8
       order: 195
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <FileGuard as Drop>::drop
     candidates:
     - candidate: 7108
@@ -364897,7 +364897,7 @@ generalized:
       measuredMs: 43873
       samples: 47
       order: 387
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <LogWriter as Write>::write
     candidates:
     - candidate: 7107
@@ -364907,7 +364907,7 @@ generalized:
       measuredMs: 6374
       samples: 6
       order: 250
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <LogWriter<W> as Write>::flush
     candidates:
     - candidate: 7109
@@ -364917,7 +364917,7 @@ generalized:
       measuredMs: 5648
       samples: 6
       order: 582
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: <LogWriter<W> as Write>::write
     candidates:
     - candidate: 7107
@@ -364927,7 +364927,7 @@ generalized:
       measuredMs: 24506
       samples: 27
       order: 577
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: BufferGuard::into_inner
     candidates:
     - candidate: 7126
@@ -364944,7 +364944,7 @@ generalized:
       measuredMs: 20233
       samples: 23
       order: 318
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: BufferGuard::snapshot
     candidates:
     - candidate: 7129
@@ -364961,7 +364961,7 @@ generalized:
       measuredMs: 19175
       samples: 19
       order: 64
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: BufferWriter::commit
     candidates:
     - candidate: 7127
@@ -364978,7 +364978,7 @@ generalized:
       measuredMs: 31710
       samples: 43
       order: 192
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: BufferWriter::commit_final
     candidates:
     - candidate: 7098
@@ -364995,7 +364995,7 @@ generalized:
       measuredMs: 35015
       samples: 41
       order: 44
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: assert_initialized
     candidates:
     - candidate: 7118
@@ -365005,7 +365005,7 @@ generalized:
       measuredMs: 23518
       samples: 23
       order: 408
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: assert_initialized_with
     candidates:
     - candidate: 7105
@@ -365015,7 +365015,7 @@ generalized:
       measuredMs: 6705
       samples: 7
       order: 413
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: buffer_active
     candidates:
     - candidate: 7126
@@ -365032,7 +365032,7 @@ generalized:
       measuredMs: 6328
       samples: 7
       order: 320
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: enable_stdout
     candidates:
     - candidate: 7112
@@ -365049,7 +365049,7 @@ generalized:
       measuredMs: 18496
       samples: 19
       order: 29
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: ensure_initialized
     candidates:
     - candidate: 7125
@@ -365059,7 +365059,7 @@ generalized:
       measuredMs: 37809
       samples: 49
       order: 38
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: ensure_logs_directory
     candidates:
     - candidate: 7102
@@ -365076,7 +365076,7 @@ generalized:
       measuredMs: 35284
       samples: 39
       order: 376
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: file_active
     candidates:
     - candidate: 7102
@@ -365086,7 +365086,7 @@ generalized:
       measuredMs: 21048
       samples: 23
       order: 403
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: find_workspace_directory
     candidates:
     - candidate: 7106
@@ -365096,7 +365096,7 @@ generalized:
       measuredMs: 56979
       samples: 63
       order: 358
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: initialize
     candidates:
     - candidate: 7125
@@ -365106,7 +365106,7 @@ generalized:
       measuredMs: 29230
       samples: 29
       order: 56
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: log_file
     candidates:
     - candidate: 7128
@@ -365116,7 +365116,7 @@ generalized:
       measuredMs: 18687
       samples: 19
       order: 66
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: logs_directory
     candidates:
     - candidate: 7102
@@ -365133,7 +365133,7 @@ generalized:
       measuredMs: 14276
       samples: 15
       order: 383
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: start_buffer_scope
     candidates:
     - candidate: 7118
@@ -365150,7 +365150,7 @@ generalized:
       measuredMs: 102503
       samples: 118
       order: 415
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: start_log_file_scope
     candidates:
     - candidate: 7128
@@ -365174,7 +365174,7 @@ generalized:
       measuredMs: 23028
       samples: 23
       order: 325
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: workspace_directory
     candidates:
     - candidate: 7128
@@ -365191,7 +365191,7 @@ generalized:
       measuredMs: 29269
       samples: 31
       order: 399
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: write_to_stdout
     candidates:
     - candidate: 7111
@@ -365201,7 +365201,7 @@ generalized:
       measuredMs: 22216
       samples: 27
       order: 573
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: write_to_stdout_and_buffer
     candidates:
     - candidate: 7125
@@ -365211,7 +365211,7 @@ generalized:
       measuredMs: 5801
       samples: 10
       order: 99
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: write_to_stdout_and_file_initialized
     candidates:
     - candidate: 7102
@@ -365228,7 +365228,7 @@ generalized:
       measuredMs: 13523
       samples: 15
       order: 353
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: write_to_stdout_and_file_mode
     candidates:
     - candidate: 7102
@@ -365238,7 +365238,7 @@ generalized:
       measuredMs: 14219
       samples: 15
       order: 411
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: write_to_stdout_initialized
     candidates:
     - candidate: 7104
@@ -365262,7 +365262,7 @@ generalized:
       measuredMs: 5229
       samples: 6
       order: 566
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     item: write_to_stdout_mode
     candidates:
     - candidate: 7104
@@ -365272,7 +365272,7 @@ generalized:
       measuredMs: 37154
       samples: 39
       order: 393
-  - file: crates/testing_aids/src/yielding.rs
+  - file: crates/testing/src/yielding.rs
     item: <YieldFuture as Future>::poll
     candidates:
     - candidate: 7124
@@ -385274,7 +385274,7 @@ generalized:
       measuredMs: 0
       samples: 0
       order: 35
-  - file: crates/testing_aids/src/lib.rs
+  - file: crates/testing/src/lib.rs
     candidates:
     - candidate: 470
       seeds: 1
@@ -385304,7 +385304,7 @@ generalized:
       measuredMs: 663
       samples: 1
       order: 85
-  - file: crates/testing_aids/src/macro_expansion.rs
+  - file: crates/testing/src/macro_expansion.rs
     candidates:
     - candidate: 464
       seeds: 1
@@ -385313,7 +385313,7 @@ generalized:
       measuredMs: 223
       samples: 1
       order: 1
-  - file: crates/testing_aids/src/metrics.rs
+  - file: crates/testing/src/metrics.rs
     candidates:
     - candidate: 465
       seeds: 1
@@ -385322,7 +385322,7 @@ generalized:
       measuredMs: 6673
       samples: 12
       order: 1
-  - file: crates/testing_aids/src/tracing_logs/capture.rs
+  - file: crates/testing/src/tracing_logs/capture.rs
     candidates:
     - candidate: 470
       seeds: 1
@@ -385345,7 +385345,7 @@ generalized:
       measuredMs: 0
       samples: 0
       order: 32
-  - file: crates/testing_aids/src/tracing_logs/format.rs
+  - file: crates/testing/src/tracing_logs/format.rs
     candidates:
     - candidate: 469
       seeds: 1
@@ -385375,7 +385375,7 @@ generalized:
       measuredMs: 796
       samples: 1
       order: 85
-  - file: crates/testing_aids/src/tracing_logs/output.rs
+  - file: crates/testing/src/tracing_logs/output.rs
     candidates:
     - candidate: 469
       seeds: 1
@@ -385398,7 +385398,7 @@ generalized:
       measuredMs: 0
       samples: 0
       order: 333
-  - file: crates/testing_aids/src/yielding.rs
+  - file: crates/testing/src/yielding.rs
     candidates:
     - candidate: 468
       seeds: 1

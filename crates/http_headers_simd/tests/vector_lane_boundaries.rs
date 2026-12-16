@@ -4,15 +4,7 @@
 //! Independent byte oracles across scalar and vector tail boundaries.
 
 use http_headers_simd::{eq_ignore_ascii_case, find_either, find_interesting, is_field_value, is_token, is_token68};
-
-#[expect(
-    dead_code,
-    reason = "the shared probe module also contains the case-pair helper used by a sibling integration target"
-)]
-#[path = "../src/test_support.rs"]
-mod test_support;
-
-use self::test_support::{lane_bytes, lanes};
+use http_headers_simd_testing::{lane_bytes, lanes};
 
 #[test]
 fn long_base64_and_uri_inputs_exercise_architecture_dispatch_with_both_answers() {
@@ -123,7 +115,7 @@ fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
     }
 }
 
-#[cfg(feature = "benchmarking")]
+#[cfg(feature = "private-test-util")]
 #[test]
 #[cfg_attr(
     miri,

@@ -6,7 +6,7 @@
 use data_privacy_macros_impl::classified::classified;
 use insta::assert_snapshot;
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
 
 #[test]
 fn test_classified_impl_empty_args() {

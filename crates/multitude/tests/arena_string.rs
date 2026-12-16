@@ -15,14 +15,13 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::approx_constant, reason = "test uses 3.14 intentionally as a display value")]
 
-mod common;
-
 use core::cmp::Ordering;
 use core::ops::Bound;
 
 use multitude::strings::String;
 use multitude::vec::CollectIn;
 use multitude::{Arena, FromIn};
+use multitude_testing as common;
 
 fn panic_message(f: impl FnOnce()) -> std::string::String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("operation must panic");

@@ -10,13 +10,9 @@ use std::thread::{park_timeout, spawn};
 use std::time::{Duration, Instant};
 
 use performables::sync::waker::AtomicWaker;
+use performables_testing::{edge_cases as support, waker as waker_support};
 use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
-
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;
+use testing::is_mutation_testing;
 
 #[test]
 fn a_registered_waker_is_woken_once_and_removed() {

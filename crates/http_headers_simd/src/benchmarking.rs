@@ -9,7 +9,7 @@
 //! # Examples
 //!
 //! ```
-//! # #[cfg(feature = "benchmarking")]
+//! # #[cfg(feature = "private-test-util")]
 //! # {
 //! use http_headers_simd::benchmarking;
 //!
@@ -30,7 +30,7 @@ use crate::{EmptyMembers, TokenListScan, base64, list, range, scalar, uri};
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_token_scalar(
 ///     b"content-type"
 /// ));
@@ -45,7 +45,7 @@ pub fn is_token_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_token68_scalar(
 ///     b"YWJjZA=="
 /// ));
@@ -60,7 +60,7 @@ pub fn is_token68_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_field_value_scalar(
 ///     b"text/plain"
 /// ));
@@ -75,7 +75,7 @@ pub fn is_field_value_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert_eq!(
 ///     http_headers_simd::benchmarking::find_interesting_scalar(b"gzip, br"),
 ///     Some(4),
@@ -91,7 +91,7 @@ pub fn find_interesting_scalar(bytes: &[u8]) -> Option<usize> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::all_base64_alphabet_scalar(
 ///     b"AZaz09+/"
 /// ));
@@ -106,7 +106,7 @@ pub fn all_base64_alphabet_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::is_simple_uri_path_scalar(
 ///     b"/docs?page=2",
 /// ));
@@ -121,7 +121,7 @@ pub fn is_simple_uri_path_scalar(bytes: &[u8]) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// assert!(http_headers_simd::benchmarking::scan_byte_range_set_scalar(
 ///     b"bytes=0-499",
 ///     6,
@@ -137,7 +137,7 @@ pub fn scan_byte_range_set_scalar(bytes: &[u8], start: usize) -> bool {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// use http_headers_simd::{EmptyMembers, TokenListScan, benchmarking};
 ///
@@ -157,7 +157,7 @@ pub fn scan_token_list_scalar(bytes: &[u8], empty: EmptyMembers) -> TokenListSca
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_sse2(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -180,7 +180,7 @@ pub fn is_simple_uri_path_sse2(bytes: &[u8]) -> Option<bool> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_ssse3(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -203,7 +203,7 @@ pub fn is_simple_uri_path_ssse3(bytes: &[u8]) -> Option<bool> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_sse42(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
@@ -226,7 +226,7 @@ pub fn is_simple_uri_path_sse42(bytes: &[u8]) -> Option<bool> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "benchmarking")]
+/// # #[cfg(feature = "private-test-util")]
 /// # {
 /// let result = http_headers_simd::benchmarking::is_simple_uri_path_neon(b"/long/simple/path");
 /// assert!(result.is_none() || result == Some(true));
