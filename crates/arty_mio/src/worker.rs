@@ -1,15 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Implements worker discovery and per-worker Mio registration state.
-//!
-//! `ContextState` shares worker lookup across a [`MioContext`](crate::MioContext).
-//! `WorkerState` owns registration metadata, monotonic tokens, shutdown
-//! coordination, event dispatch, and first-cause failure retention. See
-//! `docs/implementation.md`, "Worker lookup and attachment", "Monotonic tokens
-//! and decoupled ownership", "Coordinating in-flight native registry operations
-//! with shutdown", and "First-cause failure retention and telemetry
-//! deduplication".
+//! Tracks workers, registrations, readiness dispatch, and shutdown state.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -30,29 +22,21 @@ use crate::error::{DriverClosed, DuplicateWorkerDriver, TokenSpaceExhausted, Wor
 use crate::registration::{RegistrationEntry, wake_waiters};
 use crate::telemetry::{self, SourceOperation};
 
-/// Reserves the token used by each driver's internal Mio waker.
-///
-/// Drivers filter this sentinel before registration dispatch. Its position at
-/// the upper `usize` boundary leaves the monotonic registration sequence
-/// collision-free before exhaustion. See `docs/implementation.md`, "Driver
-/// roles, bounded dispatch, and backpressure" and "Monotonic tokens and
-/// decoupled ownership".
+/// Reserves the token used to interrupt a driver's native poll.
 pub(crate) const DRIVER_WAKE_TOKEN: Token = Token(usize::MAX);
 
-/// Shares worker lookup and diagnostics across all clones of one Mio context.
-///
-/// See `docs/implementation.md`, "Worker lookup and attachment".
+/// Shares worker lookup and diagnostics across one context's clones.
 pub(crate) struct ContextState {
-    /// Active drivers indexed by the owning Arty worker thread.
+    /// Stores active drivers by worker thread.
     workers: Mutex<HashMap<ThreadId, Arc<WorkerState>>>,
-    /// Shared destination for context and driver lifecycle diagnostics.
+    /// Receives context and driver lifecycle events.
     sink: Sink,
-    /// Elects at most one emitter for unattached-context diagnostics.
+    /// Elects one emitter for an unattached-context failure.
     attachment_failure_reported: AtomicBool,
 }
 
 impl ContextState {
-    /// Initializes empty worker discovery with the supplied telemetry sink.
+    /// Creates empty worker lookup state.
     pub(crate) fn new(sink: Sink) -> Self {
         Self {
             workers: Mutex::new(HashMap::new()),
@@ -61,15 +45,12 @@ impl ContextState {
         }
     }
 
-    /// Borrows the shared telemetry destination.
+    /// Borrows the telemetry sink.
     pub(crate) const fn sink(&self) -> &Sink {
         &self.sink
     }
 
-    /// Elects one caller to report an unattached-context failure.
-    ///
-    /// The relaxed compare-exchange is only an emitter-election gate. It does
-    /// not order emission completion or publish data owned by the winner.
+    /// Reports the first unattached-context failure.
     pub(crate) fn report_attachment_failure(&self, error: &crate::RegisterError) {
         // This flag only elects an emitter. The winner uses its own error and the
         // existing sink, while losers neither await nor observe winner-owned
@@ -84,17 +65,17 @@ impl ContextState {
         }
     }
 
-    /// Performs a blocking lookup of the active driver for a worker thread.
+    /// Finds the active driver for a worker thread.
     pub(crate) fn worker(&self, thread_id: ThreadId) -> Option<Arc<WorkerState>> {
         self.workers.lock().get(&thread_id).cloned()
     }
 
-    /// Attempts a nonblocking worker lookup for best-effort context relocation.
+    /// Attempts a nonblocking driver lookup.
     pub(crate) fn try_worker(&self, thread_id: ThreadId) -> Option<Arc<WorkerState>> {
         self.workers.try_lock_result().ok().flatten()?.get(&thread_id).cloned()
     }
 
-    /// Installs a worker driver while rejecting a second driver on that thread.
+    /// Installs one driver for a worker thread.
     pub(crate) fn install(&self, worker: Arc<WorkerState>) -> Result<(), DuplicateWorkerDriver> {
         let mut workers = self.workers.lock();
         if workers.contains_key(&worker.thread_id) {
@@ -104,9 +85,7 @@ impl ContextState {
         Ok(())
     }
 
-    /// Removes a driver only when its identity still matches the map entry.
-    ///
-    /// The matching `Arc` leaves the method's lock scope before it drops.
+    /// Removes a driver if the stored value is the same instance.
     pub(crate) fn remove(&self, worker: &Arc<WorkerState>) {
         let removed = {
             let mut workers = self.workers.lock();
@@ -120,39 +99,32 @@ impl ContextState {
     }
 }
 
-/// Owns registration, shutdown, and failure state for one worker's Mio driver.
-///
-/// See `docs/implementation.md`, "Monotonic tokens and decoupled ownership",
-/// "Coordinating in-flight native registry operations with shutdown", and
-/// "First-cause failure retention and telemetry deduplication".
+/// Owns one worker's registrations, shutdown state, and first failure.
 pub(crate) struct WorkerState {
-    /// Identity of the Arty worker that owns this driver.
+    /// Identifies the worker that owns this driver.
     pub(crate) thread_id: ThreadId,
-    /// Arty waker used after a retained failure or a bounded-dispatch overflow.
+    /// Wakes the Arty worker when it has more driver work.
     owner_waker: Waker,
-    /// Monotonic, non-recycling token counter for this worker.
-    ///
-    /// The terminal allocation state reports exhaustion before the reserved
-    /// internal wake token can be issued.
+    /// Allocates unique, non-reused registration tokens.
     next_token: AtomicUsize,
-    /// Native registry clone used outside the registration-map lock.
+    /// Runs native source callbacks without holding the registration lock.
     registry: Registry,
-    /// Registration table and shutdown admission barrier.
+    /// Stores registrations and coordinates shutdown.
     registrations: Mutex<Registrations>,
-    /// Condition variable that publishes completion of the final permit.
+    /// Wakes shutdown after the last native registry operation completes.
     registrations_idle: Condvar,
-    /// First asynchronous worker failure retained for cycle or shutdown.
+    /// Retains the first asynchronous worker failure.
     failure: Mutex<Option<WorkerFailure>>,
-    /// Destination for source-operation failure telemetry.
+    /// Receives source-operation failure events.
     sink: Sink,
-    /// Elects one registration-failure telemetry emitter for this worker.
+    /// Elects one registration-failure event.
     registration_failure_reported: AtomicBool,
-    /// Elects one deregistration-failure telemetry emitter for this worker.
+    /// Elects one deregistration-failure event.
     deregistration_failure_reported: AtomicBool,
 }
 
 impl WorkerState {
-    /// Creates empty per-worker state around a cloned native Mio registry.
+    /// Creates state for one worker and cloned native registry.
     pub(crate) fn new(thread_id: ThreadId, registry: Registry, owner_waker: Waker, sink: Sink) -> Self {
         Self {
             thread_id,
@@ -169,22 +141,17 @@ impl WorkerState {
         }
     }
 
-    /// Borrows the native registry clone used by source callbacks.
+    /// Borrows the native registry used by source callbacks.
     pub(crate) const fn registry(&self) -> &Registry {
         &self.registry
     }
 
-    /// Borrows the worker's telemetry destination.
+    /// Borrows the worker's telemetry sink.
     pub(crate) const fn sink(&self) -> &Sink {
         &self.sink
     }
 
-    /// Atomically allocates the next unique, non-reusable registration token.
-    ///
-    /// The relaxed update elects distinct numeric values; the registration
-    /// mutex publishes their associated metadata. Reaching the terminal state
-    /// reports exhaustion without issuing the internal wake token. See
-    /// `docs/implementation.md`, "Monotonic tokens and decoupled ownership".
+    /// Allocates the next unique registration token.
     pub(crate) fn allocate_token(&self) -> Result<Token, TokenSpaceExhausted> {
         // The counter only elects unique numeric values; the registrations
         // mutex publishes their metadata, so relaxed ordering is sufficient.
@@ -197,10 +164,7 @@ impl WorkerState {
             .map_err(|_exhausted| TokenSpaceExhausted::new())
     }
 
-    /// Reserves a token and one registry-operation permit before native registration.
-    ///
-    /// The provisional entry becomes visible for rollback and shutdown
-    /// coordination while the map lock is held.
+    /// Reserves a token and permit before native registration.
     pub(crate) fn begin_registration(&self, token: Token, entry: Arc<RegistrationEntry>) -> Result<(), DriverClosed> {
         let mut registrations = self.registrations.lock();
         if registrations.closed {
@@ -219,11 +183,7 @@ impl WorkerState {
         Ok(())
     }
 
-    /// Verifies and either accepts or removes a provisional registration.
-    ///
-    /// Acceptance requires an exact `Arc` identity, a successful native call,
-    /// and admission that remains open. Removed entries drop outside the map
-    /// lock.
+    /// Accepts or removes a provisional registration.
     pub(crate) fn finish_registration(&self, token: Token, entry: &Arc<RegistrationEntry>, registered: bool) -> bool {
         let mut registrations = self.registrations.lock();
         let active =
@@ -234,9 +194,7 @@ impl WorkerState {
         active
     }
 
-    /// Removes an exact provisional entry and releases its operation permit.
-    ///
-    /// The removed `Arc` drops outside the registration map lock.
+    /// Removes a provisional entry and releases its operation permit.
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping rollback leaks the operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn rollback_registration(&self, token: Token, entry: &Arc<RegistrationEntry>) {
         let removed = {
@@ -254,19 +212,14 @@ impl WorkerState {
         drop(removed);
     }
 
-    /// Completes the registration transaction by releasing its operation permit.
-    ///
-    /// After release, shutdown can proceed to close the committed entry. See
-    /// `docs/implementation.md`, "Registration transaction and rollback".
+    /// Completes a native registration.
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping commit leaks the operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn commit_registration(&self) {
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Failing to release the registry-operation permit leaves shutdown waiting indefinitely.")]
         self.finish_registry_operation();
     }
 
-    /// Removes an exact open registration and acquires a deregistration permit.
-    ///
-    /// The returned guard holds the permit across the unlocked native callback.
+    /// Removes an open registration and permits native deregistration.
     pub(crate) fn begin_deregistration(&self, token: Token, entry: &Arc<RegistrationEntry>) -> Option<RegistryOperation<'_>> {
         let mut registrations = self.registrations.lock();
         if registrations.closed {
@@ -291,7 +244,7 @@ impl WorkerState {
         }
     }
 
-    /// Releases one registry-operation permit under the registration lock.
+    /// Releases one native registry operation permit.
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping completion leaks the registry-operation permit and blocks shutdown indefinitely.")]
     fn finish_registry_operation(&self) {
         let mut registrations = self.registrations.lock();
@@ -299,10 +252,7 @@ impl WorkerState {
         self.finish_registry_operation_locked(&mut registrations);
     }
 
-    /// Releases a permit through the shared path while `registrations` is locked.
-    ///
-    /// Reaching the idle state notifies shutdown through `registrations_idle`.
-    /// See `docs/implementation.md`, "Registration transaction and rollback".
+    /// Releases a permit while the registration table is locked.
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Failing to release the registry-operation permit leaves shutdown waiting indefinitely.")]
     fn finish_registry_operation_locked(&self, registrations: &mut Registrations) {
         // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registry permit can leave shutdown waiting forever.")]
@@ -314,11 +264,7 @@ impl WorkerState {
         }
     }
 
-    /// Resolves a batch of event tokens and notifies entries after unlocking.
-    ///
-    /// The reusable resolution buffer prevents stale entries from a previous
-    /// batch. See `docs/implementation.md`, "Wake-after-unlock and waker panic
-    /// safety".
+    /// Resolves one event batch and records readiness for matching entries.
     pub(crate) fn dispatch_batch(&self, events: &[Event], resolved: &mut Vec<Option<Arc<RegistrationEntry>>>) {
         resolved.clear();
         // #[gamma::skip(cond.always_false, reason = "Processing an empty event slice performs no registration notification and produces the same cleared resolution state.")]
@@ -335,13 +281,7 @@ impl WorkerState {
         }
     }
 
-    /// Closes admission, waits for active registry operations, then closes entries.
-    ///
-    /// The condition-variable wait runs while admission is closed so in-flight
-    /// registration and deregistration callbacks finish before worker teardown.
-    /// Waiters are extracted under locks and woken after every lock is released.
-    /// See `docs/implementation.md`, "Coordinating in-flight native registry
-    /// operations with shutdown".
+    /// Rejects new registrations and closes all current entries.
     pub(crate) fn close_registrations(&self) {
         let registrations = {
             let mut registrations = self.registrations.lock();
@@ -371,29 +311,29 @@ impl WorkerState {
     }
 
     #[cfg(test)]
-    /// Reports whether shutdown has closed registration admission.
+    /// Reports whether shutdown rejected new registrations.
     pub(crate) fn registrations_are_closed(&self) -> bool {
         self.registrations.lock().closed
     }
 
-    /// Installs the test-only checkpoint observed when shutdown closes admission.
+    /// Installs a test checkpoint for shutdown admission closure.
     #[cfg(test)]
     pub(crate) fn set_close_registrations_checkpoint(&self, checkpoint: Sender<bool>) {
         self.registrations.lock().close_checkpoint = Some(checkpoint);
     }
 
     #[cfg(test)]
-    /// Moves the test allocator to its terminal exhaustion state.
+    /// Moves token allocation to its exhausted state for a test.
     pub(crate) fn exhaust_token_space(&self) {
         self.next_token.store(usize::MAX - 1, Ordering::Relaxed);
     }
 
-    /// Schedules the owning Arty worker for retained-failure processing.
+    /// Wakes the owning Arty worker.
     pub(crate) fn wake_owner(&self) {
         self.owner_waker.wake_by_ref();
     }
 
-    /// Retains the first asynchronous failure and reports whether it was inserted.
+    /// Retains the first asynchronous failure.
     pub(crate) fn record_failure(&self, error: impl Into<WorkerFailure>) -> bool {
         let error = error.into();
         let mut failure = self.failure.lock();
@@ -406,16 +346,12 @@ impl WorkerState {
         }
     }
 
-    /// Removes the retained failure for cycle or shutdown handling.
+    /// Takes the retained failure.
     pub(crate) fn take_failure(&self) -> Option<WorkerFailure> {
         self.failure.lock().take()
     }
 
-    /// Elects one telemetry report per operation for this worker.
-    ///
-    /// The relaxed atomic gate has the same election-only semantics as
-    /// `ContextState::report_attachment_failure`; it does not publish emission
-    /// completion.
+    /// Reports the first source failure for one operation.
     pub(crate) fn report_source_failure(&self, operation: SourceOperation, error: &(dyn std::error::Error + 'static)) {
         let reported = match operation {
             SourceOperation::Registration => &self.registration_failure_reported,
@@ -430,12 +366,9 @@ impl WorkerState {
     }
 }
 
-/// Holds a registry-operation permit across unlocked native deregistration.
-///
-/// Its destructor always releases the permit on normal exit or unwind. See
-/// `docs/implementation.md`, "Deregistration on drop".
+/// Holds a permit while native deregistration runs.
 pub(crate) struct RegistryOperation<'a> {
-    /// Worker responsible for releasing the held active-operation permit.
+    /// Releases the permit when this guard is dropped.
     worker: &'a WorkerState,
 }
 
@@ -447,20 +380,16 @@ impl Drop for RegistryOperation<'_> {
 }
 
 #[derive(Default)]
-/// Tracks registration membership and native-operation permits under one lock.
-///
-/// Shutdown closes `closed` first, then waits for the permit count to drain
-/// before it closes entries. See `docs/implementation.md`, "Coordinating
-/// in-flight native registry operations with shutdown".
+/// Tracks registration admission, permits, and entries under one lock.
 struct Registrations {
-    /// Prevents fresh admission after shutdown starts.
+    /// Rejects registrations after shutdown starts.
     closed: bool,
-    /// Test-only channel that observes the admission-close transition.
+    /// Reports the admission-close transition in a test.
     #[cfg(test)]
     close_checkpoint: Option<Sender<bool>>,
-    /// Number of unlocked native operations protected by shutdown permits.
+    /// Counts active native registry operations.
     active_operations: usize,
-    /// Active token-to-readiness entries used by event dispatch.
+    /// Stores active entries by registration token.
     values: HashMap<Token, Arc<RegistrationEntry>>,
 }
 
@@ -724,7 +653,7 @@ mod tests {
         assert!(matches!(second.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
     }
 
-    /// Synthesizes a readable event without constructing a network endpoint.
+    /// Creates a readable event for a registration token.
     fn wake_event_for(token: Token) -> mio::event::Event {
         let mut poll = Poll::new().unwrap();
         let waker = mio::Waker::new(poll.registry(), token).unwrap();
@@ -747,7 +676,7 @@ mod tests {
         }
     }
 
-    /// Produces a scripted wake panic while shutdown continues later waiters.
+    /// Produces a scripted wake panic during shutdown.
     struct PanickingWake;
 
     impl Wake for PanickingWake {

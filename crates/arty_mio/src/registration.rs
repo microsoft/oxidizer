@@ -1,14 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Implements owned source registration and readiness tracking.
-//!
-//! This module contains the guarded registration transaction, independent
-//! read/write readiness entries, panic-safe waiter handoff, and closure
-//! coordination. See `docs/design.md`, "Source ownership", "Readiness
-//! contract", and "Shutdown and closure", and `docs/implementation.md`,
-//! "Registration transaction and rollback", "Wake-after-unlock and waker panic
-//! safety", and "Closure ordering and lock-free source checks".
+//! Owns registered sources and delivers independent read and write readiness.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,66 +17,46 @@ use crate::telemetry::SourceOperation;
 use crate::worker::WorkerState;
 use crate::{RegisterError, RegistrationClosed};
 
-/// Packs the readable predicate into a distinct event signal bit.
-///
-/// Each bit corresponds one-to-one with a `mio::event::Event` predicate. See
-/// `docs/implementation.md`, "Wake-after-unlock and waker panic safety".
+/// Marks a readable event.
 const READABLE: u8 = 1 << 0;
-/// Packs the writable predicate into its own event signal bit.
+/// Marks a writable event.
 const WRITABLE: u8 = 1 << 1;
-/// Packs the error predicate into its own event signal bit.
+/// Marks an error event.
 const ERROR: u8 = 1 << 2;
-/// Packs the read-closed predicate into its own event signal bit.
+/// Marks a read-closed event.
 const READ_CLOSED: u8 = 1 << 3;
-/// Packs the write-closed predicate into its own event signal bit.
+/// Marks a write-closed event.
 const WRITE_CLOSED: u8 = 1 << 4;
-/// Packs the priority predicate into its own event signal bit.
+/// Marks a priority event.
 const PRIORITY: u8 = 1 << 5;
-/// Packs the AIO predicate into its own event signal bit.
+/// Marks an asynchronous I/O event.
 const AIO: u8 = 1 << 6;
-/// Packs the LIO predicate into its own event signal bit.
+/// Marks a list-I/O event.
 const LIO: u8 = 1 << 7;
 
-/// Selects predicates that can make the read direction progress.
-///
-/// Priority readiness is input-oriented and therefore belongs only to this
-/// set. Shared error, closure, AIO, and LIO conditions remain wake-worthy in
-/// both directions.
+/// Selects events that can wake a read waiter.
 const READ_SIGNALS: u8 = READABLE | ERROR | READ_CLOSED | WRITE_CLOSED | PRIORITY | AIO | LIO;
-/// Selects predicates that can make the write direction progress.
-///
-/// This set excludes priority readiness because that condition does not
-/// establish writable progress.
+/// Selects events that can wake a write waiter.
 const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | LIO;
 
-/// Owns a registered Mio [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) and observes readiness from one Arty worker.
+/// Owns a registered Mio [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html).
 ///
 /// [`MioContext::register`](crate::MioContext::register) creates this handle.
-/// The caller owns all protocol I/O, framing, retries, and cancellation, and
-/// operates directly through [`Self::source`] and [`Self::source_mut`]. Do not
-/// replace the endpoint through `source_mut`; to change endpoints, drop this
-/// handle and register the replacement separately.
+/// The caller performs all protocol I/O, retries, and cancellation through
+/// [`Self::source`] or [`Self::source_mut`]. Do not replace the registered
+/// source through `source_mut`. Drop this value and register the replacement
+/// instead.
 ///
-/// Read and write readiness each retain at most one pending waiter. Polling one
-/// direction never disturbs the other, and dropping or canceling a readiness
-/// wait neither removes nor unregisters the source.
+/// Read and write readiness support at most one pending waiter each. Canceling
+/// a wait does not unregister the source.
 ///
-/// [`Self::token`] identifies the registration within its owning driver.
+/// [`Self::token`] identifies the registration within its driver.
 /// [`Self::poll_read_ready`] and [`Self::poll_write_ready`] deliver independent
-/// readiness hints and eventually return [`RegistrationClosed`] after shutdown
-/// consumes any pre-closure signal.
+/// progress hints.
 ///
 /// Custom [`Source::register`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.register) and [`Source::deregister`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.deregister) implementations must
-/// complete without depending on progress from the owning worker, readiness
-/// dispatch, later shutdown steps, or synchronous shutdown or drop of the
-/// same driver.
-/// This requirement includes rollback and drop-time deregistration. Driver
-/// shutdown closes fresh source access and readiness without accessing or
-/// dropping the source; this value retains ownership until it is dropped.
-///
-/// When `S` is unwind-safe, this type implements
-/// [`UnwindSafe`](std::panic::UnwindSafe) and
-/// [`RefUnwindSafe`](std::panic::RefUnwindSafe).
+/// complete without waiting for progress from the associated worker. This
+/// requirement includes registration rollback and deregistration during drop.
 ///
 /// # Examples
 ///
@@ -116,16 +89,13 @@ pub struct Registered<S>
 where
     S: Source + Send + 'static,
 {
-    /// Caller-owned endpoint that the driver never accesses or drops.
+    /// Owns the caller's source.
     source: S,
-    /// Worker state retained for deregistration and failure recording.
+    /// Retains the driver for deregistration.
     worker: Arc<WorkerState>,
-    /// Monotonic token that identifies this registration within `worker`.
+    /// Identifies this registration within the driver.
     token: Token,
-    /// Readiness and closure state decoupled from the caller-owned source.
-    ///
-    /// See `docs/implementation.md`, "Monotonic tokens and decoupled
-    /// ownership".
+    /// Stores readiness and closure independently from the source.
     entry: Arc<RegistrationEntry>,
 }
 
@@ -148,9 +118,7 @@ impl<S> Registered<S>
 where
     S: Source + Send + 'static,
 {
-    /// Constructs an owner handle after the registration transaction commits.
-    ///
-    /// See `docs/implementation.md`, "Registration transaction and rollback".
+    /// Constructs the owner handle after registration succeeds.
     fn new(source: S, worker: Arc<WorkerState>, token: Token, entry: Arc<RegistrationEntry>) -> Self {
         Self {
             source,
@@ -160,7 +128,7 @@ where
         }
     }
 
-    /// Returns the [`Token`](https://docs.rs/mio/latest/mio/struct.Token.html) assigned by the owning driver.
+    /// Returns the [`Token`](https://docs.rs/mio/latest/mio/struct.Token.html) assigned by the driver.
     ///
     /// The token identifies this registration uniquely within that driver and
     /// is never reused by that driver. It is not a runtime-wide identifier.
@@ -170,13 +138,9 @@ where
         self.token
     }
 
-    /// Returns a shared borrow while this registration remains open.
+    /// Borrows the source while the registration remains open.
     ///
     /// A borrow acquired before closure remains valid for its Rust lifetime.
-    /// The driver never accesses or drops the source. Because shutdown can run
-    /// concurrently, a registration that just committed can already be closed,
-    /// and admission closure alone does not determine when this individual
-    /// registration closes.
     ///
     /// Use [`Self::source_mut`] when the I/O operation requires exclusive access.
     ///
@@ -192,19 +156,16 @@ where
         }
     }
 
-    /// Returns an exclusive borrow while this registration remains open.
+    /// Mutably borrows the source while the registration remains open.
     ///
-    /// After a nonblocking read or write reports
-    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), wait through
-    /// [`Self::poll_read_ready`] or [`Self::poll_write_ready`] before another
-    /// attempt.
+    /// After an I/O attempt returns
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), wait for the matching
+    /// readiness before another attempt.
     ///
-    /// A borrow acquired before closure remains valid for its Rust lifetime;
-    /// the driver never accesses or drops the source.
+    /// A borrow acquired before closure remains valid for its Rust lifetime.
     ///
-    /// Use this borrow to operate on the currently registered endpoint. Keep
-    /// that endpoint in place; replace endpoints by dropping this registration
-    /// and registering a separate source.
+    /// Keep the registered source in place. To change sources, drop this
+    /// registration and create another one.
     ///
     /// # Errors
     ///
@@ -218,34 +179,26 @@ where
         }
     }
 
-    /// Polls for a read readiness hint or registration closure.
+    /// Polls for a read readiness hint.
     ///
-    /// Call this after a nonblocking read returns
+    /// Call this after a read returns
     /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). The registration must
-    /// include [`Interest::READABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.READABLE); polling does not
-    /// add interests.
+    /// include [`Interest::READABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.READABLE).
     ///
-    /// Readiness is only a progress hint, so a retry can still return
-    /// `WouldBlock`. Repeated notifications coalesce into one pending signal,
-    /// consumed by `Poll::Ready(Ok(()))`; later notifications can signal again
-    /// while the registration remains open.
+    /// Readiness is only a progress hint. A retry can still return
+    /// `WouldBlock`, and repeated notifications coalesce.
     ///
-    /// At most one read waiter can remain pending. A poll with a new waker can
-    /// replace that waiter without disturbing a pending write waiter. Cancelling
-    /// or dropping the wait does not remove the source or registration.
+    /// At most one read waiter can remain pending. Replacing its waker does not
+    /// change a pending write waiter. Canceling the wait does not unregister
+    /// the source.
     ///
-    /// A read signal recorded before closure can still be consumed by one later
-    /// poll. If shutdown races with a successful poll, the subsequent
-    /// [`Self::source`] or [`Self::source_mut`] call can still report
-    /// [`RegistrationClosed`].
-    ///
-    /// The write direction remains independent; use
-    /// [`Self::poll_write_ready`] without disturbing a pending read wait.
+    /// Shutdown is eventually consistent. A poll may still complete with `Ok(())`
+    /// during or shortly after shutdown.
     ///
     /// # Errors
     ///
-    /// Returns `Poll::Ready(Err(RegistrationClosed))` when the registration is
-    /// closed and no previously recorded read signal remains.
+    /// Returns `Poll::Ready(Err(RegistrationClosed))` once the registration
+    /// reports closure.
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "the poll API follows Future::poll and accepts the caller's task context"
@@ -255,30 +208,26 @@ where
         self.entry.poll_read(context.waker())
     }
 
-    /// Polls for a write readiness hint or registration closure.
+    /// Polls for a write readiness hint.
     ///
-    /// Call this after a nonblocking write returns
-    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), or after starting a
-    /// nonblocking connection. The registration must include
-    /// [`Interest::WRITABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.WRITABLE); polling does not add
-    /// interests. After a connection becomes writable, inspect its socket
-    /// status to determine whether the connection completed or failed.
+    /// Call this after a write returns
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), or while a nonblocking
+    /// connection is pending. The registration must include
+    /// [`Interest::WRITABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.WRITABLE). A writable socket can still
+    /// contain a pending or failed connection, so check its status.
     ///
-    /// Like [`Self::poll_read_ready`], this returns a progress hint: repeated
-    /// notifications coalesce, retries can still observe `WouldBlock`, and a
-    /// successful poll does not guarantee subsequent source access. A new
-    /// waker can replace only the pending write waiter; canceling a wait does
-    /// not remove the registration.
+    /// Readiness is only a progress hint. A retry can still return
+    /// `WouldBlock`, and repeated notifications coalesce. At most one write
+    /// waiter can remain pending, and replacing its waker does not change a
+    /// pending read waiter.
     ///
-    /// A write signal recorded before closure can still be consumed by one
-    /// later poll. If shutdown races with that poll, subsequent
-    /// [`Self::source`] or [`Self::source_mut`] access can still report
-    /// [`RegistrationClosed`].
+    /// Shutdown is eventually consistent. A poll may still complete with `Ok(())`
+    /// during or shortly after shutdown.
     ///
     /// # Errors
     ///
-    /// Returns `Poll::Ready(Err(RegistrationClosed))` when the registration is
-    /// closed and no previously recorded write signal remains.
+    /// Returns `Poll::Ready(Err(RegistrationClosed))` once the registration
+    /// reports closure.
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "the poll API follows Future::poll and accepts the caller's task context"
@@ -320,25 +269,20 @@ where
     }
 }
 
-/// Runs the unwind-safe native registration transaction.
-///
-/// While armed, this guard removes the provisional entry, closes its private
-/// readiness state, and releases the active-operation permit. `commit` releases
-/// that permit through the normal commit path and disarms rollback. See
-/// `docs/implementation.md`, "Registration transaction and rollback".
+/// Rolls back an unfinished native registration if its owner unwinds or returns.
 struct RegistrationRollback<'a> {
     /// Worker that owns the provisional entry and operation permit.
     worker: &'a WorkerState,
-    /// Token whose provisional entry rollback removes.
+    /// Identifies the provisional entry.
     token: Token,
-    /// Exact provisional identity required before map removal.
+    /// Verifies that rollback removes the intended entry.
     entry: &'a Arc<RegistrationEntry>,
-    /// Tracks whether destruction must still perform rollback.
+    /// Selects whether destruction performs rollback.
     armed: bool,
 }
 
 impl RegistrationRollback<'_> {
-    /// Commits the transaction and transfers responsibility for the entry.
+    /// Commits the registration and disables rollback.
     fn commit(&mut self) {
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping the permit release leaves shutdown waiting on a completed registration.")]
         self.worker.commit_registration();
@@ -358,9 +302,7 @@ impl Drop for RegistrationRollback<'_> {
     }
 }
 
-/// Guarantees entry closure while `Registered` runs drop-time cleanup.
-///
-/// See `docs/implementation.md`, "Deregistration on drop".
+/// Closes a registration while its owner performs drop-time cleanup.
 struct CloseRegistration<'a>(&'a RegistrationEntry);
 
 impl Drop for CloseRegistration<'_> {
@@ -369,10 +311,7 @@ impl Drop for CloseRegistration<'_> {
     }
 }
 
-/// Wakes the owner after leaving the scope that retained the first failure.
-///
-/// See `docs/implementation.md`, "First-cause failure retention and telemetry
-/// deduplication".
+/// Wakes the worker owner after cleanup retains a first failure.
 struct WakeOwner<'a>(&'a WorkerState);
 
 impl Drop for WakeOwner<'_> {
@@ -382,46 +321,41 @@ impl Drop for WakeOwner<'_> {
     }
 }
 
-/// Carries replaced or unused wakers out of the second poll lock.
-///
-/// This keeps `Waker::drop` outside `RegistrationInner`'s mutex. See
-/// `docs/implementation.md`, "Wake-after-unlock and waker panic safety".
+/// Carries replaced or unused wakers outside the readiness lock.
 enum WaiterUpdate {
-    /// Readiness won the race; drop the unused replacement outside the lock.
+    /// Readiness arrived before the replacement was installed.
     Ready(Waker),
-    /// Closure won the race; drop the unused replacement outside the lock.
+    /// Closure arrived before the replacement was installed.
     Closed(Waker),
-    /// The stored waker is unchanged; drop the unused replacement.
+    /// The stored waker did not change.
     Unchanged(Waker),
-    /// The replacement was installed and may have displaced a waiter.
+    /// The replacement was installed.
     Replaced(Option<Waker>),
 }
 
-/// Selects the independent readiness slot used by one poll direction.
+/// Selects one independent readiness direction.
 #[derive(Clone, Copy)]
 enum Direction {
-    /// Selects the read-direction state.
+    /// Selects read readiness.
     Read,
-    /// Selects the write-direction state.
+    /// Selects write readiness.
     Write,
 }
 
-/// Enforces mutual exclusion between a waiter and a coalesced readiness signal.
-///
-/// See `docs/implementation.md`, "Wake-after-unlock and waker panic safety".
+/// Stores one direction's waiter or coalesced readiness hint.
 #[derive(Default)]
 enum DirectionState {
-    /// No pending waiter or readiness hint exists.
+    /// Stores neither a waiter nor readiness.
     #[default]
     Idle,
-    /// One task owns the pending readiness wait.
+    /// Stores the pending waiter.
     Waiting(Waker),
-    /// One readiness hint waits to be consumed.
+    /// Stores one readiness hint.
     Ready,
 }
 
 impl DirectionState {
-    /// Records one coalesced signal and returns the waiter to wake.
+    /// Records one readiness hint and returns the waiter to wake.
     fn mark_ready(&mut self) -> Option<Waker> {
         match std::mem::replace(self, Self::Ready) {
             Self::Idle | Self::Ready => None,
@@ -429,7 +363,7 @@ impl DirectionState {
         }
     }
 
-    /// Extracts a waiter while preserving a pre-closure readiness signal.
+    /// Takes a waiter while preserving readiness.
     fn take_waiter(&mut self) -> Option<Waker> {
         match std::mem::replace(self, Self::Idle) {
             Self::Idle => None,
@@ -442,7 +376,7 @@ impl DirectionState {
     }
 }
 
-/// Extracts every Mio event predicate into the internal signal mask.
+/// Converts a Mio event into an internal signal mask.
 fn event_signals(event: &mio::event::Event) -> u8 {
     readiness_signals(
         event.is_readable(),
@@ -462,7 +396,7 @@ fn event_signals(event: &mio::event::Event) -> u8 {
     )
 }
 
-/// Maps Mio readiness predicates to a signal mask for deterministic tests.
+/// Converts readiness predicates to an internal signal mask.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters mirror Mio's independent event predicates one for one"
@@ -491,19 +425,11 @@ fn readiness_signals(
         | (if lio { LIO } else { 0 })
 }
 
-/// Shares readiness, waiter, and closure state without exposing the source.
-///
-/// This state remains usable by event dispatch and shutdown after the
-/// caller-owned source leaves the native registry. See `docs/implementation.md`,
-/// "Monotonic tokens and decoupled ownership", "Wake-after-unlock and waker
-/// panic safety", and "Closure ordering and lock-free source checks".
+/// Stores readiness, waiters, and closure separately from the source.
 pub(crate) struct RegistrationEntry {
-    /// Mutex-protected direction states and terminal readiness closure.
+    /// Protects readiness, waiters, and closure transitions.
     inner: Mutex<RegistrationInner>,
-    /// Acquire/release gate that closes only fresh source-borrow access.
-    ///
-    /// [`Self::close_and_take_waiters`] separately publishes readiness closure
-    /// under the mutex.
+    /// Stops new source borrows during shutdown.
     closed: AtomicBool,
 }
 
@@ -517,12 +443,12 @@ impl Default for RegistrationEntry {
 }
 
 impl RegistrationEntry {
-    /// Converts a native event to internal signals and records readiness.
+    /// Records readiness from a Mio event.
     pub(crate) fn notify(&self, event: &mio::event::Event) {
         self.notify_signals(event_signals(event));
     }
 
-    /// Records direction-specific signals and wakes extracted waiters after unlock.
+    /// Records direction-specific readiness and wakes any waiters.
     fn notify_signals(&self, signals: u8) {
         let (read_waiter, write_waiter) = {
             let mut inner = self.inner.lock();
@@ -540,17 +466,14 @@ impl RegistrationEntry {
         wake_waiters(<[Option<Waker>; 2]>::from((read_waiter, write_waiter)));
     }
 
-    /// Closes readiness and wakes every extracted waiter outside the mutex.
+    /// Closes readiness and wakes pending waiters.
     pub(crate) fn close(&self) {
         let (read_waiter, write_waiter) = self.close_and_take_waiters();
         // #[gamma::skip(call_result.default, reason = "wake_waiters returns unit, so replacing its result with Default::default() is an equivalent mutant.")]
         wake_waiters(<[Option<Waker>; 2]>::from((read_waiter, write_waiter)));
     }
 
-    /// Publishes source closure and extracts waiters for lock-free wake-up.
-    ///
-    /// The release/acquire atomic is only the fresh-source-access gate. It
-    /// neither publishes mutex-protected closure nor waiter extraction.
+    /// Stops source access, closes readiness, and takes pending waiters.
     pub(crate) fn close_and_take_waiters(&self) -> (Option<Waker>, Option<Waker>) {
         // The release store gates fresh source access only. It does not publish
         // completion of the later mutex-protected closure or waiter removal.
@@ -560,28 +483,22 @@ impl RegistrationEntry {
         (inner.read.take_waiter(), inner.write.take_waiter())
     }
 
-    /// Observes the lock-free gate used by fresh source borrows.
+    /// Reports whether new source borrows are closed.
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// Polls the independent read-direction state.
+    /// Polls read readiness.
     pub(crate) fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         self.poll_direction(waker, Direction::Read)
     }
 
-    /// Polls the independent write-direction state.
+    /// Polls write readiness.
     pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         self.poll_direction(waker, Direction::Write)
     }
 
-    /// Updates one readiness direction through a panic-safe two-lock protocol.
-    ///
-    /// `Waker::clone` and every `Waker::drop` run outside `inner`. The second
-    /// lock rechecks readiness and closure after cloning. Readiness is checked
-    /// before closure so a pre-closure signal can be consumed once per
-    /// direction. See `docs/implementation.md`, "Wake-after-unlock and waker
-    /// panic safety".
+    /// Polls one readiness direction without exposing a partially set waiter.
     fn poll_direction(&self, waker: &Waker, direction: Direction) -> Poll<Result<(), RegistrationClosed>> {
         loop {
             let replace = {
@@ -644,10 +561,7 @@ impl RegistrationEntry {
     }
 }
 
-/// Wakes extracted waiters outside readiness locks.
-///
-/// The guard continues invoking later waiters if one wake panics. See
-/// `docs/implementation.md`, "Wake-after-unlock and waker panic safety".
+/// Wakes extracted waiters and continues if a wake panics.
 pub(crate) fn wake_waiters(waiters: impl IntoIterator<Item = Option<Waker>>) {
     let mut wake_waiters = WakeWaiters {
         remaining: waiters.into_iter(),
@@ -655,12 +569,12 @@ pub(crate) fn wake_waiters(waiters: impl IntoIterator<Item = Option<Waker>>) {
     wake_waiters.wake_all();
 }
 
-/// Drives extracted waiters to completion despite wake panics.
+/// Continues waking remaining waiters if an earlier wake panics.
 struct WakeWaiters<I>
 where
     I: Iterator<Item = Option<Waker>>,
 {
-    /// Iterator of extracted waiters that have not yet been invoked.
+    /// Contains waiters that have not received a wake.
     remaining: I,
 }
 
@@ -668,7 +582,7 @@ impl<I> WakeWaiters<I>
 where
     I: Iterator<Item = Option<Waker>>,
 {
-    /// Invokes each remaining waker in iterator order.
+    /// Wakes every remaining waiter.
     fn wake_all(&mut self) {
         for waiter in self.remaining.by_ref().flatten() {
             waiter.wake();
@@ -689,19 +603,19 @@ where
     }
 }
 
-/// Mutex-protected per-direction state and terminal closure for one entry.
+/// Protects per-direction readiness and closure for one registration.
 #[derive(Default)]
 struct RegistrationInner {
-    /// Read-direction readiness and waiter state.
+    /// Stores read readiness and its waiter.
     read: DirectionState,
-    /// Write-direction readiness and waiter state.
+    /// Stores write readiness and its waiter.
     write: DirectionState,
-    /// Terminal closure state observed by readiness polls under the mutex.
+    /// Marks readiness as closed.
     closed: bool,
 }
 
 impl RegistrationInner {
-    /// Selects the mutable readiness state for one poll direction.
+    /// Selects the readiness state for one direction.
     fn direction_mut(&mut self, direction: Direction) -> &mut DirectionState {
         match direction {
             Direction::Read => &mut self.read,
@@ -710,12 +624,7 @@ impl RegistrationInner {
     }
 }
 
-/// Executes the guarded native registration transaction.
-///
-/// The transaction allocates a token, installs a provisional entry and permit,
-/// calls the native registry without the map lock, verifies commit against
-/// shutdown, and performs rollback deregistration while the permit remains
-/// active. See `docs/implementation.md`, "Registration transaction and rollback".
+/// Registers a source and rolls back incomplete native registration.
 pub(crate) fn register<S>(mut source: S, interest: Interest, worker: Arc<WorkerState>) -> Result<Registered<S>, RegisterError>
 where
     S: Source + Send + 'static,

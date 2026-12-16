@@ -1,17 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Defines configuration for creating a [`MioContext`](crate::MioContext).
-//!
-//! See `docs/design.md`, "Driver failures and telemetry".
+//! Defines context configuration.
 
 use observed::Sink;
 
-/// Configuration used to create a [`MioContext`](crate::MioContext).
+/// Configures creation of a [`MioContext`](crate::MioContext).
 ///
-/// [`Default::default`] installs the no-op [`Sink::noop`](https://docs.rs/observed/latest/observed/struct.Sink.html#method.noop).
-/// The options implement [`UnwindSafe`](std::panic::UnwindSafe) and
-/// [`RefUnwindSafe`](std::panic::RefUnwindSafe).
+/// The default options use a no-op telemetry
+/// [`Sink`](https://docs.rs/observed/latest/observed/struct.Sink.html).
 ///
 /// # Examples
 ///
@@ -24,9 +21,7 @@ use observed::Sink;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MioOptions {
-    /// Telemetry destination transferred into shared context state.
-    ///
-    /// See `docs/design.md`, "Driver failures and telemetry".
+    /// Receives driver lifecycle and failure events.
     sink: Sink,
 }
 
@@ -38,9 +33,8 @@ impl std::panic::RefUnwindSafe for MioOptions {}
 impl MioOptions {
     /// Sets the [`Sink`](https://docs.rs/observed/latest/observed/struct.Sink.html) for driver lifecycle and failure events.
     ///
-    /// The default is [`Sink::noop`](https://docs.rs/observed/latest/observed/struct.Sink.html#method.noop). Successful
-    /// registrations, readiness notifications, polls, and I/O operations do
-    /// not emit steady-state events.
+    /// The default sink discards events. Successful registration, readiness,
+    /// polling, and I/O operations emit no events.
     ///
     /// # Examples
     ///
@@ -57,7 +51,7 @@ impl MioOptions {
         self
     }
 
-    /// Transfers the configured sink into new runtime-shared context state.
+    /// Transfers the configured sink into the shared context state.
     pub(crate) fn into_sink(self) -> Sink {
         self.sink
     }

@@ -1,18 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Runs secondary-role polling on a dedicated helper thread.
-//!
-//! The helper owns blocking [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll) and transfers bounded event batches
-//! to [`SecondaryDriver`] through [`SecondaryShared`] and [`SecondaryState`].
-//! The design uses explicit `paused` backpressure, retains the first startup or
-//! runtime failure, keeps an independent shutdown waker alive after
-//! [`PollWake`] deactivation, and propagates helper panics during shutdown.
-//! [`run_secondary_thread`] owns the helper loop, and
-//! [`drain_secondary_events`] implements worker-side queue draining.
-//!
-//! Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-//! backpressure" and "Secondary startup and shutdown choreography".
+//! Polls Mio on a helper thread and transfers bounded readiness batches to the
+//! secondary Arty worker.
 
 use std::collections::VecDeque;
 use std::io;
@@ -40,45 +30,22 @@ use crate::error::{
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
-/// Owns worker-side dispatch and shutdown of the secondary polling helper.
-///
-/// The helper performs blocking Mio polling while this handle drains queued
-/// readiness in [`EVENT_DISPATCH_BUDGET`] batches without blocking the Arty
-/// worker cycle.
-///
-/// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-/// backpressure" and "Secondary startup and shutdown choreography".
+/// Drains helper-thread events and controls helper shutdown.
 pub(super) struct SecondaryDriver {
-    /// Synchronizes this handle with the helper; the visibility supports
-    /// white-box unit tests.
+    /// Shares events and shutdown state with the helper.
     pub(super) shared: Arc<SecondaryShared>,
-    /// Consumes and joins the helper thread during shutdown.
+    /// Joins the helper during shutdown.
     thread: Option<JoinHandle<()>>,
-    /// Remains available to interrupt a blocked [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll) after the public
-    /// [`PollWake`] has been deactivated.
+    /// Interrupts a blocked poll after the public waker is deactivated.
     shutdown_waker: StdArc<Waker>,
-    /// Reuses storage for one [`EVENT_DISPATCH_BUDGET`] worker-side drain.
+    /// Stores one worker-side event batch.
     events: Vec<Event>,
-    /// Reuses token-to-[`RegistrationEntry`] storage for
-    /// [`WorkerState::dispatch_batch`].
+    /// Stores registrations resolved for one batch.
     resolved: Vec<Option<Arc<RegistrationEntry>>>,
 }
 
 impl SecondaryDriver {
-    /// Spawns and handshakes with the secondary helper.
-    ///
-    /// Native Mio resources are created on the helper thread and transferred
-    /// through a single-message channel. The bound carries one startup result.
-    /// A startup failure joins the helper and propagates any panic before
-    /// returning. Worker-side dispatch buffers are initialized after startup
-    /// succeeds. The diagnostic helper thread name supports debugging and
-    /// profiling but is not an API contract.
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-    /// choreography".
-    ///
-    /// See [`receive_started_and_join`], [`run_secondary_thread`], and
-    /// [`EVENT_DISPATCH_BUDGET`].
+    /// Spawns the secondary helper and waits for its startup result.
     pub(super) fn new() -> Result<(Self, StdArc<PollWake>, Registry), SecondaryCreationError> {
         let shared = Arc::new(SecondaryShared::default());
         // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The channel needs a single startup result; a different bound changes backpressure without changing the API contract.")]
@@ -119,28 +86,12 @@ impl SecondaryDriver {
         ))
     }
 
-    /// Publishes the worker state to start helper polling.
-    ///
-    /// [`SecondaryShared::set_worker`] releases the helper from its attachment
-    /// wait.
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-    /// backpressure".
+    /// Attaches the worker so the helper can start polling.
     pub(super) fn attach(&self, worker: Arc<WorkerState>) {
         self.shared.set_worker(worker);
     }
 
-    /// Drains and dispatches one nonblocking secondary worker cycle.
-    ///
-    /// The cycle obtains up to [`EVENT_DISPATCH_BUDGET`] events through
-    /// [`drain_secondary_events`], notifies `ready` so an exhausted queue can
-    /// release helper backpressure, checks
-    /// [`WorkerState::take_failure`] before dispatch, and then calls
-    /// [`WorkerState::dispatch_batch`]. If events remain queued, it calls
-    /// [`WorkerState::wake_owner`] to request another cycle.
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-    /// backpressure".
+    /// Drains and dispatches one bounded event batch.
     pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
         let (_, has_events) = drain_secondary_events(&self.shared, &mut self.events);
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a paused helper cannot resume after the worker drains the event dispatch batch.")]
@@ -156,15 +107,7 @@ impl SecondaryDriver {
         Ok(())
     }
 
-    /// Requests helper termination and interrupts a blocked poll; repeated calls
-    /// are safe.
-    ///
-    /// [`SecondaryShared::set_shutdown`] latches shutdown and broadcasts to
-    /// `Condvar` waiters; the independent shutdown waker then interrupts any
-    /// blocked [`Poll::poll`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.poll).
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-    /// choreography".
+    /// Requests helper termination and interrupts a blocked poll.
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Omitting shutdown signaling prevents the helper thread from terminating, so join blocks indefinitely.")]
     pub(super) fn request_shutdown(&self) {
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Omitting shutdown signaling prevents the helper thread from terminating, so join blocks indefinitely.")]
@@ -173,15 +116,7 @@ impl SecondaryDriver {
         _ = self.shutdown_waker.wake();
     }
 
-    /// Completes and joins secondary helper shutdown.
-    ///
-    /// This calls [`Self::request_shutdown`], deactivates the public
-    /// [`PollWake`], joins the helper while propagating any panic through
-    /// [`resume_unwind`], and returns a retained
-    /// [`WorkerState::take_failure`] after a normal helper exit.
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-    /// choreography".
+    /// Stops and joins the helper, then returns its retained failure.
     pub(super) fn shutdown(mut self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), WorkerFailure> {
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Omitting the shutdown request prevents the helper thread from terminating, so join blocks indefinitely.")]
         self.request_shutdown();
@@ -198,27 +133,13 @@ impl SecondaryDriver {
     }
 }
 
-/// Native [`PollWake`], independent [`Waker`](https://docs.rs/mio/latest/mio/struct.Waker.html), and cloned [`Registry`](https://docs.rs/mio/latest/mio/struct.Registry.html) resources
-/// transferred from the helper when startup completes.
+/// Contains native resources transferred from the helper after startup.
 pub(super) type Started = (StdArc<PollWake>, StdArc<Waker>, Registry);
 
-/// Startup handshake payload carrying [`Started`] or a
-/// [`SecondaryCreationError`].
+/// Carries the helper's startup result.
 pub(super) type StartedResult = Result<Started, SecondaryCreationError>;
 
-/// Runs the secondary helper's startup handshake and polling loop.
-///
-/// [`start_secondary`] completes startup and returns the helper-owned poll and
-/// shutdown waker. Creation or channel-send failure exits early. The loop
-/// pre-allocates [`Events`](https://docs.rs/mio/latest/mio/event/struct.Events.html) with [`EVENT_CAPACITY`], waits for worker attachment,
-/// stops on shutdown, polls indefinitely, filters [`DRIVER_WAKE_TOKEN`], appends
-/// readiness to `SecondaryState::events`, sets `paused`, wakes the owner, and
-/// waits for the worker to resume it. Any loop failure is retained through
-/// [`record_runtime_result`]. The shutdown waker remains alive until polling
-/// and failure recording finish.
-///
-/// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-/// backpressure" and "Secondary startup and shutdown choreography".
+/// Runs the helper's startup handshake and polling loop.
 pub(super) fn run_secondary_thread(
     created: Result<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>,
     thread_shared: &Arc<SecondaryShared>,
@@ -269,11 +190,7 @@ pub(super) fn run_secondary_thread(
     drop(shutdown_waker);
 }
 
-/// Completes the helper startup handshake.
-///
-/// This composes [`accept_creation`] with [`send_started`]. It returns the
-/// helper-owned poll and shutdown waker only when creation and startup delivery
-/// both succeed; otherwise it ends helper startup.
+/// Finishes helper startup and returns its polling resources.
 pub(super) fn start_secondary(
     created: Result<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>,
     shared: &SecondaryShared,
@@ -286,14 +203,7 @@ pub(super) fn start_secondary(
     }
 }
 
-/// Accepts created resources or retains and sends the first creation failure.
-///
-/// The helper records failure in [`SecondaryShared::record_creation_failure`]
-/// before sending it, preserving the cause if the startup channel closes before
-/// the constructor receives it.
-///
-/// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-/// choreography".
+/// Accepts startup resources or reports the first creation failure.
 pub(super) fn accept_creation(
     created: Result<(Poll, StdArc<PollWake>, StdArc<Waker>, Registry), SecondaryCreationError>,
     shared: &SecondaryShared,
@@ -310,11 +220,7 @@ pub(super) fn accept_creation(
     }
 }
 
-/// Sends the startup resources to the constructing worker.
-///
-/// A closed receiver means the helper has no owner. This records
-/// [`SecondaryCreationStopped`] as a fallback and returns
-/// [`ControlFlow::Break`] so the helper exits instead of waiting indefinitely.
+/// Sends startup resources to the constructing worker.
 // #[gamma::skip(fn_value.continue_default, tag = "timeout", reason = "Returning the default continuation after a failed send leaves the helper without an owner that can release shutdown, so join blocks indefinitely.")]
 pub(super) fn send_started(
     shared: &SecondaryShared,
@@ -335,14 +241,6 @@ pub(super) fn send_started(
 }
 
 /// Retains a helper-loop failure after the polling loop exits.
-///
-/// With an attached worker, the function records the first cause in
-/// [`WorkerState::record_failure`] and calls [`WorkerState::wake_owner`] when
-/// that write wins. Before attachment it stores
-/// [`SecondaryThreadStoppedDuringCreation`] in the shared startup fallback.
-///
-/// Ref: `docs/implementation.md`, "First-cause failure retention and telemetry
-/// deduplication".
 pub(super) fn record_runtime_result(result: Result<(), WorkerFailure>, shared: &SecondaryShared) {
     if let Err(error) = result {
         if let Some(worker) = shared.try_worker() {
@@ -356,14 +254,7 @@ pub(super) fn record_runtime_result(result: Result<(), WorkerFailure>, shared: &
     }
 }
 
-/// Receives the helper startup result and resolves channel-close fallbacks.
-///
-/// An explicit channel result is returned directly. On disconnection, this
-/// first checks [`SecondaryShared::take_creation_failure`], then falls back to
-/// [`SecondaryThreadStoppedDuringCreation`].
-///
-/// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-/// choreography".
+/// Receives the helper startup result.
 pub(super) fn receive_started(shared: &SecondaryShared, started_rx: &Receiver<StartedResult>) -> Result<Started, SecondaryCreationError> {
     match started_rx.recv() {
         Ok(Ok(started)) => Ok(started),
@@ -374,13 +265,7 @@ pub(super) fn receive_started(shared: &SecondaryShared, started_rx: &Receiver<St
     }
 }
 
-/// Receives startup output and joins a helper that did not complete startup.
-///
-/// A startup failure joins the helper so no background thread leaks. If the
-/// helper panicked, [`resume_unwind`] propagates that panic payload.
-///
-/// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-/// choreography".
+/// Receives startup output and joins a helper whose startup failed.
 pub(super) fn receive_started_and_join(
     shared: &SecondaryShared,
     started_rx: &Receiver<StartedResult>,
@@ -397,15 +282,7 @@ pub(super) fn receive_started_and_join(
     }
 }
 
-/// Drains a bounded batch from the secondary event queue.
-///
-/// The function clears `events`, drains at most [`EVENT_DISPATCH_BUDGET`]
-/// items, and updates `paused` to match whether the queue remains nonempty. The
-/// returned pair indicates whether the helper may resume and whether more
-/// readiness remains.
-///
-/// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-/// backpressure".
+/// Drains one bounded batch from the helper event queue.
 pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<Event>) -> (bool, bool) {
     events.clear();
     let mut state = shared.state();
@@ -418,54 +295,34 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
     (resume, has_events)
 }
 
-/// Creates the helper poll endpoint behind `coverage(off)`.
-///
-/// Operating-system poll creation failures cannot be injected deterministically
-/// in unit tests. See [`Poll::new`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.new).
+/// Creates the helper's native poll endpoint.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn new_poll() -> io::Result<Poll> {
     Poll::new()
 }
 
-/// Clones the helper registry behind `coverage(off)`.
-///
-/// Operating-system registry duplication failures cannot be injected
-/// deterministically in unit tests. See [`Registry::try_clone`](https://docs.rs/mio/latest/mio/struct.Registry.html#method.try_clone).
+/// Clones the helper's native registry.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn clone_registry(registry: &Registry) -> io::Result<Registry> {
     registry.try_clone()
 }
 
-/// Coordinates startup, queue handoff, backpressure, and shutdown.
-///
-/// `inner` protects `worker`, `events`, `creation_failure`, `paused`, and
-/// `shutdown` as one [`SecondaryState`], so attachment, queue mutation,
-/// backpressure transitions, and shutdown cannot interleave and lose a
-/// notification. `ready` coordinates worker attachment, queue draining, and
-/// shutdown. Every wait predicate includes the `shutdown` state, so a shutdown
-/// transition releases a waiter.
-///
-/// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-/// backpressure".
+/// Coordinates helper startup, event transfer, backpressure, and shutdown.
 #[derive(Default)]
 pub(super) struct SecondaryShared {
-    /// Protects every field exchanged between the helper and worker.
+    /// Protects state shared by the helper and worker.
     inner: Mutex<SecondaryState>,
-    /// Wakes waiters on worker attachment, queue drain, or shutdown.
+    /// Wakes waiters when the helper or worker changes shared state.
     ready: Condvar,
 }
 
 impl SecondaryShared {
-    /// Locks shared secondary state for coordinated inspection or mutation.
+    /// Locks shared secondary state.
     pub(super) fn state(&self) -> MutexGuard<'_, SecondaryState> {
         self.inner.lock()
     }
 
-    /// Installs the worker once and announces attachment.
-    ///
-    /// The notification happens while the state lock is held, then any
-    /// displaced `Option` is dropped after unlocking. The assertion protects the
-    /// construction invariant that attachment occurs only once.
+    /// Installs the worker and wakes a waiting helper.
     fn set_worker(&self, worker: Arc<WorkerState>) {
         let displaced = {
             let mut state = self.state();
@@ -481,10 +338,7 @@ impl SecondaryShared {
         drop(displaced);
     }
 
-    /// Retains the first helper failure that occurs during startup.
-    ///
-    /// This first-write-wins fallback is read if the startup channel closes
-    /// without delivering a result.
+    /// Retains the first helper startup failure.
     pub(super) fn record_creation_failure(&self, error: SecondaryCreationError) {
         let mut state = self.state();
         if state.creation_failure.is_none() {
@@ -492,18 +346,12 @@ impl SecondaryShared {
         }
     }
 
-    /// Removes the retained startup failure for channel-close handling.
+    /// Takes the retained startup failure.
     fn take_creation_failure(&self) -> Option<SecondaryCreationError> {
         self.state().creation_failure.take()
     }
 
-    /// Waits for worker attachment or a shutdown request.
-    ///
-    /// The `on_wait` callback is a no-op in production and supplies a
-    /// deterministic synchronization point to unit tests.
-    ///
-    /// Returns [`SecondaryDriverClosed`] if shutdown arrives without an
-    /// attached worker.
+    /// Waits for worker attachment or shutdown.
     pub(super) fn worker(&self, on_wait: impl Fn()) -> Result<Arc<WorkerState>, SecondaryDriverClosed> {
         let state = self.ready.wait_while(self.state(), |state| {
             // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
@@ -514,19 +362,12 @@ impl SecondaryShared {
         state.worker.clone().ok_or_else(SecondaryDriverClosed::new)
     }
 
-    /// Clones the attached worker without waiting.
-    ///
-    /// Runtime failure recording uses this nonblocking lookup when the helper
-    /// loop exits.
+    /// Returns the attached worker without waiting.
     fn try_worker(&self) -> Option<Arc<WorkerState>> {
         self.state().worker.clone()
     }
 
-    /// Waits while helper backpressure remains active.
-    ///
-    /// The helper waits while `paused` is set and shutdown is false. A queue
-    /// drain or shutdown releases it. The `on_wait` callback is a no-op in
-    /// production and a deterministic unit-test hook.
+    /// Waits until queue backpressure clears or shutdown starts.
     pub(super) fn wait_until_resumed(&self, on_wait: impl Fn()) {
         drop(self.ready.wait_while(self.state(), |state| {
             // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
@@ -536,10 +377,7 @@ impl SecondaryShared {
         }));
     }
 
-    /// Injects a native poll failure into the attached worker.
-    ///
-    /// This test-only hook records the first failure and wakes the owner when
-    /// the record wins.
+    /// Injects a native poll failure into a test worker.
     #[cfg(test)]
     pub(super) fn fail(&self, error: io::Error) {
         let worker = self.try_worker().unwrap();
@@ -548,16 +386,13 @@ impl SecondaryShared {
         }
     }
 
-    /// Installs a worker from a unit test.
+    /// Installs a worker in a unit test.
     #[cfg(test)]
     pub(super) fn set_worker_for_test(&self, worker: Arc<WorkerState>) {
         self.set_worker(worker);
     }
 
-    /// Latches shutdown and broadcasts to every helper waiter.
-    ///
-    /// The monotonic state transition and broadcast prevent attachment or
-    /// backpressure waiters from missing shutdown.
+    /// Latches shutdown and wakes helper waiters.
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Omitting the shutdown transition prevents helper waiters and the poll loop from terminating, so join blocks indefinitely.")]
     fn set_shutdown(&self) {
         let mut state = self.state();
@@ -567,36 +402,30 @@ impl SecondaryShared {
         self.ready.notify_all();
     }
 
-    /// Latches shutdown from a unit test.
+    /// Latches shutdown in a unit test.
     #[cfg(test)]
     pub(super) fn set_shutdown_for_test(&self) {
         self.set_shutdown();
     }
 
-    /// Reports whether shutdown has been requested.
+    /// Reports whether shutdown started.
     // #[gamma::skip(fn_value.bool_false, tag = "timeout", reason = "Never observing shutdown prevents the helper poll loop from terminating, so join blocks indefinitely.")]
     fn shutdown_requested(&self) -> bool {
         self.state().shutdown
     }
 }
 
-/// Holds mutex-protected state exchanged with the helper thread.
-///
-/// Ref: `docs/implementation.md`, "Secondary driver and helper-thread
-/// backpressure".
+/// Holds state exchanged between the helper and worker.
 pub(super) struct SecondaryState {
-    /// Installs the [`WorkerState`] once after helper construction completes.
+    /// Stores the attached worker.
     worker: Option<Arc<WorkerState>>,
-    /// Stores filtered readiness in FIFO order. It is preallocated to
-    /// [`EVENT_CAPACITY`] and drained by the worker in
-    /// [`EVENT_DISPATCH_BUDGET`] batches.
+    /// Stores readiness events for the worker to drain.
     pub(super) events: VecDeque<Event>,
-    /// Retains the first startup failure as a channel-disconnect fallback.
+    /// Retains the first startup failure.
     creation_failure: Option<SecondaryCreationError>,
-    /// Enforces helper backpressure after queuing events. The default is the
-    /// active state so the helper can enter its first poll.
+    /// Pauses the helper while queued events need dispatch.
     pub(super) paused: bool,
-    /// Latches the monotonic shutdown request that releases `Condvar` waits.
+    /// Releases waits when shutdown starts.
     shutdown: bool,
 }
 

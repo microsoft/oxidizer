@@ -1,16 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Owns the role-neutral Mio driver lifecycle.
-//!
-//! This module defines [`MioDriver`] and its active state, [`DriverInner`],
-//! and constructs role-specific [`DriverMode`] resources with rollback on install
-//! failure. It also owns first-cause failure telemetry deduplication and the
-//! RAII teardown guards [`ShutdownCleanup`] and [`PollWakeDeactivation`].
-//!
-//! Ref: `docs/implementation.md`, "Driver roles, bounded dispatch, and
-//! backpressure", "First-cause failure retention and telemetry deduplication",
-//! and "Secondary startup and shutdown choreography".
+//! Owns driver creation, event cycles, shutdown, and lifecycle reporting.
 
 use std::any::type_name;
 use std::io;
@@ -30,33 +21,14 @@ use crate::error::{PollCreationFailed, RegistryCloneFailed, WakerCreationFailed,
 use crate::telemetry::{self, DriverOperation, DriverOutcome};
 use crate::worker::{ContextState, WorkerState};
 
-/// A Mio readiness driver hosted by one Arty worker.
+/// Hosts Mio readiness processing for one Arty worker.
 ///
-/// Arty creates and advances the driver through [`arty_io_core::Driver`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.Driver.html). A
-/// worker hosts at most one instance. The driver observes operating-system
-/// readiness for sources registered through [`crate::MioContext`] and reports
-/// fatal driver failures, including unrecoverable native poll errors and
-/// drop-time deregistration failures, to Arty so it can coordinate runtime
-/// shutdown.
-///
-/// Primary and secondary driver roles have the same public behavior.
-///
-/// Shutdown closes registration admission and waits without a timeout for
-/// in-flight [`mio::event::Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) registration and deregistration callbacks to
-/// return. A custom `Source` callback must therefore finish without depending on
-/// worker progress, readiness dispatch, or synchronous shutdown of this driver.
-/// Shutdown also closes readiness delivery and fresh source access, returning
-/// [`crate::RegistrationClosed`] to live [`crate::Registered`] handles while
-/// their owners retain the registered sources.
-///
-/// If a secondary driver's background polling thread panics, the panic
-/// propagates when Arty shuts down the driver.
-///
-/// Dropping the driver without calling [`Driver::shutdown`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.Driver.html#tymethod.shutdown) still performs
-/// shutdown cleanup and discards any shutdown error.
+/// Arty creates, advances, and shuts down the driver through
+/// [`arty_io_core::Driver`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.Driver.html). During shutdown, new
+/// registrations fail and existing registrations become closed. Custom source
+/// callbacks must not wait for worker progress.
 pub struct MioDriver {
-    /// Holds active state until [`Driver::shutdown`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.Driver.html#tymethod.shutdown) or the `Drop` fallback
-    /// consumes and shuts it down; [`DriverInner`] owns the remaining lifecycle.
+    /// Owns active lifecycle state until shutdown.
     inner: Option<DriverInner>,
 }
 
@@ -75,22 +47,7 @@ impl std::fmt::Debug for MioDriver {
 }
 
 impl MioDriver {
-    /// Constructs a driver and worker state for the calling worker thread.
-    ///
-    /// Construction rejects a thread mismatch between `DriverOptions::thread`
-    /// and the current thread. It creates native polling resources for
-    /// [`DriverRole::Primary`](https://docs.rs/arty_io_core/latest/arty_io_core/enum.DriverRole.html#variant.Primary) or spawns a helper through
-    /// [`SecondaryDriver`] for the secondary role, then builds [`WorkerState`],
-    /// attaches it to a secondary helper when needed, and installs it in
-    /// [`ContextState`].
-    ///
-    /// If installation fails, cleanup closes provisional registrations, runs
-    /// [`ShutdownCleanup`], and shuts down any secondary helper. The original
-    /// install error remains the first cause even if cleanup also fails.
-    /// Successful construction emits the driver-started telemetry event.
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-    /// choreography".
+    /// Creates a driver and worker state on the configured worker thread.
     pub(crate) fn new(state: Arc<ContextState>, options: &DriverOptions) -> Result<(Self, Arc<WorkerState>), DriverError> {
         if options.thread().id() != thread::current().id() {
             return Err(DriverError::from_source(WrongDriverThread::new()));
@@ -157,20 +114,14 @@ impl MioDriver {
         Ok((driver, worker))
     }
 
-    /// Borrows the active [`DriverInner`].
-    ///
-    /// [`Driver::shutdown`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.Driver.html#tymethod.shutdown) consumes the driver and is the only path other than
-    /// `Drop` that removes the active state.
+    /// Borrows active driver state.
     fn inner(&self) -> &DriverInner {
         self.inner
             .as_ref()
             .expect("Driver::shutdown consumes the Mio driver before its inner state is removed")
     }
 
-    /// Mutably borrows the active [`DriverInner`].
-    ///
-    /// [`Driver::shutdown`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.Driver.html#tymethod.shutdown) consumes the driver and is the only path other than
-    /// `Drop` that removes the active state.
+    /// Mutably borrows active driver state.
     fn inner_mut(&mut self) -> &mut DriverInner {
         self.inner
             .as_mut()
@@ -205,38 +156,26 @@ impl Drop for MioDriver {
     }
 }
 
-/// Coordinates one worker's polling mode, shared state, and shutdown reporting.
-///
-/// Ref: `docs/implementation.md`, "First-cause failure retention and telemetry
-/// deduplication" and "Secondary startup and shutdown choreography".
+/// Coordinates one worker's polling mode and shutdown.
 struct DriverInner {
-    /// Runtime-wide state used to remove this worker at shutdown start.
+    /// Removes this worker from context lookup during shutdown.
     context: Arc<ContextState>,
-    /// Owns the registration table and first-cause failure shared with
-    /// [`crate::Registered`] handles.
+    /// Owns registrations and the first worker failure.
     worker: Arc<WorkerState>,
-    /// Provides the [`PollWake`] that Arty shares with a waiting poller.
+    /// Lets Arty interrupt a blocked native poll.
     poll_waker: StdArc<PollWake>,
-    /// Selects the active polling strategy.
+    /// Selects primary or secondary polling.
     mode: DriverMode,
-    /// Tags lifecycle and failure telemetry with the assigned [`DriverRole`](https://docs.rs/arty_io_core/latest/arty_io_core/enum.DriverRole.html).
+    /// Identifies the driver's role in telemetry.
     role: DriverRole,
-    /// Identifies the owning worker thread in telemetry.
+    /// Identifies the worker thread in telemetry.
     thread_id: ThreadId,
-    /// Prevents one driver failure from producing both cycle and shutdown
-    /// telemetry events.
+    /// Prevents duplicate cycle and shutdown failure events.
     failure_reported: bool,
 }
 
 impl DriverInner {
-    /// Executes one cycle with the active [`DriverMode`].
-    ///
-    /// This converts a worker failure into `DriverError` and emits at most one
-    /// [`DriverOperation::Cycle`] failure event by latching
-    /// `failure_reported`.
-    ///
-    /// Ref: `docs/implementation.md`, "First-cause failure retention and
-    /// telemetry deduplication".
+    /// Runs one cycle with the active polling mode.
     fn execute_cycle(&mut self, cycle: &Cycle) -> Result<(), DriverError> {
         let result = match &mut self.mode {
             DriverMode::Primary(driver) => driver.execute_cycle(&self.worker, cycle.max_wait()),
@@ -252,24 +191,7 @@ impl DriverInner {
         result
     }
 
-    /// Performs ordered, unwind-safe teardown of the worker driver.
-    ///
-    /// Teardown removes the worker from [`ContextState`], arms
-    /// [`ShutdownCleanup`], closes registrations through
-    /// [`WorkerState::close_registrations`], and finishes cleanup before
-    /// dismantling the polling mode. Registration closure stops admission,
-    /// waits without a timeout for in-flight native registry operations, closes
-    /// live entries, and wakes their waiters.
-    ///
-    /// Primary teardown takes any retained failure and drops its poller.
-    /// Secondary teardown signals and deactivates its waker, joins the helper,
-    /// resumes a helper panic, and takes any retained failure. If shutdown
-    /// failed and no earlier cycle report exists, teardown emits
-    /// [`DriverOperation::Shutdown`] failure telemetry. It always emits a
-    /// stopped event with the resulting [`DriverOutcome`].
-    ///
-    /// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-    /// choreography".
+    /// Closes registrations and stops the worker's polling resources.
     fn shutdown(self) -> Result<(), DriverError> {
         let Self {
             context,
@@ -311,39 +233,26 @@ impl DriverInner {
     }
 }
 
-/// Selects direct or helper-thread polling for the Arty driver role.
-///
-/// This keeps the [`MioDriver`] lifecycle uniform across
-/// [`DriverRole`](https://docs.rs/arty_io_core/latest/arty_io_core/enum.DriverRole.html) values.
-///
-/// Ref: `docs/implementation.md`, "Driver roles, bounded dispatch, and
-/// backpressure".
+/// Selects direct worker polling or helper-thread polling.
 pub(super) enum DriverMode {
-    /// Polls Mio directly during the worker's cycle through [`PrimaryDriver`].
+    /// Polls Mio on the worker thread.
     Primary(PrimaryDriver),
-    /// Polls Mio on a helper and transfers events through [`SecondaryDriver`].
+    /// Polls Mio on a helper thread.
     Secondary(SecondaryDriver),
 }
 
-/// Ensures shutdown cleanup runs if teardown unwinds.
-///
-/// The guard deactivates [`PollWake`] and signals a secondary helper even when
-/// a user readiness waker unwinds during
-/// [`WorkerState::close_registrations`].
-///
-/// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-/// choreography".
+/// Ensures shutdown cleanup runs if driver teardown unwinds.
 pub(super) struct ShutdownCleanup<'a> {
-    /// Identifies whether a secondary helper needs a shutdown signal.
+    /// Selects whether cleanup must stop a helper thread.
     mode: &'a DriverMode,
-    /// Holds the public poll waker that teardown must deactivate.
+    /// Supplies the poll waker that cleanup deactivates.
     poll_waker: &'a PollWake,
-    /// Tracks completion so `finish` and `Drop` cannot repeat cleanup.
+    /// Prevents repeated cleanup.
     active: bool,
 }
 
 impl<'a> ShutdownCleanup<'a> {
-    /// Arms an active cleanup guard for the current driver mode.
+    /// Arms cleanup for the active driver mode.
     pub(super) fn new(mode: &'a DriverMode, poll_waker: &'a PollWake) -> Self {
         Self {
             mode,
@@ -352,11 +261,7 @@ impl<'a> ShutdownCleanup<'a> {
         }
     }
 
-    /// Completes the guarded shutdown cleanup at most once.
-    ///
-    /// This disarms the guard, arms [`PollWakeDeactivation`] before any
-    /// potentially unwinding operation, and requests helper shutdown for
-    /// [`DriverMode::Secondary`].
+    /// Completes shutdown cleanup at most once.
     pub(super) fn finish(&mut self) {
         // #[gamma::skip(cond.always_false, reason = "The mutation preserves normal active cleanup and makes no caller-visible change on the first finish call.")]
         if !self.active {
@@ -378,15 +283,9 @@ impl Drop for ShutdownCleanup<'_> {
     }
 }
 
-/// Deactivates a poll waker on drop during shutdown.
-///
-/// This guard keeps [`PollWake::deactivate`] active if a surrounding shutdown
-/// step or user waker callback unwinds.
-///
-/// Ref: `docs/implementation.md`, "Secondary startup and shutdown
-/// choreography".
+/// Deactivates a poll waker on drop.
 pub(super) struct PollWakeDeactivation<'a>(
-    /// Holds the [`PollWake`] that the guard deactivates.
+    /// Supplies the waker to deactivate.
     pub(super) &'a PollWake,
 );
 
@@ -396,19 +295,13 @@ impl Drop for PollWakeDeactivation<'_> {
     }
 }
 
-/// Creates a poll endpoint behind the `coverage(off)` isolation boundary.
-///
-/// Operating-system handle creation failures cannot be injected
-/// deterministically in unit tests. See [`Poll::new`](https://docs.rs/mio/latest/mio/struct.Poll.html#method.new).
+/// Creates a native poll endpoint.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn new_poll() -> io::Result<Poll> {
     Poll::new()
 }
 
-/// Clones a registry behind the `coverage(off)` isolation boundary.
-///
-/// Operating-system handle duplication failures cannot be injected
-/// deterministically in unit tests. See [`Registry::try_clone`](https://docs.rs/mio/latest/mio/struct.Registry.html#method.try_clone).
+/// Clones a native registry.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn clone_registry(registry: &Registry) -> io::Result<Registry> {
     registry.try_clone()

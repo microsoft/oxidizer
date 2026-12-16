@@ -1,294 +1,212 @@
 # `arty_mio` implementation
 
-This guide explains the internal architecture, synchronization invariants, and
-trade-offs that uphold the public contract described in `design.md`.
+This guide explains how `arty_mio` implements the behavior in
+[`design.md`](design.md). It focuses on the choices that protect ownership,
+readiness, and shutdown across threads.
 
 ## Worker lookup and attachment
 
-`MioContext` pairs an `Arc<ContextState>` (shared across all clones in a
-runtime) with an optional retained `Arc<WorkerState>`. `ContextState` stores
-active drivers in a mutex-guarded `HashMap<ThreadId, Arc<WorkerState>>`.
+All clones of a `MioContext` share a map from Arty worker thread IDs to worker
+drivers. The driver's `MioContext` retains one worker as a fallback.
 
-During registration, `MioContext::registration_worker` resolves the target
-worker through a deliberate lookup chain:
+Registration first looks for a driver on the calling thread. This binds
+registration to the worker that will run the task. If the caller has no driver,
+registration uses the retained worker. A context relocation also tries to
+retain the destination worker's driver. That lookup is nonblocking: a contended
+lookup during worker handoff must not block the move, so the context keeps its
+old fallback when it cannot observe a destination driver.
 
-1. **Current-thread lookup**: lock `ContextState` and query its active worker
-   map for `thread::current().id()`, so a context moved or cloned onto an Arty
-   worker still binds new sources to that worker's local driver without
-   relying on global state.
-2. **Retained fallback**: if the calling thread has no active driver of its
-   own, fall back to the retained `WorkerState`, supporting registration from
-   helper or blocking threads.
-
-`ThreadAware::relocate` uses `ContextState::try_worker` (`try_lock_result`)
-rather than a blocking lock acquisition. Blocking during relocation could stall
-Arty's worker-handoff path under contention; if the lock is busy or no driver
-is registered for the destination thread, the context keeps its prior retained
-attachment.
+The worker map protects driver installation, lookup, and removal. Removal uses
+the worker's identity, so an old driver cannot remove a newer driver for the
+same thread.
 
 ## Driver roles, bounded dispatch, and backpressure
 
-Arty assigns each worker driver either `DriverRole::Primary` (which owns the
-worker thread's idle wait) or `DriverRole::Secondary` (which must never block
-`execute_cycle`). `MioDriver` delegates to `PrimaryDriver` or `SecondaryDriver`
-accordingly while exposing one uniform lifecycle.
+Arty gives each worker either a primary or secondary driver role. Both roles
+use the same worker state and lifecycle. They differ only in where Mio blocks.
 
-Both modes use `EVENT_DISPATCH_BUDGET` (`256`) to bound how many readiness
-events one pass dispatches before control returns to the Arty executor.
-`PrimaryDriver` uses the same budget to size its native `Events` buffer. This
-makes a successful native poll fit in one bounded dispatch. Mio's Windows
-poller clears the full `Events` buffer on each call, so a matching buffer
-avoids clearing unused slots during sparse wakeups.
+The primary driver polls on the Arty worker thread. The secondary driver cannot
+block that thread, so a helper thread performs the blocking poll and hands
+events to the worker.
 
-`SecondaryDriver` instead uses `EVENT_CAPACITY` (`1_024`) for its native poll
-buffer and shared `pending` queue. Its dedicated helper thread can amortize OS
-poll syscalls and cross-thread handoffs across larger bursts while the worker
-drains the queue in `EVENT_DISPATCH_BUDGET` batches.
+Each worker dispatches at most 256 readiness events in one cycle. The limit
+returns control to the Arty executor on a busy system. The primary driver's
+native event buffer has the same size. If Mio fills that buffer, the driver
+wakes its owner to request another cycle.
 
-Both modes filter out `DRIVER_WAKE_TOKEN` (`Token(usize::MAX)`) before
-readiness dispatch. Internal driver wakeups therefore never enter registration
-dispatch.
+The secondary helper uses a larger event buffer and queue. After it queues
+readiness, it marks the queue paused and wakes the worker. The helper does not
+poll again until the worker drains the queue or requests shutdown. This
+backpressure keeps a busy source from creating an unbounded queue while the
+worker runs tasks.
+
+Both drivers filter the internal driver-wake token before readiness dispatch.
+That token wakes a blocked Mio poll but never represents a registered source.
 
 ### Primary driver cycle
 
-`PrimaryDriver` polls Mio directly on the worker thread and dispatches the
-polled native events without a separate `pending` queue:
+A primary cycle first returns any retained asynchronous failure. It then polls
+Mio. `Duration::MAX` means an indefinite poll; a finite duration passes through
+unchanged. An interrupted poll ends the cycle without an error. Other poll
+errors become driver failures.
 
-1. Check `worker.take_failure()` first so any retained asynchronous failure
-   (such as a deregistration error from `Drop`) surfaces immediately.
-2. Map `Duration::MAX` to an indefinite wait (`None`) and any finite
-   `max_wait` to `Some(max_wait)`.
-3. Poll Mio, treating `io::ErrorKind::Interrupted` as a benign no-op cycle.
-4. Filter the wake token and copy the remaining native events directly into
-   the reusable dispatch batch. The native buffer and batch stay within
-   `EVENT_DISPATCH_BUDGET`, so this path dispatches all collected events in
-   one bounded pass.
-5. If the native `Events` buffer filled to capacity (indicating that the
-   kernel may still have queued events), wake `owner_waker` to schedule
-   another cycle.
+The cycle resolves all collected tokens and dispatches readiness before it
+returns to Arty. The worker drops the registration-map lock before it notifies
+registration entries. A notification therefore cannot re-enter the map lock
+through caller code.
 
 ### Secondary driver and helper-thread backpressure
 
-Because a secondary driver cannot block its Arty worker, `SecondaryDriver`
-spawns a dedicated helper thread (`arty-mio-secondary`) that owns the blocking
-`Poll::poll(&mut events, None)` loop. The helper and worker coordinate through
-`SecondaryShared`, a mutex and condvar guarding the shared `pending` queue, a
-`paused` flag, a `shutdown` flag, the lazily attached `WorkerState`, and a
-first-cause startup failure slot.
+One mutex protects the secondary helper's worker attachment, event queue,
+startup failure, paused state, and shutdown state. The condition variable uses
+those states as its wait rules. A shutdown transition releases waiters even
+when no worker was attached or no event queue drain occurred.
 
-Whenever the helper appends non-wake events into `SecondaryShared.pending`, it
-sets `paused = true`, wakes the Arty worker via `owner_waker`, and waits on
-the condvar until `paused` clears or `shutdown` is requested. Each worker
-`execute_cycle` drains up to `EVENT_DISPATCH_BUDGET` events from `pending`,
-sets `paused = !remaining_is_empty`, notifies the condvar, and re-wakes
-`owner_waker` if more events remain. Pausing the helper while the worker owns
-a queued batch creates explicit backpressure: a hot socket cannot spin the
-helper thread into unbounded queue growth while the worker is busy executing
-tasks.
+The helper appends filtered events, sets `paused`, and wakes the worker. The
+worker drains one bounded batch, updates `paused` to match any remaining queue,
+and notifies the helper. If events remain, it also wakes its owner to request
+another cycle.
 
 ## Monotonic tokens and decoupled ownership
 
-`WorkerState` allocates tokens monotonically from an `AtomicUsize` starting at
-`0` and never recycles them. The last issued token is `usize::MAX - 2`;
-`usize::MAX - 1` is the terminal counter state that reports that the worker
-has no unused token values left, and `usize::MAX` remains reserved for
-`DRIVER_WAKE_TOKEN`. The atomic counter uses `Relaxed` ordering because it
-allocates distinct values only. The registration mutex publishes and protects
-the metadata associated with those values.
+Each worker allocates registration tokens from a monotonic counter. It never
+reuses a token. The final values are reserved or used to report token-space
+exhaustion, so a token cannot collide with the driver's internal wake token.
+The token counter only selects unique numbers; the registration map publishes
+the state associated with each number.
 
-Registration attempts consume a token before native registration, and
-deregistration does not reclaim it. Therefore token exhaustion describes the
-unused-token value space, not the number of live registrations. Non-reuse
-guarantees that a stale OS event already buffered in `Events` or `pending` for
-a deregistered source can never resolve to a newer source that happened to
-inherit the same token.
+Worker state stores readiness metadata in `RegistrationEntry` values keyed by
+token. `Registered<S>` owns the source itself. This separation lets shutdown
+close readiness without touching or dropping the caller's source. It also lets
+the owner drop the registration on any thread.
 
-`WorkerState` maps `Token -> Arc<RegistrationEntry>`, whereas `Registered<S>`
-owns `S` directly. Decoupling readiness metadata from the I/O endpoint allows
-shutdown to invalidate every registration on the worker thread without touching
-caller-owned sockets, and allows callers to drop `Registered<S>` on any thread.
+Non-reused tokens protect event resolution. A stale Mio event for a removed
+source cannot address a later registration that received the same numeric
+token.
 
 ## Coordinating in-flight native registry operations with shutdown
 
-Callers may invoke `MioContext::register` or drop `Registered<S>` on arbitrary
-threads concurrently with driver shutdown on the worker thread. Because native
-`mio::Registry::register` and `deregister` calls run outside the registration
-map lock (and can execute user-defined `Source` callbacks), `WorkerState`
-tracks them with a `closed` flag, an `active_operations` counter, and a
-`registrations_idle` condvar inside `registrations`.
+Registration and deregistration call Mio's `Source` methods outside the
+registration-map lock. Custom implementations can run arbitrary code on the
+calling thread, so the worker must keep those calls and shutdown from
+interleaving with poller teardown.
 
-The `closed` flag closes registration admission. It does not by itself close
-existing `RegistrationEntry` values. `WorkerState::close_registrations` sets
-`closed = true` and waits on `registrations_idle` until
-`active_operations == 0`, with no timeout. A timeout would allow `Poll` and its
-underlying OS handle to be torn down while another thread is still executing a
-native registry operation against the cloned `Registry`.
+The registration state has three coordinated fields:
 
-Custom `Source::register` and `Source::deregister` callbacks must therefore
-finish without waiting for worker progress, readiness dispatch, later
-shutdown steps, or synchronous shutdown or destruction of the same driver.
-This includes rollback deregistration and drop-time deregistration.
-Registration and deregistration callbacks execute on the calling thread; the
-worker does not continue the callback while shutdown drains permits.
+- `closed` prevents new native registry operations.
+- `active_operations` counts native registration and deregistration calls.
+- The map identifies active or provisional registrations.
+
+A condition variable waits until `active_operations` reaches zero. Shutdown
+closes admission, waits without a timeout for active calls, removes the map,
+and closes each registration. It does not tear down the native poller while a
+custom source callback still uses a cloned registry.
+
+Source callbacks therefore need to finish without waiting for worker
+progress, readiness dispatch, or later driver shutdown. The driver invokes
+these callbacks on the registering or dropping thread.
 
 ### Registration transaction and rollback
 
-`register` executes a guarded transaction to make the
-registration-versus-shutdown race airtight and unwind-safe:
+Registration is a transaction. The worker allocates an entry, inserts it into
+the map provisionally, and acquires an active-operation permit before it calls
+Mio. The native `Source::register` call runs without the map lock.
 
-1. Allocate a fresh token and construct a `RegistrationEntry`.
-2. Under `registrations`, reject if `closed`, reserve map capacity, insert the
-   provisional `(token, entry)`, and increment `active_operations`
-   (`begin_registration`).
-3. Arm a `RegistrationRollback` RAII guard, then call
-   `registry().register(&mut source, token, interest)` outside the lock. If
-   native registration returns an error or unwinds, `RegistrationRollback::drop`
-   removes that exact `Arc`-matched entry, uses the common permit-release
-   transition to decrement `active_operations` and wake `registrations_idle`
-   if zero, and closes the entry.
-4. Once native registration succeeds, call `finish_registration` under the lock
-   to make the commit decision: the entry must still match and registration
-   admission must remain open. If shutdown won the race, `register` immediately
-   deregisters the source from Mio *while still holding its
-   `active_operations` permit* (retaining any deregistration failure in the
-   worker's first-cause slot), drops the rollback guard to release the permit
-   and clean up, and returns `RegisterError`
-   (`DriverClosedDuringRegistration`).
-5. Otherwise, `rollback.commit()` records the successful commit, disarms the
-   guard, and delegates to `finish_registry_operation` to release the permit
-   and notify a waiter if the counter reaches zero. Permit release is the
-   point after which shutdown may close the committed entry, so `register` can
-   construct and return `Ok(Registered<S>)` while that entry becomes closed
-   before the caller observes the result.
+The transaction checks the result and the shutdown state after that call. A
+successful call commits only if the exact entry remains in the map and
+registration is still open. Otherwise, the code deregisters the source while
+it still holds the permit, closes the private entry, and returns a closed-driver
+error.
 
-Rollback, successful commit, and deregistration completion all use the same
-lock-held permit-release transition. Keeping the decrement and zero-transition
-notification in one path preserves the shutdown liveness invariant. Rollback
-also performs its exact-`Arc` provisional-entry removal in that critical
-section; it drops the removed `Arc` after unlocking.
+RAII rollback removes a provisional entry and releases its permit on native
+failure or panic. Commit releases the same permit through the normal completion
+path. After commit releases the permit, shutdown may close the entry before
+registration returns to its caller.
 
 ### Deregistration on drop
 
-`Registered::drop` follows the symmetric protocol. `begin_deregistration`
-acquires the lock, verifies that registration admission is open and exact
-`Arc` identity still matches, removes the entry, and increments
-`active_operations`. A `RegistryOperation` RAII guard ensures
-`finish_registry_operation` always applies the common permit release even if
-`deregister` unwinds, and a `CloseRegistration` guard ensures the entry is
-always closed even if deregistration or telemetry panics. If shutdown already
-closed admission, `begin_deregistration` returns `false`; native deregistration
-is skipped, and `Registered::drop` still drops `self.source`.
+Dropping `Registered<S>` removes the exact token entry and acquires a permit
+only while registration admission remains open. It then calls `Source::deregister`
+on the dropping thread. RAII guards release the permit and close readiness state
+even if deregistration unwinds.
+
+If shutdown has already closed admission, drop skips native deregistration.
+The source still remains owned by the `Registered<S>` value until that value's
+normal Rust destruction. A deregistration error becomes an asynchronous worker
+failure because `Drop` cannot return it.
 
 ## Wake-after-unlock and waker panic safety
 
-Event dispatch (`WorkerState::dispatch_batch`) locks `registrations` only to
-clone the matching `Arc<RegistrationEntry>` handles into a reusable `resolved`
-buffer, then drops the map lock before notifying any entry.
+Each registration has a mutex-protected read state and write state. A direction
+holds either no state, one pending waiter, or one coalesced readiness signal.
+Read and write waiters do not replace or wake each other.
 
-Inside `RegistrationEntry::notify_signals`, Mio event flags map onto
-independent directional bitmasks: `READ_SIGNALS` covers readable, error,
-read-closed, write-closed, priority, AIO, and LIO; `WRITE_SIGNALS` covers
-writable, error, read-closed, write-closed, AIO, and LIO. Under the entry's
-mutex, `notify_signals` sets `read_ready` / `write_ready` and takes any
-installed `Waker` for the signaled direction(s), then releases the lock before
-calling `wake()`. Never holding internal locks across arbitrary user `Waker`
-callbacks prevents re-entrant deadlocks and avoids blocking unrelated
-registrations.
+Event dispatch marks a direction ready and extracts its waiter while holding
+the registration lock. It drops the lock before it invokes `wake`. The code
+also clones, compares, replaces, and drops wakers without holding that lock when
+the operation can call user code. This avoids deadlock and lock poisoning from
+a custom `Waker`.
 
-`poll_read` and `poll_write` use a two-phase lock protocol so that neither
-`Waker::clone` nor `Waker::drop` ever executes under the entry mutex:
+Readiness polling uses a two-lock update. The first lock checks a pending
+signal and decides whether to replace the waiter. The code then clones a
+replacement outside the lock. The second lock repeats readiness and closure
+checks so a concurrent event cannot be lost. Any unused or displaced waker is
+dropped after unlock.
 
-1. Lock, consume a pending directional signal if present, check `closed`, or
-   check `will_wake` to decide whether the stored waiter needs replacement;
-   release the lock.
-2. If replacement is needed, clone the caller's `Waker` outside the lock.
-3. Re-lock and re-check readiness, closure, and `will_wake`, returning any
-   unused clone or displaced `Waker` in a `WaiterUpdate` enum to be dropped
-   after unlock.
-
-Because custom `Waker` implementations can panic in `clone` or `drop`, keeping
-both outside the mutex prevents lock poisoning and preserves `UnwindSafe` and
-`RefUnwindSafe`.
+Wake guards continue invoking remaining waiters if one waker panics. This
+preserves the first panic and still performs the cleanup owned by the other
+waiters.
 
 ## Closure ordering and lock-free source checks
 
-`RegistrationEntry` mirrors closure in an `AtomicBool` written with `Release`
-ordering in `close_and_take_waiters` (before setting `inner.closed = true`
-under the mutex) and read with `Acquire` ordering in `source()` and
-`source_mut()`. Fresh source borrows therefore avoid acquiring the readiness
-mutex on the hot path, while borrows acquired prior to closure remain valid for
-their Rust lifetime. This release/acquire pair synchronizes only the early
-fresh-source-access gate. Observing `true` rejects a new source borrow; it does
-not publish or prove completion of the subsequent mutex-protected closure and
-waiter-removal steps. Those later state changes remain governed by the
-readiness mutex.
+Fresh source borrows check an atomic closure flag. This avoids taking the
+readiness mutex for ordinary I/O. The release store in closure and the acquire
+load in the borrow check form only that source-access gate. A borrow acquired
+before closure remains valid for its Rust lifetime.
 
-Inside `poll_read` and `poll_write`, `std::mem::take(&mut inner.read_ready)`
-(or `write_ready`) runs *before* checking `inner.closed`. That ordering enables
-a task to consume one readiness signal recorded prior to shutdown per
-direction; once consumed, `inner.closed` wins and all subsequent polls return
-`RegistrationClosed`.
+Closure then takes the readiness mutex, marks readiness closed, and extracts
+pending waiters. Readiness polling consumes an existing signal before it checks
+closure. A task can therefore observe one signal recorded before shutdown, but
+later polls return `RegistrationClosed`.
 
 ## First-cause failure retention and telemetry deduplication
 
-`WorkerState::failure` is a first-write-wins `Mutex<Option<WorkerFailure>>`
-slot covering all post-creation failures that cannot be returned directly to a
-caller (deregistration errors in `Registered::drop` or rollback, and poll
-failures on the secondary helper thread). The first recorded failure stays in
-the slot until `take_failure` removes it during a driver cycle or shutdown.
-Later records do not overwrite it while it remains there.
+Failures that cannot return directly to a caller go into one first-cause slot
+on worker state. This includes deregistration failures and secondary poll
+failures. The first writer wins. A worker cycle or shutdown removes and returns
+the retained cause, and the code wakes the Arty worker when a failure first
+enters the slot.
 
-The secondary helper calls `wake_owner` directly after it records the first
-helper failure. Registration rollback and `Registered::drop` instead use a
-source-side `WakeOwner` guard that attempts the wake when the operation leaves
-its error-handling scope. Each path records the failure before telemetry and
-before it attempts the owner notification. A panic during those later steps
-therefore does not replace the retained cause, and the wake attempt does not
-claim that owner notification completed.
-
-To prevent tight failure loops from flooding the telemetry sink, `ContextState`
-and `WorkerState` gate attachment, registration, and deregistration failure
-diagnostics behind one-shot `AtomicBool` flags, and `DriverInner` tracks
-`failure_reported` so a single driver failure is not emitted on both cycle and
-shutdown.
-
-These relaxed `compare_exchange` operations elect at most one emitter. The
-winning caller uses its own inputs and the sink already stored in the shared
-state; losing callers neither observe winner-owned data nor wait for the
-winning telemetry call. The flag becoming `true` precedes rather than reports
-telemetry completion, so these flags are not publication channels or completion
-notifications and `Relaxed` ordering is sufficient.
+Attachment, registration, and deregistration diagnostics use one-shot atomic
+gates to limit repeated telemetry. These gates elect an emitter; they do not
+publish telemetry completion. Relaxed ordering is sufficient because each
+winner emits from its own error and the shared sink. Driver lifecycle state
+also records when a failure was reported so one failure does not appear during
+both a cycle and shutdown.
 
 ## Secondary startup and shutdown choreography
 
-During secondary creation, the helper thread creates its `Poll`, `PollWake`,
-`shutdown_waker`, and cloned `Registry`, then sends them (or the creation
-error) over a bounded `sync_channel(1)`. If the channel disconnects before
-delivering a result, `receive_started` inspects `SecondaryShared`'s first-cause
-`creation_failure` slot before falling back to
-`SecondaryThreadStoppedDuringCreation`. If `ContextState::install` subsequently
-rejects the worker (for example, due to a duplicate driver on the same thread),
-`MioDriver::new` tears down the provisional driver and preserves the original
-install error rather than masking it with any cleanup error.
+The secondary helper creates its native poller, wakers, and registry, then sends
+one startup result through a bounded channel. It retains a copy of a startup
+failure in shared state because the receiving channel may close before the
+constructor observes the result. Construction joins a helper that fails during
+startup.
 
-`PollWake` wraps `Arc<mio::Waker>` in a `Mutex<Option<Arc<mio::Waker>>>` so
-shutdown can deactivate the public waker cleanly. `SecondaryDriver` also keeps
-its own `Arc<mio::Waker>` (`shutdown_waker`) independently of `PollWake` so it
-can still interrupt a blocked helper `poll.poll` after the public waker is
-deactivated.
+The helper exposes a public waker to Arty and retains a separate native waker
+for shutdown. Shutdown can deactivate the public waker without losing the
+ability to interrupt a helper blocked in `Poll::poll`.
 
-In both driver modes, `DriverInner::shutdown` removes the worker from
-`ContextState`, arms a `ShutdownCleanup` RAII guard, and calls
-`worker.close_registrations()`. That operation first closes registration
-admission, waits for active native registry operations, and then closes every
-entry before waking its readiness waiters. `ShutdownCleanup` (and its inner
-`PollWakeDeactivation` guard)
-ensures that `PollWake` is deactivated and the secondary helper receives a
-shutdown signal even if a user readiness waker unwinds during
-`close_registrations()`.
+Driver shutdown follows one cleanup path:
 
-After closing registrations, `SecondaryDriver::shutdown` requests helper
-shutdown, deactivates the public poll waker, and directly joins the helper
-thread. If the helper panicked, `join` returns its panic payload and shutdown
-passes that payload to `resume_unwind`. After a normal helper exit, shutdown
-returns any retained `WorkerFailure`.
+1. Remove the worker from context lookup.
+2. Close registration admission.
+3. Wait for native registry operations.
+4. Close registrations and wake readiness waiters.
+5. Deactivate the public waker.
+6. Stop and join the secondary helper, if present.
+7. Return a retained failure.
+
+RAII cleanup still requests the final waker and helper cleanup if a user waker
+panics during registration closure. If the secondary helper panicked, shutdown
+resumes that panic after the join. The primary driver has no helper to join and
+returns after dropping its poller.

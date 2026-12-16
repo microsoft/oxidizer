@@ -1,13 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Implements the application-facing Mio context.
-//!
-//! This module supplies worker selection, retained-driver relocation, and
-//! source registration for [`MioContext`]. See `docs/design.md`,
-//! "Worker selection and relocation", and `docs/implementation.md`,
-//! "Worker lookup and attachment", for the governing design and synchronization
-//! choices.
+//! Provides the application-facing context that registers Mio sources.
 
 use std::any::type_name;
 use std::fmt;
@@ -25,25 +19,18 @@ use crate::registration::register;
 use crate::worker::{ContextState, WorkerState};
 use crate::{MioOptions, RegisterError, Registered, telemetry};
 
-/// A cloneable, thread-aware I/O context for registering Mio sources.
+/// Registers Mio sources with an Arty worker driver.
 ///
-/// [`MioContext::register`] first selects an active driver on the calling Arty
-/// worker. On a thread without an active driver, such as a blocking helper, it
-/// uses the driver's retained attachment instead. Selecting a calling worker's
-/// driver does not replace that retained attachment.
+/// New registrations use the calling Arty worker when it has a driver. If the
+/// calling thread has no driver, the context uses its retained driver.
 ///
 /// [`ThreadAware::relocate`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html#tymethod.relocate) makes a best-effort, nonblocking attempt to retain
-/// the destination worker's driver. If no such driver is observed, the previous
-/// attachment remains available. Relocation affects only subsequent
-/// registrations; each existing [`Registered`] handle stays bound to the worker
-/// that registered it.
+/// the destination worker's driver. If that worker has no driver, the context
+/// keeps its previous driver. Relocation affects later registrations only.
+/// Existing [`Registered`] values stay with their original driver.
 ///
-/// This type implements [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html),
-/// [`ThreadAware`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html),
-/// [`UnwindSafe`](std::panic::UnwindSafe), and
-/// [`RefUnwindSafe`](std::panic::RefUnwindSafe). Configure it with
-/// [`MioOptions`]; the resulting worker I/O driver integrates through
-/// [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html).
+/// Arty creates this context with the [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html)
+/// interface and moves thread-local state through [`ThreadAware`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html).
 ///
 /// # Examples
 ///
@@ -57,13 +44,9 @@ use crate::{MioOptions, RegisterError, Registered, telemetry};
 /// ```
 #[derive(Clone)]
 pub struct MioContext {
-    /// Runtime-shared worker lookup and telemetry state for every context clone.
-    ///
-    /// See `docs/implementation.md`, "Worker lookup and attachment".
+    /// Shares worker lookup and telemetry across context clones.
     state: Arc<ContextState>,
-    /// Fallback driver retained during creation and best-effort relocation.
-    ///
-    /// See `docs/implementation.md`, "Worker lookup and attachment".
+    /// Retains a driver for threads and relocations without an active driver.
     worker: Option<Arc<WorkerState>>,
 }
 
@@ -81,34 +64,24 @@ impl fmt::Debug for MioContext {
 }
 
 impl MioContext {
-    /// Takes ownership of a Mio source and registers it for readiness.
+    /// Takes ownership of a source and registers it for readiness.
     ///
-    /// Use [`Interest::READABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.READABLE) for read readiness,
-    /// [`Interest::WRITABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.WRITABLE) for write readiness, or both. Polling later does
-    /// not add interests to an existing registration.
+    /// Select every required
+    /// [`Interest`](https://docs.rs/mio/latest/mio/struct.Interest.html) flag when registering. Polling does not add
+    /// interests later.
     ///
-    /// [`Source::register`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.register) and any rollback [`Source::deregister`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.deregister) call run
-    /// synchronously on the registering thread. Drop-time deregistration runs
-    /// synchronously on the dropping thread. These callbacks, including custom
-    /// source callbacks, must finish without waiting for progress from the
-    /// owning worker, readiness dispatch, later shutdown steps, or synchronous
-    /// shutdown or drop of the same driver. Shutdown waits for callbacks that
-    /// are already in progress.
+    /// Custom [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) registration and deregistration
+    /// callbacks must not wait for progress from the associated worker. This
+    /// requirement also covers rollback during registration and deregistration
+    /// during drop.
     ///
-    /// On success, the returned [`Registered`] handle owns the source until it
-    /// is dropped. Driver shutdown closes fresh source access and readiness
-    /// without accessing or dropping the source. A registration that commits
-    /// concurrently with shutdown can already be closed when this call reports
-    /// success. On failure, the source is consumed and dropped.
+    /// The returned [`Registered`] value owns the source until it is dropped.
+    /// The call consumes and drops the source on failure.
     ///
     /// # Errors
     ///
-    /// Returns [`RegisterError`] if no worker driver is available, the driver
-    /// closes before or during registration, its token space is exhausted, or
-    /// Mio rejects the source. The source is dropped on every error.
-    ///
-    /// See the [crate overview](crate) for the source-ownership and readiness
-    /// contracts.
+    /// Reports an unavailable or closed driver, exhausted registration space,
+    /// or a Mio registration failure.
     ///
     /// # Examples
     ///
@@ -129,12 +102,7 @@ impl MioContext {
         register(source, interest, self.registration_worker()?)
     }
 
-    /// Resolves a worker by current-thread lookup, then retained attachment.
-    ///
-    /// The method also emits the deduplicated attachment failure when neither
-    /// source yields a driver. See `docs/design.md`, "Worker selection and
-    /// relocation", and `docs/implementation.md`, "Worker lookup and
-    /// attachment".
+    /// Resolves the calling worker's driver or the retained fallback driver.
     fn registration_worker(&self) -> Result<Arc<WorkerState>, RegisterError> {
         let current = std::thread::current().id();
         self.state.worker(current).or_else(|| self.worker.clone()).ok_or_else(|| {

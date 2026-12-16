@@ -7,45 +7,36 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/favicon.ico")]
 
-//! Mio operating-system readiness integration for the Arty asynchronous runtime.
+//! Mio readiness integration for the Arty asynchronous runtime.
 //!
-//! Arty observes readiness notifications and wakes tasks. The caller retains
-//! direct ownership of each Mio [`mio::event::Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) and performs all
-//! I/O, framing, retries, and cancellation. This crate provides source
-//! registration, readiness delivery, and driver lifecycle integration; it does
-//! not provide DNS, framing, TLS, retry policy, or completion-based I/O.
+//! `arty_mio` lets Arty tasks use a Mio [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) without
+//! wrapping its I/O methods. The caller owns the source, attempts each I/O
+//! operation, and waits for readiness before a retry. The crate handles source
+//! registration and readiness delivery.
 //!
 //! # Core types
 //!
-//! - [`MioContext`] is a cloneable, thread-aware
-//!   [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html). It constructs Arty's worker I/O driver.
-//!   New registrations prefer the calling Arty worker and otherwise use the
-//!   context's retained attachment. Relocation changes only where later
-//!   registrations attach.
-//! - [`MioOptions`] configures context creation. It can install an
-//!   [`observed::Sink`](https://docs.rs/observed/latest/observed/struct.Sink.html) for driver lifecycle and failure telemetry. The default
-//!   sink is a no-op, and successful steady-state operations emit no telemetry.
-//! - [`Registered`] owns a registered source, exposes its driver-scoped
-//!   [`mio::Token`](https://docs.rs/mio/latest/mio/struct.Token.html), provides shared and exclusive source access, and tracks
-//!   read and write readiness independently.
-//! - [`RegisterError`] represents registration failure, while
-//!   [`RegistrationClosed`] represents closure after driver shutdown.
+//! - [`MioContext`] creates and locates a worker driver, then registers sources
+//!   with that driver.
+//! - [`MioOptions`] configures the context, including its telemetry
+//!   [`Sink`](https://docs.rs/observed/latest/observed/struct.Sink.html).
+//! - [`Registered`] owns a registered source and lets a task wait for read or
+//!   write readiness.
+//! - [`RegisterError`] reports registration failures.
+//!   [`RegistrationClosed`] reports driver shutdown.
 //!
-//! Register the desired [`mio::Interest`](https://docs.rs/mio/latest/mio/struct.Interest.html), attempt nonblocking I/O, and poll for
-//! readiness after [`std::io::ErrorKind::WouldBlock`] before retrying. Readiness
-//! is a progress hint: wakeups can be spurious, and retries can still observe
-//! `WouldBlock`. Repeated notifications coalesce into at most one pending hint
-//! per direction. Read and write waiters remain independent.
+//! Register the source with the required
+//! [`Interest`](https://docs.rs/mio/latest/mio/struct.Interest.html), attempt the I/O operation, and wait for the matching
+//! readiness after [`std::io::ErrorKind::WouldBlock`]. Readiness is only a
+//! progress hint. A retry can also return `WouldBlock`. Read and write each allow
+//! at most one pending waiter.
 //!
-//! Custom [`mio::event::Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) registration and rollback callbacks
-//! run synchronously on the registering thread. Drop-time deregistration, when
-//! required, runs synchronously on the dropping thread. These callbacks must
-//! finish without waiting for progress from the owning worker, readiness
-//! dispatch, later shutdown steps, or synchronous shutdown or drop of the same
-//! driver. Shutdown waits for callbacks that are already in progress, closes
-//! fresh source access, and permits at most one readiness hint recorded before
-//! closure to be consumed per direction. The [`Registered`] value retains
-//! source ownership until it is dropped.
+//! Custom Mio source callbacks must not wait for progress from the associated
+//! worker. The driver invokes registration callbacks on the registering thread
+//! and invokes deregistration callbacks when the registration is dropped.
+//! During shutdown, new registrations fail and existing registrations become
+//! closed. A source borrow that already exists remains valid for its Rust
+//! lifetime.
 //!
 //! # Examples
 //!

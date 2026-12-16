@@ -1,14 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Exercises internal Mio driver invariants with deterministic white-box tests.
-//!
-//! These tests cover primary wait budgets, full-buffer waking, and driver-token
-//! filtering; [`PollWake`] activation and cleanup guards; secondary startup
-//! handoff, first-cause retention, helper panics, backpressure, `Condvar` wake-ups,
-//! and runtime failures. The tests reach private hooks in [`PrimaryDriver`],
-//! [`SecondaryDriver`], [`SecondaryShared`], and [`ShutdownCleanup`] where the
-//! operating-system behavior cannot be injected through the public API.
+//! Tests primary and secondary driver behavior through private hooks.
 
 use std::error::Error as StdError;
 use std::io::{Error, ErrorKind};
