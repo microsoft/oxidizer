@@ -5,7 +5,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test helpers surface setup and snapshot failures")]
 
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use performables::sync as mode;
@@ -18,6 +18,36 @@ use seismograph::snapshot::{SnapshotOptions, decode};
 use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 5 });
+
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The worker finishes and all snapshots complete while the mutex stays held.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn start() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(256)),
+        );
+        guard
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
 
 fn events() -> Vec<Event> {
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
@@ -136,12 +166,7 @@ fn blocking_send_contention() {
 
 #[test]
 fn ready_operations_and_blocking_handoffs_preserve_events() {
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(256)),
-    );
+    let _recording = RecordingGuard::start();
     ready_events();
     blocking_send_contention();
-    seismograph::recorder(Configuration::default());
 }

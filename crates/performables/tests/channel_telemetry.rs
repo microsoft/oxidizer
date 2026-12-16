@@ -1,23 +1,52 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Integration tests for channel runtime telemetry.
+//! Channel operations share a stable runtime telemetry identity.
+
+use std::sync::{Mutex, MutexGuard};
 
 use performables::sync::channel::{bounded, unbounded, watch};
 use seismograph::recorder::Configuration;
 use seismograph::recorder::event::EventKind;
+
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// `Drop` runs before `_lock` drops, after snapshot assertions complete.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn start() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+                .event_capacity_per_thread(if cfg!(miri) {
+                    seismograph::recorder::EventBufferCapacity::new(64)
+                } else {
+                    seismograph::recorder::EventBufferCapacity::default()
+                }),
+        );
+        guard
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 #[test]
 fn channel_operations_share_runtime_telemetry_identity() {
+    let _recording = RecordingGuard::start();
     let thread_id = seismograph::recorder::thread_id();
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-            .event_capacity_per_thread(if cfg!(miri) {
-                seismograph::recorder::EventBufferCapacity::new(64)
-            } else {
-                seismograph::recorder::EventBufferCapacity::default()
-            }),
-    );
     let _ = seismograph::snapshot(
         seismograph::snapshot::SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release),
     );
@@ -103,6 +132,5 @@ fn channel_operations_share_runtime_telemetry_identity() {
         vec![1, 2, 3],
     );
 
-    seismograph::recorder(Configuration::default());
     drop(watch_sender);
 }

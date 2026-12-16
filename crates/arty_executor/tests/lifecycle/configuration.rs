@@ -24,6 +24,27 @@ assert_not_impl_any!(TaskBuilder<'static, std::future::Ready<()>>: UnwindSafe, R
 
 static RECORDING: Mutex<()> = Mutex::new(());
 
+/// Serializes recorder access and restores disabled recording before unlocking.
+struct RecorderGuard {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl RecorderGuard {
+    fn new() -> Self {
+        // A failed test can poison the lock, but the recorder is restored by
+        // the existing guard before that guard releases the mutex.
+        let guard = RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self { _guard: guard }
+    }
+}
+
+impl Drop for RecorderGuard {
+    fn drop(&mut self) {
+        // Restoration runs while the mutex remains held by `_guard`.
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+    }
+}
+
 #[test]
 fn default_builder() {
     _ = ExecutorBuilder::default();
@@ -96,7 +117,7 @@ fn current_identity_follows_each_poll_and_child_submission_without_monitoring() 
 
 #[test]
 fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let runtime = seismograph_runtime::Runtime::builder("late-recording").build();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
@@ -129,7 +150,6 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
         .filter(|event| event.kind == EventKind::TaskPollFinished)
         .map(|event| event.runtime().unwrap().value_0)
         .collect::<Vec<_>>();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
     assert_eq!(
         kinds,
         [
@@ -146,7 +166,7 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
 
 #[test]
 fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("executor-cycles").build();
     let runtime_id = runtime.id();
@@ -202,7 +222,6 @@ fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
                 .then_some((event.kind, payload.value_0, payload.value_1))
         })
         .collect::<Vec<_>>();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
     assert_eq!(
         cycle_events,
         [
@@ -218,7 +237,7 @@ fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
 
 #[test]
 fn executor_monitoring_stays_inert_while_recording_is_off() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let runtime = seismograph_runtime::Runtime::builder("disabled-executor-monitoring").build();
     let runtime_id = runtime.id();
@@ -239,7 +258,7 @@ fn executor_monitoring_stays_inert_while_recording_is_off() {
 
 #[test]
 fn rejected_monitored_task_records_cancellation() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder({
         let mut updated = seismograph::recorder::Configuration::default();
         updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
@@ -272,12 +291,11 @@ fn rejected_monitored_task_records_cancellation() {
         .filter_map(|event| event.runtime().map(|payload| payload.subject_id))
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(canceled, [identity.id().get(), unspawned_identity.id().get()].into());
-    seismograph::recorder(seismograph::recorder::Configuration::default());
 }
 
 #[test]
 fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_transition() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder({
         let mut updated = seismograph::recorder::Configuration::default();
         updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
@@ -323,7 +341,6 @@ fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
         .map(|event| event.kind)
         .collect::<Vec<_>>();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
     assert_eq!(
         kinds,
         [
@@ -340,7 +357,7 @@ fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_
 
 #[test]
 fn unspawned_monitored_task_records_shutdown_cancellation() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder({
         let mut updated = seismograph::recorder::Configuration::default();
         updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
@@ -367,12 +384,11 @@ fn unspawned_monitored_task_records_shutdown_cancellation() {
             .any(|event| event.kind == EventKind::TaskCanceled
                 && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
     );
-    seismograph::recorder(seismograph::recorder::Configuration::default());
 }
 
 #[test]
 fn task_created_without_monitoring_records_cancellation_after_a_recorded_pending_poll() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let runtime = seismograph_runtime::Runtime::builder("late-recorded-cancellation").build();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
@@ -393,7 +409,6 @@ fn task_created_without_monitoring_records_cancellation_after_a_recorded_pending
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
         .map(|event| event.kind)
         .collect::<Vec<_>>();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
     assert_eq!(
         kinds,
         [
@@ -406,7 +421,7 @@ fn task_created_without_monitoring_records_cancellation_after_a_recorded_pending
 
 #[test]
 fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("silent-ready-discard").build();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
@@ -451,14 +466,13 @@ fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
             event.kind == EventKind::TaskReady && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get())
         })
         .count();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
     assert_eq!(polls.get(), 3);
     assert_eq!(ready_events, 0);
 }
 
 #[test]
 fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("recording-toggle-cancellation").build();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
@@ -498,13 +512,12 @@ fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
         .into_iter()
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
         .any(|event| event.kind == EventKind::TaskCanceled);
-    seismograph::recorder(seismograph::recorder::Configuration::default());
     assert!(canceled);
 }
 
 #[test]
 fn silent_terminal_poll_enabling_recording_records_real_outcome() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("silent-terminal-outcome").build();
     let completed_id = TaskIdentity::from_location(std::panic::Location::caller());
@@ -547,7 +560,6 @@ fn silent_terminal_poll_enabling_recording_records_real_outcome() {
     let _ = executor.execute_cycle();
 
     let events = seismograph::recorder::current_thread_events().unwrap();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
 
     let kinds_for = |id: TaskIdentity| {
         events
@@ -562,7 +574,7 @@ fn silent_terminal_poll_enabling_recording_records_real_outcome() {
 
 #[test]
 fn silent_first_poll_marks_later_recorded_poll_as_subsequent() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("silent-first-poll").build();
     let task_id = TaskIdentity::from_location(std::panic::Location::caller());
@@ -590,6 +602,7 @@ fn silent_first_poll_marks_later_recorded_poll_as_subsequent() {
         .register(DiscardCompletion);
 
     // Run the first poll and wake while recording is off so neither poll start nor TaskReady is recorded.
+
     seismograph::recorder(seismograph::recorder::Configuration::default());
     seismograph::recorder::clear_buffers().unwrap();
     let _ = executor.execute_cycle();
@@ -600,7 +613,6 @@ fn silent_first_poll_marks_later_recorded_poll_as_subsequent() {
     let _ = executor.execute_cycle();
 
     let events = seismograph::recorder::current_thread_events().unwrap();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
 
     let start = events
         .iter()
@@ -613,7 +625,7 @@ fn silent_first_poll_marks_later_recorded_poll_as_subsequent() {
 
 #[test]
 fn recorded_polls_distinguish_initial_subsequent_and_unmonitored_poll_starts() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("recorded-initial-poll-markers").build();
     let monitored_id = TaskIdentity::from_location(std::panic::Location::caller());
@@ -651,7 +663,6 @@ fn recorded_polls_distinguish_initial_subsequent_and_unmonitored_poll_starts() {
     let _ = executor.execute_cycle();
 
     let events = seismograph::recorder::current_thread_events().unwrap();
-    seismograph::recorder(seismograph::recorder::Configuration::default());
 
     let markers_for = |id: TaskIdentity| {
         events
@@ -669,7 +680,7 @@ fn recorded_polls_distinguish_initial_subsequent_and_unmonitored_poll_starts() {
 #[test]
 #[cfg_attr(miri, ignore = "native tests cover backtrace capture, which Miri does not provide")]
 fn late_recorded_task_panics_follow_the_recorder_backtrace_policy() {
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = RecorderGuard::new();
     for (policy, expected_stack) in [
         (seismograph::recorder::Policy::enabled().capture_backtraces(true), true),
         (seismograph::recorder::Policy::enabled(), false),
@@ -695,7 +706,6 @@ fn late_recorded_task_panics_follow_the_recorder_backtrace_policy() {
             .unwrap();
         assert_eq!(!event.call_stack.is_empty(), expected_stack);
     }
-    seismograph::recorder(seismograph::recorder::Configuration::default());
 }
 
 #[test]

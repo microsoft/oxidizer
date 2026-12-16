@@ -34,11 +34,10 @@
 //! narrows the caller's obligations, it does not discharge them.
 
 use std::ffi::c_void;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use future_assert::FutureTestExt;
-use performables::sync::mutex::{Mutex, MutexGuard};
 use plurality::Pool;
 use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_INCORRECT_HANDLE_STATE, WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
@@ -123,8 +122,10 @@ pub(crate) fn installed() -> (
     ContextPool,
     Arc<WinHttpSession>,
     Arc<CloseCounts>,
+    ContextRegistry,
 ) {
-    let (facade, closes) = bindings(false);
+    let registry = ContextRegistry::new();
+    let (facade, closes) = bindings(registry.clone(), false);
     let contexts = ContextPool::new(Pool::new());
     let session = session(facade.clone());
     let guard = ContextInstallation::new(
@@ -135,9 +136,9 @@ pub(crate) fn installed() -> (
     )
     .install()
     .unwrap();
-    let context = installed_context(&guard);
+    let context = registry.installed_context(&guard);
 
-    (guard, context, contexts, session, closes)
+    (guard, context, contexts, session, closes, registry)
 }
 
 /// Records a guard's context as installed and returns its raw pointer.
@@ -145,8 +146,8 @@ pub(crate) fn installed() -> (
 /// A test that builds its own [`ContextInstallation`] rather than calling
 /// [`installed`] must take the pointer from here, because the record is what
 /// permits [`complete`] and [`closing`] to dispatch to it.
-pub(crate) fn installed_context(guard: &RequestGuard) -> *mut RequestContext {
-    record_installed(guard.context_ptr())
+pub(crate) fn installed_context(registry: &ContextRegistry, guard: &RequestGuard) -> *mut RequestContext {
+    registry.record_installed(guard.context_ptr())
 }
 
 /// Records a context observed through `WINHTTP_OPTION_CONTEXT_VALUE`.
@@ -157,8 +158,8 @@ pub(crate) fn installed_context(guard: &RequestGuard) -> *mut RequestContext {
 /// observed rather than where a notification is delivered: registering at
 /// delivery would admit every address a caller names and cost the record its
 /// purpose.
-pub(crate) fn installed_context_value(value: usize) -> *mut RequestContext {
-    record_installed(context_pointer(value))
+pub(crate) fn installed_context_value(registry: &ContextRegistry, value: usize) -> *mut RequestContext {
+    registry.record_installed(registry.context_pointer(value))
 }
 
 /// Looks up the original context pointer for the address `WinHTTP` was handed.
@@ -167,40 +168,18 @@ pub(crate) fn installed_context_value(value: usize) -> *mut RequestContext {
 /// bindings, so this lookup preserves provenance. Looking it up alone does not
 /// admit a context for dispatch: [`installed_context`] or
 /// [`installed_context_value`] must also have observed installation.
-pub(crate) fn context_pointer(value: usize) -> *mut RequestContext {
-    let context = installed_contexts()
-        .iter()
-        .map(|record| record.pointer.load(Ordering::Relaxed))
-        .find(|pointer| pointer.addr() == value);
-    context.expect("the harness must look up a context retained by installation and not yet reclaimed")
+pub(crate) fn context_pointer(registry: &ContextRegistry, value: usize) -> *mut RequestContext {
+    registry.context_pointer(value)
 }
 
 /// Retains a context pointer before its address reaches the mock bindings.
-pub(crate) fn record_context(context: *mut RequestContext) {
-    installed_contexts().push(ContextRecord {
-        pointer: AtomicPtr::new(context),
-        installed: false,
-    });
+pub(crate) fn record_context(registry: &ContextRegistry, context: *mut RequestContext) {
+    registry.record_context(context);
 }
 
 /// Forgets the pointer when installation fails and the local owner reclaims it.
-pub(crate) fn forget_context(context: *mut RequestContext) {
-    let mut installed = installed_contexts();
-    let index = installed
-        .iter()
-        .position(|record| record.pointer.load(Ordering::Relaxed) == context)
-        .unwrap();
-    installed.swap_remove(index);
-}
-
-fn record_installed(context: *mut RequestContext) -> *mut RequestContext {
-    installed_contexts()
-        .iter_mut()
-        .find(|record| record.pointer.load(Ordering::Relaxed) == context)
-        .unwrap()
-        .installed = true;
-
-    context
+pub(crate) fn forget_context(registry: &ContextRegistry, context: *mut RequestContext) {
+    registry.forget_context(context);
 }
 
 /// Runs the terminal half of the ownership protocol and asserts it completed.
@@ -216,6 +195,7 @@ fn record_installed(context: *mut RequestContext) -> *mut RequestContext {
 /// except that consuming `guard` discharges the one forbidding later use of a
 /// guard that still holds the reclaimed context.
 pub(crate) unsafe fn finish(
+    registry: &ContextRegistry,
     guard: RequestGuard,
     context: *mut RequestContext,
     contexts: &ContextPool,
@@ -231,7 +211,7 @@ pub(crate) unsafe fn finish(
     // first three of its own caller. The guard is dropped above and the pointer
     // is not touched again here, so the last one holds for this call site.
     unsafe {
-        closing(context);
+        closing(registry, context);
     }
 
     assert_eq!(contexts.lock().unwrap().len(), 0);
@@ -270,9 +250,9 @@ pub(crate) unsafe fn finish(
 ///   so afterwards neither `context` nor a [`RequestGuard`] that still holds it
 ///   may be dereferenced. Dropping such a guard remains permitted, because that
 ///   closes the request handle without reaching the context.
-pub(crate) unsafe fn complete(context: *mut RequestContext, status: u32, info: *mut c_void, len: u32) {
+pub(crate) unsafe fn complete(registry: &ContextRegistry, context: *mut RequestContext, status: u32, info: *mut c_void, len: u32) {
     assert!(
-        claim(context, status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING),
+        registry.claim(context, status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING),
         "the harness delivers notifications only to a context it installed and has not yet reclaimed: \
          take the pointer from `installed`, `installed_context` or `installed_context_value`, and deliver `HANDLE_CLOSING` once"
     );
@@ -296,44 +276,85 @@ pub(crate) unsafe fn complete(context: *mut RequestContext, status: u32, info: *
 ///
 /// Reports whether `context` is a context this harness installed and has not
 /// yet reclaimed.
-fn claim(context: *mut RequestContext, reclaims: bool) -> bool {
-    let mut installed = installed_contexts();
-    let Some(index) = installed
-        .iter()
-        .position(|record| record.installed && record.pointer.load(Ordering::Relaxed) == context)
-    else {
-        return false;
-    };
-
-    if reclaims {
-        installed.swap_remove(index);
-    }
-
-    true
-}
-
 /// A retained context pointer and whether a mock observed its installation.
+#[derive(Debug)]
 struct ContextRecord {
     pointer: AtomicPtr<RequestContext>,
     installed: bool,
 }
 
-/// Borrows the record of retained, not-yet-reclaimed request contexts.
-///
-/// Entries are removed on installation failure or the final closing callback.
-/// Atomic pointers preserve provenance and permit lookup from callback threads;
-/// the mutex protects both the pointers and their installation state.
-fn installed_contexts() -> MutexGuard<'static, Vec<ContextRecord>> {
-    /// The dispatch helpers cannot verify a raw context pointer, so they check
-    /// it against this record and turn the misuse a test is most likely to
-    /// commit into a panic. It is process-wide because a context pointer
-    /// travels to callback threads and into mock bindings that hold no harness
-    /// state.
-    static INSTALLED_CONTEXTS: Mutex<Vec<ContextRecord>> = Mutex::new(Vec::new());
+/// Owns the pointer-provenance records for one mock-backed test lifecycle.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ContextRegistry {
+    records: Arc<Mutex<Vec<ContextRecord>>>,
+}
 
-    INSTALLED_CONTEXTS
-        .lock_result()
-        .expect("the harness runs nothing that can panic while this lock is held, so it cannot be poisoned")
+impl ContextRegistry {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn records(&self) -> MutexGuard<'_, Vec<ContextRecord>> {
+        // Registry operations contain no user callbacks or pointer
+        // dereferences, so their only panics leave the record vector valid.
+        self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn record_context(&self, context: *mut RequestContext) {
+        self.records().push(ContextRecord {
+            pointer: AtomicPtr::new(context),
+            installed: false,
+        });
+    }
+
+    pub(crate) fn forget_context(&self, context: *mut RequestContext) {
+        let mut records = self.records();
+        let index = records
+            .iter()
+            .position(|record| record.pointer.load(Ordering::Relaxed) == context)
+            .expect("installation cleanup forgets only a retained context");
+        records.swap_remove(index);
+    }
+
+    fn record_installed(&self, context: *mut RequestContext) -> *mut RequestContext {
+        let mut records = self.records();
+        records
+            .iter_mut()
+            .find(|record| record.pointer.load(Ordering::Relaxed) == context)
+            .expect("WinHTTP installs only a retained context")
+            .installed = true;
+        context
+    }
+
+    pub(crate) fn installed_context(&self, guard: &RequestGuard) -> *mut RequestContext {
+        self.record_installed(guard.context_ptr())
+    }
+
+    pub(crate) fn context_pointer(&self, value: usize) -> *mut RequestContext {
+        let context = self
+            .records()
+            .iter()
+            .map(|record| record.pointer.load(Ordering::Relaxed))
+            .find(|pointer| pointer.addr() == value);
+        context.expect("the harness must look up a context retained by installation and not yet reclaimed")
+    }
+
+    fn claim(&self, context: *mut RequestContext, reclaims: bool) -> bool {
+        let mut records = self.records();
+        let Some(index) = records
+            .iter()
+            .position(|record| record.installed && record.pointer.load(Ordering::Relaxed) == context)
+        else {
+            return false;
+        };
+
+        // A closing claim consumes the installed record while the mutex is
+        // held, so two concurrent closing notifications cannot both dispatch.
+        if reclaims {
+            records.swap_remove(index);
+        }
+        true
+    }
 }
 
 /// Reports the native status-info length for a status payload of type `T`.
@@ -349,7 +370,7 @@ pub(crate) fn status_info_len<T>() -> u32 {
 /// payload: this notification carries none. It is the notification that
 /// reclaims the pooled allocation, so afterwards neither `context` nor a
 /// [`RequestGuard`] that still holds it may be dereferenced.
-pub(crate) unsafe fn closing(context: *mut RequestContext) {
+pub(crate) unsafe fn closing(registry: &ContextRegistry, context: *mut RequestContext) {
     // SAFETY: complete requires an installed, not-yet-reclaimed context, a
     // payload matching the notification, no overlapping notification, no
     // outstanding exclusive borrow, and no use of the context after the
@@ -357,7 +378,7 @@ pub(crate) unsafe fn closing(context: *mut RequestContext) {
     // function's own caller in the same terms. `HANDLE_CLOSING` carries no
     // payload, and a null pointer of zero length is how `WinHTTP` states that.
     unsafe {
-        complete(context, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, std::ptr::null_mut(), 0);
+        complete(registry, context, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, std::ptr::null_mut(), 0);
     }
 }
 
@@ -371,7 +392,7 @@ pub(crate) unsafe fn closing(context: *mut RequestContext) {
 ///
 /// The obligations of [`complete`] apply, except the one describing the
 /// payload, which this function supplies.
-pub(crate) unsafe fn complete_request_error(context: *mut RequestContext, code: u32) {
+pub(crate) unsafe fn complete_request_error(registry: &ContextRegistry, context: *mut RequestContext, code: u32) {
     let mut result = WINHTTP_ASYNC_RESULT {
         dwResult: 0,
         dwError: code,
@@ -386,6 +407,7 @@ pub(crate) unsafe fn complete_request_error(context: *mut RequestContext, code: 
     // function returns, and nothing else can reach.
     unsafe {
         complete(
+            registry,
             context,
             WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
             (&raw mut result).cast(),
@@ -405,7 +427,7 @@ pub(crate) fn session(facade: BindingsFacade) -> Arc<WinHttpSession> {
 /// `WinHttpSetOption` rejects `WINHTTP_OPTION_CONTEXT_VALUE`, `WinHTTP` never
 /// takes ownership, so the request task remains responsible for reclaiming the
 /// context and closing both handles itself.
-pub(crate) fn bindings(fail_context_option: bool) -> (BindingsFacade, Arc<CloseCounts>) {
+pub(crate) fn bindings(registry: ContextRegistry, fail_context_option: bool) -> (BindingsFacade, Arc<CloseCounts>) {
     let closes = Arc::new(CloseCounts::default());
     let mut bindings = MockBindings::new();
     let context_counts = Arc::clone(&closes);
@@ -442,7 +464,7 @@ pub(crate) fn bindings(fail_context_option: bool) -> (BindingsFacade, Arc<CloseC
         Ok(())
     });
 
-    (BindingsFacade::mock(Arc::new(bindings)), closes)
+    (BindingsFacade::mock_with_registry(Arc::new(bindings), registry), closes)
 }
 
 /// Builds a raw handle from one of the fixed test addresses.
