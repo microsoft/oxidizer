@@ -60,19 +60,36 @@ fn aligned_zst_box_uses_oversized_chunk_after_tag_exhaustion() {
     // Install the preallocated minimum-size chunk and consume its first tag.
     drop(arena.alloc_box(()));
 
-    // The capacity is a total allocation bound that includes the chunk header.
-    // With the seed allocation's tag already spent, iterating once per total
-    // byte is sufficient to exhaust all remaining tag bytes.
-    // While a tag fits, each iteration spends that byte and allocates the
-    // aligned value in a dedicated oversized chunk. Once the current chunk is
-    // full, later iterations allocate the value in a dedicated chunk directly,
-    // without replacing the current chunk.
-    for _ in 0..SEEDED_CHUNK_BYTES {
-        drop(arena.alloc_box(WideZst));
-    }
+    let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
+    // Leave one byte so the first WideZst reserves its tag in the current
+    // chunk before its aligned payload requires an oversized chunk.
+    drop(arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+    assert_eq!(arena.stats().wasted_tail_bytes, 1);
+    let before = arena.stats();
 
+    let pre_exhaustion = arena.alloc_box(WideZst);
+    let after_pre_exhaustion = arena.stats();
+    assert_eq!(
+        after_pre_exhaustion.oversized_chunks_allocated,
+        before.oversized_chunks_allocated + 1
+    );
+    assert_eq!(after_pre_exhaustion.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after_pre_exhaustion.normal_chunks_reused, before.normal_chunks_reused);
+    assert_eq!(pre_exhaustion.as_ptr().addr() % core::mem::align_of::<WideZst>(), 0);
+    drop(pre_exhaustion);
+    assert_eq!(arena.stats().wasted_tail_bytes, 0);
+
+    // The current chunk has no tag byte now, so both allocations route directly
+    // to oversized chunks without refilling the current chunk.
     let boxed = arena.alloc_box(WideZst);
     let fallible_boxed = arena.try_alloc_box(WideZst).unwrap();
+    let after = arena.stats();
+    assert_eq!(
+        after.oversized_chunks_allocated,
+        after_pre_exhaustion.oversized_chunks_allocated + 2
+    );
+    assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after.normal_chunks_reused, before.normal_chunks_reused);
 
     for pointer in [&raw const *boxed, &raw const *fallible_boxed] {
         assert_eq!(pointer.addr() % core::mem::align_of::<WideZst>(), 0);
@@ -103,6 +120,10 @@ fn aligned_zst_prefixed_smart_allocations_use_oversized_chunks() {
     }
     assert!(multitude::Rc::ptr_eq(&shared_clone, &shared));
     assert!(multitude::Arc::ptr_eq(&atomic_clone, &atomic));
+
+    let stats = arena.stats();
+    assert_eq!(stats.oversized_chunks_allocated, 4);
+    assert_eq!(stats.normal_chunks_allocated, 0);
 }
 
 #[test]

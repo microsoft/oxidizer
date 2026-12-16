@@ -1039,7 +1039,8 @@ mod allocation_tests {
         let boxed = arena.try_alloc_box(WideZst).unwrap();
         let after = arena.stats();
 
-        assert!(after.normal_chunks_allocated > before.normal_chunks_allocated || after.normal_chunks_reused > before.normal_chunks_reused);
+        assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated + 1);
+        assert_eq!(after.normal_chunks_reused, before.normal_chunks_reused);
         assert_eq!(after.oversized_chunks_allocated, before.oversized_chunks_allocated);
         assert_eq!(boxed.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
     }
@@ -1053,18 +1054,29 @@ mod allocation_tests {
 
         let arena = Arena::builder().with_capacity(SEEDED_CHUNK_BYTES).max_normal_alloc(8191).build();
         drop(arena.alloc_box(()));
+
+        let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
+        // Leave one byte so the first WideZst reserves its tag in the current
+        // chunk before its aligned payload requires an oversized chunk.
+        drop(arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+        assert_eq!(arena.stats().wasted_tail_bytes, 1);
         let before = arena.stats();
 
-        for _ in 0..SEEDED_CHUNK_BYTES {
-            drop(arena.alloc_box(WideZst));
-        }
-        let boxed = arena.alloc_box(WideZst);
-        let after = arena.stats();
+        let first = arena.alloc_box(WideZst);
+        let after_first = arena.stats();
+        assert_eq!(after_first.oversized_chunks_allocated, before.oversized_chunks_allocated + 1);
+        assert_eq!(after_first.normal_chunks_allocated, before.normal_chunks_allocated);
+        assert_eq!(after_first.normal_chunks_reused, before.normal_chunks_reused);
+        assert_eq!(first.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
+        drop(first);
+        assert_eq!(arena.stats().wasted_tail_bytes, 0);
 
-        assert!(after.oversized_chunks_allocated > before.oversized_chunks_allocated);
-        assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated);
-        assert_eq!(after.normal_chunks_reused, before.normal_chunks_reused);
-        assert_eq!(boxed.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
+        let second = arena.alloc_box(WideZst);
+        let after_second = arena.stats();
+        assert_eq!(after_second.oversized_chunks_allocated, after_first.oversized_chunks_allocated + 1);
+        assert_eq!(after_second.normal_chunks_allocated, before.normal_chunks_allocated);
+        assert_eq!(after_second.normal_chunks_reused, before.normal_chunks_reused);
+        assert_eq!(second.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
     }
 
     #[test]
