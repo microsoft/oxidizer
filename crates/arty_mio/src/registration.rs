@@ -17,26 +17,26 @@ use crate::telemetry::SourceOperation;
 use crate::worker::WorkerState;
 use crate::{RegisterError, RegistrationClosed};
 
-/// Marks a readable event.
+/// Wakes read readiness.
 const READABLE: u8 = 1 << 0;
-/// Marks a writable event.
+/// Wakes write readiness.
 const WRITABLE: u8 = 1 << 1;
-/// Marks an error event.
+/// Wakes both readiness directions.
 const ERROR: u8 = 1 << 2;
-/// Marks a read-closed event.
+/// Wakes both readiness directions despite referring to read closure.
 const READ_CLOSED: u8 = 1 << 3;
-/// Marks a write-closed event.
+/// Wakes both readiness directions despite referring to write closure.
 const WRITE_CLOSED: u8 = 1 << 4;
-/// Marks a priority event.
+/// Wakes only read readiness.
 const PRIORITY: u8 = 1 << 5;
-/// Marks an asynchronous I/O event.
+/// Wakes both readiness directions.
 const AIO: u8 = 1 << 6;
-/// Marks a list-I/O event.
+/// Wakes both readiness directions.
 const LIO: u8 = 1 << 7;
 
-/// Selects events that can wake a read waiter.
+/// Selects read-only, shared, and priority signals for read readiness.
 const READ_SIGNALS: u8 = READABLE | ERROR | READ_CLOSED | WRITE_CLOSED | PRIORITY | AIO | LIO;
-/// Selects events that can wake a write waiter.
+/// Selects write-only and shared signals for write readiness.
 const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | LIO;
 
 /// Owns a registered Mio [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html).
@@ -182,6 +182,8 @@ where
     ///
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`. Canceling the wait does not unregister the source.
+    /// At most one read readiness wait may be pending on this registration at
+    /// a time.
     ///
     /// # Errors
     ///
@@ -202,6 +204,8 @@ where
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`. Canceling the wait does not unregister the source. A
     /// writable socket can still contain a pending or failed connection.
+    /// At most one write readiness wait may be pending on this registration at
+    /// a time.
     ///
     /// # Errors
     ///
@@ -221,9 +225,9 @@ where
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`, and repeated notifications coalesce.
     ///
-    /// At most one read waiter can remain pending. Replacing its waker does not
-    /// change a pending write waiter. Canceling the wait does not unregister
-    /// the source.
+    /// At most one read readiness wait may be pending on this registration at
+    /// a time. Replacing its waker does not change a pending write waiter.
+    /// Canceling the wait does not unregister the source.
     ///
     /// Shutdown is eventually consistent. A poll may still complete with `Ok(())`
     /// during or shortly after shutdown.
@@ -251,8 +255,8 @@ where
     ///
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`, and repeated notifications coalesce. At most one write
-    /// waiter can remain pending, and replacing its waker does not change a
-    /// pending read waiter.
+    /// readiness wait may be pending on this registration at a time. Replacing
+    /// its waker does not change a pending read waiter.
     ///
     /// Shutdown is eventually consistent. A poll may still complete with `Ok(())`
     /// during or shortly after shutdown.
@@ -380,9 +384,9 @@ enum WaiterUpdate {
 /// Selects one independent readiness direction.
 #[derive(Clone, Copy)]
 enum Direction {
-    /// Selects read readiness.
+    /// Selects the state that consumes read and shared readiness signals.
     Read,
-    /// Selects write readiness.
+    /// Selects the state that consumes write and shared readiness signals.
     Write,
 }
 
@@ -526,12 +530,12 @@ impl RegistrationEntry {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// Polls read readiness.
+    /// Delivers stored read readiness before reporting registration closure.
     pub(crate) fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         self.poll_direction(waker, Direction::Read)
     }
 
-    /// Polls write readiness.
+    /// Delivers stored write readiness before reporting registration closure.
     pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         self.poll_direction(waker, Direction::Write)
     }

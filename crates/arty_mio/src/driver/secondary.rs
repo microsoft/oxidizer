@@ -5,6 +5,7 @@
 //! secondary Arty worker.
 
 use std::collections::VecDeque;
+#[cfg(test)]
 use std::io;
 use std::ops::ControlFlow;
 use std::panic::resume_unwind;
@@ -20,7 +21,7 @@ use performables::sync::mutex::{Mutex, MutexGuard};
 
 use crate::driver::poll_wake::PollWake;
 use crate::driver::primary::poll_with;
-use crate::driver::{EVENT_CAPACITY, EVENT_DISPATCH_BUDGET};
+use crate::driver::{EVENT_CAPACITY, EVENT_DISPATCH_BUDGET, clone_registry, new_poll};
 #[cfg(test)]
 use crate::error::NativePollFailed;
 use crate::error::{
@@ -299,18 +300,6 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
     // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Omitting backpressure state update in drain leaves the waiting helper blocked indefinitely.")]
     state.paused = has_events;
     (resume, has_events)
-}
-
-/// Creates the helper's native poll endpoint.
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn new_poll() -> io::Result<Poll> {
-    Poll::new()
-}
-
-/// Clones the helper's native registry.
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn clone_registry(registry: &Registry) -> io::Result<Registry> {
-    registry.try_clone()
 }
 
 /// Coordinates helper startup, event transfer, backpressure, and shutdown.

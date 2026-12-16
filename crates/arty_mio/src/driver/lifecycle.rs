@@ -4,19 +4,18 @@
 //! Owns driver creation, event cycles, shutdown, and lifecycle reporting.
 
 use std::any::type_name;
-use std::io;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc as StdArc;
 use std::task::Waker;
 use std::thread::{self, ThreadId};
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole};
-use mio::{Poll, Registry};
 use performables::arc::Arc;
 
 use crate::driver::poll_wake::PollWake;
 use crate::driver::primary::PrimaryDriver;
 use crate::driver::secondary::SecondaryDriver;
+use crate::driver::{clone_registry, new_poll};
 use crate::error::{PollCreationFailed, RegistryCloneFailed, WakerCreationFailed, WrongDriverThread};
 use crate::telemetry::{self, DriverOperation, DriverOutcome};
 use crate::worker::{ContextState, WorkerState};
@@ -293,16 +292,4 @@ impl Drop for PollWakeDeactivation<'_> {
     fn drop(&mut self) {
         self.0.deactivate();
     }
-}
-
-/// Creates a native poll endpoint.
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn new_poll() -> io::Result<Poll> {
-    Poll::new()
-}
-
-/// Clones a native registry.
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn clone_registry(registry: &Registry) -> io::Result<Registry> {
-    registry.try_clone()
 }

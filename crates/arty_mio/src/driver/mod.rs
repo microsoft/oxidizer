@@ -7,6 +7,10 @@
 //! Primary workers poll on the Arty thread. Secondary workers poll on a helper
 //! thread and transfer bounded readiness batches to the Arty worker.
 
+use std::io;
+
+use mio::{Poll, Registry};
+
 mod lifecycle;
 mod poll_wake;
 mod primary;
@@ -24,3 +28,15 @@ const EVENT_DISPATCH_BUDGET: usize = 256;
 
 /// Sizes the secondary helper's poll buffer and event queue.
 const EVENT_CAPACITY: usize = 1_024;
+
+/// Creates a native poll endpoint.
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(super) fn new_poll() -> io::Result<Poll> {
+    Poll::new()
+}
+
+/// Clones a native registry.
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(super) fn clone_registry(registry: &Registry) -> io::Result<Registry> {
+    registry.try_clone()
+}

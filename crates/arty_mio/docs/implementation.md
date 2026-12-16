@@ -196,9 +196,10 @@ failure in shared state because the receiving channel may close before the
 constructor observes the result. Construction joins a helper that fails during
 startup.
 
-The helper exposes a public waker to Arty and retains a separate native waker
-for shutdown. Shutdown can deactivate the public waker without losing the
-ability to interrupt a helper blocked in `Poll::poll`.
+The helper exposes a public waker to Arty and retains a shared handle to the
+adapter's native waker. The shared handle remains usable for shutdown after
+the public waker is deactivated, including when the helper is blocked in
+`Poll::poll`.
 
 Driver shutdown follows one cleanup path:
 
