@@ -148,6 +148,8 @@ Accept every outcome the contract permits. Under mutation testing, suppress a su
 
 Match assertion precision to the documented contract. Use exact equality or full `insta` snapshots when the full string or structured output is contractual. Use `starts_with` for a prefix contract. Use `contains` when containment is the contract. Do not assert exact formatting or wording that the API does not guarantee.
 
+Macro output is rarely contractual. Even so, accept `insta` snapshots of generated macro output as a practical tradeoff between test complexity and coverage. The test comments or the macro package's implementation guide must document the intentional dependency on implementation details. Do not flag these documented macro snapshots as overconstrained.
+
 Markers: `assert!(x.contains(...))`.
 
 ### Errors
