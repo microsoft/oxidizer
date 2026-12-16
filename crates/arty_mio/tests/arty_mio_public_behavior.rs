@@ -137,7 +137,7 @@ fn dropping_driver_closes_live_registrations() {
     assert_eq!(closed.to_string(), "the Arty Mio registration is closed");
     assert!(closed.source().is_none());
     _ = registration.source_mut().unwrap_err();
-    assert!(poll_read_ready(&registration, Waker::noop()).is_ready());
+    _ = expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap_err();
 }
 
 /// Verifies that shutdown returns retained native deregistration failures with

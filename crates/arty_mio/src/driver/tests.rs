@@ -436,7 +436,7 @@ fn primary_dispatch_clears_the_previous_batch() {
         })
         .unwrap();
     assert_eq!((first_wake.count(), second_wake.count()), (1, 0));
-    assert!(first.poll_read(Waker::noop()).is_ready());
+    assert!(matches!(first.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
     assert!(first.poll_read(&Waker::from(StdArc::clone(&first_wake))).is_pending());
 
     driver

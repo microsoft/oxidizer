@@ -810,8 +810,16 @@ mod tests {
 
             assert_eq!(read_wake.count(), usize::from(read));
             assert_eq!(write_wake.count(), usize::from(write));
-            assert_eq!(state.poll_read(Waker::noop()).is_ready(), read);
-            assert_eq!(state.poll_write(Waker::noop()).is_ready(), write);
+            if read {
+                assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Ok(()))));
+            } else {
+                assert!(state.poll_read(Waker::noop()).is_pending());
+            }
+            if write {
+                assert!(matches!(state.poll_write(Waker::noop()), StdPoll::Ready(Ok(()))));
+            } else {
+                assert!(state.poll_write(Waker::noop()).is_pending());
+            }
         }
     }
 

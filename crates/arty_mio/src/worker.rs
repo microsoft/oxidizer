@@ -712,7 +712,7 @@ mod tests {
             (first_wake.0.load(Ordering::Relaxed), second_wake.0.load(Ordering::Relaxed)),
             (1, 0)
         );
-        assert!(first.poll_read(Waker::noop()).is_ready());
+        assert!(matches!(first.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
         assert!(first.poll_read(&Waker::from(StdArc::clone(&first_wake))).is_pending());
 
         worker.dispatch_batch(&[wake_event_for(second_token)], &mut resolved);
@@ -721,7 +721,7 @@ mod tests {
             (1, 1)
         );
         assert!(first.poll_read(Waker::noop()).is_pending());
-        assert!(second.poll_read(Waker::noop()).is_ready());
+        assert!(matches!(second.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
     }
 
     /// Synthesizes a readable event without constructing a network endpoint.

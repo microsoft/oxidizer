@@ -212,7 +212,7 @@ fn successful_registration_and_readiness_emit_no_events() {
 
     sender.send(&[1]).unwrap();
     driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-    assert!(poll_read_ready(&registration).is_ready());
+    assert!(matches!(poll_read_ready(&registration), Poll::Ready(Ok(()))));
     drop(registration);
 
     assert_eq!(event_names(&processor), ["arty.mio.driver.started"]);
