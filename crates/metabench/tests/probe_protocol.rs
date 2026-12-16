@@ -79,6 +79,10 @@ fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], ex
 }
 
 #[test]
+#[cfg_attr(
+    careful,
+    ignore = "spawns a cold cargo build of examples/native_probe_contracts into target/ under cargo careful; covered natively"
+)]
 fn authenticated_workers_reject_malformed_arguments_and_table_indices() {
     let executable = fixture();
     let directory = tempfile::Builder::new()

@@ -997,8 +997,13 @@ fn local_references_survive_refill_and_retirement() {
                 check_refill_retention(&arena, &value);
             }
             3 => {
-                let value = arena.alloc_slice_copy([17_u8; 9000]);
-                check_refill_retention(&arena, &value);
+                if cfg!(miri) {
+                    let value = arena.alloc_slice_copy([17_u8; 4200]);
+                    check_refill_retention(&arena, &value);
+                } else {
+                    let value = arena.alloc_slice_copy([17_u8; 9000]);
+                    check_refill_retention(&arena, &value);
+                }
             }
             _ => {
                 let value = arena.alloc_str("\u{11}".repeat(128));
@@ -1011,10 +1016,17 @@ fn local_references_survive_refill_and_retirement() {
 }
 
 fn check_refill_retention(arena: &Arena<common::TrackingAllocator>, first: &[u8]) {
-    for marker in 0..20_u8 {
+    let rounds = if cfg!(miri) { 6_u8 } else { 20_u8 };
+    for marker in 0..rounds {
         let scratch = arena.alloc_slice_copy([marker; 1000]);
         assert_eq!(scratch[999], marker);
-        assert!(first.iter().all(|byte| *byte == 17));
+        if cfg!(miri) {
+            assert_eq!(first[0], 17);
+            assert_eq!(first[first.len() / 2], 17);
+            assert_eq!(first[first.len() - 1], 17);
+        } else {
+            assert!(first.iter().all(|byte| *byte == 17));
+        }
     }
 }
 

@@ -390,7 +390,11 @@ fn wasted_tail_bytes_is_held_by_outstanding_arc() {
 #[cfg(feature = "stats")]
 #[test]
 fn wasted_tail_grows_on_local_refill_and_clears_on_reset() {
-    let mut arena = Arena::new();
+    let mut arena = if cfg!(miri) {
+        Arena::builder().max_normal_alloc(4096).build()
+    } else {
+        Arena::new()
+    };
     // Force the first chunk to be acquired so subsequent allocs trigger
     // refills rather than the initial empty-mutator → first-chunk path.
     let _ = arena.alloc(0);
@@ -407,13 +411,18 @@ fn wasted_tail_grows_on_local_refill_and_clears_on_reset() {
     // zero-length `alloc_slice_fill_with`), the refill condition can
     // never be met and this loop would otherwise spin forever. Bound it
     // so such a regression fails loudly instead of hanging.
+    let target_refills = if cfg!(miri) { 2u64 } else { 8u64 };
     let mut allocs = 0u64;
-    while refills_observed < 8 {
-        let _ = arena.alloc_slice_fill_with(509, |_| 0_u8);
+    while refills_observed < target_refills {
+        if cfg!(miri) {
+            let _ = arena.alloc_slice_copy([0_u8; 509]);
+        } else {
+            let _ = arena.alloc_slice_fill_with(509, |_| 0_u8);
+        }
         allocs += 1;
         assert!(
             allocs < 100_000,
-            "after {allocs} allocations only {refills_observed}/8 refills were observed — \
+            "after {allocs} allocations only {refills_observed}/{target_refills} refills were observed — \
              chunk-allocation accounting (stats/normal_local) or slice fill appears broken",
         );
         let now_chunks = arena.stats().normal_chunks_allocated;
@@ -545,12 +554,25 @@ fn wasted_tail_decreases_monotonically_as_pinned_arcs_drop() {
 #[cfg(feature = "stats")]
 #[test]
 fn wasted_tail_handles_oversized_local_retire() {
-    let mut arena = Arena::new();
+    let mut arena = if cfg!(miri) {
+        Arena::builder().max_normal_alloc(4096).build()
+    } else {
+        Arena::new()
+    };
     // Three oversized allocations create three retired oversized chunks.
-    let _ = arena.alloc_slice_fill_with(20 * 1024, |_| 0_u8);
+    if cfg!(miri) {
+        let _ = arena.alloc_slice_copy([0_u8; 5 * 1024]);
+    } else {
+        let _ = arena.alloc_slice_fill_with(20 * 1024, |_| 0_u8);
+    }
     let mid = arena.stats().wasted_tail_bytes;
-    let _ = arena.alloc_slice_fill_with(20 * 1024, |_| 0_u8);
-    let _ = arena.alloc_slice_fill_with(20 * 1024, |_| 0_u8);
+    if cfg!(miri) {
+        let _ = arena.alloc_slice_copy([0_u8; 5 * 1024]);
+        let _ = arena.alloc_slice_copy([0_u8; 5 * 1024]);
+    } else {
+        let _ = arena.alloc_slice_fill_with(20 * 1024, |_| 0_u8);
+        let _ = arena.alloc_slice_fill_with(20 * 1024, |_| 0_u8);
+    }
     let after = arena.stats().wasted_tail_bytes;
     // Each oversized chunk is sized to its request plus alignment and
     // drop-entry slack; the wasted tail per chunk may be 0 or small

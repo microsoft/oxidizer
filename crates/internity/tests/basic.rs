@@ -289,8 +289,9 @@ fn threaded_growth_uses_cached_hashes_and_preserves_handles() {
     let marker = lexicon.intern("marker");
 
     armed.store(true, Ordering::Relaxed);
+    let count = if cfg!(miri) { 12 } else { 64 };
     let mut inserted = Vec::new();
-    for index in 0..64 {
+    for index in 0..count {
         let candidate = format!("candidate-{index}");
         inserted.push((candidate.clone(), lexicon.intern(&candidate)));
     }
@@ -672,6 +673,10 @@ fn serde_lexicon_roundtrips_handles() {
 
 #[cfg(feature = "serde")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "serde_json round-trip of ThreadedLexicon is covered natively; other Miri tests exercise threaded freeze and local serde"
+)]
 fn serde_threaded_roundtrips_handles() {
     use internity::se::SerializeReader;
 
@@ -1131,6 +1136,10 @@ fn frozen_readers_are_cloneable() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "256-entry external sort/binary-search lookup example is covered natively; other Miri tests exercise LocalLexicon::freeze"
+)]
 fn frozen_reader_supports_an_external_string_lookup() {
     // The pattern documented on `LocalLexicon::freeze`, exercised end to end.
     let mut lexicon = LocalLexicon::new();

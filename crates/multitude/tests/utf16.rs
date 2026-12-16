@@ -2992,11 +2992,13 @@ mod allocation_and_conversion {
         let len = if cfg!(miri) { 2049 } else { 4096 };
         let src = "a".repeat(len);
 
-        let arena = Arena::new();
-        let arc = arena.alloc_utf16_str_arc_from_str(&src);
-        assert_eq!(arc.len(), len);
+        if !cfg!(miri) {
+            let arena = Arena::new();
+            let arc = arena.alloc_utf16_str_arc_from_str(&src);
+            assert_eq!(arc.len(), len);
+        }
 
-        // The 8 KiB UTF-16 payload exceeds the configured 4 KiB threshold.
+        // The UTF-16 payload exceeds the configured 4 KiB threshold.
         let arena = Arena::builder().max_normal_alloc(4096).build();
         let arc = arena.alloc_utf16_str_arc_from_str(&src);
         assert_eq!(arc.len(), len);
@@ -3009,11 +3011,13 @@ mod allocation_and_conversion {
         let len = if cfg!(miri) { 2049 } else { 4096 };
         let src = "a".repeat(len);
 
-        let arena = Arena::new();
-        let b = arena.alloc_utf16_str_box_from_str(&src);
-        assert_eq!(b.len(), len);
+        if !cfg!(miri) {
+            let arena = Arena::new();
+            let b = arena.alloc_utf16_str_box_from_str(&src);
+            assert_eq!(b.len(), len);
+        }
 
-        // The 8 KiB UTF-16 payload exceeds the configured 4 KiB threshold.
+        // The UTF-16 payload exceeds the configured 4 KiB threshold.
         let arena = Arena::builder().max_normal_alloc(4096).build();
         let b = arena.alloc_utf16_str_box_from_str(&src);
         assert_eq!(b.len(), len);
@@ -3169,11 +3173,16 @@ mod allocation_and_editing {
     fn prefixed_shared_alloc_boundary_terminates_for_mixed_u8_u16() {
         // Sweep around even and odd routing boundaries; sentinel checks keep
         // the Miri workload bounded.
-        let boundaries: &[usize] = if cfg!(miri) { &[4096, 4097] } else { &[4096, 4097, 6144] };
+        let boundaries: &[usize] = if cfg!(miri) { &[4097] } else { &[4096, 4097, 6144] };
         for &mna in boundaries {
             let arena = Arena::builder().max_normal_alloc(mna).build();
             let center = mna / 2;
-            for chars in center.saturating_sub(1)..=(center + 1).min(mna) {
+            let char_counts: Vec<usize> = if cfg!(miri) {
+                vec![center.saturating_sub(1), (center + 1).min(mna)]
+            } else {
+                (center.saturating_sub(1)..=(center + 1).min(mna)).collect()
+            };
+            for chars in char_counts {
                 // Odd-length u8 (str) alloc to misalign the shared cursor.
                 let narrow = "x".repeat(2 * (chars % 50) + 1);
                 let narrow_arc = arena.alloc_str_arc(&narrow);

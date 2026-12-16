@@ -116,6 +116,10 @@ fn delta(kind: EventKind, expected: usize, operation: impl FnOnce()) {
 
 #[test]
 #[serial(recorder)]
+#[cfg_attr(
+    miri,
+    ignore = "multi-primitive seismograph snapshot delta sweep is covered natively; other Miri tests in this target exercise completion telemetry"
+)]
 fn telemetry_records_one_contention_and_only_actual_state_transitions() {
     let _recording = Recording::start(if cfg!(miri) { 128 } else { 1024 });
     ready_lock_and_cell_events();

@@ -451,6 +451,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "pure safe websocket list sweep is covered natively and under cargo careful")]
     fn empty_physical_lines_preserve_nonempty_logical_lists() {
         let empties: &[&[u8]] = if cfg!(miri) {
             &[b",, \t,".as_slice()]
@@ -619,6 +620,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe websocket padding byte sweep is covered natively and under cargo careful"
+    )]
     fn padding_comparison_matches_each_byte() {
         for length in 0..=4 {
             let mut bytes = vec![b'='; length];

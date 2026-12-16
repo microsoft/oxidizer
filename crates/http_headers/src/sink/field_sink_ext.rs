@@ -756,6 +756,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "pure safe generated field-sink matrix is covered natively and under cargo careful")]
     fn every_generated_owned_view_and_fluent_path_inserts() {
         drop(exercise!(Accept, set_accept, ["text/html"]));
         drop(exercise!(AcceptEncoding, set_accept_encoding, ["gzip"]));

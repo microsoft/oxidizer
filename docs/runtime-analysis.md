@@ -8,7 +8,11 @@ to that check:
 - Miri executes code that owns `unsafe` invariants or supplies a distinct input
   path into such code.
 - `cargo careful` runs the native suite against a standard library built with
-  additional runtime checks.
+  additional runtime checks, skipping only subprocess-spawning `metabench` /
+  `metabench_macros` tests (`probe_protocol.rs`, `compile.rs`) ignored via
+  `#[cfg_attr(careful, ignore = "...")]` because they spawn cold `cargo build`
+  or `cargo check` invocations that dominate wall-clock time without adding
+  careful-specific coverage.
 - Loom exhaustively explores the small concurrency models selected by the
   dedicated `required-features = ["loom"]` targets.
 - Bolero exercises operation sequences that hand-written tests do not cover.
@@ -19,15 +23,18 @@ PR and scheduled Miri use the same bounded workloads and test-level exclusions.
 PR Miri runs when changed Rust files contain unsafe code.
 Scheduled validation runs all four Miri profiles across the whole workspace.
 Careful and Loom run in scheduled validation, not in the PR tier.
-Native tests and `cargo careful` retain the exhaustive input combinations.
+Native tests retain the exhaustive input combinations; `cargo careful` runs
+the same native suite except for the explicitly `#[cfg_attr(careful, ignore = ...)]`
+subprocess-spawning `metabench` tests.
 The generated helper exports profile-specific `MIRIFLAGS` and `RUSTFLAGS`.
 Cargo Each passes both variables to compilation and test execution.
 
 Use `[package.metadata.anvil.miri] exclude = true` when a package contains no
 runtime `unsafe` code, does not provide a unique path into an unsafe dependency,
 and interpreting its suite would mostly repeat functional coverage. The package
-continues to compile when selected packages depend on it, and its complete test
-suite continues to run natively and under `cargo careful`.
+continues to compile when selected packages depend on it, and its test suite
+continues to run natively and under `cargo careful` (except for any explicitly
+`#[cfg_attr(careful, ignore = ...)]` subprocess-spawning tests).
 
 Package-level exclusions enforce the absence of unsafe code with
 `#![forbid(unsafe_code)]`. `cachet` applies the prohibition to non-test builds
@@ -37,9 +44,15 @@ See [the tracing initialization rule](tracing-tests.md).
 
 Prefer a test-level `#[cfg_attr(miri, ignore = "...")]` when only one
 integration scenario lacks Miri-specific value. The reason must name the
-coverage retained elsewhere. Use `cfg(miri)` to reduce a stress-test cardinality
-instead of ignoring the test when a smaller case reaches the same unsafe or
-concurrency path. Native test cardinalities must remain unchanged.
+coverage retained elsewhere. When an entire pure-safe integration target (or
+a pure-behavioral sub-module inside an integration suite) duplicates coverage
+that the crate's `--lib` and core `unsafe`-covering integration tests already
+retain under Miri, `#![cfg(not(miri))]` (or `#[cfg(not(miri))]` on the
+sub-module) with a comment naming the retained Miri coverage avoids compiling
+and interpreting hundreds of safe behavioral tests. Use `cfg(miri)` to reduce
+a stress-test cardinality instead of ignoring the test when a smaller case
+reaches the same unsafe or concurrency path. Native test cardinalities must
+remain unchanged.
 
 Miri-specific reductions should preserve the transition or boundary that makes
 the test valuable rather than preserving an arbitrary native workload size:
@@ -63,9 +76,11 @@ stress breadth.
 The `multitude` slice-ownership matrix uses a 4-KiB normal-allocation limit
 under Miri. Its largest input still crosses that limit. The separate
 chunk-boundary tests retain allocations over 64 KiB.
-The `http_headers` authorization matrix keeps lengths around block boundaries
-and checks invalid bytes at the first, middle, and final positions under Miri.
-Its exhaustive quality matrix runs natively and under `cargo careful`.
+The `http_headers` authorization unit tests keep compact `BasicCredentials`
+and scheme-parsing coverage under Miri while ignoring the exhaustive base64
+quantum and basic-auth oracle sweeps (`basic_last_quantum_matches_independent_base64_decoding`,
+`basic_validator_matches_the_decoder_and_colon_oracle`).
+Its exhaustive quality and basic-auth matrices run natively and under `cargo careful`.
 Native tests and `cargo careful` retain every original input.
 
 The `rest_over_grpc` descriptor-building integration tests check safe build-time
@@ -81,9 +96,10 @@ important block, tail, and parser-state transition.
 
 The `http_headers_simd` library tests separate byte classification from lane
 placement under Miri: all byte values run at representative first, final, and
-vector-boundary lanes, while every lane retains byte-class and scanner-state
-boundaries. Block lengths, overlapping tails, backend selection, and state
-transitions remain covered.
+vector-boundary lanes, while lane-placement sweeps sample vector-boundary lanes
+(`0`, `1`, `15`, `16`, `31`, `32`, and final positions) across representative
+block and overlapping-tail lengths (including `17` and `31`). Block lengths,
+overlapping tails, backend selection, and state transitions remain covered.
 The large mutation-regression sweeps in `scanner_boundaries` and
 `vector_lane_boundaries` are ignored under Miri because the library tests
 retain the unsafe lane, tail, mask, and backend invariants; compiled tests and
@@ -135,17 +151,20 @@ The following package-level exclusions are intentional:
   `seismograph_rallocator` is platform-independent, as is its separate
   allocation-event projection. Neither requires the native allocator backend
   to run under Miri.
-  Its custom-global-allocator allocation-count fixture runs natively and under
-  `cargo careful`, not Miri. The separate native-schema integration tests retain
-  borrowed encoding and error-path coverage under Miri. This avoids exercising
-  Windows `System` allocation-header bookkeeping through the counting wrapper
-  during interpreter test-harness teardown.
-  The schema truncation regression retains every byte prefix natively and under
-  `cargo careful`. Miri checks the complete wire header, each owner header, and
-  the final eight bytes before every owner boundary instead of repeating the
-  same decoder reads for every byte in the observation arrays.
+  Its custom-global-allocator allocation-count fixture (`borrowed_allocator`)
+  and pure-safe native codec bounds and provenance integration suite (`native`)
+  run natively and under `cargo careful`, not Miri. `seismograph_rallocator`
+  retains borrowed encoding, snapshot, event, publication-control, and
+  error-path coverage under Miri in its unit tests and remaining integration
+  suites. This avoids exercising Windows `System` allocation-header bookkeeping
+  through the counting wrapper during interpreter test-harness teardown and
+  avoids duplicating pure-safe codec bounds sweeps under Miri.
+  The schema truncation regression lives in `tests/native.rs` and runs
+  natively and under `cargo careful`.
 - `templated_uri` remains selected because it is a consumer-facing integration
-  surface, but deterministic pseudo-fuzz breadth is reduced under Miri.
+  surface; its exhaustive ASCII/Unicode and pseudo-random differential fuzz
+  sweeps are ignored under Miri while the remaining `EscapedString` and
+  template tests run under Miri.
 - `internity` keeps unchecked storage and resolution paths under Miri. Native
   tests retain default-constructor, preallocation, and hash-table rollback
   breadth, while a bounded long-string case forces storage growth before
@@ -160,29 +179,39 @@ The following package-level exclusions are intentional:
   ring capacity are reduced while still exercising selection, capture, and
   buffer lifecycle transitions. Interpreter-only lock timeouts are shortened;
   every timeout and recovery branch still runs, while native and `cargo
-  careful` retain the production two-second duration. Mocked monitor I/O
-  tests use larger chunk sizes under Miri and skip 64-KiB descriptor size
-  rejection checks that duplicate smaller framing tests.
-- `arty` and `arty_executor` retain full runtime, relocation, hook, panic,
-  and lifecycle coverage under Miri. High-cardinality spawn loops and
-  worker-bootstrap sweeps use smaller counts and timeouts under Miri while
-  keeping every state transition and cross-thread handoff active.
+  careful` retain the production two-second duration. The pure-safe mocked
+  monitor I/O integration suite (`tests/monitor_io.rs`) runs natively and
+  under `cargo careful`, not Miri; `seismograph::lib` and
+  `seismograph_protocol::lib` retain Miri coverage.
+- `arty` and `arty_executor` retain unit-test and core integration Miri
+  coverage across scheduling, spawning, scoped destruction, cancellation,
+  waker lifetimes, stop races, thread teardown, timers, worker wait guards,
+  and `io::cycles`. Pure-safe high-level integration suites
+  (`behavior_contracts`, `construction`, `join_failures`, `relocation`,
+  `runtime_contracts`, `runtime_hooks`, `test_macro`, `worker_pool`,
+  `io::{external, failures, registration}`, and high-level `panic` policy and
+  diagnostic modules) run natively and under `cargo careful`, not Miri.
+  High-cardinality spawn loops and worker-bootstrap sweeps use smaller counts
+  and timeouts under Miri while keeping state transitions and cross-thread
+  handoffs active.
 - `bytesbuf` retains full unsafe buffer and view coverage under Miri; high-cardinality
   multi-span hashing matrices use representative lengths and segment sizes.
 - `observed_destination_core` retains formatting and write-error propagation
   coverage under Miri by sampling output truncation positions instead of
   iterating every byte offset.
-- `process_health` retains aggregation and health-reporting coverage under
-  Miri with reduced iteration counts for repeated sampling tests.
+- `process_health` retains unit-test coverage in `process_health::lib` under
+  Miri; its pure-safe `tests/aggregation.rs` contract suite runs natively and
+  under `cargo careful`.
 - `tick` retains controlled-clock and timer-advancement coverage under Miri
   with reduced sequential-deadline counts.
 - `fetch_winhttp_impl` retains callback, raw-context, handle, operation-buffer,
   and foreign-thread lifecycle coverage. Native tests keep exhaustive TLS,
   protocol, and port-option matrices; Miri executes representative cases.
 - `routerama` remains selected so its unsafe scanned-path and query-scanning
-  helpers execute under Miri. Native-only depth keeps the full stack-safety
-  stress, while Miri uses smaller paths that still cross resolver bounds and
-  exercise iterative teardown.
+  helpers execute under Miri. Deep-trie iterative-drop and deep-path
+  segment-limit tests are ignored under Miri and run natively and under
+  `cargo careful`, while query-scan sweeps sample vector-boundary positions
+  under Miri.
 - `multitude` retains direct Miri coverage across its unsafe allocation,
   ownership, destructor, and chunk-lifecycle paths. Tests use smaller
   configurable oversized thresholds, smaller refill populations, or bulk

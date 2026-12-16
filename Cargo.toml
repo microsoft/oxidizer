@@ -349,6 +349,7 @@ unused_lifetimes = "warn"
 # emit a `.anvil-proposed` sibling on future catalog bumps so the
 # customization is preserved.
 unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(careful)',
     'cfg(coverage,coverage_nightly)',
     'cfg(loom)',
     'cfg(miri_race_coverage)',
