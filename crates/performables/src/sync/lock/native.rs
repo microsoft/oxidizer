@@ -132,3 +132,33 @@ impl<T: ?Sized> RwLockWriteGuard<'_, T, Sync> {
         lock.record_without_location(EventKind::RwLockWriteRelease);
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod contention_tests {
+    use seismograph::recorder::event::EventKind as RecordedKind;
+
+    use super::*;
+
+    #[test]
+    fn native_cold_acquisition_records_contention_after_a_resolved_conflict() {
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let lock = RwLock::new(37);
+        let held = lock.write();
+        assert!(lock.try_read().is_none());
+        drop(held);
+        let before_read = capture.count(RecordedKind::RwLockReadContention);
+        let guard = lock.acquired_read_native(lock.read_contended_native()).unwrap();
+        assert_eq!(*guard, 37);
+        drop(guard);
+        assert_eq!(capture.count(RecordedKind::RwLockReadContention), before_read + 1);
+        let held = lock.read();
+        assert!(lock.try_write().is_none());
+        drop(held);
+        let before_write = capture.count(RecordedKind::RwLockWriteContention);
+        let guard = lock.acquired_write_native(lock.write_contended_native()).unwrap();
+        assert_eq!(*guard, 37);
+        drop(guard);
+        assert_eq!(capture.count(RecordedKind::RwLockWriteContention), before_write + 1);
+    }
+}

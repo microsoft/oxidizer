@@ -2314,6 +2314,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn a_blocking_send_that_finds_the_queue_full_records_contention_once() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let events = |kind| capture.count(kind);
+        let (sender, receiver) = super::bounded::<u32>(1);
+        // A stale full flag sends the blocking send into its wait, which then finds space.
+        sender.shared.status.store(STATUS_FULL, Ordering::Release);
+        let before = events(RecordedKind::ChannelSendContention);
+        assert_eq!(sender.send(7), Ok(()));
+        assert_eq!(events(RecordedKind::ChannelSendContention), before + 1);
+        assert_eq!(receiver.try_recv(), Ok(7));
+    }
+
+    #[test]
     fn repolling_a_registered_wait_with_its_waker_takes_one_lock_and_no_clone() {
         let (_sender, receiver) = super::unbounded::<u32>();
         let counts = Arc::new(WakerCounts::default());
@@ -2382,6 +2398,134 @@ mod tests {
         );
         assert_eq!(crate::sync::effects::take().locks, 0);
     }
+    #[cfg(any(test, feature = "seismograph"))]
+    struct DropHook(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+    #[cfg(any(test, feature = "seismograph"))]
+    #[expect(clippy::allow_attributes, reason = "no-op waker detection differs between supported compilers")]
+    #[allow(
+        unknown_lints,
+        clippy::manual_noop_waker,
+        reason = "the owned waker runs a callback on drop to steal readiness"
+    )]
+    impl Wake for DropHook {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    #[cfg(any(test, feature = "seismograph"))]
+    impl Drop for DropHook {
+        fn drop(&mut self) {
+            if let Some(callback) = self.0.get_mut().expect("only Drop accesses the hook mutex").take() {
+                callback();
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let (sender, receiver) = watch(23);
+        let before = capture.count(RecordedKind::ChannelReceiveContention);
+        receiver
+            .changed_before_wait(|| {
+                assert_eq!(capture.count(RecordedKind::ChannelReceiveContention), before + 1);
+                sender.send_replace(31);
+            })
+            .unwrap();
+        assert_eq!(*receiver.borrow(), 31);
+        assert_eq!(capture.count(RecordedKind::ChannelReceiveContention), before + 1);
+    }
+
+    #[test]
+    fn poll_recv_records_one_contention_for_each_wait() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let count = || capture.count(RecordedKind::ChannelReceiveContention);
+        let (sender, mut receiver) = bounded::<u32>(1);
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let before = count();
+        for _ in 0..3 {
+            assert!(receiver.poll_recv(&mut cx).is_pending());
+        }
+        let after_wait = count();
+        sender.try_send(1).unwrap();
+        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(1)));
+        let after_value = count();
+        assert!(receiver.poll_recv(&mut cx).is_pending());
+
+        assert_eq!([after_wait - before, after_value - after_wait, count() - after_value], [1, 0, 1]);
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn channel_retries_record_contention_once_after_readiness_is_stolen() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let hook = |callback| Waker::from(Arc::new(DropHook(std::sync::Mutex::new(Some(callback)))));
+        {
+            let (sender, receiver) = bounded(1);
+            sender.try_send(7).unwrap();
+            let filler = sender.clone();
+            let before = capture.count(RecordedKind::ChannelSendContention);
+            let mut future = Box::pin(sender.send_async(11));
+            assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            // The receive wakes the waiting send, but another sender takes the freed space first.
+            assert_eq!(receiver.try_recv().unwrap(), 7);
+            filler.try_send(99).unwrap();
+            assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(capture.count(RecordedKind::ChannelSendContention), before + 1);
+            assert_eq!(receiver.try_recv().unwrap(), 99);
+            assert!(matches!(
+                future.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Ok(()))
+            ));
+            assert_eq!(receiver.try_recv().unwrap(), 11);
+        }
+        {
+            let (sender, receiver) = bounded(1);
+            let stealer = receiver.clone();
+            let before = capture.count(RecordedKind::ChannelReceiveContention);
+            let mut future = Box::pin(receiver.recv_async());
+            assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            // The send wakes the waiting receive, but another receiver takes the value first.
+            sender.try_send(17).unwrap();
+            assert_eq!(stealer.try_recv().unwrap(), 17);
+            assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(capture.count(RecordedKind::ChannelReceiveContention), before + 1);
+            sender.try_send(19).unwrap();
+            assert!(matches!(
+                future.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Ok(19))
+            ));
+        }
+        {
+            let (sender, receiver) = watch(23);
+            let receiver = Arc::new(receiver);
+            let stealer = Arc::clone(&receiver);
+            let waker = hook(Box::new(move || drop(stealer.borrow_and_update())));
+            let before = capture.count(RecordedKind::ChannelReceiveContention);
+            let mut future = Box::pin(receiver.changed_async());
+            assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+            drop(waker);
+            sender.shared.state().value = 29;
+            sender.shared.status.0.fetch_add(super::WATCH_CHANGED, Ordering::Release);
+            assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(capture.count(RecordedKind::ChannelReceiveContention), before + 1);
+            sender.send_replace(31);
+            assert!(matches!(
+                future.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Ok(()))
+            ));
+            assert_eq!(*receiver.borrow(), 31);
+        }
+    }
+
     #[test]
     fn cancelled_dequeued_waiter_does_not_handoff_without_readiness() {
         let (sender, receiver) = bounded(1);
@@ -3306,6 +3450,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn a_receive_poll_that_finds_a_value_records_no_contention() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let contention = || capture.count(RecordedKind::ChannelReceiveContention);
+        let (sender, mut receiver) = bounded::<u32>(1);
+        sender.try_send(7).unwrap();
+        let before = contention();
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(7)));
+        assert_eq!(contention(), before);
+    }
+
+    #[test]
     fn dropping_an_idle_sender_clone_takes_one_lock() {
         let (sender, _receiver) = super::unbounded::<u32>();
         let clone = sender.clone();
@@ -3313,5 +3472,62 @@ mod tests {
         drop(clone);
         assert_eq!(crate::sync::effects::take().locks, 1);
         assert!(!sender.is_closed());
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn async_queue_operations_record_contention_once_when_they_first_wait() {
+        use futures_core::Stream as _;
+        use futures_sink::Sink as _;
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let events = |kind| capture.count(kind);
+        let mut context = Context::from_waker(Waker::noop());
+        let (mut sender, mut receiver) = bounded::<u32>(1);
+        let send_contention = events(RecordedKind::ChannelSendContention);
+        let receive_contention = events(RecordedKind::ChannelReceiveContention);
+        // Waits that finish at once record no contention.
+        assert!(Box::pin(sender.send_async(1)).as_mut().poll(&mut context).is_ready());
+        assert!(Box::pin(receiver.recv_async()).as_mut().poll(&mut context).is_ready());
+        assert_eq!(
+            (
+                events(RecordedKind::ChannelSendContention),
+                events(RecordedKind::ChannelReceiveContention)
+            ),
+            (send_contention, receive_contention)
+        );
+        // A stream on an empty queue records contention on its first pending poll only.
+        assert!(Pin::new(&mut receiver).poll_next(&mut context).is_pending());
+        assert_eq!(events(RecordedKind::ChannelReceiveContention), receive_contention + 1);
+        assert!(Pin::new(&mut receiver).poll_next(&mut context).is_pending());
+        assert_eq!(events(RecordedKind::ChannelReceiveContention), receive_contention + 1);
+        // A sink on a full queue does the same.
+        sender.try_send(2).unwrap();
+        assert!(Pin::new(&mut sender).poll_ready(&mut context).is_pending());
+        assert_eq!(events(RecordedKind::ChannelSendContention), send_contention + 1);
+        assert!(Pin::new(&mut sender).poll_ready(&mut context).is_pending());
+        assert_eq!(events(RecordedKind::ChannelSendContention), send_contention + 1);
+        // A sink send without a reservation into a full queue records contention, as `try_send` does.
+        let mut unreserved = sender.clone();
+        assert!(Pin::new(&mut unreserved).start_send(3).unwrap_err().is_full());
+        assert_eq!(events(RecordedKind::ChannelSendContention), send_contention + 2);
+        // A rejection after a close records no contention.
+        assert!(receiver.close());
+        assert!(Pin::new(&mut unreserved).start_send(4).unwrap_err().is_closed());
+        assert_eq!(events(RecordedKind::ChannelSendContention), send_contention + 2);
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn oneshot_events_name_their_channel() {
+        use seismograph::recorder::event::{EventKind as RecordedKind, ObjectId};
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let (sender, receiver) = oneshot::<u32>();
+        let channel = ObjectId::from_ptr(Arc::as_ptr(&receiver.shared).cast::<()>());
+        sender.send(5).unwrap();
+        assert_eq!(capture.last_object(RecordedKind::ChannelSend), Some(channel));
+        assert_eq!(receiver.recv(), Ok(5));
     }
 }

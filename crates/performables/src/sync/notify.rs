@@ -649,6 +649,15 @@ mod tests {
 
     #[test]
     fn native_notification_uses_injected_park_and_disarms_consumed_registration() {
+        #[cfg(any(test, feature = "seismograph"))]
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        #[cfg(any(test, feature = "seismograph"))]
+        let count = |kind| capture.count(kind);
+        #[cfg(any(test, feature = "seismograph"))]
+        let before = (
+            count(seismograph::recorder::event::EventKind::NotifyContention),
+            count(seismograph::recorder::event::EventKind::NotifyAccess),
+        );
         let notify = Notify::<Sync>::new();
         let mut parked = 0;
         assert!(notify.wait_contended_with(
@@ -669,6 +678,14 @@ mod tests {
         );
         assert!(notify.state().queue.get().unwrap().lock().is_empty());
         assert_eq!(notify.state().state.load(Ordering::Relaxed), EMPTY);
+        #[cfg(any(test, feature = "seismograph"))]
+        assert_eq!(
+            (
+                count(seismograph::recorder::event::EventKind::NotifyContention) - before.0,
+                count(seismograph::recorder::event::EventKind::NotifyAccess) - before.1,
+            ),
+            (1, 1)
+        );
     }
 
     #[test]
@@ -785,10 +802,15 @@ mod tests {
 
     #[test]
     fn blocking_registration_is_counted_before_notification_delivery() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
         let notify = Arc::new(Notify::<Sync>::new());
         let worker = std::thread::spawn({
             let notify = Arc::clone(&notify);
+            let handle = capture.handle();
             move || {
+                let _worker_guard = handle.attach();
                 notify.wait();
                 true
             }
@@ -803,6 +825,8 @@ mod tests {
         notify.notify_one();
         assert!(worker.join().unwrap());
         assert!(!notify.is_notified());
+        assert_eq!(capture.count(RecordedKind::NotifyContention), 1);
+        assert_eq!(capture.count(RecordedKind::NotifyAccess), 1);
     }
 
     #[test]
