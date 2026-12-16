@@ -249,6 +249,7 @@ fn wait_for_streams(platform: &dyn Platform, sinks: &Sinks, grace_period: Durati
     let clock = platform.clock();
     let until = clock.instant().checked_add(grace_period);
     // #[gamma::skip(logical.and_remove_right, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
+    // #[gamma::skip(logical.and_to_or, tag = "timeout", reason = "The mutant waits out the grace period after the streams close, and forever for an unlimited grace period, so the test hangs. The exact-time tests also reject it.")]
     // #[gamma::skip(relational.lt_to_le, tag = "timeout", reason = "The mutant pauses zero time at the end of the grace period, so fake time stops and the test hangs.")]
     while !sinks.all_done() && until.is_none_or(|until| clock.instant() < until) {
         let pause = until.map_or(POLL_INTERVAL, |until| {

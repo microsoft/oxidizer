@@ -28,8 +28,8 @@ default = []
 # Enables `FakeLauncher` and `Launcher::fake` for tests of code that runs commands.
 test-util = ["tick/test-util"]
 
-[target.'cfg(any(target_os = "android", target_os = "freebsd", target_os = "linux"))'.dependencies]
-nix = { workspace = true, features = ["process"] }
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["fs", "process"] }
 
 [dependencies]
 ohno.workspace = true

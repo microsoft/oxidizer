@@ -69,10 +69,18 @@ impl Platform for Native {
             // #[gamma::skip(literal.bool_flip, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
             return false;
         };
+        // The mode bits do not tell if this process may run the file. The
+        // kernel checks with the effective IDs, as `exec` does. Android has
+        // no `AT_EACCESS`, and its processes have equal real and effective IDs.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            use nix::fcntl::{AT_FDCWD, AtFlags};
+            use nix::unistd::{AccessFlags, faccessat};
+            #[cfg(not(target_os = "android"))]
+            let flags = AtFlags::AT_EACCESS;
+            #[cfg(target_os = "android")]
+            let flags = AtFlags::empty();
+            metadata.is_file() && faccessat(AT_FDCWD, path, AccessFlags::X_OK, flags).is_ok()
         }
         // #[gamma::skip(bool_expr.negate, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
         #[cfg(not(unix))]

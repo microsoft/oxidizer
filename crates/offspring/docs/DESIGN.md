@@ -196,6 +196,10 @@ the operating system. These rules apply:
   the extensions `.cmd` and `.bat` are found only if you call
   `Command::allow_scripts`. The standard library escapes the arguments of
   scripts. If an argument cannot be escaped safely, the spawn fails.
+- On Unix, a candidate must be a regular file that this process may execute.
+  The check uses the effective user and group IDs, as `exec` does, so a file
+  with execute bits that the caller cannot run is skipped, and the search
+  continues with the next `PATH` entry.
 - If no file is found, the run fails with `ErrorKind::ProgramNotFound`.
 
 ## Environment policy

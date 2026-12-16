@@ -52,7 +52,7 @@ pub(crate) trait Platform: Debug + Send + Sync {
     /// Returns the working directory of the parent.
     fn current_dir(&self) -> io::Result<PathBuf>;
 
-    /// Returns `true` if `path` is an executable file.
+    /// Returns `true` if `path` is a file that this process may execute.
     fn is_executable(&self, path: &Path) -> bool;
 
     /// Returns `true` if `path` is a directory.
