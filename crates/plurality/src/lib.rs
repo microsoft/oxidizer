@@ -26,7 +26,8 @@
 //!
 //! Every handle derefs to `&T`. [`Alloc`] always gives `&mut T` because it is a
 //! unique pool-borrowed owner. [`Box`] gives `&mut T` when `T: Unpin`. Dropping
-//! a handle runs `T`'s destructor and returns the slot to the pool.
+//! the last handle to an allocation runs `T`'s destructor and returns the slot
+//! to the pool.
 //!
 //! A [`MultiPool`] moves the element type from the pool to each allocation, so
 //! one pool object backs values of many types. It creates an internal layout

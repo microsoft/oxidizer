@@ -32,7 +32,8 @@ dropped. The handle types cover owned vs. shared and bound vs. `'static`:
 
 Every handle derefs to `&T`. [`Alloc`][__link6] always gives `&mut T` because it is a
 unique pool-borrowed owner. [`Box`][__link7] gives `&mut T` when `T: Unpin`. Dropping
-a handle runs `T`’s destructor and returns the slot to the pool.
+the last handle to an allocation runs `T`’s destructor and returns the slot
+to the pool.
 
 A [`MultiPool`][__link8] moves the element type from the pool to each allocation, so
 one pool object backs values of many types. It creates an internal layout
@@ -198,7 +199,7 @@ Runnable programs covering larger scenarios:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/plurality">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbbY_zOkdgq00b31lyeITzor0bcVN5oLU_2O4b1UWSJlVRBFdhZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbH4VZYxu0HQUbUrOHjOMU82Abmfd467pt8R8bPp5GrLb_HpxhZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
  [__link0]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
  [__link1]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link10]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool

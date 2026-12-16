@@ -187,6 +187,12 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// [`MultiPool`](crate::MultiPool), itself deallocates the chunk during
     /// teardown. This can occur after the reconstructed `Box` is dropped,
     /// because another detachable handle can delay teardown.
+    ///
+    /// `ptr` must still point to a valid, initialized `T`. The value must not
+    /// have been moved out or dropped. When ownership transfers to the
+    /// reconstructed `Box`, no other reference or access to the value may be
+    /// active.
+    ///
     /// A raw pointer from one transfer may be reclaimed at most once. After
     /// this call the reconstructed `Box` owns the slot; dropping it runs the
     /// value's destructor and returns the slot to the pool.

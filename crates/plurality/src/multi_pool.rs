@@ -847,10 +847,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_box`](Self::alloc_box).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `value` is dropped.
     #[inline]
     pub fn try_alloc_box<T>(&self, value: T) -> Result<Box<T, A>, AllocError> {
         self.with_pool::<T, _>(|pool| {
@@ -869,10 +866,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_box_with`](Self::alloc_box_with).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `f` is not called.
     #[inline]
     pub fn try_alloc_box_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Box<T, A>, AllocError> {
         let mut uninit = self.try_alloc_uninit_box::<T>()?;
@@ -919,10 +913,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_arc`](Self::alloc_arc).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `value` is dropped.
     #[inline]
     pub fn try_alloc_arc<T>(&self, value: T) -> Result<Arc<T, A>, AllocError>
     where
@@ -944,10 +935,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_arc_with`](Self::alloc_arc_with).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `f` is not called.
     #[inline]
     pub fn try_alloc_arc_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Arc<T, A>, AllocError>
     where
@@ -1014,10 +1002,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `value` is dropped.
     #[inline]
     pub fn try_alloc_arc_pin<T>(&self, value: T) -> Result<Pin<Arc<T, A>>, AllocError>
     where
@@ -1037,10 +1022,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `f` is not called.
     #[inline]
     pub fn try_alloc_arc_pin_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Pin<Arc<T, A>>, AllocError>
     where
@@ -1088,10 +1070,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc`](Self::alloc).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `value` is dropped.
     #[inline]
     pub fn try_alloc<T>(&self, value: T) -> Result<Alloc<'_, T, A>, AllocError> {
         self.with_pool::<T, _>(|pool| {
@@ -1109,10 +1088,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_with`](Self::alloc_with).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `f` is not called.
     #[inline]
     pub fn try_alloc_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Alloc<'_, T, A>, AllocError> {
         let mut uninit = self.try_alloc_uninit::<T>()?;
@@ -1153,10 +1129,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_rc`](Self::alloc_rc).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `value` is dropped.
     #[inline]
     pub fn try_alloc_rc<T>(&self, value: T) -> Result<Rc<T, A>, AllocError> {
         self.with_pool::<T, _>(|pool| {
@@ -1176,10 +1149,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_rc_with`](Self::alloc_rc_with).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `f` is not called.
     #[inline]
     pub fn try_alloc_rc_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Rc<T, A>, AllocError> {
         let mut uninit = self.try_alloc_uninit_rc::<T>()?;
@@ -1241,10 +1211,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `value` is dropped.
     #[inline]
     pub fn try_alloc_rc_pin<T>(&self, value: T) -> Result<Pin<Rc<T, A>>, AllocError>
     where
@@ -1263,10 +1230,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification); `f` is not called.
     #[inline]
     pub fn try_alloc_rc_pin_with<T, F: FnOnce() -> T>(&self, f: F) -> Result<Pin<Rc<T, A>>, AllocError>
     where
@@ -1308,10 +1272,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_uninit_box`](Self::alloc_uninit_box).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification).
     #[inline]
     pub fn try_alloc_uninit_box<T>(&self) -> Result<Box<MaybeUninit<T>, A>, AllocError> {
         self.with_pool::<T, _>(|pool| {
@@ -1350,10 +1311,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_uninit_arc`](Self::alloc_uninit_arc).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification).
     #[inline]
     pub fn try_alloc_uninit_arc<T>(&self) -> Result<Arc<MaybeUninit<T>, A>, AllocError>
     where
@@ -1390,10 +1348,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_uninit`](Self::alloc_uninit).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification).
     #[inline]
     pub fn try_alloc_uninit<T>(&self) -> Result<Alloc<'_, MaybeUninit<T>, A>, AllocError> {
         self.with_pool::<T, _>(|pool| {
@@ -1427,10 +1382,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// Fallible [`alloc_uninit_rc`](Self::alloc_uninit_rc).
     ///
     /// # Errors
-    /// Returns [`AllocError`] for capacity exhaustion or allocator failure. An
-    /// unrepresentable routing layout is capacity exhaustion; failure while
-    /// obtaining chunk or metadata memory is allocator failure. Rejected values
-    /// are dropped, and `_with` closures are not called.
+    /// Returns [`AllocError`] on capacity exhaustion or allocator failure (see [`AllocError`] for classification).
     #[inline]
     pub fn try_alloc_uninit_rc<T>(&self) -> Result<Rc<MaybeUninit<T>, A>, AllocError> {
         self.with_pool::<T, _>(|pool| {

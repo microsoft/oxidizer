@@ -21,12 +21,11 @@ enum ErrorKind {
 /// The error returned by the fallible `try_alloc_*` methods of
 /// [`Pool`](crate::Pool) and [`MultiPool`](crate::MultiPool).
 ///
-/// Distinguish the two causes with
+/// Capacity exhaustion covers growth and layout limits, plus unrepresentable
+/// routing layouts. Allocator failure covers missing pool memory and
+/// unrepresentable one-slot chunks. Use
 /// [`is_capacity_exhausted`](Self::is_capacity_exhausted) and
-/// [`is_allocator_failure`](Self::is_allocator_failure).
-///
-/// In both cases the rejected value is dropped and any `_with` closure is left
-/// uncalled.
+/// [`is_allocator_failure`](Self::is_allocator_failure) to distinguish them.
 ///
 /// Like [`core::alloc::AllocError`], this carries no backtrace or source error.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -55,20 +54,25 @@ impl AllocError {
         kind: ErrorKind::AllocatorFailed,
     };
 
-    /// Returns `true` for capacity exhaustion or an unrepresentable layout.
+    /// Returns `true` if the pool cannot satisfy the request within its capacity.
     ///
-    /// Capacity exhaustion means that the pool may grow no further or that a
-    /// [`MultiPool`](crate::MultiPool) reached its layout-directory limit.
-    /// Widening a valid requested layout to include slot metadata can also
-    /// produce a layout that the target cannot represent. That case is
-    /// classified here because changing a capacity limit cannot resolve it.
+    /// Capacity exhaustion occurs when a pool cannot grow further, a
+    /// [`MultiPool`](crate::MultiPool) reaches its `max_layouts` limit, or a
+    /// requested layout cannot be represented as a routing key after
+    /// slot-metadata alignment. Unlike cap-based exhaustion, changing capacity
+    /// limits cannot make such a layout representable. [`Display`](fmt::Display)
+    /// identifies layout representation as the cause.
     #[must_use]
     pub fn is_capacity_exhausted(self) -> bool {
         matches!(self.kind, ErrorKind::CapacityExhausted | ErrorKind::UnrepresentableLayout)
     }
 
-    /// Returns `true` if the pool could not obtain memory needed for its own
-    /// use.
+    /// Returns `true` if the pool could not obtain required memory.
+    ///
+    /// This classification includes failure to obtain required chunk or metadata
+    /// memory. It also covers a [`MultiPool`](crate::MultiPool) that has a
+    /// representable routing key for which not even a one-slot chunk
+    /// [`Layout`](core::alloc::Layout) can be represented.
     #[must_use]
     pub fn is_allocator_failure(self) -> bool {
         matches!(self.kind, ErrorKind::AllocatorFailed)
