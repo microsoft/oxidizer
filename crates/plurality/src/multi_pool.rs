@@ -1474,6 +1474,7 @@ pub(crate) fn route_sizing<A: Allocator, C: PoolCoreOps>(
     config: &RouterConfig,
     layout: Layout,
 ) -> LayoutSizing {
+    // #[gamma::skip(call.replace_with_default, call_result.default, reason = "Fast-path lookup; falling through computes the identical LayoutSizing from the immutable RouterConfig.")]
     if let Some(view) = route_lookup(directory, layout) {
         return LayoutSizing {
             chunk_size: view.chunk_size(),
@@ -1496,6 +1497,7 @@ pub(crate) fn route_sizing_for_layout<A: Allocator, C: PoolCoreOps>(
     layout: Layout,
 ) -> LayoutSizing {
     let Some(layout) = crate::geometry::routing_key::<C::SlotLink>(layout) else {
+        // #[gamma::skip(return_value.default, reason = "LayoutSizing::default() is identical to Default::default().")]
         return LayoutSizing::default();
     };
     route_sizing(directory, config, layout)

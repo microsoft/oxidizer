@@ -89,7 +89,6 @@ pub(crate) unsafe trait PoolCoreOps: Sized {
     fn add_bytes_allocated(&self, bytes: usize);
     #[cfg(any(test, feature = "stats"))]
     fn bytes_allocated(&self) -> usize;
-    fn acquire_chunks_allocated(&self) -> u32;
 }
 
 /// Atomic pool-bookkeeping operations used by [`Pool`].
@@ -255,11 +254,6 @@ unsafe impl PoolCoreOps for AtomicCore {
     fn bytes_allocated(&self) -> usize {
         self.bytes_allocated.load(Relaxed)
     }
-
-    #[inline]
-    fn acquire_chunks_allocated(&self) -> u32 {
-        self.chunks_allocated.load(Acquire)
-    }
 }
 
 // SAFETY: `LocalCore` is confined to one thread by the `!Send + !Sync` wrappers.
@@ -374,11 +368,6 @@ unsafe impl PoolCoreOps for LocalCore {
     fn bytes_allocated(&self) -> usize {
         self.bytes_allocated.get()
     }
-
-    #[inline]
-    fn acquire_chunks_allocated(&self) -> u32 {
-        self.chunks_allocated.get()
-    }
 }
 
 /// Shared, refcounted state behind a pool.
@@ -480,13 +469,13 @@ mod growth_tests {
     #[test]
     fn real_growth_passes_the_actual_chunk_size_to_the_slot_ceiling_policy() {
         let mut pool = Pool::<u32>::builder().chunk_size(4).build();
-        pool.set_growth_slot_limit(12);
-        let values: alloc::vec::Vec<_> = (0..12).map(|value| pool.try_alloc_box(value).unwrap()).collect();
-        assert_eq!(pool.chunks_allocated(), 3);
-        assert!(pool.try_alloc_box(13).unwrap_err().is_capacity_exhausted());
+        pool.set_growth_slot_limit(11);
+        let values: alloc::vec::Vec<_> = (0..8).map(|value| pool.try_alloc_box(value).unwrap()).collect();
+        assert_eq!(pool.chunks_allocated(), 2);
+        assert!(pool.try_alloc_box(8).unwrap_err().is_capacity_exhausted());
         assert_eq!(
             values.iter().map(|value| **value).collect::<alloc::vec::Vec<_>>(),
-            (0..12).collect::<alloc::vec::Vec<_>>()
+            (0..8).collect::<alloc::vec::Vec<_>>()
         );
     }
 }
@@ -1763,9 +1752,9 @@ pub(crate) unsafe fn teardown<A: Allocator, G: SlotGeometry<C::SlotLink>, C: Poo
     unsafe {
         let inner = pool.as_ref();
         let layout = inner.chunk_layout;
-        // Acquire the directory publication from `grow`; relaxed pool-refcount
-        // increments do not make it visible to a different teardown thread.
-        _ = inner.core.ops.acquire_chunks_allocated();
+        // `release_pool_ref` uses Release for every decrement and an Acquire
+        // fence for the final decrement. That orders all prior `grow` directory
+        // publications before teardown without another Acquire load.
         // Re-borrowed per chunk so that no directory borrow is live across the
         // `deallocate` call below, keeping the crate's rule that control never
         // leaves the pool while a directory is borrowed. The length is sampled

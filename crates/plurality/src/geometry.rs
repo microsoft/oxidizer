@@ -603,4 +603,20 @@ mod tests {
         assert_eq!(size_of::<TypedGeometry<u64, AtomicU32>>(), 0);
         assert_eq!(size_of::<TypedGeometry<PageAligned, AtomicU32>>(), 0);
     }
+
+    #[test]
+    #[expect(clippy::clone_on_copy, reason = "the test deliberately exercises Clone in addition to Copy")]
+    fn runtime_geometry_round_trips_its_value_layout() {
+        for layout in [
+            Layout::new::<()>(),
+            Layout::new::<u64>(),
+            Layout::new::<OverAligned>(),
+            Layout::new::<[u8; 31]>(),
+        ] {
+            let geometry = RuntimeGeometry::<Cell<u32>>::new(layout);
+            assert_eq!(geometry.layout(), layout);
+            assert_eq!(geometry.clone().layout(), layout);
+            assert_eq!((geometry.size, geometry.align), (layout.size(), layout.align()));
+        }
+    }
 }

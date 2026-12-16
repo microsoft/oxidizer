@@ -249,6 +249,13 @@ fn per_layout_queries_report_maximum_and_available_capacity() {
     drop((borrowed, detached));
 }
 
+#[test]
+fn max_capacity_of_multiplies_effective_chunk_size_and_chunk_limit() {
+    let pool = MultiPool::builder().chunk_size(4).max_chunks(3).build();
+
+    assert_eq!(pool.max_capacity_of::<u64>(), 12);
+}
+
 // ── heterogeneous pooling ────────────────────────────────────────────────
 
 #[test]

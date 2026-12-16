@@ -662,3 +662,18 @@ impl<T, A: Allocator> LocalPoolBuilder<T, A> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::LocalPool;
+    use crate::slot::MAX_POOL_SLOTS;
+
+    #[test]
+    fn builder_accepts_the_exact_pool_slot_ceiling() {
+        let max_chunks = u32::try_from(MAX_POOL_SLOTS).unwrap();
+        let pool = LocalPool::<u8>::builder().chunk_size(1).max_chunks(max_chunks).build();
+
+        assert_eq!(pool.chunk_size(), 1);
+        assert_eq!(pool.max_chunks(), Some(max_chunks));
+    }
+}

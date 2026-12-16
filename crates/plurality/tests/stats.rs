@@ -7,7 +7,31 @@
 
 #[cfg(feature = "stats")]
 mod stats_tests {
-    use plurality::{LocalMultiPool, MultiPool, Pool, PoolStats};
+    use std::alloc::Layout;
+    use std::cell::Cell;
+    use std::ptr::NonNull;
+    use std::rc::Rc;
+
+    use allocator_api2::alloc::{AllocError, Allocator, Global};
+    use plurality::{LocalMultiPool, LocalPool, MultiPool, Pool, PoolStats};
+
+    #[derive(Clone)]
+    struct TrackingAllocator(Rc<Cell<usize>>);
+
+    // SAFETY: allocation results and deallocation inputs pass through
+    // unchanged to `Global`.
+    unsafe impl Allocator for TrackingAllocator {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            let allocation = Global.allocate(layout)?;
+            self.0.set(layout.size());
+            Ok(allocation)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: `ptr` and `layout` came from the forwarding call above.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
+    }
 
     /// A brand-new pool has allocated nothing yet.
     #[test]
@@ -126,5 +150,69 @@ mod stats_tests {
 
         drop((first, second));
         assert_eq!(pool.stats(), stats);
+    }
+
+    #[test]
+    fn local_pool_stats_track_zero_one_and_multiple_chunks_exactly() {
+        let pool = LocalPool::<u32>::builder().chunk_size(2).build();
+        assert_eq!(pool.stats(), PoolStats::default());
+
+        let first = pool.alloc_box(1);
+        let one_chunk = pool.stats();
+        assert_eq!(one_chunk.total_chunks_allocated, 1);
+        assert!(one_chunk.total_bytes_allocated > 0);
+
+        let second = pool.alloc_box(2);
+        assert_eq!(pool.stats(), one_chunk);
+        let third = pool.alloc_box(3);
+        assert_eq!(pool.stats().total_chunks_allocated, 2);
+        assert_eq!(pool.stats().total_bytes_allocated, one_chunk.total_bytes_allocated * 2);
+
+        drop((first, second, third));
+        assert_eq!(pool.stats().total_chunks_allocated, 2);
+        assert_eq!(pool.stats().total_bytes_allocated, one_chunk.total_bytes_allocated * 2);
+    }
+
+    #[test]
+    fn local_pool_stats_match_the_exact_chunk_allocation_size() {
+        let recorded_bytes = Rc::new(Cell::new(0));
+        let tracking_alloc = TrackingAllocator(Rc::clone(&recorded_bytes));
+        let pool = LocalPool::<u64, _>::builder().chunk_size(2).allocator(tracking_alloc).build();
+        recorded_bytes.set(0);
+
+        let _a = pool.alloc_box(1_u64);
+
+        let recorded_bytes = recorded_bytes.get() as u64;
+        assert!(recorded_bytes > 0);
+        assert_eq!(pool.stats().total_bytes_allocated, recorded_bytes);
+    }
+
+    #[test]
+    fn local_multi_stats_track_layouts_and_chunks_exactly() {
+        let pool = LocalMultiPool::builder().chunk_size(2).build();
+        assert_eq!(pool.stats(), PoolStats::default());
+
+        let first_u8 = pool.alloc_box(1_u8);
+        let u8_bytes = pool.stats().total_bytes_allocated;
+        let u64_value = pool.alloc_box(2_u64);
+        let two_layouts = pool.stats();
+        let u64_bytes = two_layouts.total_bytes_allocated - u8_bytes;
+        assert_eq!(two_layouts.total_chunks_allocated, 2);
+
+        let second_u8 = pool.alloc_box(3_u8);
+        assert_eq!(pool.stats(), two_layouts);
+        let third_u8 = pool.alloc_box(4_u8);
+        assert_eq!(pool.stats().total_chunks_allocated, 3);
+        assert_eq!(pool.stats().total_bytes_allocated, u8_bytes * 2 + u64_bytes);
+        assert_eq!(pool.stats().total_chunks_allocated, pool.chunks_allocated());
+
+        drop((first_u8, second_u8, third_u8, u64_value));
+        let retained = pool.stats();
+        assert_eq!(retained.total_chunks_allocated, 3);
+        assert_eq!(retained.total_bytes_allocated, u8_bytes * 2 + u64_bytes);
+
+        let typed = LocalPool::<u8>::builder().chunk_size(2).build();
+        let _value = typed.alloc_box(5);
+        assert_eq!(typed.stats().total_bytes_allocated, u8_bytes);
     }
 }

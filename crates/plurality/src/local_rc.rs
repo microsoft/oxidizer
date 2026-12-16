@@ -240,6 +240,21 @@ impl<T: ?Sized, A: Allocator> Drop for LocalRc<T, A> {
 
 impl_handle_common_unsized!(LocalRc);
 
+#[cfg(all(test, not(loom)))]
+#[test]
+fn local_rc_clone_checks_the_actual_increment_at_the_overflow_boundary() {
+    let pool = crate::LocalPool::<u32>::new();
+    let value = pool.alloc_rc(17_u32);
+    // SAFETY: this test is the sole owner and restores the artificial count
+    // before the initialized slot's ordinary destructor can run.
+    let count = unsafe { &*refcount_ptr(value.slot) };
+    count.set(i32::MAX as u32);
+    let requested = crate::test_hooks::abort_was_requested(|| drop(value.clone()));
+    count.set(1);
+    assert!(requested);
+    assert_eq!(*value, 17);
+}
+
 /// Preserves the allocator lifetime requirement for pinned unsized local
 /// owners.
 ///
