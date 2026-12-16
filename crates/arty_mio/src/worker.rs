@@ -436,6 +436,7 @@ impl Registrations {
             closed: false,
             #[cfg(test)]
             close_checkpoint: None,
+            // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "Starting with a non-zero active-operation permit count leaves shutdown waiting indefinitely for a permit that will never be released.")]
             active_operations: 0,
             values: HashMap::new(),
         }
