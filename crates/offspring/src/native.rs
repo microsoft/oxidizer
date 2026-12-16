@@ -40,11 +40,17 @@ impl Native {
     }
 }
 
+// Repository policy forbids tests that spawn processes, so no test runs the
+// forwarding code in this module. Each `native-adapter` directive below marks
+// a mutant that only a real process could detect.
 impl Platform for Native {
+    // #[gamma::skip(fn_value.bool_false, fn_value.bool_true, tag = "native-adapter", reason = "Only a native run reads the host rules.")]
     fn is_windows(&self) -> bool {
+        // #[gamma::skip(bool_expr.negate, tag = "native-adapter", reason = "Only a native run reads the host rules.")]
         cfg!(windows)
     }
 
+    // #[gamma::skip(fn_value.empty_collection, tag = "native-adapter", reason = "Only a native run reads the real environment.")]
     fn parent_env(&self) -> Vec<EnvVar> {
         std::env::vars_os().collect()
     }
@@ -53,8 +59,10 @@ impl Platform for Native {
         std::env::current_dir()
     }
 
+    // #[gamma::skip(fn_value.bool_false, fn_value.bool_true, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
     fn is_executable(&self, path: &Path) -> bool {
         let Ok(metadata) = path.metadata() else {
+            // #[gamma::skip(literal.bool_flip, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
             return false;
         };
         #[cfg(unix)]
@@ -62,18 +70,22 @@ impl Platform for Native {
             use std::os::unix::fs::PermissionsExt;
             metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
         }
+        // #[gamma::skip(bool_expr.negate, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
         #[cfg(not(unix))]
         {
             metadata.is_file()
         }
     }
 
+    // #[gamma::skip(fn_value.bool_false, fn_value.bool_true, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
     fn is_dir(&self, path: &Path) -> bool {
+        // #[gamma::skip(bool_expr.negate, tag = "native-adapter", reason = "Only a native run reads the real file system.")]
         path.is_dir()
     }
 
     fn spawn(&self, request: &SpawnRequest) -> io::Result<Box<dyn Process>> {
         let mut command = std::process::Command::new(&request.resolved);
+        // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child shows its arguments, environment, and streams.")]
         command
             .args(&request.args)
             .env_clear()
@@ -82,23 +94,27 @@ impl Platform for Native {
             .stdout(stdio(request.stdout))
             .stderr(stdio(request.stderr));
         if let Some(dir) = &request.current_dir {
+            // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child shows its working directory.")]
             command.current_dir(dir);
         }
 
         let mut wrap = CommandWrap::from(command);
         // The job object starts the child suspended, assigns it, then resumes
         // it. The job kills every member when its last handle closes.
+        // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real process tree shows its container.")]
         #[cfg(windows)]
         wrap.wrap(process_wrap::std::JobObject);
         // The child joins the new group before `exec`.
         #[cfg(unix)]
         wrap.wrap(process_wrap::std::ProcessGroup::leader());
 
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real spawn can fail.")]
         let child = wrap.spawn()?;
         Ok(Box::new(NativeProcess {
             pid: child.id(),
             child,
             leader: None,
+            // #[gamma::skip(literal.bool_flip, tag = "native-adapter", reason = "Only a real child shows whether its tree is killed.")]
             reaped: false,
         }))
     }
@@ -107,7 +123,9 @@ impl Platform for Native {
         &self.clock
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "native-adapter", reason = "Only a native run waits in real time.")]
     fn pause(&self, duration: Duration) {
+        // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a native run waits in real time.")]
         std::thread::sleep(duration);
     }
 }
@@ -137,8 +155,10 @@ struct NativeProcess {
 }
 
 impl Process for NativeProcess {
+    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "native-adapter", reason = "Only a real child reads stdin.")]
     fn start_stdin(&mut self, bytes: Vec<u8>) {
         if let Some(mut stdin) = self.child.stdin().take() {
+            // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child reads stdin.")]
             std::thread::spawn(move || {
                 // The child can exit without reading stdin. The run reports the
                 // child status, so a broken pipe here is not an error.
@@ -147,29 +167,37 @@ impl Process for NativeProcess {
         }
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "native-adapter", reason = "Only a real child writes output.")]
     fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) {
         match stream {
             Stream::Stdout => {
                 if let Some(stdout) = self.child.stdout().take() {
+                    // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child writes output.")]
                     std::thread::spawn(move || sink.drain(stdout));
                 }
             }
             Stream::Stderr => {
                 if let Some(stderr) = self.child.stderr().take() {
+                    // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child writes output.")]
                     std::thread::spawn(move || sink.drain(stderr));
                 }
             }
         }
     }
 
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child exits.")]
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, option.is_none_to_is_some, tag = "native-adapter", reason = "Only a real child exits.")]
         if self.leader.is_none() {
+            // #[gamma::skip(stmt.delete_assign, try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child exits.")]
             self.leader = self.poll_leader()?;
         }
         Ok(self.leader)
     }
 
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real process tree receives a stop request.")]
     fn terminate(&mut self) -> io::Result<()> {
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "native-adapter", reason = "Only a real process tree receives a stop request.")]
         if self.reaped {
             return Ok(());
         }
@@ -184,12 +212,17 @@ impl Process for NativeProcess {
         }
     }
 
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
     fn kill(&mut self) -> io::Result<()> {
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
         if self.reaped {
             return Ok(());
         }
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
         self.child.start_kill()?;
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, option.is_some_to_is_none, tag = "native-adapter", reason = "Only a real child can be reaped.")]
         if self.leader.is_some() {
+            // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child can be reaped.")]
             self.reap()?;
         }
         Ok(())
@@ -199,10 +232,12 @@ impl Process for NativeProcess {
 impl NativeProcess {
     /// Returns the exit status of the leader without waiting for the rest of the tree.
     #[cfg(windows)]
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child exits.")]
     fn poll_leader(&mut self) -> io::Result<Option<ExitStatus>> {
         // The job wrapper reports an exit only when the whole job is empty, so
         // ask the native child directly. Its handle stays open, so the process
         // ID cannot be reused.
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child exits.")]
         Ok(self.child.inner_mut().try_wait()?.map(exit_status))
     }
 
@@ -237,17 +272,22 @@ impl NativeProcess {
     }
 
     /// Reaps the leader and the members of its group that are already gone.
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child can be reaped.")]
     fn reap(&mut self) -> io::Result<()> {
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child can be reaped.")]
         self.child.wait()?;
+        // #[gamma::skip(stmt.delete_assign, literal.bool_flip, tag = "native-adapter", reason = "Only a real child can be reaped.")]
         self.reaped = true;
         Ok(())
     }
 }
 
 impl Drop for NativeProcess {
+    // #[gamma::skip(fn_value.unit, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
     fn drop(&mut self) {
         // The leader is not reaped here, so the container still identifies this
         // tree and the kill cannot reach an unrelated process.
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, unary.remove_not, result.is_ok_to_is_err, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
         if !self.reaped && self.child.start_kill().is_ok() {
             let _ignored = self.reap();
         }
@@ -266,5 +306,6 @@ fn exit_status(status: std::process::ExitStatus) -> ExitStatus {
             return ExitStatus::from_signal(signal);
         }
     }
+    // #[gamma::skip(expr.decrement, expr.increment, unary.remove_neg, literal.int_decrement, literal.int_increment, tag = "native-adapter", reason = "Only a real child reports a status without a code or signal.")]
     ExitStatus::from_code(-1)
 }

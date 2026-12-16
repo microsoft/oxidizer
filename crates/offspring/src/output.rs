@@ -191,4 +191,14 @@ mod tests {
         let error = output(ExitStatus::from_signal(15), b"").ensure_success().unwrap_err();
         assert_eq!(error.message(), "`tool --flag` failed with signal 15");
     }
+
+    #[test]
+    fn ensure_success_keeps_only_end_of_long_stderr() {
+        let stderr = format!("x{}", "y".repeat(FAILED_STDERR_CHARS));
+        let error = output(ExitStatus::from_code(1), stderr.as_bytes()).ensure_success().unwrap_err();
+        assert_eq!(
+            error.message(),
+            format!("`tool --flag` failed with exit code 1: {}", "y".repeat(2000))
+        );
+    }
 }

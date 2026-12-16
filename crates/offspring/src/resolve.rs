@@ -35,11 +35,8 @@ impl Resolution<'_> {
         }
 
         if self.has_separator() {
-            let path = if self.is_absolute() {
-                PathBuf::from(self.program)
-            } else {
-                self.base_dir.join(self.program)
-            };
+            // `Path::join` keeps an absolute program as it is.
+            let path = self.base_dir.join(self.program);
             return self.candidates(&path).into_iter().find(|candidate| is_executable(candidate));
         }
 
@@ -50,7 +47,7 @@ impl Resolution<'_> {
     }
 
     fn candidates(&self, path: &Path) -> Vec<PathBuf> {
-        if !self.windows || has_extension(path.as_os_str(), self.windows) {
+        if !self.windows || has_windows_extension(path.as_os_str()) {
             return vec![path.to_path_buf()];
         }
 
@@ -89,23 +86,14 @@ impl Resolution<'_> {
             .iter()
             .any(|byte| *byte == b'/' || (self.windows && (*byte == b'\\' || *byte == b':')))
     }
-
-    fn is_absolute(&self) -> bool {
-        let bytes = self.program.as_encoded_bytes();
-        if self.windows {
-            matches!(bytes.first(), Some(b'\\' | b'/')) || bytes.get(1) == Some(&b':')
-        } else {
-            bytes.first() == Some(&b'/')
-        }
-    }
 }
 
-/// Returns `true` if the last component of `path` has an extension.
-fn has_extension(path: &OsStr, windows: bool) -> bool {
+/// Returns `true` if the last component of `path` has an extension, by the Windows rules.
+fn has_windows_extension(path: &OsStr) -> bool {
     let bytes = path.as_encoded_bytes();
     let name_start = bytes
         .iter()
-        .rposition(|byte| *byte == b'/' || (windows && (*byte == b'\\' || *byte == b':')))
+        .rposition(|byte| matches!(byte, b'/' | b'\\' | b':'))
         .map_or(0, |position| position + 1);
     bytes[name_start..].iter().skip(1).any(|byte| *byte == b'.')
 }
@@ -162,6 +150,12 @@ mod tests {
     }
 
     #[test]
+    fn unix_keeps_quotes_in_path_entries() {
+        let resolution = unix("git", Some("\"/q\""));
+        assert_eq!(resolve(&resolution, &["\"/q\"/git"]).as_deref(), Some("\"/q\"/git"));
+    }
+
+    #[test]
     fn unix_treats_backslash_as_part_of_name() {
         let resolution = unix("a\\b", Some("/bin"));
         assert_eq!(resolve(&resolution, &["/bin/a\\b"]).as_deref(), Some("/bin/a/b"));
@@ -199,27 +193,48 @@ mod tests {
     }
 
     #[test]
-    fn windows_paths_with_separators_drives_and_extensions() {
+    fn windows_relative_paths_use_base_dir() {
+        assert_eq!(
+            resolve(&windows("bin\\tool", None, false), &["C:/work/bin\\tool.exe"]).as_deref(),
+            Some("C:/work/bin/tool.exe")
+        );
+        assert_eq!(
+            resolve(&windows("bin.d\\tool", None, false), &["C:/work/bin.d\\tool.exe"]).as_deref(),
+            Some("C:/work/bin.d/tool.exe")
+        );
+    }
+
+    #[test]
+    fn windows_drive_prefix_makes_a_path() {
+        // A path is never searched in `PATH`, even without a slash.
+        let expected = Path::new("C:/work").join("C:tool.exe");
+        let expected = expected.to_str().unwrap();
+        assert!(resolve(&windows("C:tool", None, false), &[expected]).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_absolute_paths_are_kept() {
         assert_eq!(
             resolve(&windows("C:\\x\\tool", None, false), &["C:\\x\\tool.exe"]).as_deref(),
             Some("C:/x/tool.exe")
         );
         assert_eq!(
-            resolve(&windows("\\x\\tool.exe", None, false), &["\\x\\tool.exe"]).as_deref(),
-            Some("/x/tool.exe")
-        );
-        assert_eq!(
-            resolve(&windows("bin\\tool", None, false), &["C:/work/bin\\tool.exe"]).as_deref(),
-            Some("C:/work/bin/tool.exe")
+            resolve(&windows("\\x\\tool.exe", None, false), &["C:\\x\\tool.exe"]).as_deref(),
+            Some("C:/x/tool.exe")
         );
     }
 
     #[test]
     fn extension_detection_uses_last_component() {
-        assert!(has_extension(OsStr::new("dir.d/tool.exe"), false));
-        assert!(!has_extension(OsStr::new("dir.d/tool"), false));
-        assert!(!has_extension(OsStr::new(".hidden"), false));
-        assert!(!has_extension(OsStr::new("C:dir.d\\tool"), true));
+        assert!(has_windows_extension(OsStr::new("a.b")));
+        assert!(has_windows_extension(OsStr::new("dir.d/tool.exe")));
+        assert!(has_windows_extension(OsStr::new("dir/a.b")));
+        assert!(!has_windows_extension(OsStr::new("dir.d/tool")));
+        assert!(!has_windows_extension(OsStr::new(".hidden")));
+        assert!(!has_windows_extension(OsStr::new("dir/.hidden")));
+        assert!(!has_windows_extension(OsStr::new("C:dir.d\\tool")));
+        assert!(!has_windows_extension(OsStr::new("dir.d:tool")));
     }
 
     #[cfg(unix)]

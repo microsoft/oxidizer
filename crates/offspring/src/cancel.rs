@@ -26,6 +26,7 @@ pub struct CancelToken(Arc<AtomicBool>);
 impl CancelToken {
     /// Creates a token that is not cancelled.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "The body already returns the default value.")]
     pub fn new() -> Self {
         Self::default()
     }

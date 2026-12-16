@@ -210,6 +210,7 @@ pub struct FakeResponse {
 impl FakeResponse {
     /// Creates a response that exits with code 0 at once and writes nothing.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "The body already returns the default value.")]
     pub fn new() -> Self {
         Self::default()
     }
@@ -430,7 +431,9 @@ impl Platform for FakePlatform {
         &self.state.clock
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
     fn pause(&self, duration: Duration) {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
         self.state.control.advance(duration);
     }
 }
@@ -446,9 +449,11 @@ struct FakeProcess {
 
 impl FakeProcess {
     fn record(&self, update: impl FnOnce(&mut FakeInvocation)) {
-        if let Some(invocation) = lock(&self.state.invocations).get_mut(self.index) {
-            update(invocation);
-        }
+        let mut invocations = lock(&self.state.invocations);
+        let invocation = invocations
+            .get_mut(self.index)
+            .expect("spawn pushed this invocation, and the fake never removes one");
+        update(invocation);
     }
 
     fn stop(&mut self, status: ExitStatus) {
@@ -475,6 +480,7 @@ impl Process for FakeProcess {
         }
     }
 
+    // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         let now = self.state.clock.instant();
         if let Some((token, _)) = &self.response.cancel
@@ -482,7 +488,9 @@ impl Process for FakeProcess {
         {
             token.cancel();
         }
+        // #[gamma::skip(cond.always_false, cond.negate, option.is_none_to_is_some, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
         if self.exited.is_none() && self.exit_at.is_some_and(|exit_at| now >= exit_at) {
+            // #[gamma::skip(option.some_to_none, stmt.delete_assign, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
             self.exited = Some(self.response.status.unwrap_or(ExitStatus::from_code(0)));
         }
         Ok(self.exited)
@@ -507,4 +515,57 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // The fake keeps its state consistent at every step, so a panic in another
     // test thread does not make the data unusable.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(fake: &FakeLauncher, response: FakeResponse) -> Box<dyn Process> {
+        fake.respond("tool", response);
+        let request = SpawnRequest {
+            program: "tool".into(),
+            resolved: PathBuf::from("/fake/bin/tool"),
+            args: Vec::new(),
+            env: Vec::new(),
+            current_dir: None,
+            stdin: crate::platform::Pipe::Null,
+            stdout: crate::platform::Pipe::Null,
+            stderr: crate::platform::Pipe::Null,
+        };
+        fake.platform().spawn(&request).unwrap()
+    }
+
+    #[test]
+    fn child_exits_at_its_exit_time() {
+        let fake = FakeLauncher::new();
+        let mut process = start(&fake, FakeResponse::new().exit_code(3).runs_for(Duration::from_secs(1)));
+        fake.clock_control().advance(Duration::from_millis(999));
+        assert_eq!(process.try_wait().unwrap(), None);
+        fake.clock_control().advance(Duration::from_millis(1));
+        assert_eq!(process.try_wait().unwrap(), Some(ExitStatus::from_code(3)));
+    }
+
+    #[test]
+    fn token_is_cancelled_at_its_cancel_time() {
+        let fake = FakeLauncher::new();
+        let token = CancelToken::new();
+        let response = FakeResponse::new()
+            .runs_for(Duration::from_mins(1))
+            .cancels(&token, Duration::from_secs(1));
+        let mut process = start(&fake, response);
+        fake.clock_control().advance(Duration::from_secs(1));
+        process.try_wait().unwrap();
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn first_stop_decides_the_status() {
+        let fake = FakeLauncher::new();
+        let mut process = start(&fake, FakeResponse::new().runs_for(Duration::from_secs(1)));
+        process.terminate().unwrap();
+        process.kill().unwrap();
+        fake.clock_control().advance(Duration::from_secs(2));
+        assert_eq!(process.try_wait().unwrap(), Some(ExitStatus::from_signal(TERMINATED_SIGNAL)));
+    }
 }

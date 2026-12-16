@@ -42,6 +42,8 @@ fn captures_output_and_records_invocation() {
     assert_eq!(invocation.resolved_program(), Path::new("/fake/bin/git"));
     assert_eq!(invocation.args(), args(&["status", "--short"]));
     assert_eq!(invocation.env_var("PATH").unwrap(), "/fake/bin");
+    // The fake uses the Unix rules, so variable names are case sensitive.
+    assert!(invocation.env_var("path").is_none());
     assert_eq!(invocation.current_dir(), None);
     // The tree is always killed after the main child exits.
     assert_eq!(invocation.signals(), [FakeSignal::Kill]);
@@ -133,6 +135,25 @@ fn exact_arguments_take_precedence() {
     let other = launcher.run(&Command::new("git").arg("status")).unwrap();
     assert_eq!(head.stdout().to_string_lossy(), "abc123");
     assert_eq!(other.stdout().to_string_lossy(), "any");
+}
+
+#[test]
+fn exact_arguments_match_only_their_program() {
+    let fake = FakeLauncher::new();
+    fake.respond("cargo", FakeResponse::new().stdout("cargo"));
+    fake.respond_to("git", ["build"], FakeResponse::new().stdout("git"));
+
+    let output = Launcher::fake(&fake).run(&Command::new("cargo").arg("build")).unwrap();
+    assert_eq!(output.stdout().to_string_lossy(), "cargo");
+}
+
+#[test]
+fn relative_program_path_defaults_to_fake_working_directory() {
+    let fake = FakeLauncher::new();
+    fake.respond("./tool", FakeResponse::new());
+
+    Launcher::fake(&fake).run(&Command::new("./tool")).unwrap();
+    assert_eq!(fake.invocations()[0].resolved_program(), Path::new("/fake/cwd/./tool"));
 }
 
 #[test]
@@ -276,6 +297,17 @@ fn stdin_bytes_reach_child() {
     Launcher::fake(&fake).run(&command).unwrap();
 
     assert_eq!(fake.invocations()[0].stdin(), b"secret-token");
+}
+
+#[test]
+fn inherited_stdin_sends_no_bytes() {
+    let fake = FakeLauncher::new();
+    fake.respond("tool", FakeResponse::new());
+
+    let output = Launcher::fake(&fake).run(&Command::new("tool").stdin(Stdin::inherit())).unwrap();
+
+    assert!(output.status().success());
+    assert!(fake.invocations()[0].stdin().is_empty());
 }
 
 #[test]

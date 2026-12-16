@@ -215,12 +215,14 @@ fn wait(platform: &dyn Platform, process: &mut dyn Process, command: &Command) -
             }
             Some((_, kill_at)) => {
                 if kill_at.is_some_and(|kill_at| now >= kill_at) {
+                    // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "The default of an option is None.")]
                     *kill_at = None;
                     process.kill()?;
                 }
             }
         }
 
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
         platform.pause(POLL_INTERVAL);
     }
 }
@@ -229,7 +231,9 @@ fn wait(platform: &dyn Platform, process: &mut dyn Process, command: &Command) -
 fn wait_for_streams(platform: &dyn Platform, sinks: &Sinks, grace_period: Duration) {
     let clock = platform.clock();
     let until = clock.instant().checked_add(grace_period);
+    // #[gamma::skip(logical.and_remove_right, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
     while !sinks.all_done() && until.is_some_and(|until| clock.instant() < until) {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
         platform.pause(POLL_INTERVAL);
     }
 }
@@ -252,6 +256,9 @@ mod tests {
         TryWait,
         Terminate,
         Kill,
+        TerminateAndKill,
+        /// The child exits only on the third poll after a kill.
+        SlowKill,
     }
 
     #[derive(Debug)]
@@ -259,13 +266,23 @@ mod tests {
         fault: Fault,
         control: ClockControl,
         clock: SimpleClock,
+        kills: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Failing {
         fn new(fault: Fault) -> Self {
             let control = ClockControl::new();
             let clock = control.to_simple_clock();
-            Self { fault, control, clock }
+            Self {
+                fault,
+                control,
+                clock,
+                kills: Arc::default(),
+            }
+        }
+
+        fn kills(&self) -> usize {
+            self.kills.load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -298,6 +315,8 @@ mod tests {
             Ok(Box::new(FailingProcess {
                 fault: self.fault,
                 exited: false,
+                polls_after_kill: None,
+                kills: Arc::clone(&self.kills),
             }))
         }
 
@@ -314,6 +333,8 @@ mod tests {
     struct FailingProcess {
         fault: Fault,
         exited: bool,
+        polls_after_kill: Option<usize>,
+        kills: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Process for FailingProcess {
@@ -325,21 +346,30 @@ mod tests {
             if self.fault == Fault::TryWait {
                 return Err(io::Error::other("wait failed"));
             }
+            if let Some(polls) = &mut self.polls_after_kill {
+                *polls += 1;
+                self.exited = *polls >= 3;
+            }
             Ok(self.exited.then_some(ExitStatus::from_signal(9)))
         }
 
         fn terminate(&mut self) -> io::Result<()> {
-            if self.fault == Fault::Terminate {
+            if matches!(self.fault, Fault::Terminate | Fault::TerminateAndKill) {
                 return Err(io::Error::other("terminate failed"));
             }
             Ok(())
         }
 
         fn kill(&mut self) -> io::Result<()> {
-            if self.fault == Fault::Kill {
+            if matches!(self.fault, Fault::Kill | Fault::TerminateAndKill) {
                 return Err(io::Error::other("kill failed"));
             }
-            self.exited = true;
+            self.kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self.fault == Fault::SlowKill {
+                self.polls_after_kill.get_or_insert(0);
+            } else {
+                self.exited = true;
+            }
             Ok(())
         }
     }
@@ -378,5 +408,67 @@ mod tests {
         let error = run(&Failing::new(Fault::CurrentDir), &Command::new("tool")).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::WorkingDirectoryNotFound);
         assert!(error.output().is_none());
+    }
+
+    #[test]
+    fn absolute_working_dir_does_not_need_parent_dir() {
+        let dir = if cfg!(windows) { "C:\\work" } else { "/work" };
+        let error = run(&Failing::new(Fault::CurrentDir), &timed().current_dir(dir)).unwrap_err();
+        // The run starts, so it fails only at the deadline.
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn terminate_and_kill_failure_is_io_error() {
+        let error = run(&Failing::new(Fault::TerminateAndKill), &timed()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Io);
+    }
+
+    #[test]
+    fn tree_is_killed_once_after_grace_period() {
+        let platform = Failing::new(Fault::SlowKill);
+        let error = run(&platform, &timed()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        // One kill at the end of the grace period, and one after the main child exits.
+        assert_eq!(platform.kills(), 2);
+    }
+
+    /// Runs `command` on `fake` and returns the error and the fake time that the run used.
+    fn fake_run(fake: &crate::FakeLauncher, command: &Command) -> (Result<Output, Error>, Duration) {
+        let clock = fake.clock_control().to_simple_clock();
+        let start = clock.instant();
+        let result = run(fake.platform().as_ref(), command);
+        (result, clock.instant() - start)
+    }
+
+    #[test]
+    fn stop_request_is_sent_at_the_deadline() {
+        let fake = crate::FakeLauncher::new();
+        fake.respond("tool", crate::FakeResponse::new().runs_for(Duration::from_mins(1)));
+        let (result, elapsed) = fake_run(&fake, &timed());
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        // The child stops at the deadline, and the next poll sees the exit.
+        assert_eq!(elapsed, Duration::from_secs(1) + POLL_INTERVAL);
+    }
+
+    #[test]
+    fn kill_is_sent_at_the_end_of_the_grace_period() {
+        let fake = crate::FakeLauncher::new();
+        let response = crate::FakeResponse::new().runs_for(Duration::from_mins(1)).ignores_terminate();
+        fake.respond("tool", response);
+        let command = timed().grace_period(Duration::from_secs(1));
+        let (result, elapsed) = fake_run(&fake, &command);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert_eq!(elapsed, Duration::from_secs(2) + POLL_INTERVAL);
+    }
+
+    #[test]
+    fn open_streams_get_exactly_the_grace_period() {
+        let fake = crate::FakeLauncher::new();
+        fake.respond("tool", crate::FakeResponse::new().keeps_output_open());
+        let command = Command::new("tool").grace_period(Duration::from_secs(1));
+        let (result, elapsed) = fake_run(&fake, &command);
+        assert!(!result.unwrap().stdout().is_complete());
+        assert_eq!(elapsed, Duration::from_secs(1));
     }
 }

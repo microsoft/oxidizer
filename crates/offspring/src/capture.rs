@@ -144,10 +144,7 @@ impl Captured {
     /// between the head and the tail.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.head.len() + self.tail.len());
-        bytes.extend_from_slice(&self.head);
-        bytes.extend_from_slice(&self.tail);
-        bytes
+        [self.head.as_slice(), self.tail.as_slice()].concat()
     }
 
     /// Returns the kept bytes as text. Invalid UTF-8 becomes `U+FFFD`.
@@ -184,10 +181,7 @@ impl Captured {
         let text = self.to_string_lossy();
         let text = text.trim_end();
         let count = text.chars().count();
-        if count <= max {
-            return text.to_owned();
-        }
-        text.chars().skip(count - max).collect()
+        text.chars().skip(count.saturating_sub(max)).collect()
     }
 }
 
@@ -218,6 +212,7 @@ impl CaptureBuffer {
         self.head.extend_from_slice(to_head);
 
         let tail_limit = self.limit.tail;
+        // #[gamma::skip(relational.ge_to_gt, tag = "equivalent", reason = "When rest is exactly as long as the tail limit, the other branch drains the whole tail and appends rest, which keeps the same bytes.")]
         if rest.len() >= tail_limit {
             self.tail.clear();
             self.tail.extend(&rest[rest.len() - tail_limit..]);
@@ -255,9 +250,11 @@ impl CaptureSink {
 
     /// Reads `reader` to its end. A read error ends the stream.
     pub(crate) fn drain(&self, mut reader: impl Read) {
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Only the bytes that a read writes are pushed, so the initial value is never seen.")]
         let mut chunk = [0_u8; 8192];
         loop {
             match reader.read(&mut chunk) {
+                // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
                 Ok(0) => break,
                 Ok(read) => self.push(&chunk[..read]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -343,9 +340,29 @@ mod tests {
     }
 
     #[test]
+    fn one_omitted_byte_is_truncated() {
+        let captured = capture(CaptureLimit::new(2, 0), &[b"abc"]);
+        assert_eq!(captured.omitted_len(), 1);
+        assert!(captured.is_truncated());
+    }
+
+    #[test]
+    fn tail_longer_than_head_is_joined_in_sequence() {
+        let captured = capture(CaptureLimit::new(1, 3), &[b"abcd"]);
+        assert_eq!(captured.to_bytes(), b"abcd");
+    }
+
+    #[test]
+    fn head_only_text_is_borrowed() {
+        let captured = capture(CaptureLimit::default(), &[b"abc"]);
+        assert!(matches!(captured.to_string_lossy(), Cow::Borrowed("abc")));
+    }
+
+    #[test]
     fn last_chars_returns_end_of_text() {
         let captured = capture(CaptureLimit::default(), &[b"first\nsecond\n"]);
         assert_eq!(captured.last_chars(6), "second");
+        assert_eq!(captured.last_chars(12), "first\nsecond");
         assert_eq!(captured.last_chars(100), "first\nsecond");
     }
 

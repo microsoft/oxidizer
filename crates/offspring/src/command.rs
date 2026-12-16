@@ -168,6 +168,7 @@ impl Command {
             stderr: Stdio::capture(),
             timeout: None,
             grace_period: Self::DEFAULT_GRACE_PERIOD,
+            // #[gamma::skip(option.none_to_some, tag = "equivalent", reason = "A default token is never cancelled, so it stops nothing.")]
             cancel: None,
             allow_scripts: false,
         }
@@ -362,8 +363,31 @@ mod tests {
             .arg("two words")
             .arg("")
             .arg("say \"hi\"")
+            .arg("a\"b")
+            .arg("it's")
             .secret_arg("hunter2");
-        assert_eq!(command.to_string(), r#"tool plain "two words" "" "say \"hi\"" ***"#);
+        assert_eq!(command.to_string(), r#"tool plain "two words" "" "say \"hi\"" "a\"b" "it's" ***"#);
+    }
+
+    /// A writer that fails after `budget` writes.
+    struct Budget(usize);
+
+    impl fmt::Write for Budget {
+        fn write_str(&mut self, _text: &str) -> fmt::Result {
+            self.0 = self.0.checked_sub(1).ok_or(fmt::Error)?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn display_passes_on_writer_errors() {
+        let command = Command::new("tool").arg("plain").secret_arg("hunter2");
+        let write = |budget| fmt::write(&mut Budget(budget), format_args!("{command}"));
+        // Each part of `tool plain ***` is one write, so a smaller budget fails.
+        for budget in 0..5 {
+            write(budget).unwrap_err();
+        }
+        write(5).unwrap();
     }
 
     #[test]

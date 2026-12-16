@@ -125,6 +125,20 @@ mod tests {
     }
 
     #[test]
+    fn case_insensitive_inherit_finds_and_replaces_any_case() {
+        let changes = [EnvChange::Set("PATH".into(), "/x".into()), EnvChange::Inherit("path".into())];
+        let env = build(EnvBase::Inherit, &changes, &parent(), true);
+        assert_eq!(
+            env,
+            vec![
+                var("PATH", "/bin"),
+                var("HOME", "/home/user"),
+                var("CARGO_TARGET_DIR", "/tmp/target")
+            ]
+        );
+    }
+
+    #[test]
     fn case_sensitive_names_are_distinct() {
         let changes = [EnvChange::Set("path".into(), "/x".into())];
         let env = build(EnvBase::Inherit, &changes, &parent(), false);
