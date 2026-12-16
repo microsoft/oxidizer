@@ -814,10 +814,13 @@ fn allocator_trait_supports_zeroed_grow_shrink_and_deallocate_paths() {
         // SAFETY: the loop stays inside the allocated block.
         unsafe { old.as_ptr().cast::<u8>().add(byte).write(byte as u8 + 1) };
     }
-    let _barrier = <&LocalArena as Allocator>::allocate(&arena_ref, Layout::from_size_align(16, 8).unwrap()).unwrap();
+    let barrier_layout = Layout::from_size_align(16, 8).unwrap();
+    let barrier = <&LocalArena as Allocator>::allocate(&arena_ref, barrier_layout).unwrap();
     let grown_layout = Layout::from_size_align(24, 8).unwrap();
     let grown = unsafe { <&LocalArena as Allocator>::grow(&arena_ref, old.cast(), old_layout, grown_layout) }.unwrap();
     assert_eq!(unsafe { grown.as_ptr().cast::<u8>().read() }, 1);
+    // SAFETY: `barrier` came from this arena with `barrier_layout`.
+    unsafe { <&LocalArena as Allocator>::deallocate(&arena_ref, barrier.cast(), barrier_layout) };
 
     let zeroed =
         unsafe { <&LocalArena as Allocator>::grow_zeroed(&arena_ref, grown.cast(), grown_layout, Layout::new::<[u8; 40]>()) }.unwrap();
