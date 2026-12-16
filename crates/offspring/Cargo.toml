@@ -1,0 +1,49 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "offspring"
+description = "Child processes that stay contained, bounded, cancellable, and testable."
+version = "0.1.0"
+readme = "README.md"
+keywords = ["oxidizer", "process", "subprocess", "command", "spawn"]
+categories = ["os"]
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/offspring"
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["ohno::enrichable::Enrichable", "ohno::error_ext::ErrorExt", "tick::*"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+# Enables `FakeLauncher` and `Launcher::fake` for tests of code that runs commands.
+test-util = ["tick/test-util"]
+
+[target.'cfg(any(target_os = "android", target_os = "freebsd", target_os = "linux"))'.dependencies]
+nix = { workspace = true, features = ["process"] }
+
+[dependencies]
+ohno.workspace = true
+process-wrap = { workspace = true, features = ["job-object", "process-group", "std"] }
+tick.workspace = true
+
+[dev-dependencies]
+tick = { path = "../tick", features = ["test-util"] }
+
+[[test]]
+name = "run"
+required-features = ["test-util"]
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

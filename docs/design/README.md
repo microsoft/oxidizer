@@ -269,3 +269,5 @@ driver, so they do not require Windows I/O completion port emulation.
 
 - [`fakeable`](fakeable.md) describes the generated real/fake wrapper model and
   its optional Mockall integration.
+- [`offspring`](../../crates/offspring/docs/DESIGN.md) describes child process
+  containment, bounded capture, and the fake platform.

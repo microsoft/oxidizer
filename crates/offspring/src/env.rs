@@ -1,0 +1,134 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+use std::ffi::{OsStr, OsString};
+
+/// The variables that the child starts with, before changes apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EnvBase {
+    /// The child starts with all variables of the parent.
+    #[default]
+    Inherit,
+    /// The child starts with no variables.
+    Clear,
+}
+
+/// One change to the environment of the child.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum EnvChange {
+    Set(OsString, OsString),
+    Remove(OsString),
+    Inherit(OsString),
+}
+
+/// An environment variable: a name and a value.
+pub(crate) type EnvVar = (OsString, OsString);
+
+/// Calculates the complete environment of the child.
+///
+/// `case_insensitive` selects the Windows rule for variable names.
+pub(crate) fn build(base: EnvBase, changes: &[EnvChange], parent: &[EnvVar], case_insensitive: bool) -> Vec<EnvVar> {
+    let mut env = match base {
+        EnvBase::Inherit => parent.to_vec(),
+        EnvBase::Clear => Vec::new(),
+    };
+
+    for change in changes {
+        match change {
+            EnvChange::Set(name, value) => set(&mut env, name, value, case_insensitive),
+            EnvChange::Remove(name) => env.retain(|(existing, _)| !same_name(existing, name, case_insensitive)),
+            EnvChange::Inherit(name) => {
+                if let Some(value) = get(parent, name, case_insensitive) {
+                    let value = value.to_owned();
+                    set(&mut env, name, &value, case_insensitive);
+                }
+            }
+        }
+    }
+
+    env
+}
+
+/// Returns the value of the variable `name`.
+pub(crate) fn get<'a>(env: &'a [EnvVar], name: &OsStr, case_insensitive: bool) -> Option<&'a OsStr> {
+    env.iter()
+        .find(|(existing, _)| same_name(existing, name, case_insensitive))
+        .map(|(_, value)| value.as_os_str())
+}
+
+fn set(env: &mut Vec<EnvVar>, name: &OsStr, value: &OsStr, case_insensitive: bool) {
+    match env.iter_mut().find(|(existing, _)| same_name(existing, name, case_insensitive)) {
+        Some((_, existing)) => value.clone_into(existing),
+        None => env.push((name.to_owned(), value.to_owned())),
+    }
+}
+
+fn same_name(left: &OsStr, right: &OsStr, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var(name: &str, value: &str) -> EnvVar {
+        (name.into(), value.into())
+    }
+
+    fn parent() -> Vec<EnvVar> {
+        vec![
+            var("PATH", "/bin"),
+            var("HOME", "/home/user"),
+            var("CARGO_TARGET_DIR", "/tmp/target"),
+        ]
+    }
+
+    #[test]
+    fn inherit_keeps_parent_and_applies_changes_in_sequence() {
+        let changes = [
+            EnvChange::Set("LANG".into(), "C".into()),
+            EnvChange::Remove("CARGO_TARGET_DIR".into()),
+            EnvChange::Set("PATH".into(), "/usr/bin".into()),
+        ];
+        let env = build(EnvBase::Inherit, &changes, &parent(), false);
+        assert_eq!(env, vec![var("PATH", "/usr/bin"), var("HOME", "/home/user"), var("LANG", "C")]);
+    }
+
+    #[test]
+    fn clear_starts_empty_and_copies_selected_variables() {
+        let changes = [
+            EnvChange::Inherit("PATH".into()),
+            EnvChange::Inherit("MISSING".into()),
+            EnvChange::Set("TOKEN_FILE".into(), "/run/token".into()),
+        ];
+        let env = build(EnvBase::Clear, &changes, &parent(), false);
+        assert_eq!(env, vec![var("PATH", "/bin"), var("TOKEN_FILE", "/run/token")]);
+    }
+
+    #[test]
+    fn inherit_change_restores_parent_value_after_set() {
+        let changes = [EnvChange::Set("HOME".into(), "/other".into()), EnvChange::Inherit("HOME".into())];
+        let env = build(EnvBase::Inherit, &changes, &parent(), false);
+        assert_eq!(get(&env, OsStr::new("HOME"), false), Some(OsStr::new("/home/user")));
+    }
+
+    #[test]
+    fn case_insensitive_names_match_any_case() {
+        let changes = [EnvChange::Set("path".into(), "C:\\bin".into()), EnvChange::Remove("home".into())];
+        let env = build(EnvBase::Inherit, &changes, &parent(), true);
+        assert_eq!(env, vec![var("PATH", "C:\\bin"), var("CARGO_TARGET_DIR", "/tmp/target")]);
+        assert_eq!(get(&env, OsStr::new("Path"), true), Some(OsStr::new("C:\\bin")));
+    }
+
+    #[test]
+    fn case_sensitive_names_are_distinct() {
+        let changes = [EnvChange::Set("path".into(), "/x".into())];
+        let env = build(EnvBase::Inherit, &changes, &parent(), false);
+        assert_eq!(get(&env, OsStr::new("PATH"), false), Some(OsStr::new("/bin")));
+        assert_eq!(get(&env, OsStr::new("path"), false), Some(OsStr::new("/x")));
+    }
+}

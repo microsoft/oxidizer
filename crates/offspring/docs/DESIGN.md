@@ -1,0 +1,270 @@
+# Offspring design
+
+Offspring runs child processes and supervises them. A child process is a
+program that your program starts. Offspring makes sure that each child, and
+every process that the child starts, stops when your program says so.
+
+## Problem
+
+Our build tools, CLIs, and services start many child processes, such as
+`git`, `gh`, `az`, `cargo`, `rustc`, PowerShell, and benchmark workers. A
+survey of our repositories found at least seven separate process supervisors.
+Each one solves a part of the same problem:
+
+- `cargo-gamma-process` in `microsoft/ox-tools` contains process trees and
+  limits memory.
+- `cargo-each` in `microsoft/ox-tools` and `metabench` in this repository use
+  `command-group`. `process-wrap` now replaces `command-group`.
+- An internal Azure CLI client has its own job object and process group code.
+  It stops the tree on a timeout and limits the response size.
+- Other internal tools use `process-wrap` directly, or call `taskkill /T` to
+  stop a tree. Some have no timeout at all.
+
+The same problems occur in each of these crates:
+
+1. `Child::kill` stops only the direct child. Grandchildren continue to run.
+   They also keep the output pipes open, so the parent waits forever.
+2. A child can start a grandchild before the parent puts the child in a
+   container. On Windows, `az.cmd` starts Python this way.
+3. If the parent reads only one output pipe, the other pipe can fill up. Then
+   the child stops and waits. Windows pipe buffers are about 64 KiB.
+4. A child can write more output than the parent can keep in memory.
+5. On Windows, `Command::new("cargo")` searches the directory of the running
+   executable before `PATH`. Scripts such as `az.cmd` need special argument
+   quoting (CVE-2024-24576).
+6. The parent `cargo` sets variables such as `CARGO_*` and `RUSTFLAGS`, and
+   these variables change how child tools work. Secrets in arguments appear in
+   logs.
+7. A missing program and a missing working directory both report `NotFound`.
+8. Tests cannot use real processes. Each crate wrote its own fake runner.
+
+## Goals
+
+- One API that solves the problems above for all of our crates.
+- Correct behavior by default. The caller does not have to know about job
+  objects, process groups, or pipe buffers.
+- A public fake, so that consumers can test their code without processes.
+- No `unsafe` code in this crate.
+
+## Non-goals
+
+- A shell. Offspring passes arguments directly to the program. It does not
+  expand wildcards, variables, or pipes.
+- A sandbox. Containment stops processes. It does not protect the host from a
+  hostile program.
+- Interactive terminals (PTY) and detached daemons.
+
+## API overview
+
+```rust,ignore
+use std::time::Duration;
+use offspring::{Command, Launcher};
+
+let launcher = Launcher::new();
+let output = launcher
+    .run(
+        &Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir("/repo")
+            .timeout(Duration::from_secs(30)),
+    )?
+    .ensure_success()?;
+println!("{}", output.stdout().to_string_lossy());
+```
+
+The main types are:
+
+- `Command` describes one run as data: the program, the arguments, the
+  environment, the working directory, stdin, the output modes, the timeout, and
+  the cancellation token. A `Command` does not start anything. You can run it
+  more than once.
+- `Launcher` runs a `Command` and returns an `Output`. `Launcher::new` uses the
+  operating system. `Launcher::fake` uses a `FakeLauncher` (feature
+  `test-util`).
+- `Output` holds the exit status and the captured stdout and stderr.
+- `Captured` holds the bytes of one captured stream, inside its limits.
+- `Error` has an `ErrorKind`. Errors that occur after the spawn, such as a
+  timeout, also hold the partial `Output`.
+- `CancelToken` stops a run from another thread.
+
+## Run lifecycle
+
+`Launcher::run` blocks until the run completes. It does these steps in this
+sequence:
+
+1. Resolve the program to an absolute path. See "Program resolution".
+2. Make sure that the working directory exists. If it does not exist, the run
+   fails with `ErrorKind::WorkingDirectoryNotFound`.
+3. Calculate the full environment of the child from the environment policy.
+4. Start the child inside a new process tree container.
+5. Start one thread for each piped stream: one writes stdin, and one reads each
+   captured output stream.
+6. Wait for the child to exit. While it waits, the supervisor checks the
+   deadline and the cancellation token every 10 ms.
+7. If the deadline passes or the token is cancelled, ask the tree to stop. Wait
+   for the grace period. Then kill the tree.
+8. After the main child exits, kill the rest of the tree.
+9. Wait for the output readers to finish. If a reader does not finish within
+   the grace period, return what it captured and mark the stream as
+   incomplete. This occurs when a process outside the container keeps a pipe
+   open.
+10. Return the `Output`, or an `Error` that holds the partial `Output`.
+
+A `Launcher` keeps no state between runs. You can share one `Launcher` between
+threads.
+
+## Containment
+
+The native platform uses `process-wrap` 11.
+
+- On Windows, the child starts suspended. `process-wrap` assigns it to a new job
+  object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and then resumes it. The
+  child cannot start a process outside the job before the assignment.
+- On Unix, the child starts in a new process group. The child calls `setpgid`
+  before `exec`, so the program never runs outside the group. A process that
+  calls `setsid` leaves the group. Offspring does not stop such a process.
+- If the supervisor panics, the native process kills the tree when it drops.
+
+The supervisor waits for the main child, not for the whole tree. The job object
+wrapper of `process-wrap` reports an exit only when the job is empty, so on
+Windows Offspring asks the main child directly. A descendant that keeps running
+then cannot hang the run.
+
+A process group ID can be reused after the group leader is reaped. If Offspring
+sent the final kill after that point, the kill could reach an unrelated group.
+On Linux, Android, and FreeBSD, Offspring uses `waitid` with `WNOWAIT`. It sees
+the exit of the main child but keeps it unreaped, kills the group, and then
+reaps the main child. Other Unix platforms, such as macOS, have no `waitid` in
+`nix`. There, Offspring kills the group immediately after it reaps the main
+child, and sends no second kill. A very short window remains on these
+platforms.
+
+If the container cannot be created, the spawn fails. Offspring never runs a
+child without a container.
+
+A graceful stop request sends `SIGTERM` to the process group on Unix. Windows
+has no graceful stop for a job object, so the request kills the tree at once.
+
+## Output capture
+
+Each stream has one of three modes: `Stdio::Null`, `Stdio::Inherit`, or
+`Stdio::Capture`. Capture is the default for stdout and stderr. Null is the
+default for stdin.
+
+A `CaptureLimit` has two parts: a head size and a tail size. The buffer keeps
+the first bytes up to the head size. After the head is full, it keeps the last
+bytes up to the tail size. It counts all bytes. Memory use stays within the
+limit while the child runs. The default limit keeps 4 MiB of head and 64 KiB
+of tail. The tail usually holds the error message, so it is useful for errors.
+
+`Captured::to_string_lossy` puts a marker in the gap between the head and the
+tail. The marker gives the number of bytes that were not kept.
+
+All captured streams are read at the same time, on separate threads. This
+prevents the deadlock of a full pipe.
+
+## Program resolution
+
+Offspring resolves the program before the spawn, and passes an absolute path to
+the operating system. These rules apply:
+
+- If the program contains a path separator, it is a path. A relative path is
+  relative to the working directory of the command. If the command has no
+  working directory, the path is relative to the working directory of the
+  parent.
+- Otherwise, Offspring searches the `PATH` entries of the child environment, in
+  sequence. It skips empty entries. It does not search the directory of the
+  running executable or the working directory.
+- On Windows, a bare name gets the extensions `.exe` and `.com`. Scripts with
+  the extensions `.cmd` and `.bat` are found only if you call
+  `Command::allow_scripts`. The standard library escapes the arguments of
+  scripts. If an argument cannot be escaped safely, the spawn fails.
+- If no file is found, the run fails with `ErrorKind::ProgramNotFound`.
+
+## Environment policy
+
+Offspring always gives the child a complete, explicit environment. The policy
+has a base and a list of changes:
+
+- The base is `inherit` (default) or `clear`.
+- `Command::env_inherit(name)` copies one variable from the parent when the base
+  is `clear`.
+- `Command::env(name, value)` sets a variable.
+- `Command::env_remove(name)` removes a variable.
+
+The changes apply in the sequence that you add them. On Windows, variable names
+are not case sensitive.
+
+## Stdin and secrets
+
+`Stdin::bytes` sends bytes to the child on a separate thread, then closes
+stdin. Use it for secrets, because other processes can read arguments.
+`Command::secret_arg` adds an argument that `Display` and errors show as
+`***`. Offspring never shows environment values or stdin bytes.
+
+## Errors
+
+`Launcher::run` returns `Err` only when the run itself fails:
+
+| `ErrorKind` | Meaning |
+| --- | --- |
+| `ProgramNotFound` | No file for the program was found. |
+| `WorkingDirectoryNotFound` | The working directory does not exist. |
+| `Spawn` | The operating system did not start the child. |
+| `Io` | A wait or stop operation failed after the spawn. |
+| `TimedOut` | The deadline passed. The error holds the partial `Output`. |
+| `Cancelled` | The token was cancelled. The error holds the partial `Output`. |
+| `Failed` | Returned by `Output::ensure_success` for a non-zero exit. |
+
+Every error message contains the redacted command line. A `Failed` error also
+contains the end of stderr.
+
+## Testing
+
+The supervisor uses two private traits, `Platform` and `Process`. The native
+platform implements them with real processes. The fake platform implements them
+with scripted responses and a controlled `tick` clock.
+
+`FakeLauncher` is the public form of the fake platform. It is available with
+the `test-util` feature. You tell it how each program responds: the exit code,
+the output, how long the child runs, and whether the child ignores a graceful
+stop. It records each invocation with the resolved program, the arguments, the
+environment, the working directory, stdin, and the stop signals that the tree
+received. Time moves only when the supervisor waits, so tests are deterministic
+and fast.
+
+The native module is excluded from coverage. The repository test policy does
+not allow tests that spawn processes, so no test can run it. The module only
+forwards calls to `process-wrap` and the standard library.
+
+## Why process-wrap
+
+We compared three options:
+
+- Write our own Windows and Unix code, as `cargo-gamma-unsafe` and the internal
+  Azure CLI client do. This needs a large amount of `unsafe` code for each
+  platform.
+- Use `duct`, `subprocess`, or `wait-timeout`. These crates do not contain
+  process trees.
+- Use `process-wrap` 11. It is maintained, and it supports job objects with
+  suspended assignment and process groups, for both blocking code and Tokio.
+  Its `nix` and `windows` versions match the versions that the workspace uses.
+
+We chose `process-wrap`. Offspring adds the parts that `process-wrap` does not
+have: the fake, bounded capture, timeouts, cancellation, program resolution,
+the environment policy, and errors.
+
+## Plan
+
+This version has a blocking API. The next versions add these features:
+
+1. An async API for Tokio, built on the same supervisor with the `process-wrap`
+   Tokio frontend.
+2. A `spawn` API that returns a handle for long-lived children, with a check
+   that the child is ready, such as a port that accepts connections.
+3. A concurrency limit for tools that run many commands.
+4. An optional sealed container: Linux cgroups and Windows job limits, with
+   memory limits. This moves the code from `cargo-gamma-unsafe`.
+
+The first consumers to migrate are `cargo-each`, `metabench`, and the internal
+tools that the survey found.

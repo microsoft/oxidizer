@@ -1,0 +1,510 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! A fake platform for tests of code that runs commands.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use tick::{ClockControl, SimpleClock};
+
+use crate::capture::CaptureSink;
+use crate::env::EnvVar;
+use crate::platform::{Platform, Process, SpawnRequest, Stream};
+use crate::{CancelToken, ExitStatus, Launcher};
+
+/// The signal number that a fake child reports after a graceful stop.
+const TERMINATED_SIGNAL: i32 = 15;
+
+/// The signal number that a fake child reports after a kill.
+const KILLED_SIGNAL: i32 = 9;
+
+/// A fake operating system for tests.
+///
+/// A `FakeLauncher` starts no processes. You tell it how each program
+/// responds, and you run commands through [`Launcher::fake`]. The fake records
+/// each invocation, so that tests can make sure that the command was correct.
+///
+/// Time in the fake moves only when Offspring waits, so timeouts are
+/// deterministic and take no real time.
+///
+/// The fake uses the Unix rules for names and paths. By default, the parent
+/// environment has `PATH=/fake/bin`, the parent working directory is
+/// `/fake/cwd`, and every program and directory exists.
+///
+/// # Examples
+///
+/// ```
+/// use offspring::{Command, FakeLauncher, FakeResponse, Launcher};
+///
+/// let fake = FakeLauncher::new();
+/// fake.respond("git", FakeResponse::new().stdout("main\n"));
+///
+/// let launcher = Launcher::fake(&fake);
+/// let output = launcher
+///     .run(&Command::new("git").args(["branch", "--show-current"]))
+///     .unwrap();
+///
+/// assert_eq!(output.stdout().to_string_lossy(), "main\n");
+/// assert_eq!(fake.invocations()[0].args(), ["branch", "--show-current"]);
+/// ```
+#[derive(Clone, Debug)]
+pub struct FakeLauncher {
+    state: Arc<FakeState>,
+}
+
+#[derive(Debug)]
+struct FakeState {
+    control: ClockControl,
+    clock: SimpleClock,
+    config: Mutex<FakeConfig>,
+    invocations: Mutex<Vec<FakeInvocation>>,
+}
+
+#[derive(Debug)]
+struct FakeConfig {
+    rules: Vec<Rule>,
+    parent_env: Vec<EnvVar>,
+    current_dir: PathBuf,
+    missing_programs: Vec<OsString>,
+    missing_dirs: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Rule {
+    program: OsString,
+    args: Option<Vec<OsString>>,
+    response: FakeResponse,
+}
+
+impl FakeLauncher {
+    /// Creates a fake with no responses.
+    ///
+    /// A run of a program without a response fails with
+    /// [`ErrorKind::Spawn`](crate::ErrorKind::Spawn).
+    #[must_use]
+    pub fn new() -> Self {
+        let control = ClockControl::new();
+        let clock = control.to_simple_clock();
+        Self {
+            state: Arc::new(FakeState {
+                control,
+                clock,
+                config: Mutex::new(FakeConfig {
+                    rules: Vec::new(),
+                    parent_env: vec![("PATH".into(), "/fake/bin".into())],
+                    current_dir: PathBuf::from("/fake/cwd"),
+                    missing_programs: Vec::new(),
+                    missing_dirs: Vec::new(),
+                }),
+                invocations: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// Sets the response of `program` for any arguments.
+    ///
+    /// `program` matches the program as the command gives it, before
+    /// resolution. A later response for the same program replaces this one.
+    pub fn respond(&self, program: impl AsRef<OsStr>, response: FakeResponse) {
+        self.add_rule(program.as_ref(), None, response);
+    }
+
+    /// Sets the response of `program` for exactly `args`.
+    ///
+    /// A response for exact arguments takes precedence over earlier responses
+    /// for the same program.
+    pub fn respond_to(&self, program: impl AsRef<OsStr>, args: impl IntoIterator<Item = impl AsRef<OsStr>>, response: FakeResponse) {
+        let args = args.into_iter().map(|arg| arg.as_ref().to_owned()).collect();
+        self.add_rule(program.as_ref(), Some(args), response);
+    }
+
+    /// Replaces the environment of the parent.
+    pub fn set_parent_env(&self, env: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>) {
+        self.config().parent_env = env
+            .into_iter()
+            .map(|(name, value)| (name.as_ref().to_owned(), value.as_ref().to_owned()))
+            .collect();
+    }
+
+    /// Sets the working directory of the parent.
+    pub fn set_current_dir(&self, dir: impl AsRef<Path>) {
+        dir.as_ref().clone_into(&mut self.config().current_dir);
+    }
+
+    /// Makes every file with the name `name` not executable, so that resolution fails.
+    pub fn remove_program(&self, name: impl AsRef<OsStr>) {
+        self.config().missing_programs.push(name.as_ref().to_owned());
+    }
+
+    /// Makes `dir` not exist.
+    pub fn remove_dir(&self, dir: impl AsRef<Path>) {
+        self.config().missing_dirs.push(dir.as_ref().to_owned());
+    }
+
+    /// Returns the invocations so far, in the sequence that they started.
+    #[must_use]
+    pub fn invocations(&self) -> Vec<FakeInvocation> {
+        lock(&self.state.invocations).clone()
+    }
+
+    /// Returns the control of the fake clock.
+    ///
+    /// Use it to read how much fake time the runs used.
+    #[must_use]
+    pub fn clock_control(&self) -> &ClockControl {
+        &self.state.control
+    }
+
+    fn add_rule(&self, program: &OsStr, args: Option<Vec<OsString>>, response: FakeResponse) {
+        self.config().rules.push(Rule {
+            program: program.to_owned(),
+            args,
+            response,
+        });
+    }
+
+    fn config(&self) -> MutexGuard<'_, FakeConfig> {
+        lock(&self.state.config)
+    }
+
+    pub(crate) fn platform(&self) -> Arc<dyn Platform> {
+        Arc::new(FakePlatform {
+            state: Arc::clone(&self.state),
+        })
+    }
+}
+
+impl Default for FakeLauncher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Launcher {
+    /// Creates a launcher that runs commands on `fake` instead of the operating system.
+    #[must_use]
+    pub fn fake(fake: &FakeLauncher) -> Self {
+        Self::with_platform(fake.platform())
+    }
+}
+
+/// How a fake program responds when it runs.
+///
+/// The default response exits with code 0 at once and writes nothing.
+#[derive(Clone, Debug, Default)]
+pub struct FakeResponse {
+    status: Option<ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    runs_for: Duration,
+    ignores_terminate: bool,
+    keeps_output_open: bool,
+    spawn_error: Option<io::ErrorKind>,
+    cancel: Option<(CancelToken, Duration)>,
+}
+
+impl FakeResponse {
+    /// Creates a response that exits with code 0 at once and writes nothing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Exits with `code`.
+    #[must_use]
+    pub const fn exit_code(mut self, code: i32) -> Self {
+        self.status = Some(ExitStatus::from_code(code));
+        self
+    }
+
+    /// Ends with the Unix signal `signal`.
+    #[must_use]
+    pub const fn exit_signal(mut self, signal: i32) -> Self {
+        self.status = Some(ExitStatus::from_signal(signal));
+        self
+    }
+
+    /// Writes `bytes` to stdout.
+    #[must_use]
+    pub fn stdout(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stdout = bytes.into();
+        self
+    }
+
+    /// Writes `bytes` to stderr.
+    #[must_use]
+    pub fn stderr(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stderr = bytes.into();
+        self
+    }
+
+    /// Exits after `duration` of fake time, if nothing stops it before.
+    #[must_use]
+    pub const fn runs_for(mut self, duration: Duration) -> Self {
+        self.runs_for = duration;
+        self
+    }
+
+    /// Ignores a graceful stop request. Only a kill stops it.
+    #[must_use]
+    pub const fn ignores_terminate(mut self) -> Self {
+        self.ignores_terminate = true;
+        self
+    }
+
+    /// Keeps stdout and stderr open after the child exits.
+    ///
+    /// This is how a descendant outside the container behaves when it keeps
+    /// the pipes open. The captured streams are then incomplete.
+    #[must_use]
+    pub const fn keeps_output_open(mut self) -> Self {
+        self.keeps_output_open = true;
+        self
+    }
+
+    /// Fails to start with an I/O error of `kind`.
+    #[must_use]
+    pub const fn fails_to_spawn(mut self, kind: io::ErrorKind) -> Self {
+        self.spawn_error = Some(kind);
+        self
+    }
+
+    /// Cancels `token` after `after` of fake time, while the child runs.
+    #[must_use]
+    pub fn cancels(mut self, token: &CancelToken, after: Duration) -> Self {
+        self.cancel = Some((token.clone(), after));
+        self
+    }
+}
+
+/// A stop request that a fake process tree received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FakeSignal {
+    /// A graceful stop request.
+    Terminate,
+    /// A kill.
+    ///
+    /// Offspring kills the rest of the tree after each run, so every
+    /// invocation that started ends with a kill.
+    Kill,
+}
+
+/// A record of one fake run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeInvocation {
+    program: OsString,
+    resolved: PathBuf,
+    args: Vec<OsString>,
+    env: Vec<EnvVar>,
+    current_dir: Option<PathBuf>,
+    stdin: Vec<u8>,
+    signals: Vec<FakeSignal>,
+}
+
+impl FakeInvocation {
+    /// Returns the program as the command gave it.
+    #[must_use]
+    pub fn program(&self) -> &OsStr {
+        &self.program
+    }
+
+    /// Returns the absolute path that the program resolved to.
+    #[must_use]
+    pub fn resolved_program(&self) -> &Path {
+        &self.resolved
+    }
+
+    /// Returns the arguments.
+    #[must_use]
+    pub fn args(&self) -> &[OsString] {
+        &self.args
+    }
+
+    /// Returns the complete environment of the child.
+    #[must_use]
+    pub fn env(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+
+    /// Returns the value of the environment variable `name` in the child.
+    #[must_use]
+    pub fn env_var(&self, name: impl AsRef<OsStr>) -> Option<&OsStr> {
+        crate::env::get(&self.env, name.as_ref(), false)
+    }
+
+    /// Returns the working directory of the child, if the command set one.
+    #[must_use]
+    pub fn current_dir(&self) -> Option<&Path> {
+        self.current_dir.as_deref()
+    }
+
+    /// Returns the bytes that the child got on stdin.
+    #[must_use]
+    pub fn stdin(&self) -> &[u8] {
+        &self.stdin
+    }
+
+    /// Returns the stop requests that the process tree received, in sequence.
+    #[must_use]
+    pub fn signals(&self) -> &[FakeSignal] {
+        &self.signals
+    }
+}
+
+#[derive(Debug)]
+struct FakePlatform {
+    state: Arc<FakeState>,
+}
+
+impl Platform for FakePlatform {
+    fn is_windows(&self) -> bool {
+        false
+    }
+
+    fn parent_env(&self) -> Vec<EnvVar> {
+        lock(&self.state.config).parent_env.clone()
+    }
+
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        Ok(lock(&self.state.config).current_dir.clone())
+    }
+
+    fn is_executable(&self, path: &Path) -> bool {
+        let config = lock(&self.state.config);
+        path.file_name()
+            .is_some_and(|name| !config.missing_programs.iter().any(|missing| missing == name))
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        !lock(&self.state.config).missing_dirs.iter().any(|missing| missing == path)
+    }
+
+    fn spawn(&self, request: &SpawnRequest) -> io::Result<Box<dyn Process>> {
+        let response = {
+            let config = lock(&self.state.config);
+            config
+                .rules
+                .iter()
+                .rev()
+                .find(|rule| rule.program == request.program && rule.args.as_ref().is_none_or(|args| *args == request.args))
+                .map(|rule| rule.response.clone())
+        };
+        let Some(response) = response else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("the fake has no response for `{}`", request.program.to_string_lossy()),
+            ));
+        };
+        if let Some(kind) = response.spawn_error {
+            return Err(io::Error::from(kind));
+        }
+
+        let mut invocations = lock(&self.state.invocations);
+        invocations.push(FakeInvocation {
+            program: request.program.clone(),
+            resolved: request.resolved.clone(),
+            args: request.args.clone(),
+            env: request.env.clone(),
+            current_dir: request.current_dir.clone(),
+            stdin: Vec::new(),
+            signals: Vec::new(),
+        });
+
+        let start = self.state.clock.instant();
+        Ok(Box::new(FakeProcess {
+            state: Arc::clone(&self.state),
+            index: invocations.len() - 1,
+            exit_at: start.checked_add(response.runs_for),
+            cancel_at: response.cancel.as_ref().and_then(|(_, after)| start.checked_add(*after)),
+            exited: None,
+            response,
+        }))
+    }
+
+    fn clock(&self) -> &SimpleClock {
+        &self.state.clock
+    }
+
+    fn pause(&self, duration: Duration) {
+        self.state.control.advance(duration);
+    }
+}
+
+struct FakeProcess {
+    state: Arc<FakeState>,
+    index: usize,
+    response: FakeResponse,
+    exit_at: Option<Instant>,
+    cancel_at: Option<Instant>,
+    exited: Option<ExitStatus>,
+}
+
+impl FakeProcess {
+    fn record(&self, update: impl FnOnce(&mut FakeInvocation)) {
+        if let Some(invocation) = lock(&self.state.invocations).get_mut(self.index) {
+            update(invocation);
+        }
+    }
+
+    fn stop(&mut self, status: ExitStatus) {
+        if self.exited.is_none() {
+            self.exited = Some(status);
+        }
+    }
+}
+
+impl Process for FakeProcess {
+    fn start_stdin(&mut self, bytes: Vec<u8>) {
+        self.record(|invocation| invocation.stdin = bytes);
+    }
+
+    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) {
+        let bytes = match stream {
+            Stream::Stdout => &self.response.stdout,
+            Stream::Stderr => &self.response.stderr,
+        };
+        if self.response.keeps_output_open {
+            sink.push(bytes);
+        } else {
+            sink.drain(bytes.as_slice());
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let now = self.state.clock.instant();
+        if let Some((token, _)) = &self.response.cancel
+            && self.cancel_at.is_some_and(|cancel_at| now >= cancel_at)
+        {
+            token.cancel();
+        }
+        if self.exited.is_none() && self.exit_at.is_some_and(|exit_at| now >= exit_at) {
+            self.exited = Some(self.response.status.unwrap_or(ExitStatus::from_code(0)));
+        }
+        Ok(self.exited)
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        self.record(|invocation| invocation.signals.push(FakeSignal::Terminate));
+        if !self.response.ignores_terminate {
+            self.stop(ExitStatus::from_signal(TERMINATED_SIGNAL));
+        }
+        Ok(())
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.record(|invocation| invocation.signals.push(FakeSignal::Kill));
+        self.stop(ExitStatus::from_signal(KILLED_SIGNAL));
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // The fake keeps its state consistent at every step, so a panic in another
+    // test thread does not make the data unusable.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
