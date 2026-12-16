@@ -117,7 +117,6 @@ unsafe impl<A: Allocator + Clone> Allocator for &Arena<A> {
 
     unsafe fn grow_zeroed(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         // #[gamma::skip(logical.and_remove_left, reason = "zero-sized allocations use a dangling pointer that cannot identify the arena's live bump end, so omitting this guard leaves fall-back allocation unchanged")]
-        // #[gamma::skip(literal.int_increment, reason = "changing the zero check to exclude one-byte layouts is equivalent for a dangling zero-sized pointer, which cannot satisfy the in-place cursor check")]
         if old_layout.size() != 0
             && new_layout.align() <= old_layout.align()
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
