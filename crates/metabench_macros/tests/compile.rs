@@ -91,19 +91,13 @@ fn display_output(output: &Output) -> String {
     )
 }
 
-fn running_under_cargo_careful() -> bool {
-    ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .any(|value| value.to_string_lossy().contains("cargo-careful"))
-}
-
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    careful,
+    ignore = "spawns cargo check subprocesses for macro compile-pass contracts; covered natively"
+)]
 fn compile_pass_contracts() {
-    if running_under_cargo_careful() {
-        return;
-    }
     let fixture = compile_fixture();
     for name in PASS_CASES {
         let output = compile_case(name, &fixture);
@@ -113,10 +107,11 @@ fn compile_pass_contracts() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    careful,
+    ignore = "spawns cargo check subprocesses for macro compile-fail contracts; covered natively"
+)]
 fn compile_fail_contracts() {
-    if running_under_cargo_careful() {
-        return;
-    }
     let fixture = compile_fixture();
     for (name, expected) in FAIL_CASES {
         let output = compile_case(name, &fixture);

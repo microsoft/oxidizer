@@ -1887,18 +1887,12 @@ mod zero_copy_freeze_retired {
     #[test]
     fn retired_chunk_frozen_arc_outlives_arena() {
         let arc: Arc<[u32]> = {
-            let arena = if cfg!(miri) {
-                Arena::builder().max_normal_alloc(4096).build()
-            } else {
-                Arena::new()
-            };
+            let arena = Arena::new();
             let mut v = arena.alloc_vec::<u32>();
             v.extend(0..16);
-            if cfg!(miri) {
-                let _filler = arena.alloc_slice_copy([0u8; 4096]);
-            } else {
-                let _filler = arena.alloc_slice_fill_with(60_000, |_| 0u8);
-            }
+            // 1024 B exceeds the 512 B initial chunk while staying in the normal
+            // size class, forcing `refill()` and retiring `v`'s chunk.
+            let _filler = arena.alloc_slice_copy([0u8; 1024]);
             Arc::from(v)
         };
         assert_eq!(arc.len(), 16);

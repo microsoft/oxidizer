@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn every_lane_is_checked_at_vector_boundaries() {
         let lengths: &[usize] = if cfg!(miri) {
-            &[16, 17, 32, 33, 64]
+            &[16, 17, 31, 32, 33, 64]
         } else {
             &[16, 17, 31, 32, 33, 47, 48, 63, 64, 65]
         };

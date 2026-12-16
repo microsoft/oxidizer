@@ -33,7 +33,6 @@ mod owner_drop;
 mod payload_chain;
 #[cfg(not(miri))]
 mod policy;
-#[cfg(not(miri))]
 mod rejected_borrowing;
 #[cfg(not(miri))]
 mod relocation;

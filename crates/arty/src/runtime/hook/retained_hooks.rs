@@ -227,4 +227,39 @@ mod tests {
         assert_eq!(panic_calls.load(Ordering::Relaxed), 0);
         assert!(!created.get());
     }
+
+    #[test]
+    fn executes_task_spawn_hooks_concurrently_with_push_and_clear() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hooks = Arc::new(RetainedHooks::new(vec![registration(HookFn::<TaskSpawn, _>::new(
+            Calls(Arc::clone(&calls)),
+            |_event, calls| {
+                calls.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+        ))]));
+
+        let reader_hooks = Arc::clone(&hooks);
+        let reader = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let _ = reader_hooks.execute_task_spawn(|| {
+                    TaskSpawn::new(
+                        None,
+                        seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
+                    )
+                });
+            }
+        });
+
+        assert!(hooks.push(registration(HookFn::<TaskSpawn, _>::new(
+            Calls(Arc::clone(&calls)),
+            |_event, calls| {
+                calls.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+        ))));
+        let cleared = hooks.clear();
+        reader.join().unwrap();
+        drop(cleared);
+    }
 }

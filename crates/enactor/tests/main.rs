@@ -6,7 +6,7 @@
 #![allow(clippy::renamed_function_params, reason = "test actors name the parameter after its message type")]
 
 #[cfg(not(miri))]
-// safe actor timeout behavior is covered natively and under cargo careful; basic, context, and supervision keep enactor under Miri.
+// safe actor timeout behavior is covered natively and under cargo careful; basic, context, on_start, relocation, spawn_with, and supervisor_events keep enactor under Miri.
 mod ask_timeout;
 mod basic;
 mod context;

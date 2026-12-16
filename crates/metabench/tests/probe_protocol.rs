@@ -78,18 +78,12 @@ fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], ex
     );
 }
 
-fn running_under_cargo_careful() -> bool {
-    ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .any(|value| value.to_string_lossy().contains("cargo-careful"))
-}
-
 #[test]
+#[cfg_attr(
+    careful,
+    ignore = "spawns a cold cargo build of examples/native_probe_contracts into target/ under cargo careful; covered natively"
+)]
 fn authenticated_workers_reject_malformed_arguments_and_table_indices() {
-    if running_under_cargo_careful() {
-        return;
-    }
     let executable = fixture();
     let directory = tempfile::Builder::new()
         .prefix("metabench-protocol-")
