@@ -56,6 +56,9 @@ output is contractual. Otherwise, assert only guaranteed properties such as a
 prefix, containment, error category, presence, nonemptiness, or a permitted
 variant. Accept every outcome the contract allows.
 
+Macro output has an exception to this rule. See
+`## Test macro output directly`.
+
 Put independent contract checks in separate, responsibility-named tests unless
 they require shared stateful or expensive setup. Prefer shared immutable
 prerequisites or setup helpers over combining unrelated assertions.
@@ -72,10 +75,13 @@ Do not use `trybuild` in this workspace. It runs Cargo inside tests and
 requires workarounds for those builds. Its diagnostic output varies across
 compiler versions and sometimes across machines.
 
-Give a macro known input and assert the contractual macro output. This output
-can be generated behavior or a contractual error message. Use direct assertions
-or `insta` snapshots when the exact output is contractual. Do not assert
-incidental token formatting or internal identifiers.
+Macro output is rarely contractual. Even so, `insta` snapshot testing of
+generated code or error output is an accepted practical tradeoff between test
+complexity and coverage. This approach intentionally tests implementation
+details. Document that intentional dependency in the test comments or in the
+macro package's implementation guide.
+
+Use direct assertions when the exact macro output is contractual.
 
 Do not compare diagnostics rendered by rustc. Keep one test if another test
 already covers the same behavior.
