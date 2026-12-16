@@ -3,7 +3,7 @@
 
 //! Enrichment propagation through the public runtime constructors.
 
-#![cfg(all(feature = "observed", any(feature = "arty", feature = "tokio"), not(miri)))] // pure safe enrichment propagation integration is covered natively and under cargo careful; anyspawn's other integration suites (handle, spawner, spawner_selection, types) cover Miri.
+#![cfg(all(feature = "observed", any(feature = "arty", feature = "tokio"), not(miri)))] // pure safe enrichment propagation integration is covered natively and under cargo careful; anyspawn's handle and spawner_selection integration suites cover Miri.
 
 use std::future::poll_fn;
 use std::task::Poll;
