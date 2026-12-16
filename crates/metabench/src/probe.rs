@@ -171,7 +171,18 @@ fn publish_targets_with(
 #[doc(hidden)]
 pub fn run_probe_groups(groups: &[ProbeGroup], suite_setup: fn(bool) -> bool, suite_teardown: fn(bool) -> bool) -> Result<(), String> {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
-    run_probe_groups_inner(groups, suite_setup, suite_teardown, &arguments).map_err(|error| error.to_string())
+    run_probe_groups_with(groups, suite_setup, suite_teardown, &arguments)
+}
+
+/// Executes probe adapters with caller-provided worker arguments.
+#[doc(hidden)]
+pub fn run_probe_groups_with(
+    groups: &[ProbeGroup],
+    suite_setup: fn(bool) -> bool,
+    suite_teardown: fn(bool) -> bool,
+    arguments: &[String],
+) -> Result<(), String> {
+    run_probe_groups_inner(groups, suite_setup, suite_teardown, arguments).map_err(|error| error.to_string())
 }
 
 fn run_probe_groups_inner(

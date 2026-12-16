@@ -82,17 +82,22 @@ impl Memory for TransparentMemory {
 }
 
 fn reserve(min_bytes: usize) -> crate::BytesBuf {
+    reserve_with_max_block_size(min_bytes, BlockSize::MAX as usize)
+}
+
+/// Runs the reservation path with a controlled block limit for bounded tests.
+fn reserve_with_max_block_size(min_bytes: usize, max_block_size: usize) -> crate::BytesBuf {
     let Some(min_bytes) = NonZero::new(min_bytes) else {
         return BytesBuf::default();
     };
 
-    let block_count = reservation_block_count(min_bytes.get());
+    let block_count = reservation_block_count(min_bytes.get(), max_block_size);
     let mut bytes_remaining = min_bytes.get();
 
     let mut blocks = Vec::with_capacity(block_count);
 
     for _ in 0..block_count {
-        let bytes_in_block = reservation_block_size(bytes_remaining);
+        let bytes_in_block = reservation_block_size(bytes_remaining, max_block_size);
 
         bytes_remaining = bytes_remaining
             .checked_sub(bytes_in_block.get() as usize)
@@ -104,16 +109,16 @@ fn reserve(min_bytes: usize) -> crate::BytesBuf {
     BytesBuf::from_blocks(blocks)
 }
 
-fn reservation_block_count(bytes: usize) -> usize {
-    bytes.div_ceil(BlockSize::MAX as usize)
+fn reservation_block_count(bytes: usize, max_block_size: usize) -> usize {
+    bytes.div_ceil(max_block_size)
 }
 
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the usize never contains a value outside bounds of BlockSize - guarded by min()"
 )]
-fn reservation_block_size(bytes_remaining: usize) -> NonZero<BlockSize> {
-    NonZero::new(bytes_remaining.min(BlockSize::MAX as usize) as BlockSize)
+fn reservation_block_size(bytes_remaining: usize, max_block_size: usize) -> NonZero<BlockSize> {
+    NonZero::new(crate::constants::split_block_length(bytes_remaining, max_block_size) as BlockSize)
         .expect("ran out of bytes before calculated block count - the math must be wrong")
 }
 
@@ -126,14 +131,18 @@ fn transparent_reservation_plans_keep_exact_block_counts_and_lengths() {
         Some((maximum, 1)),
         maximum.checked_add(1).map(|bytes| (bytes, 2)),
         maximum.checked_mul(2).map(|bytes| (bytes, 2)),
+        usize::try_from(5_000_000_000_u64).ok().map(|bytes| {
+            let count = bytes.div_ceil(maximum);
+            (bytes, count)
+        }),
     ];
     for (bytes, expected_count) in cases.into_iter().flatten() {
-        let count = reservation_block_count(bytes);
+        let count = reservation_block_count(bytes, maximum);
         assert_eq!(count, expected_count);
         let mut remaining = bytes;
         let mut blocks = Vec::new();
         for _ in 0..count {
-            let size = reservation_block_size(remaining).get() as usize;
+            let size = reservation_block_size(remaining, maximum).get() as usize;
             blocks.push(size);
             remaining -= size;
         }
@@ -144,4 +153,20 @@ fn transparent_reservation_plans_keep_exact_block_counts_and_lengths() {
             assert_eq!(blocks, [maximum, 1]);
         }
     }
+}
+
+#[test]
+fn transparent_reservation_preserves_contents_across_small_blocks() {
+    let mut buffer = reserve_with_max_block_size(10, 3);
+    assert_eq!(buffer.capacity(), 10);
+    for byte in b"abcdefghij" {
+        buffer.put_byte(*byte);
+    }
+
+    let data = buffer.consume_all();
+    let lengths: Vec<_> = data.slices().map(|(slice, _)| slice.len()).collect();
+    let reconstructed: Vec<_> = data.slices().flat_map(|(slice, _)| slice.iter()).copied().collect();
+    assert_eq!(lengths, [1, 3, 3, 3]);
+    assert_eq!(reconstructed, b"abcdefghij");
+    assert_eq!(data.len(), 10);
 }

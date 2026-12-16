@@ -44,6 +44,11 @@ all-features = true
 [lib]
 bench = false
 
+[[test]]
+name = "metabench_probe_protocol"
+path = "tests/probe_protocol.rs"
+harness = false
+
 [dependencies]
 alloc_tracker = { workspace = true }
 clap = { workspace = true, features = ["std"] }

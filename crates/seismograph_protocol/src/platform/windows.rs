@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) use discovery::{current_directory, registry_directories};
+pub(crate) use discovery::{
+    current_directory, current_directory_in_root as current_directory_in, registry_directories, registry_directories_in,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use security::create_directory;
 pub(crate) use security::{create_descriptor, current_owner, directory_entries, open_directory, read_descriptor};

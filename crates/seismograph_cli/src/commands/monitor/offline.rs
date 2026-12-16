@@ -39,6 +39,19 @@ impl Loader {
         Ok(Self { path, receiver })
     }
 
+    #[cfg(test)]
+    pub(super) fn start_reader(path: PathBuf, reader: impl Read + Send + 'static, length: u64) -> Result<Self, Error> {
+        let worker_path = path.clone();
+        Self::start_with(path, |sender| {
+            thread::Builder::new()
+                .name("seismograph-file-test".into())
+                .spawn(move || {
+                    let _receiver_closed = sender.send(load_sized_reader(&worker_path, reader, |_| Ok(length), &mut |_| {}));
+                })
+                .map(|_worker| ())
+        })
+    }
+
     pub(super) fn poll(&self) -> Option<LoadResult> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result),
@@ -101,12 +114,6 @@ mod tests {
         }
     }
 
-    fn path(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("offline-{}-{name}.seismograph", std::process::id()))
-    }
-
     fn native_bytes(id: seismograph::snapshot::SourceId, data: &[u8]) -> Vec<u8> {
         crate::mimalloc_view::fixture::container(&[seismograph::snapshot::SourceSnapshot::new(
             id,
@@ -118,13 +125,6 @@ mod tests {
             },
         )
         .data(data.to_vec())])
-    }
-
-    fn write(name: &str, bytes: &[u8]) -> PathBuf {
-        let path = path(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, bytes).unwrap();
-        path
     }
 
     #[test]
@@ -223,14 +223,14 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access")]
     fn loads_native_allocator_file_without_inventing_a_capture_time() {
         let allocator = seismograph_rallocator::native::Snapshot::default();
         let mut data = vec![0; seismograph_rallocator::encoded_len(&allocator).unwrap()];
         seismograph_rallocator::encode(&allocator, &mut data).unwrap();
         let bytes = native_bytes(seismograph_rallocator::source::ID, &data);
-        let path = write("native file with spaces", &bytes);
-        let loader = Loader::start(path.clone(), File::open(&path).unwrap()).unwrap();
+        let path = PathBuf::from("native file with spaces.seismograph");
+        let length = u64::try_from(bytes.len()).unwrap();
+        let loader = Loader::start_reader(path, io::Cursor::new(bytes.clone()), length).unwrap();
         let snapshot = loader.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
         assert_eq!(snapshot.model().capture().sources()[0].data, data);
         let has_native = snapshot.native_heaps().is_some();
@@ -245,12 +245,10 @@ mod tests {
             ),
             (true, true, None, None, None),
         );
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        std::fs::remove_file(path).unwrap();
+        assert_eq!(seismograph::snapshot::decode(&bytes).unwrap().sources[0].data, data);
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access")]
     fn bad_container_and_sources_report_the_input_path() {
         for (name, bytes, expected) in [
             ("bad-container", b"not a snapshot".to_vec(), "malformed"),
@@ -265,21 +263,30 @@ mod tests {
                 "invalid runtime source payload",
             ),
         ] {
-            let path = write(name, &bytes);
-            let error = load(&path, File::open(&path).unwrap()).err().unwrap().to_string();
+            let path = PathBuf::from(format!("{name}.seismograph"));
+            let error = load_sized_reader(
+                &path,
+                io::Cursor::new(bytes),
+                |reader| Ok(u64::try_from(reader.get_ref().len()).unwrap()),
+                &mut |_| {},
+            )
+            .err()
+            .unwrap()
+            .to_string();
             assert!(error.contains(&path.display().to_string()), "{error}");
             assert!(error.contains(expected), "{error}");
-            std::fs::remove_file(path).unwrap();
         }
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access")]
     fn missing_file_fails_before_terminal_initialization() {
-        let path = path("missing");
-        let error = super::super::view(super::super::ViewArgs {
-            snapshot_file: path.clone(),
-        })
+        let path = PathBuf::from("missing.seismograph");
+        let error = super::super::view_with(
+            super::super::ViewArgs {
+                snapshot_file: path.clone(),
+            },
+            |_| Err(io::Error::other("injected open failure")),
+        )
         .unwrap_err()
         .to_string();
         assert!(error.contains(&path.display().to_string()));
@@ -289,7 +296,7 @@ mod tests {
     fn loader_reports_waiting_and_worker_failure() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let loader = Loader {
-            path: path("worker"),
+            path: PathBuf::from("worker.seismograph"),
             receiver,
         };
         assert!(loader.poll().is_none());
@@ -300,7 +307,7 @@ mod tests {
     #[test]
     fn loader_returns_the_worker_result_before_reporting_disconnection() {
         let (sender, receiver) = mpsc::sync_channel(1);
-        let path = path("completed-worker");
+        let path = PathBuf::from("completed-worker.seismograph");
         let loader = Loader {
             path: path.clone(),
             receiver,
@@ -315,16 +322,17 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access")]
     fn file_loading_reports_ordered_progress_through_ready() {
         let bytes = native_bytes(seismograph::snapshot::SourceId::new(1), b"unknown source");
-        let path = write("progress", &bytes);
+        let path = PathBuf::from("progress.seismograph");
         let mut phases = Vec::new();
-        let snapshot = load_with_progress(&path, File::open(&path).unwrap(), &mut |phase| {
-            phases.push(format!("{phase:?}"));
-        })
+        let snapshot = load_sized_reader(
+            &path,
+            io::Cursor::new(bytes),
+            |reader| Ok(u64::try_from(reader.get_ref().len()).unwrap()),
+            &mut |phase| phases.push(format!("{phase:?}")),
+        )
         .unwrap();
-        std::fs::remove_file(path).unwrap();
 
         assert_eq!(
             (
@@ -354,90 +362,6 @@ mod tests {
                 None,
                 None,
             ),
-        );
-    }
-
-    #[test]
-    #[cfg_attr(coverage_nightly, coverage(off))] // Manual profiling, not an automated test.
-    #[ignore = "requires SEISMOGRAPH_TEST_SNAPSHOT to name a large local capture"]
-    fn large_file_load() {
-        let path = PathBuf::from(std::env::var_os("SEISMOGRAPH_TEST_SNAPSHOT").unwrap());
-        if std::env::var_os("SEISMOGRAPH_PROFILE_ALLOCATIONS").is_some() {
-            super::super::profile::enable_allocations();
-        }
-        let started = std::time::Instant::now();
-        let mut previous = None;
-        let mut phase_started = started;
-        let mut phase_sample = super::super::profile::Sample::now();
-        let snapshot = load_with_progress(&path, File::open(&path).unwrap(), &mut |phase| {
-            let sample = super::super::profile::Sample::now();
-            if let Some(previous) = previous {
-                println!(
-                    "Phase {previous:?}: {:.3}s; {}",
-                    phase_started.elapsed().as_secs_f64(),
-                    sample.describe_since(&phase_sample)
-                );
-            }
-            previous = Some(phase);
-            phase_started = std::time::Instant::now();
-            phase_sample = sample;
-        })
-        .unwrap();
-        println!(
-            "Loaded {} in {:.1}s: {} threads, {} total events, {} retained events, {} allocation hotspots",
-            path.display(),
-            started.elapsed().as_secs_f64(),
-            snapshot.model().threads().threads().len(),
-            snapshot.source_total_events(),
-            snapshot.model().capture().events().len(),
-            snapshot.model().allocations().hotspots().len(),
-        );
-        let index = snapshot.filter_index.as_ref().unwrap();
-        let filter =
-            super::super::filter::FilterSpec::parse("crate:performables", "", false, super::super::filter::RuntimeStackMode::Event)
-                .unwrap();
-        let filtering_started = std::time::Instant::now();
-        let filtered = index.render(&filter);
-        println!(
-            "Filtered snapshot in {:.3}s: {} / {} events, {} unknown",
-            filtering_started.elapsed().as_secs_f64(),
-            filtered.model().selection().events.selected,
-            filtered.model().selection().events.reported,
-            filtered.model().selection().events.unknown,
-        );
-        assert!(filtered.model().selection().events.selected <= filtered.model().selection().events.reported);
-        drop(filtered);
-        let restored = index.render(&super::super::filter::FilterSpec::default());
-        assert_eq!(
-            (
-                restored.model().selection(),
-                restored.source_total_events(),
-                restored.source_lost_events(),
-            ),
-            (
-                snapshot.model().selection(),
-                snapshot.source_total_events(),
-                snapshot.source_lost_events(),
-            ),
-        );
-        drop(restored);
-        assert_eq!((snapshot.captured_at, snapshot.captured_instant), (None, None));
-        let mut app = super::super::app::App::offline(path);
-        app.finish_offline_load(snapshot);
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 60)).unwrap();
-        for tab in '1'..='9' {
-            app.handle_key(crossterm::event::KeyCode::Char(tab));
-            let render_started = std::time::Instant::now();
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            println!("Rendered snapshot tab {tab} in {:.3}s", render_started.elapsed().as_secs_f64());
-        }
-        assert!(app.handle_key(crossterm::event::KeyCode::Esc));
-        let drop_started = std::time::Instant::now();
-        drop(app);
-        println!(
-            "Drop view model: {:.3}s; end-to-end: {:.3}s",
-            drop_started.elapsed().as_secs_f64(),
-            started.elapsed().as_secs_f64()
         );
     }
 }

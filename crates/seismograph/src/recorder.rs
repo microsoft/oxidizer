@@ -3745,17 +3745,13 @@ mod tests {
     fn monitor_connection() -> (crate::monitor::Monitor, seismograph_protocol::transport::Connection) {
         use seismograph_protocol::message::{Request, Response};
 
+        let io = seismograph_protocol::io::MonitorIo::new_mocked().0;
         let monitor = crate::monitor::Monitor::builder()
-            .isolated()
+            .io(io.clone())
             .name("recorder-timeout")
             .start()
             .unwrap();
-        let mut stream = seismograph_protocol::transport::Connection::connect(
-            &seismograph_protocol::io::MonitorIo::new_native(),
-            monitor.descriptor(),
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let mut stream = seismograph_protocol::transport::Connection::connect(&io, monitor.descriptor(), Duration::from_secs(2)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
         seismograph_protocol::write_request(&mut stream, 1, &Request::Hello).unwrap();

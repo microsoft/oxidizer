@@ -89,11 +89,16 @@ macro_rules! __metabench_main {
             }
 
             pub(super) fn run_probe() -> Result<(), String> {
-                $crate::__private::run_probe_groups($probes, __run_setup, __run_teardown)
+                let arguments = ::std::env::args().skip(1).collect::<::std::vec::Vec<_>>();
+                __run_probe_with(&arguments)
+            }
+
+            pub(super) fn __run_probe_with(arguments: &[::std::string::String]) -> Result<(), String> {
+                $crate::__private::run_probe_groups_with($probes, __run_setup, __run_teardown, arguments)
             }
         }
 
-        fn main() {
+        pub(crate) fn main() {
             if let Err(error) = $crate::__private::run(
                 $crate::__private::EngineSet::both_with_unit(
                     __metabench_criterion::run,
@@ -107,6 +112,11 @@ macro_rules! __metabench_main {
                 eprintln!("metabench: {error}");
                 ::std::process::exit(2);
             }
+        }
+
+        #[doc(hidden)]
+        pub(crate) fn __metabench_run_probe_with(arguments: &[::std::string::String]) -> Result<(), String> {
+            __metabench_gungraun::__run_probe_with(arguments)
         }
     };
     (@allocator) => {

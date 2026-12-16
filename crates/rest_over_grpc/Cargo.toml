@@ -185,6 +185,10 @@ name = "descriptor_building"
 required-features = ["build", "build-openapi"]
 
 [[test]]
+name = "openapi_write"
+required-features = ["build-openapi"]
+
+[[test]]
 name = "protocol_boundaries"
 required-features = ["serving"]
 

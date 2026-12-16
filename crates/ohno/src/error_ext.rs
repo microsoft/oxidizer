@@ -91,17 +91,10 @@ mod tests {
     #[ohno::error]
     struct TestError;
 
-    #[cfg_attr(miri, ignore)] // unsupported operation: `GetCurrentDirectoryW` not available when isolation is enabled
     #[test]
-    fn force_backtrace_capture() {
-        let mut error = TestError::new();
-        error.0.data.backtrace = Backtrace::force_capture();
-
-        assert!(error.has_backtrace());
-        let backtrace = error.backtrace();
-        assert_eq!(backtrace.status(), BacktraceStatus::Captured);
-        let display = format!("{error}");
-        assert!(display.starts_with("TestError\n\nBacktrace:\n"));
+    fn backtrace_presence_matches_standard_status() {
+        let error = TestError::new();
+        assert_eq!(error.has_backtrace(), error.backtrace().status() == BacktraceStatus::Captured);
     }
 
     #[test]

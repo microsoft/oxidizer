@@ -604,21 +604,24 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native and careful suites cover filesystem ownership checks")]
     fn file_persistence_checks_names_and_does_not_overwrite() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
+        let (io, control) = crate::io::MonitorIo::new_mocked();
+        let directory = crate::discovery::Directory::current(&io).unwrap();
+        let descriptor = descriptor();
+        let descriptor = MonitorDescriptor {
+            owner: directory.owner().clone(),
+            endpoint: MonitorEndpoint::for_instance(directory.path(), directory.owner(), io.process_id(), descriptor.instance_id),
+            process_id: io.process_id(),
+            ..descriptor
+        };
         let path = directory.path().join(descriptor.file_name());
-        descriptor.write_file(&crate::io::MonitorIo::new_native(), &path).unwrap();
-        assert_eq!(
-            MonitorDescriptor::read_file(&crate::io::MonitorIo::new_native(), &path).unwrap(),
-            descriptor
-        );
-        assert!(descriptor.write_file(&crate::io::MonitorIo::new_native(), &path).is_err());
+        descriptor.write_file(&io, &path).unwrap();
+        assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), descriptor);
+        assert!(descriptor.write_file(&io, &path).is_err());
         let wrong_name = directory.path().join("another.monitor");
-        std::fs::rename(&path, &wrong_name).unwrap();
+        control.put_file(&wrong_name, directory.owner().clone(), control.file_bytes(&path).unwrap());
         assert!(matches!(
-            MonitorDescriptor::read_file(&crate::io::MonitorIo::new_native(), wrong_name),
+            MonitorDescriptor::read_file(&io, wrong_name),
             Err(Error::InvalidDescriptor)
         ));
     }

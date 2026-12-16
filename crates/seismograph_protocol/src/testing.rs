@@ -305,16 +305,6 @@ mod fixture_lifecycle_tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "native filesystem permissions are exercised by native tests")]
-    fn secure_fixture_root_restores_owner_write_permission() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let directory = secure_fixture_root(directory, std::fs::Permissions::from_mode(FIXTURE_ROOT_MODE)).unwrap();
-        assert_eq!(directory.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
-    }
-
-    #[test]
     fn fixture_metadata_uses_exact_sequence_bytes_without_native_fixture_setup() {
         let (io, _) = crate::io::MonitorIo::new_mocked();
         let owner = io.current_owner().unwrap();

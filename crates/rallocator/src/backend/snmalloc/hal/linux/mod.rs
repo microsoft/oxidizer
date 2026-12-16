@@ -150,6 +150,31 @@ fn check_wait_error(error: Option<i32>) {
     crate::backend::snmalloc::abort::require(matches!(error, Some(libc::EAGAIN | libc::EINTR)));
 }
 
+/// Runs the fatal-path fixture for an unexpected futex wake error.
+#[cfg(feature = "private-test-util")]
+pub(crate) fn fatal_unexpected_wake_error() -> ! {
+    wake_one(std::ptr::without_provenance(1));
+    std::process::exit(3)
+}
+
+/// Runs the fatal-path fixture for an unexpected futex wait error.
+#[cfg(feature = "private-test-util")]
+pub(crate) fn fatal_unexpected_wait_error() -> ! {
+    // SAFETY: The kernel rejects the null futex address; no Rust reference or
+    // memory access is formed from that address.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            std::ptr::null::<u32>(),
+            libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+            0_u32,
+            std::ptr::null::<libc::timespec>(),
+        )
+    };
+    check_wait_result(result);
+    std::process::exit(3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PAGE, RESERVE_MIN, reserve_with_page_size};
@@ -177,11 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_wake_error_aborts_but_departed_waiters_are_tolerated() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::linux::tests::unexpected_wake_error_aborts_but_departed_waiters_are_tolerated",
-            || super::wake_one(std::ptr::without_provenance(1)),
-        );
+    fn departed_waiters_are_tolerated() {
         super::check_wake_error(Some(libc::EFAULT));
     }
 
@@ -211,26 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_wait_error_aborts_instead_of_retrying_forever() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::linux::tests::unexpected_wait_error_aborts_instead_of_retrying_forever",
-            || {
-                // SAFETY: The kernel rejects the null futex address; no Rust
-                // reference or memory access is formed from that address.
-                let result = unsafe {
-                    libc::syscall(
-                        libc::SYS_futex,
-                        std::ptr::null::<u32>(),
-                        libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                        0_u32,
-                        std::ptr::null::<libc::timespec>(),
-                    )
-                };
-                assert_eq!(result, -1);
-                assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EFAULT));
-                super::check_wait_result(result);
-            },
-        );
+    fn retryable_wait_errors_are_tolerated() {
         super::check_wait_error(Some(libc::EAGAIN));
         super::check_wait_error(Some(libc::EINTR));
     }

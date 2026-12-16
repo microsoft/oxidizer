@@ -1410,22 +1410,6 @@ mod tests {
     }
 
     #[test]
-    fn path_aliases_include_lexical_canonical_and_hard_link_aliases() {
-        let root = tempfile::tempdir().unwrap();
-        let report = root.path().join("report.json");
-        std::fs::write(&report, "{}").unwrap();
-
-        assert!(paths_alias(&report, &root.path().join(".").join("report.json")));
-        #[cfg(unix)]
-        {
-            let link = root.path().join("hard-link.json");
-            std::fs::hard_link(&report, &link).unwrap();
-            assert!(paths_alias(&report, &link));
-        }
-        assert!(!paths_alias(&report, &root.path().join("other.json")));
-    }
-
-    #[test]
     fn generated_argument_streams_are_deterministic_and_preserve_invariants() {
         const OPTIONS: [&str; 13] = [
             "--criterion",

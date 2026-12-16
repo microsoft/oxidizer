@@ -39,6 +39,13 @@ pub(crate) fn initialized_map(map: Option<Map>) -> Map {
     map.unwrap_or_else(|| crate::backend::snmalloc::abort::abort())
 }
 
+/// Runs the fatal-path fixture for missing range metadata.
+#[cfg(feature = "private-test-util")]
+pub(crate) fn fatal_missing_initialization() -> ! {
+    initialized_map(None);
+    std::process::exit(3)
+}
+
 pub(crate) fn observe() -> seismograph_rallocator::native::GlobalState {
     GLOBAL.with(|global| observe_global(global))
 }
@@ -651,13 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_initialization_aborts_before_reading_range_metadata() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::ranges::tests::missing_initialization_aborts_before_reading_range_metadata",
-            || {
-                initialized_map(None);
-            },
-        );
+    fn initialized_map_returns_present_map() {
         let map = Map::reserve().unwrap();
         initialized_map(Some(map));
     }
@@ -751,35 +752,58 @@ mod tests {
 
     #[test]
     fn globally_retired_block_is_observable_and_reused_without_reserving() {
-        const CHILD: &str = "RALLOCATOR_GLOBAL_REUSE_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "backend::snmalloc::ranges::tests::globally_retired_block_is_observable_and_reused_without_reserving",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            return;
-        }
-        // A fresh process prevents other allocator tests from changing global accounting.
-        map().unwrap();
+        let mut global = Global {
+            map: Some(Map::reserve().unwrap()),
+            ranges: Buddy::new(),
+            requested: 0,
+        };
         let size = 1 << LOCAL_BITS;
-        let address = global_alloc(size);
+        let address = global_alloc_with(
+            size,
+            |size| global_alloc_reserved(&mut global, size),
+            |address, size| {
+                // SAFETY: The owned reservation contains this exact block and no other operation accesses it.
+                unsafe { hal::commit(address as *mut u8, size) }
+            },
+            |_, _| panic!("native commit unexpectedly failed for the owned reservation"),
+        );
         assert_ne!(address, 0);
-        let reserved = observe().reserved_bytes;
-        assert_eq!(observe().ranges.observed_bytes(), 0);
-        global_free(address, size);
-        let returned = observe();
+        let reserved = observe_global(&global).reserved_bytes;
+        assert_eq!(observe_global(&global).ranges.observed_bytes(), 0);
+        global_free_with(
+            address,
+            size,
+            |address, size| {
+                // SAFETY: The test relinquishes the entire live owned block before caching it.
+                unsafe { hal::decommit(address as *mut u8, size) }
+            },
+            |address, size| {
+                let map = initialized_map(global.map);
+                // SAFETY: This test exclusively owns the map and range buddy.
+                let overflow = unsafe { global.ranges.add(Nodes::Map(map), address, size.trailing_zeros() as usize) };
+                assert_eq!(overflow, 0);
+            },
+        );
+        let returned = observe_global(&global);
         assert!(returned.ranges.complete);
         assert_eq!(returned.reserved_bytes, reserved);
         assert_eq!(returned.ranges.observed_bytes(), size as u128);
-        assert_eq!(global_alloc(size), address);
-        assert_eq!(observe().reserved_bytes, reserved);
-        assert_eq!(observe().ranges.observed_bytes(), 0);
-        global_free(address, size);
+        assert_eq!(
+            global_alloc_with(
+                size,
+                |size| global_alloc_reserved(&mut global, size),
+                |address, size| {
+                    // SAFETY: The cached owned block is registered and no other operation accesses it.
+                    unsafe { hal::commit(address as *mut u8, size) }
+                },
+                |_, _| panic!("cache release cannot fail after a cached take"),
+            ),
+            address
+        );
+        assert_eq!(observe_global(&global).reserved_bytes, reserved);
+        assert_eq!(observe_global(&global).ranges.observed_bytes(), 0);
+        // SAFETY: The owned reservation and every range it contains are unpublished and exclusively owned.
+        unsafe { hal::release(address as *mut u8, global.requested) };
     }
 
     #[test]
@@ -810,9 +834,6 @@ mod tests {
 
     #[test]
     fn metadata_refill_commit_failure_can_be_retried() {
-        if run_with_fresh_backend("metadata_refill_commit_failure_can_be_retried") {
-            return;
-        }
         let map = map().unwrap();
         // SAFETY: This handle comes from the backend's unique global map.
         let mut local = unsafe { Local::new(map) };
@@ -862,9 +883,6 @@ mod tests {
 
     #[test]
     fn local_suffix_exhausts_the_refill_without_crossing_its_boundary() {
-        if run_with_fresh_backend("local_suffix_exhausts_the_refill_without_crossing_its_boundary") {
-            return;
-        }
         let map = map().unwrap();
         // SAFETY: The handle comes from this backend's unique global map.
         let mut local = unsafe { Local::new(map) };
@@ -913,9 +931,6 @@ mod tests {
 
     #[test]
     fn commit_and_decommit_failures_leave_backend_reusable() {
-        if run_with_fresh_backend("commit_and_decommit_failures_leave_backend_reusable") {
-            return;
-        }
         let map = map().unwrap();
         // SAFETY: The handle comes from this backend's unique global map.
         let mut local = unsafe { Local::new(map) };
@@ -935,27 +950,5 @@ mod tests {
         assert_ne!(reused, 0);
         // SAFETY: The test retires its final unpublished block.
         unsafe { local.free(reused, size) };
-    }
-
-    #[cfg_attr(coverage_nightly, coverage(off))] // Test subprocess orchestration; allocator behavior remains measured inside the child.
-    fn run_with_fresh_backend(name: &str) -> bool {
-        let name = format!("backend::snmalloc::ranges::tests::{name}");
-        if std::env::var("RALLOCATOR_BACKEND_FAILURE_TEST").as_deref() == Ok(name.as_str()) {
-            return false;
-        }
-        // A cached global range can bypass a commit and leave the injected
-        // failure pending. These tests require an empty backend, not test order.
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture"])
-            .env("RALLOCATOR_BACKEND_FAILURE_TEST", &name)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        true
     }
 }

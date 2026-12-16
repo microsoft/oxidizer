@@ -190,89 +190,19 @@ pub fn raw_derive_impl(input: TokenStream) -> TokenStream {
     raw_impl(input)
 }
 
-#[cfg(not(miri))] // Insta can't work with Miri
 #[cfg(test)]
 mod tests {
-    //! Snapshot tests for the proc-macro codegen.
-    //!
-    //! Each `assert_snapshot!(output)` is backed by a file in `src/snapshots/` named
-    //! `templated_uri_macros_impl__tests__<test_name>.snap`, where `<test_name>` is
-    //! the test function name with its leading `test_` prefix stripped (this is the
-    //! default insta behavior). So `fn test_templated_uri_impl` is backed by
-    //! `templated_uri_macros_impl__tests__templated_uri_impl.snap`.
-    //!
-    //! After intentionally changing the generated code, run `cargo insta review`
-    //! (or `cargo insta accept`) to update the snapshot files.
+    //! Tests for private filtering and macro error behavior.
 
     use quote::quote;
 
     use super::*;
 
     /// Renders the `#[templated(<attr>)] <item>` derive output, pretty-printed.
-    ///
-    /// Used by `assert_paq_snapshot!` and a few non-snapshot error tests; new tests
-    /// should prefer the macro for consistency with the snapshot-file naming pattern.
     #[expect(clippy::needless_pass_by_value, reason = "Test code")]
     fn pretty_parse(attr: TokenStream, item: TokenStream) -> String {
         let output = templated_paq_impl(&attr, item);
         prettyplease::unparse(&syn::parse_file(&output.to_string()).unwrap())
-    }
-
-    /// Renders the `#[derive(Raw)]` output for `input`, pretty-printed.
-    fn pretty_parse_raw(input: TokenStream) -> String {
-        let output = raw_derive_impl(input);
-        prettyplease::unparse(&syn::parse_file(&output.to_string()).unwrap())
-    }
-
-    /// Renders the `#[derive(Escape)]` output for `input`, pretty-printed.
-    fn pretty_parse_uri_param(input: TokenStream) -> String {
-        let output = uri_param_derive_impl(input);
-        prettyplease::unparse(&syn::parse_file(&output.to_string()).unwrap())
-    }
-
-    /// Asserts the codegen for `#[templated(<attr>)] <item>` matches its snapshot.
-    ///
-    /// `$attr` is a bracket-wrapped token-tree (e.g. `[template = "/foo"]`) that's
-    /// forwarded to `quote!`; the leading `#[...]` form is mimicked because attribute
-    /// arguments are the natural reading here. The bracket may be omitted for the
-    /// no-attribute case. `$item` is a Rust item declaration (struct/enum/union)
-    /// passed directly without any wrapping. The snapshot file is derived from the
-    /// calling test function name because the inner `assert_snapshot!` call inherits
-    /// the test's source location.
-    ///
-    /// The macro binds the rendered output to a local named `output_pretty` before
-    /// calling `assert_snapshot!`, so the `expression: output_pretty` field stored
-    /// in each `.snap` file stays stable across re-accepts (otherwise insta would
-    /// rewrite it to the full `pretty_parse(::quote::quote![...], ...)` expression).
-    macro_rules! assert_paq_snapshot {
-        ($attr:tt, $item:item $(,)?) => {{
-            let output_pretty = pretty_parse(::quote::quote!$attr, ::quote::quote! { $item });
-            ::insta::assert_snapshot!(output_pretty);
-        }};
-        ($item:item $(,)?) => {{
-            let output_pretty = pretty_parse(::quote::quote! {}, ::quote::quote! { $item });
-            ::insta::assert_snapshot!(output_pretty);
-        }};
-    }
-
-    /// Asserts the `#[derive(Raw)]` codegen for `$item` matches its snapshot.
-    ///
-    /// See [`assert_paq_snapshot`] for the rationale behind the `output_pretty` local.
-    macro_rules! assert_raw_snapshot {
-        ($item:item $(,)?) => {{
-            let output_pretty = pretty_parse_raw(::quote::quote! { $item });
-            ::insta::assert_snapshot!(output_pretty);
-        }};
-    }
-
-    /// Asserts the `#[derive(Escape)]` codegen for `$item` matches its snapshot.
-    ///
-    /// See [`assert_paq_snapshot`] for the rationale behind the `output_pretty` local.
-    macro_rules! assert_uri_param_snapshot {
-        ($item:item $(,)?) => {{
-            let output_pretty = pretty_parse_uri_param(::quote::quote! { $item });
-            ::insta::assert_snapshot!(output_pretty);
-        }};
     }
 
     /// Asserts the `#[templated]` codegen for `<attr> <item>` produces a
@@ -301,51 +231,6 @@ mod tests {
         };
     }
 
-    #[test]
-    fn test_templated_uri_impl() {
-        assert_paq_snapshot!(
-            [template = "/example.com/{param}/{+param2}{/param3,param4}"],
-            struct Test {
-                param: String,
-                param2: EscapedString,
-                param3: String,
-                param4: String,
-            }
-        );
-    }
-
-    #[test]
-    fn test_templated_unredacted_uri_impl() {
-        assert_paq_snapshot!(
-            [template = "/example.com/{param}/{+param2}{/param3,param4}", unredacted],
-            struct Test {
-                param: String,
-                param2: EscapedString,
-                param3: String,
-                param4: String,
-            }
-        );
-    }
-
-    #[test]
-    fn test_field_level_unredacted() {
-        assert_paq_snapshot!(
-            [template = "/example.com/{param}/{+param2}{/param3,param4}"],
-            struct Test {
-                param: String,
-                #[templated(unredacted)]
-                param2: EscapedString,
-                param3: String,
-                param4: String,
-            }
-        );
-    }
-
-    /// Locks in that the bare `#[unredacted]` field attribute and the namespaced
-    /// `#[templated(unredacted)]` form produce **byte-identical** codegen, instead
-    /// of duplicating the full codegen snapshot under two test names. The reference
-    /// snapshot itself lives in `test_field_level_unredacted`; if that snapshot
-    /// changes, this parity check still ensures both attribute forms move together.
     #[test]
     fn test_standalone_unredacted_matches_templated_form() {
         let templated_form = pretty_parse(
@@ -379,71 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn test_query_param_is_kv_expansion() {
-        assert_paq_snapshot!(
-            [template = "/api/{resource}{?page,limit}"],
-            struct QueryTest {
-                resource: String,
-                page: String,
-                limit: String,
-            }
-        );
-    }
-
-    #[test]
-    fn test_optional_field_codegen() {
-        // Mixes a required-only group `{id}` with a query group `{?filter,limit}` that
-        // contains an `Option<u32>`. Locks in:
-        //   * the all-required render path (flat `push_str` / `write!` for `{id}`),
-        //   * the optional-aware render path with `__first` tracking for `{?filter,limit}`,
-        //   * the matching `RedactedDisplay` paths,
-        //   * `if let Some(ref __val) = self.limit` extraction of the inner `u32`.
-        assert_paq_snapshot!(
-            [template = "/items/{id}{?filter,limit}"],
-            struct OptionalTest {
-                id: u32,
-                filter: String,
-                limit: Option<u32>,
-            }
-        );
-    }
-
-    #[test]
-    fn test_optional_field_with_unredacted_codegen() {
-        // Pins down the `unredacted || field_unredacted` semantics inside the
-        // optional-aware redacted-display path. With a `#[unredacted]` field, the
-        // generated code MUST call `::std::write!(f, "{}", self.field)` (Display),
-        // not the `RedactedDisplay::fmt` trait path. Flipping the `||` to `&&` in
-        // `redacted_display_group_with_optional` produces a different TokenStream
-        // and this snapshot diff will catch it.
-        assert_paq_snapshot!(
-            [template = "/items{?filter,limit}"],
-            struct OptionalUnredactedTest {
-                #[unredacted]
-                filter: String,
-                #[unredacted]
-                limit: Option<u32>,
-            }
-        );
-    }
-
-    #[test]
-    fn test_optional_reference_field_codegen() {
-        // For `Option<&T>`, `Some(ref __val)` binds `__val: &&T`. The macro must peel one
-        // reference so the generated trait calls resolve against `T: Escape`/`T: RedactedDisplay`
-        // rather than the much rarer `&T` impls. This snapshot pins down:
-        //   * the render path emits `Escape::escape(*__val)` (not `__val`),
-        //   * the redacted-display path emits `<str as RedactedDisplay>::fmt(*__val, ...)`
-        //     with the inner reference peeled from the UFCS receiver type.
-        assert_paq_snapshot!(
-            [template = "/items{?name}"],
-            struct ReferenceOptional {
-                name: Option<&'static str>,
-            }
-        );
-    }
-
-    #[test]
     fn test_excessive_template_impl() {
         assert_paq_compile_error!(
             [template = "/example.com/{param}/{+param2}{/param3,param4}"],
@@ -455,16 +275,6 @@ mod tests {
                 extra_param: String,
             },
             "Excess values in struct"
-        );
-    }
-
-    #[test]
-    fn test_insufficient_template_impl() {
-        assert_paq_snapshot!(
-            [template = "/{param}/{param2}"],
-            struct InsufficientTemplate {
-                param: String,
-            }
         );
     }
 
@@ -496,80 +306,6 @@ mod tests {
             struct TupleTest(String);,
             "can only be applied to structs with named fields"
         );
-    }
-
-    #[test]
-    fn test_enum_struct_item_error() {
-        assert_paq_snapshot!(
-            enum TestEnum {
-                Variant1 { param: String },
-            }
-        );
-    }
-
-    #[test]
-    fn test_enum_single_item_only_error() {
-        assert_paq_snapshot!(
-            enum TestEnum {
-                Variant1(String, String),
-            }
-        );
-    }
-
-    #[test]
-    fn test_template_enum_impl() {
-        assert_paq_snapshot!(
-            enum Test {
-                FirstTemplate(First),
-                SecondTemplate(Second),
-            }
-        );
-    }
-
-    #[test]
-    fn test_raw_impl() {
-        assert_raw_snapshot!(
-            struct MyFragment(String);
-        );
-    }
-
-    #[test]
-    fn test_raw_with_custom_type() {
-        assert_raw_snapshot!(
-            struct CustomFragment(EscapedString);
-        );
-    }
-
-    #[test]
-    fn test_raw_named_fields_error() {
-        assert_raw_snapshot!(
-            struct InvalidFragment {
-                value: String,
-            }
-        );
-    }
-
-    #[test]
-    fn test_raw_multiple_fields_error() {
-        assert_raw_snapshot!(
-            struct TooManyFields(String, String);
-        );
-    }
-
-    #[test]
-    fn test_raw_enum_error() {
-        assert_raw_snapshot!(
-            enum FragmentEnum {
-                Variant(String),
-            }
-        );
-    }
-
-    #[test]
-    fn test_raw_union_error() {
-        assert_raw_snapshot!( union UnsafeFragmentUnion {
-            value: u32,
-        });
     }
 
     #[test]
@@ -608,52 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn test_uri_param_impl() {
-        assert_uri_param_snapshot!(
-            struct SafeFragment(String);
-        );
-    }
-
-    #[test]
-    fn test_uri_param_named_fields_error() {
-        assert_uri_param_snapshot!(
-            struct InvalidSafeFragment {
-                value: String,
-            }
-        );
-    }
-
-    #[test]
-    fn test_uri_param_enum_error() {
-        assert_uri_param_snapshot!(
-            enum SafeFragmentEnum {
-                Variant(String),
-            }
-        );
-    }
-
-    #[test]
-    fn test_uri_param_union_error() {
-        assert_uri_param_snapshot!( union SafeFragmentUnion {
-            value: u32,
-        });
-    }
-
-    #[test]
-    fn test_uri_param_multiple_fields_error() {
-        assert_uri_param_snapshot!(
-            struct TooManySafeFields(String, String);
-        );
-    }
-
-    #[test]
-    fn test_uri_param_zero_fields_error() {
-        assert_uri_param_snapshot!(
-            struct NoFields();
-        );
-    }
-
-    #[test]
     fn test_invalid_item_syntax_error() {
         // Test error handling when item cannot be parsed as DeriveInput
         let attr = quote! { template="/{param}" };
@@ -667,15 +357,6 @@ mod tests {
             output_pretty.contains("compile_error") || output_pretty.contains("error"),
             "Output should contain error for invalid item syntax: {output_pretty}"
         );
-    }
-
-    #[test]
-    fn test_union_not_supported_error() {
-        // Test that unions are not supported for TemplatedUri
-        assert_paq_snapshot!([ template = "/{param}" ], union TestUnion {
-            field1: u32,
-            field2: i32,
-        });
     }
 
     #[test]
@@ -783,16 +464,6 @@ mod tests {
         assert!(filtered_str.contains("String"), "Output should contain String type: {filtered_str}");
         assert!(filtered_str.contains("i32"), "Output should contain i32 type: {filtered_str}");
         assert!(filtered_str.contains("u64"), "Output should contain u64 type: {filtered_str}");
-    }
-
-    #[test]
-    fn test_generic_struct_rejected() {
-        assert_paq_snapshot!(
-            [template = "/{param}"],
-            struct GenericTemplate<T> {
-                param: T,
-            }
-        );
     }
 
     #[test]

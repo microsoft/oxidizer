@@ -23,8 +23,6 @@ mod native_ui;
 mod offline;
 mod panels;
 mod primitive_ui;
-#[cfg(test)]
-mod profile;
 mod runtime;
 mod runtime_model_ui;
 mod runtime_timeline;
@@ -38,7 +36,7 @@ mod thread_ui;
 mod ui;
 
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
@@ -75,9 +73,13 @@ pub(crate) struct ViewArgs {
 /// Opens the offline snapshot TUI.
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn view(args: ViewArgs) -> Result<(), Error> {
+    view_with(args, |path| std::fs::File::open(path))
+}
+
+fn view_with(args: ViewArgs, open: impl FnOnce(&Path) -> io::Result<std::fs::File>) -> Result<(), Error> {
     let ViewArgs { snapshot_file } = args;
     // Open before entering raw mode so missing files also fail in redirected shells.
-    let file = std::fs::File::open(&snapshot_file).map_err(|error| Error::snapshot_file(&snapshot_file, error))?;
+    let file = open(&snapshot_file).map_err(|error| Error::snapshot_file(&snapshot_file, error))?;
     let terminal = NativeTerminal::enter()?;
     let app = app::App::offline(snapshot_file.clone());
     // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Loader::start fails only when the operating system refuses to create its worker thread; thread creation failure is not deterministically injectable here.")]
