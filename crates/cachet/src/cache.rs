@@ -24,30 +24,6 @@ use crate::{Error, TimeToRefresh};
 /// cache operation.
 pub type CacheName = &'static str;
 
-pub(crate) async fn insert_computed_entry<K, V>(
-    storage: &DynamicCache<K, V>,
-    clock: &Clock,
-    key: &K,
-    entry: CacheEntry<V>,
-) -> Result<CacheEntry<V>, Error>
-where
-    K: Clone + Send + Sync,
-    V: Clone + Send + Sync,
-{
-    let mut original = entry;
-    let mut candidate = original.clone();
-    let cached_at = clock.system_time();
-    candidate.ensure_cached_at(cached_at);
-
-    match storage.insert(key.clone(), candidate).await? {
-        InsertOutcome::Accepted => {
-            original.ensure_cached_at(cached_at);
-            Ok(original)
-        }
-        InsertOutcome::Rejected => Ok(original),
-    }
-}
-
 /// Mergers for stampede protection on all cache operations.
 /// Only created when `stampede_protection` is enabled.
 struct Mergers<K, V> {
@@ -56,6 +32,7 @@ struct Mergers<K, V> {
     get_or_insert: Merger<K, Result<CacheEntry<V>, Error>>,
     get_or_insert_with: Merger<K, Result<CacheEntry<V>, Error>>,
     try_get_or_insert: Merger<K, Result<CacheEntry<V>, Error>>,
+    try_get_or_insert_refresh: Merger<K, Result<CacheEntry<V>, Error>>,
     try_get_or_insert_with: Merger<K, Result<CacheEntry<V>, Error>>,
     optionally_get_or_insert: Merger<K, Result<Option<CacheEntry<V>>, Error>>,
 }
@@ -72,6 +49,7 @@ where
             get_or_insert: Merger::new(),
             get_or_insert_with: Merger::new(),
             try_get_or_insert: Merger::new(),
+            try_get_or_insert_refresh: Merger::new(),
             try_get_or_insert_with: Merger::new(),
             optionally_get_or_insert: Merger::new(),
         }
@@ -333,7 +311,18 @@ where
     }
 
     async fn insert_computed_entry(&self, key: &K, entry: CacheEntry<V>) -> Result<CacheEntry<V>, Error> {
-        insert_computed_entry(&self.storage, &self.clock, key, entry).await
+        let mut original = entry;
+        let mut candidate = original.clone();
+        let cached_at = self.clock.system_time();
+        candidate.ensure_cached_at(cached_at);
+
+        match self.storage.insert(key.clone(), candidate).await? {
+            InsertOutcome::Accepted => {
+                original.ensure_cached_at(cached_at);
+                Ok(original)
+            }
+            InsertOutcome::Rejected => Ok(original),
+        }
     }
 
     /// Invalidates (removes) a value from the cache.
@@ -862,7 +851,7 @@ where
             };
             let (result, coalesced) = if let Some(mergers) = &self.mergers {
                 let result = mergers
-                    .try_get_or_insert
+                    .try_get_or_insert_refresh
                     .execute(key, load)
                     .await
                     .unwrap_or_else(|panicked| Err(Error::from_source(panicked)));

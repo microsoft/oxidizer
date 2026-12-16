@@ -17,7 +17,6 @@ use cachet_tier::{CacheEntry, CacheTier};
 use parking_lot::Mutex;
 
 use crate::Cache;
-use crate::cache::insert_computed_entry;
 use crate::fallback::{FallbackCache, FallbackCacheInner};
 use crate::telemetry::CacheTelemetry;
 use crate::telemetry::cache::{WithRequestIdExt, next_request_id};
@@ -109,7 +108,7 @@ where
         Fut: Future<Output = Result<V, E>> + Send + 'static,
     {
         if !refresh.try_start_refresh(&key) {
-            self.telemetry.record_refresh_suppressed(self.name);
+            self.telemetry.record_refresh_suppressed(self.name, false);
             return;
         }
         let guard = DropGuard({
@@ -129,7 +128,7 @@ where
                 if let Ok(value) = loader().await {
                     telemetry.record_compute_succeeded(name);
                     telemetry.record_refresh_hit(name, watch.elapsed(), false);
-                    if insert_computed_entry(&storage, &clock, &key, CacheEntry::new(value)).await.is_err() {
+                    if storage.insert(key, CacheEntry::new(value)).await.is_err() {
                         telemetry.record_refresh_error(name, watch.elapsed(), false);
                     }
                 } else {
@@ -161,7 +160,7 @@ where
         if let Some(refresh) = &self.inner.refresh {
             // Check if already in-flight on this thread
             if !refresh.try_start_refresh(key) {
-                self.inner.telemetry.record_refresh_suppressed(self.inner.name);
+                self.inner.telemetry.record_refresh_suppressed(self.inner.name, true);
                 return;
             }
 

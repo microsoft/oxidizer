@@ -379,9 +379,9 @@ impl CacheTelemetry {
         let _ = (self, cache_name);
     }
 
-    pub(crate) fn record_refresh_suppressed(&self, cache_name: CacheName) {
-        record_cache_event!(cache_name, true, CacheRefreshSuppressed);
-        let _ = (self, cache_name);
+    pub(crate) fn record_refresh_suppressed(&self, cache_name: CacheName, fallback: bool) {
+        record_cache_event!(cache_name, fallback, CacheRefreshSuppressed);
+        let _ = (self, cache_name, fallback);
     }
 
     pub(crate) fn record_insert_rejected(&self, tier_name: CacheName, fallback: bool) {

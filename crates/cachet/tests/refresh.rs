@@ -78,7 +78,7 @@ mod loader_refresh {
     }
 
     #[cfg(feature = "seismograph")]
-    fn recorded(kind: seismograph::recorder::event::EventKind) -> usize {
+    pub(super) fn recorded(kind: seismograph::recorder::event::EventKind) -> Vec<Option<u64>> {
         seismograph::recorder(
             seismograph::recorder::Configuration::default()
                 .cache(seismograph::recorder::Policy::enabled())
@@ -95,7 +95,8 @@ mod loader_refresh {
         .events
         .iter()
         .filter(|event| event.thread_id == thread && event.kind == kind)
-        .count()
+        .map(seismograph::recorder::event::Event::measurement)
+        .collect()
     }
 
     async fn unexpected_loader<T>() -> Result<T, std::io::Error> {
@@ -120,6 +121,42 @@ mod loader_refresh {
         storage: MockCache<String, i32>,
         reads: Arc<AtomicUsize>,
         released: futures::future::Shared<oneshot::Receiver<()>>,
+    }
+
+    #[test]
+    fn borrowed_lookup_cannot_consume_a_companion_access_refresh() {
+        run_refresh_test(async {
+            let control = ClockControl::new();
+            let reads = Arc::new(AtomicUsize::new(0));
+            let (release_read, held_read) = oneshot::channel();
+            let (events, mut completed) = events();
+            let cache = Cache::builder::<String, i32>(control.to_clock())
+                .storage(HeldReads {
+                    storage: MockCache::new(),
+                    reads,
+                    released: held_read.shared(),
+                })
+                .loader_time_to_refresh(refresh())
+                .stampede_protection()
+                .event_handler(events)
+                .build();
+            cache.insert("key".to_owned(), 1).await.unwrap();
+            control.advance(Duration::from_secs(11));
+            let borrowed = "borrowed".to_owned();
+            let mut ordinary = std::pin::pin!(
+                cache.try_get_or_insert("key", || async { Ok::<_, std::io::Error>(i32::try_from(borrowed.len()).unwrap()) })
+            );
+            assert!(futures::poll!(&mut ordinary).is_pending());
+            let (loader, started) = tracked_loader();
+            let mut refreshing = std::pin::pin!(cache.try_get_or_insert_refresh("key", loader));
+            assert!(futures::poll!(&mut refreshing).is_pending());
+            release_read.send(()).unwrap();
+            assert_eq!(*ordinary.await.unwrap().value(), 1);
+            assert_eq!(*refreshing.await.unwrap().value(), 1);
+            started.await.unwrap();
+            completed.next().await.unwrap();
+            assert_eq!(*cache.get("key").await.unwrap().unwrap().value(), 99);
+        });
     }
 
     impl CacheTier<String, i32> for HeldReads {
@@ -217,9 +254,9 @@ mod loader_refresh {
         run_refresh_test(async {
             for stampede in [false, true] {
                 #[cfg(feature = "seismograph")]
-                let succeeded = recorded(seismograph::recorder::event::EventKind::CacheComputeSucceeded);
+                let succeeded = recorded(seismograph::recorder::event::EventKind::CacheComputeSucceeded).len();
                 #[cfg(feature = "seismograph")]
-                let suppressed = recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed);
+                let suppressed = recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed).len();
                 let control = ClockControl::new();
                 let clock = control.to_clock();
                 let (events, mut completed) = events();
@@ -299,12 +336,12 @@ mod loader_refresh {
                 #[cfg(feature = "seismograph")]
                 {
                     assert_eq!(
-                        recorded(seismograph::recorder::event::EventKind::CacheComputeSucceeded),
+                        recorded(seismograph::recorder::event::EventKind::CacheComputeSucceeded).len(),
                         succeeded + 1
                     );
                     assert_eq!(
-                        recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed),
-                        suppressed + 8
+                        &recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed)[suppressed..],
+                        [Some(0); 8]
                     );
                 }
             }
@@ -315,7 +352,7 @@ mod loader_refresh {
     fn failed_refresh_preserves_expiration_and_releases_the_key_for_a_new_loader() {
         run_refresh_test(async {
             #[cfg(feature = "seismograph")]
-            let failed = recorded(seismograph::recorder::event::EventKind::CacheComputeFailed);
+            let failed = recorded(seismograph::recorder::event::EventKind::CacheComputeFailed).len();
             let control = ClockControl::new();
             let clock = control.to_clock();
             let (events, mut completed) = events();
@@ -354,7 +391,10 @@ mod loader_refresh {
                     .any(|(outcome, id, fallback)| outcome == "cache.refresh_error" && *id != 0 && !fallback)
             );
             #[cfg(feature = "seismograph")]
-            assert_eq!(recorded(seismograph::recorder::event::EventKind::CacheComputeFailed), failed + 2);
+            assert_eq!(
+                recorded(seismograph::recorder::event::EventKind::CacheComputeFailed).len(),
+                failed + 2
+            );
             cache
                 .try_get_or_insert_refresh("retry", || async { Ok::<_, std::io::Error>(3) })
                 .await
@@ -433,12 +473,9 @@ mod loader_refresh {
             .event_handler(events.clone())
             .build();
         let error = cache.try_get_or_insert_refresh("key", unexpected_loader).await.unwrap_err();
-        assert!(
-            error
-                .source_as::<uniflight::LeaderPanicked>()
-                .unwrap()
-                .message()
-                .contains("cached hit invoked an unexpected loader")
+        assert_eq!(
+            error.source_as::<uniflight::LeaderPanicked>().unwrap().message(),
+            "cached hit invoked an unexpected loader"
         );
         let operations = events.operations.lock().unwrap();
         assert_eq!(operations.len(), 1);
@@ -867,8 +904,15 @@ mod refresh_paths {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn do_refresh_already_in_flight_returns_early() {
+        #[cfg(all(feature = "seismograph", feature = "memory"))]
+        let before = super::loader_refresh::recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed).len();
         let fallback = MockCache::new();
         run_refresh(MockCache::new(), fallback.clone(), InsertPolicy::always(), 2);
         assert_eq!(fallback.operations().len(), 1);
+        #[cfg(all(feature = "seismograph", feature = "memory"))]
+        assert_eq!(
+            &super::loader_refresh::recorded(seismograph::recorder::event::EventKind::CacheRefreshSuppressed)[before..],
+            [Some(1)]
+        );
     }
 }
