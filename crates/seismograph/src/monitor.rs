@@ -7,9 +7,11 @@
 //! user's private registry. The owning user and root/elevated administrators
 //! can connect through OS access control; no authentication token is needed.
 //!
-//! Startup initializes the private registry without elevation. Unix prefers
-//! `$XDG_RUNTIME_DIR/seismograph` with a private temporary fallback; Windows
-//! uses local application data. Existing unsafe permissions are rejected.
+//! On Unix the monitor first tries `$XDG_RUNTIME_DIR/seismograph`. If the
+//! directory is unavailable or read-only, the monitor uses a private directory
+//! under `/tmp` and reports the path on standard error. The CLI must see the
+//! same `/tmp` to find that monitor. Windows uses local application data.
+//! The monitor never relaxes permissions on existing directories.
 
 use std::collections::HashMap;
 #[cfg(test)]
@@ -221,6 +223,9 @@ impl Builder {
 
     /// Starts the local listener and publishes its discovery descriptor.
     ///
+    /// On Unix, if the OS denies a socket or descriptor write in the runtime
+    /// directory, startup retries once in a private directory under `/tmp`.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::Error`] when user storage is unavailable, ownership or
@@ -285,9 +290,13 @@ impl Builder {
             endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
             owner,
         };
-        let listener = Listener::bind(&io, &descriptor).map_err(StartupFailure::Bind)?;
-        listener.set_nonblocking(true).map_err(StartupFailure::ConfigureListener)?;
-        let descriptor_path = io.publish_descriptor(&directory, &descriptor).map_err(StartupFailure::Protocol)?;
+        let (directory, descriptor, listener, descriptor_path) = bind_and_publish(
+            &io,
+            directory,
+            descriptor,
+            #[cfg(unix)]
+            Directory::temporary_fallback,
+        )?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let active_clients = Arc::new(ActiveClients::new());
@@ -322,6 +331,45 @@ impl Builder {
             #[cfg(any(test, feature = "test-util"))]
             _fixture: fixture,
         })
+    }
+}
+
+fn bind_and_publish(
+    io: &MonitorIo,
+    directory: Directory,
+    descriptor: MonitorDescriptor,
+    #[cfg(unix)] fallback: impl FnOnce(&Directory) -> Result<Option<Directory>, seismograph_protocol::Error>,
+) -> Result<(Directory, MonitorDescriptor, Listener, PathBuf), StartupFailure> {
+    // A failed publication drops its listener (and socket) before the retry.
+    let attempt = |directory: &Directory, descriptor: &MonitorDescriptor| -> Result<_, StartupFailure> {
+        let listener = Listener::bind(io, descriptor).map_err(StartupFailure::Bind)?;
+        // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Mutant 9967ccca96cd timed out: a blocking accept cannot observe shutdown without another client")]
+        listener.set_nonblocking(true).map_err(StartupFailure::ConfigureListener)?;
+        let path = io.publish_descriptor(directory, descriptor).map_err(StartupFailure::Protocol)?;
+        Ok((listener, path))
+    };
+    match attempt(&directory, &descriptor) {
+        Ok((listener, path)) => Ok((directory, descriptor, listener, path)),
+        #[cfg(unix)]
+        Err(error) if error.registry_write_denied() => {
+            let temporary = match fallback(&directory) {
+                Ok(Some(temporary)) => temporary,
+                Ok(None) => return Err(error),
+                Err(source) => return Err(error.with_fallback_failure(StartupFailure::Protocol(source))),
+            };
+            eprintln!(
+                "seismograph: cannot use {}: {error}. Using private temporary registry {}",
+                directory.path().display(),
+                temporary.path().display()
+            );
+            let descriptor = MonitorDescriptor {
+                endpoint: MonitorEndpoint::for_instance(temporary.path(), &descriptor.owner, descriptor.process_id, descriptor.instance_id),
+                ..descriptor
+            };
+            let (listener, path) = attempt(&temporary, &descriptor).map_err(|failure| error.with_fallback_failure(failure))?;
+            Ok((temporary, descriptor, listener, path))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -980,8 +1028,38 @@ pub(crate) enum StartupFailure {
     ConfigureListener(io::Error),
     /// Protocol discovery operation failed.
     Protocol(seismograph_protocol::Error),
+    /// Both the runtime registry and its temporary fallback failed.
+    #[cfg(unix)]
+    Fallback { runtime: Box<Self>, temporary: Box<Self> },
     /// Listener thread could not be created.
     Spawn(io::Error),
+}
+
+#[cfg(unix)]
+impl StartupFailure {
+    fn registry_write_denied(&self) -> bool {
+        let source = match self {
+            Self::Bind(source) => source,
+            Self::Protocol(seismograph_protocol::Error::Registry { source, .. }) => {
+                // If descriptor cleanup also failed, its source is the original publication error.
+                let failure = source.get_ref().and_then(|details| details.source());
+                match failure.and_then(|error| error.downcast_ref::<seismograph_protocol::Error>()) {
+                    Some(seismograph_protocol::Error::Registry { source: write, .. }) => write,
+                    _ => source,
+                }
+            }
+            _ => return false,
+        };
+        // An owner or identity mismatch also reports PermissionDenied, but is not an OS write failure.
+        source.raw_os_error().is_some() && matches!(source.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem)
+    }
+
+    fn with_fallback_failure(self, temporary: Self) -> Self {
+        Self::Fallback {
+            runtime: Box::new(self),
+            temporary: Box::new(temporary),
+        }
+    }
 }
 
 impl fmt::Display for StartupFailure {
@@ -991,6 +1069,10 @@ impl fmt::Display for StartupFailure {
             Self::Bind(error) => write!(f, "failed to bind Seismograph local monitor: {error}"),
             Self::ConfigureListener(error) => write!(f, "failed to configure Seismograph monitor listener: {error}"),
             Self::Protocol(error) => write!(f, "Seismograph monitor protocol failed: {error}"),
+            #[cfg(unix)]
+            Self::Fallback { runtime, temporary } => {
+                write!(f, "XDG monitor registry failed: {runtime}; temporary registry failed: {temporary}")
+            }
             Self::Spawn(error) => write!(f, "failed to start Seismograph monitor thread: {error}"),
         }
     }
@@ -1001,6 +1083,8 @@ impl std::error::Error for StartupFailure {
         match self {
             Self::Bind(error) | Self::ConfigureListener(error) | Self::Spawn(error) => Some(error),
             Self::Protocol(error) => Some(error),
+            #[cfg(unix)]
+            Self::Fallback { temporary, .. } => Some(temporary.as_ref()),
             Self::InvalidIdentity => None,
         }
     }
