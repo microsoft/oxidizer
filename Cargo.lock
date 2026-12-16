@@ -977,6 +977,7 @@ dependencies = [
  "cachet_tier",
  "criterion",
  "foldhash 0.2.0",
+ "futures",
  "moka",
  "ohno 0.5.4",
  "performables",
@@ -989,6 +990,7 @@ name = "cachet_service"
 version = "0.6.3"
 dependencies = [
  "cachet_tier",
+ "futures",
  "layered",
  "tokio",
 ]
@@ -998,6 +1000,7 @@ name = "cachet_tier"
 version = "0.6.3"
 dependencies = [
  "dynosaur",
+ "futures",
  "ohno 0.5.4",
  "parking_lot 0.13.0",
  "recoverable",
