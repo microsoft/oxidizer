@@ -143,7 +143,7 @@ mod contention_tests {
 
     #[test]
     fn native_cold_acquisition_records_contention_after_a_resolved_conflict() {
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let lock = RwLock::new(37);
         let held = lock.write();
         assert!(lock.try_read().is_none());

@@ -6,7 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::pin::Pin;
-use std::sync::Mutex as StdMutex;
+use std::sync::{Mutex as StdMutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -28,12 +28,15 @@ use thread_aware::{Relocator, ThreadAware};
 static RECORDING: StdMutex<()> = StdMutex::new(());
 
 struct RecordingGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
+    _lock: MutexGuard<'static, ()>,
 }
 
 impl RecordingGuard {
     fn start() -> Self {
-        let lock = RECORDING.lock().unwrap();
+        // Construct the restoration guard before changing the process-global recorder.
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
         let policy = Policy::enabled();
         seismograph::recorder(
             Configuration::new()
@@ -42,12 +45,13 @@ impl RecordingGuard {
                 .event_capacity_per_thread(EventBufferCapacity::new(1024)),
         );
         seismograph::recorder::clear_buffers().unwrap();
-        Self { _lock: lock }
+        guard
     }
 }
 
 impl Drop for RecordingGuard {
     fn drop(&mut self) {
+        // `Drop` restores the recorder before the mutex field unlocks.
         seismograph::recorder(Configuration::default());
     }
 }

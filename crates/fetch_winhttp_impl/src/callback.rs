@@ -396,7 +396,7 @@ mod tests {
 
     use super::{decode_success, dispatch_completion, status_callback};
     use crate::context::{CompletionResult, OperationBuffer, OperationKind, RequestContext};
-    use crate::mocks::{complete, drive, finish, installed, status_info_len};
+    use crate::mocks::{ContextRegistry, complete, drive, finish, installed, status_info_len};
 
     #[test]
     fn handle_closing_delivers_cancellation_before_reclaiming_event_storage() {
@@ -429,7 +429,7 @@ mod tests {
             }
         }
 
-        let (guard, context, contexts, session, closes) = installed();
+        let (guard, context, contexts, session, closes, registry) = installed();
         let wake = Arc::new(ReceiveOnWake {
             receiver: Mutex::new(None),
             result: Mutex::new(None),
@@ -454,7 +454,7 @@ mod tests {
         drop(session);
         // SAFETY: this is the only final callback, with no overlapping access;
         // the synchronous waker destroys the receiver before reclamation.
-        unsafe { crate::mocks::closing(context) };
+        unsafe { crate::mocks::closing(&registry, context) };
         assert!(!wake.disconnected.load(Ordering::SeqCst));
         assert!(wake.receiver.lock().unwrap().is_none());
         let result = wake.result.lock().unwrap().take().unwrap();
@@ -471,16 +471,16 @@ mod tests {
 
     #[test]
     fn request_error_reports_the_received_payload_length() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let (mut guard, context, contexts, session, closes, registry) = installed();
         let operation = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
         // SAFETY: installed owns this live context; a null status payload is
         // permitted and no other notification is in flight.
-        unsafe { complete(context, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, null_mut(), 7) };
+        unsafe { complete(&registry, context, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, null_mut(), 7) };
         let error = drive(operation).unwrap().into_failure("SendRequest");
         assert!(error.to_string().contains('7'), "{error}");
         assert!(error.to_string().contains("status"), "{error}");
         // SAFETY: the operation finished and this is the only final callback.
-        unsafe { finish(guard, context, &contexts, session, &closes) };
+        unsafe { finish(&registry, guard, context, &contexts, session, &closes) };
     }
 
     #[test]
@@ -539,7 +539,7 @@ mod tests {
             WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
         };
 
-        let (guard, context, contexts, session, closes) = installed();
+        let (guard, context, contexts, session, closes, registry) = installed();
         let address = context.expose_provenance();
         // SAFETY: installed owns this live context; finish delivers the only reclaiming notification.
         let context_ref = unsafe { &*context };
@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(context_ref.cold_connect_state(), crate::context::ColdConnectState::Connected);
         // SAFETY: both callbacks have returned and this is the sole terminal cleanup.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(&registry, guard, context, &contexts, session, &closes);
         }
     }
 
@@ -588,6 +588,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the harness delivers notifications only to a context it installed")]
     fn dispatching_to_an_uninstalled_context_is_rejected() {
+        let registry = ContextRegistry::new();
         // SAFETY: complete requires an installed, not-yet-reclaimed context,
         // which this call deliberately violates to exercise the harness's own
         // rejection of it; the rejection happens before the pointer is read, so
@@ -597,6 +598,7 @@ mod tests {
         // outstanding.
         unsafe {
             complete(
+                &registry,
                 std::ptr::dangling_mut::<RequestContext>(),
                 WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
                 null_mut(),
@@ -607,7 +609,7 @@ mod tests {
 
     #[test]
     fn an_unhandled_status_and_an_unarmed_error_leave_the_context_untouched() {
-        let (guard, context, contexts, session, closes) = installed();
+        let (guard, context, contexts, session, closes, registry) = installed();
 
         // A status outside the dispatched set reaches the callback whenever
         // `WinHTTP` widens what a notification flag covers, and must not be
@@ -624,7 +626,7 @@ mod tests {
             // delivers each notification from its own thread in turn; and the
             // guard borrows the context only sharedly.
             unsafe {
-                complete(context, status, null_mut(), 0);
+                complete(&registry, context, status, null_mut(), 0);
             }
         }
 
@@ -633,7 +635,7 @@ mod tests {
         // installed and all of them have returned; consuming the guard
         // discharges the obligation forbidding later use of it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(&registry, guard, context, &contexts, session, &closes);
         }
     }
 
@@ -720,7 +722,7 @@ mod tests {
 
     #[test]
     fn duplicate_and_late_completions_cannot_send_twice() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let (mut guard, context, contexts, session, closes, registry) = installed();
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
 
         // SAFETY: complete requires an installed, not-yet-reclaimed context, a
@@ -731,19 +733,37 @@ mod tests {
         // payload; this test delivers every notification from its own thread,
         // one after another; and the guard borrows the context only sharedly.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+            complete(
+                &registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         // SAFETY: as for the delivery above; the context is still installed
         // because nothing between the two calls reclaims it.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+            complete(
+                &registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         assert!(matches!(drive(future).unwrap(), CompletionResult::SendRequestComplete));
         // SAFETY: as for the deliveries above. Awaiting the future consumes the
         // completion but leaves the context installed, so this late
         // notification still meets the contract.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, std::ptr::null_mut(), 0);
+            complete(
+                &registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+                std::ptr::null_mut(),
+                0,
+            );
         }
 
         // SAFETY: finish requires an installed, not-yet-reclaimed context and
@@ -751,13 +771,13 @@ mod tests {
         // installed and all of them have returned; consuming the guard
         // discharges the obligation forbidding later use of it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(&registry, guard, context, &contexts, session, &closes);
         }
     }
 
     #[test]
     fn malformed_status_info_is_not_dereferenced() {
-        let (mut guard, context, contexts, session, closes) = installed();
+        let (mut guard, context, contexts, session, closes, registry) = installed();
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
         let mut bytes = [0_u8; size_of::<WINHTTP_ASYNC_RESULT>() + align_of::<WINHTTP_ASYNC_RESULT>()];
         let offset = (0..align_of::<WINHTTP_ASYNC_RESULT>())
@@ -781,6 +801,7 @@ mod tests {
         // only sharedly.
         unsafe {
             complete(
+                &registry,
                 context,
                 WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
                 unaligned,
@@ -801,24 +822,24 @@ mod tests {
         // installed and has returned; consuming the guard discharges the
         // obligation forbidding later use of it.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(&registry, guard, context, &contexts, session, &closes);
         }
     }
 
     #[test]
     fn missing_secure_failure_flags_leave_diagnostics_unset() {
-        let (guard, context, contexts, session, closes) = installed();
+        let (guard, context, contexts, session, closes, registry) = installed();
 
         // SAFETY: The context remains installed, this status allows a null
         // payload, and no notification or exclusive borrow overlaps this call.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE, std::ptr::null_mut(), 0);
+            complete(&registry, context, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE, std::ptr::null_mut(), 0);
         }
         // SAFETY: The returned notification left the context installed and unborrowed.
         assert_eq!(unsafe { (*context).secure_failure_flags() }, None);
         // SAFETY: This installed context has no overlapping notification or borrow.
         unsafe {
-            finish(guard, context, &contexts, session, &closes);
+            finish(&registry, guard, context, &contexts, session, &closes);
         }
     }
 }

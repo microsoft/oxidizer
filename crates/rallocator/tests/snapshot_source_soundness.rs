@@ -4,8 +4,8 @@
 //! Allocator-backed capture cleanup through source failure and unwinding.
 #![cfg(not(miri))]
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use seismograph::snapshot::{SnapshotContext, SnapshotOptions, Source, SourceData, SourceId};
 
@@ -14,6 +14,27 @@ rallocator::rallocator!(backend = snmalloc);
 static MODE: AtomicUsize = AtomicUsize::new(0);
 static CACHE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 static SOURCE: Source = Source::new(SourceId::new(0x534f_554e_444e_4553), "failure-recovery", 1, capture);
+static RECORDING: Mutex<()> = Mutex::new(());
+
+struct Recording {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Recording {
+    fn acquire() -> Self {
+        // The guard excludes recorder changes through failure, panic, and recovery captures.
+        Self {
+            _lock: RECORDING.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // Restore recorder state before the mutex guard releases.
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+    }
+}
 
 #[expect(
     clippy::unwrap_used,
@@ -35,6 +56,7 @@ fn capture(_context: SnapshotContext<'_>) -> Result<SourceData, seismograph::Err
 
 #[test]
 fn allocator_backed_capture_recovers_after_source_error_and_panic() {
+    let _recording = Recording::acquire();
     let retained = vec![0xa5; 32_768];
     seismograph::snapshot::register_source(&SOURCE);
     seismograph::recorder(seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled()));

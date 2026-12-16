@@ -9,7 +9,7 @@
 )]
 
 use std::alloc::{GlobalAlloc, Layout};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use GLOBAL as Rallocator;
 use seismograph::recorder::alloc::Allocation;
@@ -21,52 +21,39 @@ rallocator::rallocator!(backend = snmalloc);
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// Restores the recorder configuration when a test exits.
-struct Recording;
+struct Recording {
+    _lock: MutexGuard<'static, ()>,
+}
 
 impl Recording {
+    /// Acquires the process-wide recorder lock without enabling recording.
+    fn acquire() -> Self {
+        // The recorder mutex covers every transition, worker join, and unwind path.
+        Self {
+            _lock: LOCK.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+
     /// Starts allocation recording with call stacks.
     fn start() -> Self {
+        let recording = Self::acquire();
         seismograph::recorder(Configuration::default().allocations(Policy::enabled().capture_backtraces(true)));
-        Self
+        recording
+    }
+
+    fn enable() {
+        seismograph::recorder(Configuration::default().allocations(Policy::enabled().capture_backtraces(true)));
+    }
+
+    fn disable() {
+        seismograph::recorder(Configuration::default());
     }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
+        // Restore recorder state while the mutex still prevents another test from mutating it.
         seismograph::recorder(Configuration::default());
-    }
-}
-
-/// Keeps a snapshot source active until the owning scope exits.
-struct SourceActivation {
-    /// Coordinates whether the snapshot source allocates callback-owned storage.
-    active: &'static std::sync::atomic::AtomicBool,
-    /// Holds the callback allocation until the test or activation guard claims it.
-    allocated: &'static std::sync::atomic::AtomicPtr<u8>,
-}
-
-impl SourceActivation {
-    /// Activates a snapshot source for the current test operation.
-    fn start(active: &'static std::sync::atomic::AtomicBool, allocated: &'static std::sync::atomic::AtomicPtr<u8>) -> Self {
-        active.store(true, std::sync::atomic::Ordering::Release);
-        Self { active, allocated }
-    }
-}
-
-impl Drop for SourceActivation {
-    fn drop(&mut self) {
-        // A later snapshot must observe the inactive state and skip the allocating callback.
-        self.active.store(false, std::sync::atomic::Ordering::Release);
-
-        // Acquire the callback's allocation before releasing its uniquely owned Box.
-        let pointer = self.allocated.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
-        if !pointer.is_null() {
-            // SAFETY: The callback created this unique Box and published its pointer.
-            // The atomic swap gives this scope sole ownership of that pointer.
-            unsafe {
-                drop(Box::from_raw(pointer.cast::<[u8; 397]>()));
-            }
-        }
     }
 }
 
@@ -149,7 +136,6 @@ fn with_operations_at(pointer: *mut u8, inspect: impl FnOnce(&[seismograph::reco
 
 #[test]
 fn zeroed_allocation_and_free_match_with_backtraces() {
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _recording = Recording::start();
     let layout = Layout::from_size_align(73, 64).unwrap();
     // SAFETY: The layout is nonzero and the allocation is checked and freed once.
@@ -198,7 +184,6 @@ fn zeroed_allocation_and_free_match_with_backtraces() {
 
 #[test]
 fn remote_free_after_owner_exit_records_address_and_container_actor() {
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _recording = Recording::start();
     let layout = Layout::from_size_align(17_123, 128).unwrap();
     let address = std::thread::spawn(move || {
@@ -265,7 +250,6 @@ fn remote_free_after_owner_exit_records_address_and_container_actor() {
 fn recording_bridge_preserves_relaxed_free_only_pointer_handoffs() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _recording = Recording::start();
     let mailbox = AtomicUsize::new(0);
     let layout = Layout::from_size_align(509, 16).unwrap();
@@ -313,8 +297,7 @@ fn recording_bridge_preserves_relaxed_free_only_pointer_handoffs() {
 
 #[test]
 fn recording_restart_emits_frees_of_paused_and_suppressed_allocations() {
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let recording = Recording::start();
+    let _recording = Recording::start();
     let layout = Layout::from_size_align(109, 16).unwrap();
     // SAFETY: All pointers are checked and freed once with their original layout.
     unsafe {
@@ -326,10 +309,10 @@ fn recording_restart_emits_frees_of_paused_and_suppressed_allocations() {
             assert_eq!(first[0].0, EventKind::Allocation);
             first_allocation_id = Some(first[0].1.allocation_id);
         });
-        drop(recording);
+        Recording::disable();
         let paused = Rallocator.alloc(layout);
         assert!(!paused.is_null());
-        let _recording = Recording::start();
+        Recording::enable();
         let suppressed = without_recording(|| Rallocator.alloc(layout));
         assert!(!suppressed.is_null());
         Rallocator.dealloc(tracked, layout);
@@ -361,19 +344,18 @@ fn recording_restart_emits_frees_of_paused_and_suppressed_allocations() {
 
 #[test]
 fn stopped_frees_emit_nothing_and_restart_uses_only_current_operation_data() {
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let recording = Recording::start();
+    let _recording = Recording::start();
     let layout = Layout::from_size_align(391, 16).unwrap();
     // SAFETY: Requests are nonzero and each allocation is freed exactly once.
     unsafe {
         let original = Rallocator.alloc(layout);
         assert!(!original.is_null());
         with_allocations_at(original, |first| assert_eq!(first.len(), 1));
-        drop(recording);
+        Recording::disable();
         Rallocator.dealloc(original, layout);
         let paused = Rallocator.alloc(layout);
         assert!(!paused.is_null());
-        let _recording = Recording::start();
+        Recording::enable();
         Rallocator.dealloc(paused, layout);
         let current = Rallocator.alloc(layout);
         assert!(!current.is_null());
@@ -399,7 +381,6 @@ fn stopped_frees_emit_nothing_and_restart_uses_only_current_operation_data() {
 #[test]
 #[ignore = "flaky test due to allocator address reuse across recording snapshots; tracked in https://dev.azure.com/O365Exchange/O365%20Core/_workitems/edit/8362868"]
 fn realloc_preserves_native_pointer_rules_and_records_successful_layout_changes() {
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _recording = Recording::start();
     let layout = Layout::from_size_align(17, 8).unwrap();
     // SAFETY: Realloc sizes fit isize and are nonzero; copies and frees use live layouts.
@@ -493,14 +474,14 @@ fn realloc_preserves_native_pointer_rules_and_records_successful_layout_changes(
 
 #[test]
 fn disabled_and_failed_operations_emit_nothing_but_enabled_resizes_and_frees_do() {
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _recording = Recording::acquire();
     seismograph::recorder(Configuration::default());
     let layout = Layout::from_size_align(17, 8).unwrap();
     // SAFETY: Nonzero valid requests; failed allocations are never freed.
     unsafe {
         let pointer = Rallocator.alloc(layout);
         assert!(!pointer.is_null());
-        let _recording = Recording::start();
+        Recording::enable();
         assert_eq!(Rallocator.realloc(pointer, layout, 17), pointer);
         with_allocations_at(pointer, |records| assert!(records.is_empty()));
         let resized = Rallocator.realloc(pointer, layout, 18);
@@ -520,56 +501,4 @@ fn disabled_and_failed_operations_emit_nothing_but_enabled_resizes_and_frees_do(
             assert_eq!(records[1].allocation().unwrap().size, 18);
         });
     }
-}
-
-#[test]
-fn snapshot_source_allocations_do_not_recurse_and_owned_values_outlive_capture() {
-    static ALLOCATED: std::sync::atomic::AtomicPtr<u8> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-    static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static SOURCE: seismograph::snapshot::Source = seismograph::snapshot::Source::new(
-        seismograph::snapshot::SourceId::new(0x1234_5678),
-        "allocator-recursion-test",
-        1,
-        |_context| {
-            if !ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
-                return seismograph::snapshot::SourceData::copy_from(b"inactive");
-            }
-            let value = Box::new([19_u8; 397]);
-            let pointer = Box::into_raw(value).cast::<u8>();
-            ALLOCATED.store(pointer, std::sync::atomic::Ordering::Release);
-            seismograph::snapshot::SourceData::copy_from(b"source")
-        },
-    );
-    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let _recording = Recording::start();
-    seismograph::snapshot::register_source(&SOURCE);
-    let activation = SourceActivation::start(&ACTIVE, &ALLOCATED);
-    // This call intentionally exercises snapshot's own source-callback suppression.
-    let snapshot = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
-    let pointer = ALLOCATED.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
-    assert!(!pointer.is_null());
-    // SAFETY: The callback created this unique Box and published its pointer.
-    // The atomic swap gives this scope sole ownership of that pointer.
-    let value = unsafe { Box::from_raw(pointer.cast::<[u8; 397]>()) };
-    let address = pointer.expose_provenance();
-    drop(activation);
-    std::thread::spawn(move || {
-        assert_eq!(*value, [19; 397]);
-        drop(value);
-    })
-    .join()
-    .unwrap();
-    without_recording(|| {
-        let decoded = seismograph::snapshot::decode(snapshot.as_bytes()).unwrap();
-        assert!(decoded.events.events.iter().all(|event| {
-            event
-                .allocation()
-                .is_none_or(|allocation| allocation.address.get() != address as u64)
-        }));
-        with_allocations_at(pointer, |freed| {
-            assert_eq!(freed.len(), 1);
-            assert_eq!(freed[0].0, EventKind::Deallocation);
-        });
-        drop(snapshot);
-    });
 }

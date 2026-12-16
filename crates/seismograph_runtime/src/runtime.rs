@@ -510,10 +510,32 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::panic::Location;
+    use std::sync::{MutexGuard, PoisonError};
 
     use super::*;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct Recording {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Recording {
+        fn acquire() -> Self {
+            // Recorder tests share process state with the integration executable,
+            // so the guard must own exclusion through assertion and unwind paths.
+            Self {
+                _lock: TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner),
+            }
+        }
+    }
+
+    impl Drop for Recording {
+        fn drop(&mut self) {
+            // Reset recorder state before the mutex guard releases.
+            seismograph::recorder(seismograph::recorder::Configuration::default());
+        }
+    }
 
     #[test]
     fn duration_nanos_saturates_backwards_time() {
@@ -548,7 +570,7 @@ mod tests {
 
     #[test]
     fn record_with_preserves_all_supplied_fields() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let _recording = Recording::acquire();
         seismograph::recorder(
             seismograph::recorder::Configuration::new()
                 .policies(seismograph::recorder::Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled())),
@@ -580,8 +602,6 @@ mod tests {
             .find(|event| event.kind == EventKind::TaskReady)
             .unwrap();
         let payload = event.runtime().unwrap();
-        seismograph::recorder(seismograph::recorder::Configuration::default());
-
         assert_eq!(
             (
                 event.timestamp,
@@ -653,7 +673,7 @@ mod tests {
         std::panic::catch_unwind(|| next_id(&boundary)).unwrap_err();
         assert_eq!(boundary.load(Ordering::Relaxed), u64::MAX);
 
-        let _test = TEST_LOCK.lock().unwrap();
+        let _test = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, expected) in [(0, 1), (1, 1), (37, 37)] {
             let runtime = Runtime::builder("retirement-boundaries").build();
             assert!(runtime.owner.handle.retire_at(EventTimestamp::from_ticks(at)));
@@ -668,7 +688,7 @@ mod tests {
 
     #[test]
     fn stopped_runtime_leaves_the_registry() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let _test = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let runtime = Runtime::builder("retired-source").build();
         let control = Arc::clone(&runtime.owner.handle.control);
 
@@ -679,7 +699,7 @@ mod tests {
 
     #[test]
     fn registered_and_disabled_runtimes_have_exact_registry_membership() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let _test = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let registered = Runtime::builder("registered-runtime").build();
         let registered_control = Arc::clone(&registered.owner.handle.control);
         assert!(lock(&REGISTRY).iter().any(|runtime| Arc::ptr_eq(runtime, &registered_control)));
@@ -691,7 +711,7 @@ mod tests {
 
     #[test]
     fn record_with_skips_unregistered_controls_without_reading_the_clock() {
-        let _test = TEST_LOCK.lock().unwrap();
+        let _recording = Recording::acquire();
         seismograph::recorder(
             seismograph::recorder::Configuration::new()
                 .policies(seismograph::recorder::Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled())),
@@ -723,6 +743,5 @@ mod tests {
 
         assert_eq!(timestamp_calls.get(), 0);
         assert!(seismograph::recorder::current_thread_events().unwrap().is_empty());
-        seismograph::recorder(seismograph::recorder::Configuration::default());
     }
 }

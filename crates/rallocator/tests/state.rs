@@ -5,7 +5,7 @@
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use GLOBAL as Rallocator;
@@ -15,6 +15,26 @@ use seismograph_rallocator::native::{ObservationSource, Snapshot};
 rallocator::rallocator!(backend = snmalloc);
 
 static RECORDING: Mutex<()> = Mutex::new(());
+
+struct Recording {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Recording {
+    fn acquire() -> Self {
+        // Recorder state and spawned observation workers stay under one exclusive scope.
+        Self {
+            _lock: RECORDING.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // Restore recorder state before the mutex guard releases.
+        seismograph::recorder(Configuration::default());
+    }
+}
 
 fn run_with_fresh_inventory(name: &str) -> bool {
     if std::env::var("RALLOCATOR_STATE_TEST").as_deref() == Ok(name) {
@@ -88,7 +108,7 @@ fn warmed_snapshot_capture_does_not_grow_backend_reservations() {
     if run_with_fresh_inventory("warmed_snapshot_capture_does_not_grow_backend_reservations") {
         return;
     }
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     seismograph::recorder(Configuration::default().allocations(Policy::enabled()));
     let retained = vec![0x5a; 8192];
     let reservations = |state: Snapshot| (state.global.reserved_bytes, state.global.pagemap_reserved_bytes);
@@ -101,7 +121,6 @@ fn warmed_snapshot_capture_does_not_grow_backend_reservations() {
     assert_eq!(after, before);
     assert_eq!(retained, vec![0x5a; 8192]);
     drop(recording);
-    seismograph::recorder(Configuration::default());
 }
 
 #[test]
@@ -109,7 +128,7 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
     if run_with_fresh_inventory("owners_created_off_remain_visible_and_only_participants_publish") {
         return;
     }
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     seismograph::recorder(Configuration::default());
     seismograph_rallocator::native::set_publication_enabled(true);
     let command = Arc::new(AtomicU8::new(0));
@@ -212,7 +231,7 @@ fn concurrent_collection_reads_published_copies_not_mutating_cores() {
     if run_with_fresh_inventory("concurrent_collection_reads_published_copies_not_mutating_cores") {
         return;
     }
-    let _recording = RECORDING.lock().unwrap();
+    let _recording = Recording::acquire();
     seismograph_rallocator::native::set_publication_enabled(true);
     seismograph::recorder(Configuration::default().allocations(Policy::enabled()));
     let stop = Arc::new(AtomicU8::new(0));
@@ -256,5 +275,4 @@ fn concurrent_collection_reads_published_copies_not_mutating_cores() {
         }
         stop.store(1, Ordering::Release);
     });
-    seismograph::recorder(Configuration::default());
 }

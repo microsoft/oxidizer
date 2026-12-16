@@ -382,7 +382,7 @@ mod tests {
     fn native_timeout_result_controls_access_telemetry_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let condition = super::Condvar::default();
         let mutex = super::mutex::Mutex::new(47);
         for timed_out in [false, true] {

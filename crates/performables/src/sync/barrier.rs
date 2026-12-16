@@ -376,7 +376,7 @@ mod tests {
     fn native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         for leader in [false, true] {
             let barrier = super::Barrier::<Sync>::new(2);
             if leader {

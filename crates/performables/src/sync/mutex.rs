@@ -573,7 +573,7 @@ mod tests {
     fn blocking_async_mutex_pre_records_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let mutex = super::Mutex::<_, crate::sync::Async>::new(7);
         let held = mutex.lock();
         let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::MutexContention);
