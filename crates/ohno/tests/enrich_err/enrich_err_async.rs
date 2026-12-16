@@ -4,6 +4,7 @@
 //! Tests for the `enrich_err` macro with async functions.
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use futures::executor::block_on;
 use ohno::{Error, OhnoCore, enrich_err};
 
 #[derive(Error)]
@@ -11,8 +12,8 @@ struct AsyncTestError {
     inner: OhnoCore,
 }
 
-#[tokio::test]
-async fn simple_async_enrich_err() {
+#[test]
+fn simple_async_enrich_err() {
     #[enrich_err("async operation failed")]
     async fn simple_async_failure() -> Result<String, AsyncTestError> {
         // Simulate async work
@@ -20,15 +21,15 @@ async fn simple_async_enrich_err() {
         Err(AsyncTestError::caused_by("async error"))
     }
 
-    let error = simple_async_failure().await.unwrap_err();
+    let error = block_on(simple_async_failure()).unwrap_err();
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
     assert_eq!(lines.first(), Some(&"async error"));
     assert_enrichment!(error, "async operation failed");
 }
 
-#[tokio::test]
-async fn async_enrich_err_with_params() {
+#[test]
+fn async_enrich_err_with_params() {
     #[enrich_err("async operation failed with {value}")]
     async fn async_with_param(value: i32) -> Result<String, AsyncTestError> {
         // Simulate async work
@@ -36,7 +37,7 @@ async fn async_enrich_err_with_params() {
         Err(AsyncTestError::caused_by(format!("value: {value}")))
     }
 
-    let error = async_with_param(42).await.unwrap_err();
+    let error = block_on(async_with_param(42)).unwrap_err();
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
     assert_eq!(lines.first(), Some(&"value: 42"));
@@ -44,8 +45,8 @@ async fn async_enrich_err_with_params() {
 }
 
 // Test that the async function actually returns a Future
-#[tokio::test]
-async fn async_plus_impl_as_ref() {
+#[test]
+fn async_plus_impl_as_ref() {
     #[enrich_err("async operation failed. Path: {}", path.as_ref().display())]
     async fn simple_async_failure(path: impl AsRef<std::path::Path>) -> Result<String, AsyncTestError> {
         std::future::ready(()).await;
@@ -56,7 +57,7 @@ async fn async_plus_impl_as_ref() {
     let future = simple_async_failure("test/path/1.txt");
 
     // We can use future combinator methods
-    let error = future.await.unwrap_err();
+    let error = block_on(future).unwrap_err();
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
     assert_eq!(lines.first(), Some(&"async error"));
@@ -144,10 +145,10 @@ impl AsyncService {
     }
 }
 
-#[tokio::test]
-async fn async_method_with_mut_self() {
+#[test]
+fn async_method_with_mut_self() {
     let mut service = AsyncService::new();
-    let error = service.with_mut_self_and_copiable_value(-5).await.unwrap_err();
+    let error = block_on(service.with_mut_self_and_copiable_value(-5)).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -155,10 +156,10 @@ async fn async_method_with_mut_self() {
     assert_enrichment!(error, "service method failed with value -5");
 }
 
-#[tokio::test]
-async fn async_method_with_self() {
+#[test]
+fn async_method_with_self() {
     let service = AsyncService::new();
-    let error = service.read_only().await.unwrap_err();
+    let error = block_on(service.read_only()).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -166,10 +167,10 @@ async fn async_method_with_self() {
     assert_enrichment!(error, "read-only method failed");
 }
 
-#[tokio::test]
-async fn async_method_with_self_field_access() {
+#[test]
+fn async_method_with_self_field_access() {
     let service = AsyncService::new();
-    let error = service.with_self_field().await.unwrap_err();
+    let error = block_on(service.with_self_field()).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -177,10 +178,10 @@ async fn async_method_with_self_field_access() {
     assert_enrichment!(error, "method with self field access, counter: 0");
 }
 
-#[tokio::test]
-async fn async_method_with_mut_self_no_args() {
+#[test]
+fn async_method_with_mut_self_no_args() {
     let mut service = AsyncService::new();
-    let error = service.with_mut_self_no_args().await.unwrap_err();
+    let error = block_on(service.with_mut_self_no_args()).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -189,11 +190,11 @@ async fn async_method_with_mut_self_no_args() {
     assert_enrichment!(error, "mutable method failed, atomic: 1");
 }
 
-#[tokio::test]
-async fn async_method_with_self_and_string() {
+#[test]
+fn async_method_with_self_and_string() {
     let service = AsyncService::new();
     let message = String::from("test message");
-    let error = service.with_self_and_string(message).await.unwrap_err();
+    let error = block_on(service.with_self_and_string(message)).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -201,11 +202,11 @@ async fn async_method_with_self_and_string() {
     assert_enrichment!(error, "method failed");
 }
 
-#[tokio::test]
-async fn async_method_with_self_and_string_ref() {
+#[test]
+fn async_method_with_self_and_string_ref() {
     let service = AsyncService::new();
     let message = String::from("ref message");
-    let error = service.with_self_and_string_ref(&message).await.unwrap_err();
+    let error = block_on(service.with_self_and_string_ref(&message)).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -213,10 +214,10 @@ async fn async_method_with_self_and_string_ref() {
     assert_enrichment!(error, "method failed with string ref: ref message");
 }
 
-#[tokio::test]
-async fn async_method_consume_self() {
+#[test]
+fn async_method_consume_self() {
     let service = AsyncService::new();
-    let error = service.consume_self().await.unwrap_err();
+    let error = block_on(service.consume_self()).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -224,10 +225,10 @@ async fn async_method_consume_self() {
     assert_enrichment!(error, "consuming method failed");
 }
 
-#[tokio::test]
-async fn async_method_consume_self_with_arg() {
+#[test]
+fn async_method_consume_self_with_arg() {
     let service = AsyncService::new();
-    let error = service.consume_self_with_arg(42).await.unwrap_err();
+    let error = block_on(service.consume_self_with_arg(42)).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -235,10 +236,10 @@ async fn async_method_consume_self_with_arg() {
     assert_enrichment!(error, "consuming method with arg failed, value: 42");
 }
 
-#[tokio::test]
-async fn async_method_consume_self_mut() {
+#[test]
+fn async_method_consume_self_mut() {
     let service = AsyncService::new();
-    let error = service.consume_self_mut().await.unwrap_err();
+    let error = block_on(service.consume_self_mut()).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();
@@ -257,10 +258,10 @@ impl std::future::Future for CustomFuture {
     }
 }
 
-#[tokio::test]
-async fn enrich_err_on_future_poll() {
+#[test]
+fn enrich_err_on_future_poll() {
     let future = CustomFuture;
-    let error = future.await.unwrap_err();
+    let error = block_on(future).unwrap_err();
 
     let error_display = format!("{error}");
     let lines = error_display.lines().collect::<Vec<_>>();

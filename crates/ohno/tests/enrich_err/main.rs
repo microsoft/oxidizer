@@ -8,5 +8,4 @@
 #[macro_use]
 mod util;
 mod enrich_err;
-#[cfg(not(miri))]
 mod enrich_err_async;
