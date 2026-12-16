@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #![cfg(feature = "rt")]
+#![cfg(not(miri))] // pure safe JoinError formatting and shutdown result contracts are covered natively and under cargo careful; arty core tests cover Miri.
 
 //! Task failure and shutdown are results, not unwinds or permanently pending joins.
 

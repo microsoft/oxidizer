@@ -4,6 +4,7 @@
 //! Third-party thread pools and attached threads.
 
 #![cfg(feature = "rt")]
+#![cfg(not(miri))] // pure safe third-party thread-pool attachment contracts are covered natively and under cargo careful; arty core and arty_executor tests cover Miri.
 
 mod support;
 

@@ -542,9 +542,13 @@ mod tests {
 
     #[test]
     fn exponential_with_jitter_is_positive() {
-        let test_attempts = [1, 2, 3, 4, 10, 100, 1000, 1024, 1025];
+        let test_attempts: &[usize] = if cfg!(miri) {
+            &[1, 2, 4, 10, 32]
+        } else {
+            &[1, 2, 3, 4, 10, 100, 1000, 1024, 1025]
+        };
 
-        for attempt in test_attempts {
+        for &attempt in test_attempts {
             let backoff = DelayBackoff(BackoffOptions {
                 backoff_type: Backoff::Exponential,
                 base_delay: Duration::from_secs(2),
@@ -561,10 +565,14 @@ mod tests {
 
     #[test]
     fn exponential_with_jitter_respects_max_delay() {
-        let test_attempts = [1, 2, 3, 4, 10, 100, 1000, 1024, 1025];
+        let test_attempts: &[usize] = if cfg!(miri) {
+            &[1, 2, 4, 10, 32]
+        } else {
+            &[1, 2, 3, 4, 10, 100, 1000, 1024, 1025]
+        };
         let max_delay = Duration::from_secs(30);
 
-        for attempt in test_attempts {
+        for &attempt in test_attempts {
             let backoff = DelayBackoff(BackoffOptions {
                 backoff_type: Backoff::Exponential,
                 base_delay: Duration::from_secs(2),

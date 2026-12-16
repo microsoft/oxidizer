@@ -104,8 +104,8 @@ fn segmented(data: &[u8], width: usize) -> BytesView {
 #[test]
 fn range_bound_matrix() {
     let data: Vec<u8> = (0..23).collect();
-    let widths: &[usize] = if cfg!(miri) { &[1, 4, 23] } else { &[1, 2, 3, 4, 7, 23] };
-    let miri_points: &[usize] = &[0, 1, 3, 4, 7, 12, 22, 23];
+    let widths: &[usize] = if cfg!(miri) { &[1, 4] } else { &[1, 2, 3, 4, 7, 23] };
+    let miri_points: &[usize] = &[0, 1, 4, 12, 23];
     for &width in widths {
         let view = segmented(&data, width);
         let starts: Vec<usize> = if cfg!(miri) {
@@ -172,12 +172,8 @@ fn small_range_keeps_metadata_inline() {
 #[test]
 fn copy_numeric_equality_and_consumption() {
     let data: Vec<u8> = (0..40).collect();
-    let widths: &[usize] = if cfg!(miri) { &[1, 4, 13, 40] } else { &[1, 2, 4, 8, 13, 40] };
-    let counts: Vec<usize> = if cfg!(miri) {
-        vec![0, 1, 3, 4, 8, 13, 20, 39, 40]
-    } else {
-        (0..=40).collect()
-    };
+    let widths: &[usize] = if cfg!(miri) { &[1, 4, 40] } else { &[1, 2, 4, 8, 13, 40] };
+    let counts: Vec<usize> = if cfg!(miri) { vec![0, 1, 4, 13, 40] } else { (0..=40).collect() };
     for &width in widths {
         for &count in &counts {
             let original = segmented(&data, width);

@@ -605,6 +605,9 @@ fn serialize_invariant_test() -> std::sync::MutexGuard<'static, ()> {
 }
 
 mod cycles;
+#[cfg(not(miri))] // pure safe external-access matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod external;
+#[cfg(not(miri))] // pure safe driver-failure matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod failures;
+#[cfg(not(miri))] // pure safe driver-registration matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod registration;

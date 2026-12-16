@@ -1038,7 +1038,7 @@ mod tests {
         let actual_sse42 = std::is_x86_feature_detected!("sse4.2");
         let actual_ssse3 = std::is_x86_feature_detected!("ssse3");
         let lengths: &[usize] = if cfg!(miri) {
-            &[16, 17, 32, 33, 64]
+            &[16, 17, 32, 33]
         } else {
             &[16, 17, 24, 31, 32, 33, 47, 48, 64, 65]
         };

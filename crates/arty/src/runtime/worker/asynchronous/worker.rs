@@ -706,6 +706,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "seismograph snapshot encode/decode event-count assertion is covered natively; other Miri tests exercise scheduler relocation"
+    )]
     fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
@@ -982,6 +986,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "batch-size cap test spawns JOBS_PER_CYCLE + 1 tasks and is covered natively; other Miri tests exercise worker job draining"
+    )]
     fn a_worker_takes_at_most_one_batch_of_jobs_in_each_cycle() {
         let jobs = std::sync::Arc::new(JobQueue::default());
         let worker = worker_with_jobs(&jobs);
