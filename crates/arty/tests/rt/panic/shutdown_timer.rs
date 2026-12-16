@@ -10,13 +10,13 @@ use std::future::pending;
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use arty::time::Clock;
-use testing::TEST_TIMEOUT;
+use arty::runtime::hook::TaskPanic;
+use arty::runtime::{Runtime, ThreadPool};
+use arty::time::{Clock, ClockControl};
 use thread_aware::Unaware;
 
-use crate::runtime_support::runtime;
 use crate::support::JoinHandleExt as _;
 
 struct PanicWake;
@@ -38,6 +38,7 @@ impl Wake for WorkerPanicWake {
 
 struct CancellationTimer {
     clock: Clock,
+    control: ClockControl,
     started: Option<mpsc::Sender<Waker>>,
     dropped: mpsc::Sender<()>,
 }
@@ -55,18 +56,15 @@ impl Future for CancellationTimer {
 
 impl Drop for CancellationTimer {
     fn drop(&mut self) {
-        let duration = Duration::from_millis(2);
+        // Enable one-step advancement only after registration. This makes the
+        // timer due at the worker's final sample without moving earlier time reads.
+        let duration = Duration::from_nanos(1);
         let mut timer = self.clock.delay(duration);
         let waker = Waker::from(Arc::new(PanicWake));
         assert!(Pin::new(&mut timer).poll(&mut Context::from_waker(&waker)).is_pending());
+        _ = self.control.clone().auto_advance(duration);
         // Keep the registration alive. `Delay::drop` cannot use a poisoned timer lock.
         std::mem::forget(timer);
-        let watch = self.clock.stopwatch();
-        let deadline = Instant::now() + TEST_TIMEOUT;
-        while watch.elapsed() < duration {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
         self.dropped.send(()).unwrap();
     }
 }
@@ -84,7 +82,7 @@ fn final_timer_without_escaped_task_waker_reports_joined_worker_failure() {
 #[test]
 fn worker_panic_cause_reaches_other_task() {
     testing::execute_or_abandon(|| {
-        let runtime = runtime();
+        let (runtime, control) = timer_runtime();
         let (started, ready) = mpsc::channel();
         let task = runtime
             .scheduler()
@@ -92,18 +90,22 @@ fn worker_panic_cause_reaches_other_task() {
                 started.send(()).unwrap();
                 pending::<()>().await;
             });
-        ready.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&ready).unwrap();
         let (panicked, panic_observed) = mpsc::channel();
         let timer = runtime
             .scheduler()
-            .spawn_anywhere(Unaware(panicked), |cx, Unaware(panicked)| async move {
-                let mut timer = cx.clock().delay(Duration::from_millis(2));
+            .spawn_anywhere(Unaware((panicked, control)), |cx, Unaware((panicked, control))| async move {
+                // ZERO completes without registering, so use a positive delay
+                // backed by the deterministic advancing clock.
+                let duration = Duration::from_nanos(1);
+                let mut timer = cx.clock().delay(duration);
                 let waker = Waker::from(Arc::new(WorkerPanicWake(panicked)));
                 assert!(Pin::new(&mut timer).poll(&mut Context::from_waker(&waker)).is_pending());
+                _ = control.auto_advance(duration);
                 std::mem::forget(timer);
             });
         timer.join().unwrap();
-        panic_observed.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&panic_observed).unwrap();
 
         let error = task.join().unwrap_err();
 
@@ -115,17 +117,20 @@ fn worker_panic_cause_reaches_other_task() {
 }
 
 fn timer_case(retain_waker: bool) {
-    let runtime = runtime();
+    let (runtime, control) = timer_runtime();
     let (started, ready) = mpsc::channel();
     let (dropped, retired) = mpsc::channel();
     let task = runtime
         .scheduler()
-        .spawn_anywhere(Unaware((started, dropped)), |cx, Unaware((started, dropped))| CancellationTimer {
-            clock: cx.clock().clone(),
-            started: Some(started),
-            dropped,
+        .spawn_anywhere(Unaware((started, dropped, control)), |cx, Unaware((started, dropped, control))| {
+            CancellationTimer {
+                clock: cx.clock().clone(),
+                control,
+                started: Some(started),
+                dropped,
+            }
         });
-    let retained = ready.recv_timeout(TEST_TIMEOUT).unwrap();
+    let retained = testing::recv_with_watchdog(&ready).unwrap();
     let retained = if retain_waker {
         Some(retained)
     } else {
@@ -137,16 +142,16 @@ fn timer_case(retain_waker: bool) {
     let (finished, completed) = mpsc::channel();
     let blocking = runtime.scheduler().spawn_blocking(move || {
         blocking_started.send(()).unwrap();
-        gate.recv_timeout(TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&gate).unwrap();
         finished.send(()).unwrap();
         42
     });
-    blocking_ready.recv_timeout(TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&blocking_ready).unwrap();
     let stopper = std::thread::spawn(move || runtime.stop());
-    retired.recv_timeout(TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&retired).unwrap();
     release.send(()).unwrap();
     assert!(stopper.join().unwrap().is_err());
-    completed.recv_timeout(TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&completed).unwrap();
     assert_eq!(blocking.join().unwrap(), 42);
     assert!(task.join().unwrap_err().is_shutdown());
     if let Some(retained) = retained {
@@ -155,4 +160,15 @@ fn timer_case(retain_waker: bool) {
         consuming.wake();
         drop(retained);
     }
+}
+
+fn timer_runtime() -> (Runtime, ClockControl) {
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
+        .clock(control.clone())
+        .on(TaskPanic::ignore())
+        .build()
+        .unwrap();
+    (runtime, control)
 }

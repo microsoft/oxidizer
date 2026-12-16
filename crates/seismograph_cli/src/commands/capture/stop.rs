@@ -20,7 +20,6 @@ pub(super) fn run(args: &StopArgs, client: &MonitorIo) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use seismograph_protocol::message::{RecordingConfiguration, Response};
 
@@ -40,7 +39,7 @@ mod tests {
             ],
         );
         run(&StopArgs { process_id: 42 }, &client).unwrap();
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         insta::assert_debug_snapshot!("capture_stop_requests", observed);
         worker.join().unwrap();
     }
@@ -69,7 +68,7 @@ mod tests {
                 .to_string()
                 .contains("failed to stop recording: monitor rejected the request: stop denied")
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 }

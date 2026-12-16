@@ -60,6 +60,7 @@ static_assertions = { workspace = true }
 string-interner = { workspace = true, features = ["backends", "inline-more", "std"] }
 string_cache = { workspace = true }
 symbol_table = { workspace = true, features = ["global"] }
+testing = { path = "../testing" }
 ustr = { workspace = true }
 
 [target.'cfg(loom)'.dev-dependencies]

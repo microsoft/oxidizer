@@ -706,11 +706,9 @@ mod tests {
     fn public_stdout_switch_obeys_both_injected_modes_even_in_a_mutation_runner() {
         for mode in [false, true] {
             let _stdout = super::RestoreStdout::new(false);
-            crate::test_hooks::with_mode(mode, || {
-                let outcome = std::panic::catch_unwind(super::write_to_stdout);
-                outcome.unwrap();
-                assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Relaxed), !mode);
-            });
+            let outcome = std::panic::catch_unwind(|| super::write_to_stdout_mode(mode));
+            outcome.unwrap();
+            assert_eq!(super::STDOUT_ENABLED.load(super::Ordering::Relaxed), !mode);
         }
     }
 

@@ -120,7 +120,7 @@ mod tests {
         .unwrap();
         assert_eq!(slept.get(), Some(Duration::from_secs(3)));
         assert_eq!(files.file_bytes(path).as_deref(), Some([4, 5].as_slice()));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         insta::assert_debug_snapshot!("capture_timed_requests", observed);
         worker.join().unwrap();
     }
@@ -187,7 +187,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(dir_error.to_string(), "failed to prepare output directory: mkdir denied");
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -218,7 +218,7 @@ mod tests {
             error.to_string(),
             "failed to reset recording: monitor rejected the request: reset denied"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -251,7 +251,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("recording state could not be confirmed"));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         assert_eq!(
             observed
                 .into_iter()
@@ -296,7 +296,7 @@ mod tests {
         .to_string();
         assert!(error.contains("recording state could not be confirmed"));
         assert!(error.contains("Also failed to stop recording: monitor rejected the request: cleanup stop denied"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -329,7 +329,7 @@ mod tests {
             error.to_string(),
             "failed to start recording: monitor rejected the request: timed start denied"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -365,7 +365,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("failed to capture snapshot"));
         assert!(message.contains("failed to stop recording"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 }

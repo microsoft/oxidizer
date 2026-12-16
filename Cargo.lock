@@ -2009,6 +2009,7 @@ dependencies = [
  "rustls",
  "seatbelt",
  "templated_uri",
+ "testing",
  "tick",
  "tokio",
  "tokio-native-tls",
@@ -2646,6 +2647,7 @@ dependencies = [
  "libc",
  "observed",
  "process_health",
+ "testing",
  "tick",
  "tokio",
  "tower",
@@ -3103,6 +3105,7 @@ dependencies = [
  "string-interner",
  "string_cache",
  "symbol_table",
+ "testing",
  "ustr",
 ]
 
@@ -4002,6 +4005,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "testing",
  "thread_aware",
  "tick",
 ]
@@ -4034,6 +4038,7 @@ dependencies = [
  "opentelemetry_sdk",
  "performables",
  "tempfile",
+ "testing",
  "tick",
 ]
 
@@ -4062,6 +4067,7 @@ dependencies = [
  "opentelemetry_sdk",
  "performables",
  "static_assertions",
+ "testing",
 ]
 
 [[package]]
@@ -5000,6 +5006,7 @@ dependencies = [
  "libc",
  "seismograph",
  "seismograph_rallocator",
+ "testing",
  "windows-sys 0.101.0",
 ]
 
@@ -5649,6 +5656,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "testing",
  "windows-sys 0.101.0",
 ]
 
@@ -5670,6 +5678,7 @@ dependencies = [
  "seismograph_runtime",
  "serde_json",
  "tempfile",
+ "testing",
 ]
 
 [[package]]
@@ -5702,6 +5711,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "tempfile",
+ "testing",
  "windows-sys 0.101.0",
 ]
 

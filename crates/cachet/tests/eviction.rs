@@ -11,11 +11,10 @@
 // docs/tracing-tests.md.
 testing::init_tracing!();
 
-use std::time::Duration;
+use std::sync::mpsc;
 
 use cachet::{Cache, CacheEntry};
 use serial_test::serial;
-use testing::TEST_TIMEOUT;
 use testing::tracing_logs::write_to_stdout_and_buffer;
 use tick::Clock;
 
@@ -24,41 +23,47 @@ use tick::Clock;
 #[cfg_attr(miri, ignore)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial]
-async fn memory_size_eviction_emits_telemetry() {
+async fn memory_size_eviction_wires_telemetry_callback() {
     // moka runs the eviction listener on its own background task / worker thread,
     // so a thread-local subscriber (`set_default`) won't see those events. The
     // global capture bridge routes every thread's events into one buffer; this
     // test owns its own test binary, so process-global capture is safe here.
     let capture = write_to_stdout_and_buffer();
+    let (evicted, eviction) = mpsc::channel();
 
     let clock = Clock::new_tokio();
     let cache: Cache<String, i32> = Cache::builder::<String, i32>(clock)
         .name("eviction-test")
         .enable_logs()
-        .memory_with(|b| b.max_capacity(2).with_eviction_telemetry())
+        .memory_with(|builder| {
+            builder
+                .max_capacity(2)
+                .eviction_policy(cachet_memory::policy::EvictionPolicy::lru())
+                .with_eviction_telemetry()
+                .on_eviction(move |_key, _value, cause| {
+                    if cause == cachet_memory::RemovalCause::Size {
+                        let _ = evicted.send(());
+                    }
+                })
+        })
         .build();
 
-    // Drive enough churn to force size-based evictions. Moka's housekeeping
-    // runs periodically (and as a side effect of cache operations), so we keep
-    // exercising the cache while waiting for an eviction event to surface.
-    let deadline = std::time::Instant::now() + TEST_TIMEOUT;
-    let mut i: i32 = 0;
-    while std::time::Instant::now() < deadline {
-        for _ in 0..256 {
-            cache.insert(format!("k{i}"), CacheEntry::new(i)).await.unwrap();
-            i += 1;
-        }
-        if capture
+    // A fixed churn exceeds Moka's pending-operation flush boundary and deterministically invokes
+    // its listener through ordinary cache operations, without relying on elapsed wall-clock time.
+    for i in 0..128_i32 {
+        cache.insert(format!("k{i}"), CacheEntry::new(i)).await.unwrap();
+    }
+
+    // Moka's listener runs on its maintenance worker. The user-facing listener is invoked by
+    // the same callback dispatch as cachet's removal observer, so receiving here proves that
+    // callback completed without exposing Moka's private maintenance control.
+    testing::recv_with_watchdog(&eviction).unwrap();
+    assert!(
+        capture
             .snapshot()
             .iter()
-            .any(|line| line.contains(cachet::telemetry::attributes::EVENT_EVICTION))
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!(
-        "expected `{}` event after exceeding max_capacity; captured output:\n{}",
+            .any(|line| line.contains(cachet::telemetry::attributes::EVENT_EVICTION)),
+        "the cachet removal observer must emit `{}`; captured output:\n{}",
         cachet::telemetry::attributes::EVENT_EVICTION,
         capture.snapshot().join("\n")
     );

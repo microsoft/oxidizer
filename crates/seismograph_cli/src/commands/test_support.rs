@@ -4,7 +4,7 @@
 use std::io::{self, Read as _};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use seismograph_protocol::discovery::Directory;
 use seismograph_protocol::io::MonitorIo;
@@ -12,8 +12,6 @@ use seismograph_protocol::message::{RecordingConfiguration, RecordingPolicy, Req
 use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint};
 use seismograph_protocol::transport::{Connection, Listener};
 use seismograph_protocol::{read_request, write_response};
-
-const FIXTURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) fn fixture() -> (MonitorIo, MonitorDescriptor, Listener) {
     let (io, _) = MonitorIo::new_mocked();
@@ -45,17 +43,44 @@ pub(super) fn serve(listener: Listener, conversations: Vec<Vec<(u64, Response)>>
 }
 
 pub(super) fn accept_bounded(listener: &Listener) -> Connection {
-    let deadline = Instant::now() + FIXTURE_TIMEOUT;
+    accept_bounded_while(listener, || false)
+}
+
+pub(super) fn accept_bounded_while(listener: &Listener, mut should_abort: impl FnMut() -> bool) -> Connection {
+    let deadline = if testing::is_mutation_testing() {
+        None
+    } else {
+        Some(Instant::now() + testing::TEST_TIMEOUT)
+    };
     loop {
+        assert!(!should_abort(), "client worker finished before connecting");
         match listener.accept() {
-            Ok(stream) => return stream,
+            Ok(connection) => return connection,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "client did not connect for the scripted conversation");
-                thread::sleep(Duration::from_millis(1));
+                if let Some(deadline) = deadline {
+                    assert!(Instant::now() < deadline, "client did not connect for the scripted conversation");
+                }
+                thread::yield_now();
             }
             Err(error) => panic!("scripted accept failed: {error}"),
         }
     }
+}
+
+pub(super) fn recv_worker<T>(receiver: &performables::sync::channel::Receiver<T>) -> T {
+    if testing::is_mutation_testing() {
+        receiver.recv().expect("fixture did not complete")
+    } else {
+        receiver.recv_timeout(testing::TEST_TIMEOUT).expect("fixture did not complete")
+    }
+}
+
+pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
+    testing::execute_or_terminate_process(move || {
+        while !condition() {
+            thread::yield_now();
+        }
+    });
 }
 
 pub(super) fn read_request_bounded(stream: &Connection) -> Result<(u64, Request), seismograph_protocol::Error> {
@@ -64,7 +89,7 @@ pub(super) fn read_request_bounded(stream: &Connection) -> Result<(u64, Request)
     let worker = thread::spawn(move || {
         let _ = completed.send(read_request(&mut reader));
     });
-    let result = completion.recv_timeout(FIXTURE_TIMEOUT);
+    let result = testing::recv_with_watchdog(&completion);
     if result.is_err() {
         let _ = stream.close();
     }
@@ -80,7 +105,7 @@ fn read_to_end_bounded(stream: &Connection) -> io::Result<Vec<u8>> {
         let result = reader.read_to_end(&mut trailing).map(|_| trailing);
         let _ = completed.send(result);
     });
-    let result = completion.recv_timeout(FIXTURE_TIMEOUT);
+    let result = testing::recv_with_watchdog(&completion);
     if result.is_err() {
         let _ = stream.close();
     }
@@ -93,7 +118,6 @@ pub(super) fn serve_script(
     conversations: Vec<Vec<(u64, Response)>>,
     disconnect_after_hello: bool,
 ) -> (Requests, thread::JoinHandle<()>) {
-    listener.set_nonblocking(true).unwrap();
     let (sender, receiver) = mpsc::channel();
     let worker = thread::spawn(move || {
         let mut requests = Vec::new();

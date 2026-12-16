@@ -534,7 +534,8 @@ impl<T> PanicAwareCell<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
 
     use thread_aware::Relocator;
 
@@ -611,20 +612,33 @@ mod tests {
         assert!(group.is_empty(), "Map should be empty after single call completes");
 
         // Multiple concurrent calls should clean up after all complete
-        let futures: Vec<_> = (0..10)
-            .map(|_| {
-                group.execute("key2", || async {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    "Result".to_string()
-                })
-            })
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let mut leader = Box::pin(group.execute("key2", || async move {
+            gate.await.unwrap();
+            "Result".to_string()
+        }));
+        let mut followers: Vec<_> = (0..9)
+            .map(|_| Box::pin(group.execute("key2", || async { "Unreachable".to_string() })))
             .collect();
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut leader).poll(&mut context).is_pending());
+        for follower in &mut followers {
+            assert!(follower.as_mut().poll(&mut context).is_pending());
+        }
 
         // While in flight, map should have an entry
         assert_eq!(group.len(), 1);
 
-        for fut in futures {
-            assert_eq!(fut.await, Ok("Result".to_string()));
+        release.send(()).unwrap();
+        assert!(matches!(
+            leader.as_mut().poll(&mut context),
+            Poll::Ready(Ok(ref value)) if value == "Result"
+        ));
+        for follower in &mut followers {
+            assert!(matches!(
+                follower.as_mut().poll(&mut context),
+                Poll::Ready(Ok(ref value)) if value == "Result"
+            ));
         }
 
         assert!(group.is_empty(), "Map should be empty after all concurrent calls complete");

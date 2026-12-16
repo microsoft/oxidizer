@@ -311,16 +311,21 @@ mod tests {
     #[test]
     fn wait_rechecks_the_word_and_wakes_without_lost_notifications() {
         let word = AtomicU32::new(0);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+        testing::execute_or_terminate_process(|| {
+            std::thread::scope(|scope| {
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                let wait_word = &word;
+                scope.spawn(move || {
+                    started_tx.send(()).unwrap();
+                    wait(wait_word, 0);
+                });
+                testing::recv_with_watchdog(&started_rx).unwrap();
                 word.store(1, Ordering::Release);
                 wake_one(std::ptr::from_ref(&word).cast());
             });
+            assert_eq!(word.load(Ordering::Acquire), 1);
+            // A notification that preceded wait must not send this caller to sleep.
             wait(&word, 0);
         });
-        assert_eq!(word.load(Ordering::Acquire), 1);
-        // A notification that preceded wait must not send this caller to sleep.
-        wait(&word, 0);
     }
 }

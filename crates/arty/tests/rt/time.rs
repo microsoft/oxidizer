@@ -72,12 +72,12 @@ fn controlled_timer_callback_submission_wakes_bound_worker() {
         })),
         registration: Some(timer_registered),
     });
-    let worker_thread = registration.recv_timeout(testing::TEST_TIMEOUT).unwrap();
+    let worker_thread = testing::recv_with_watchdog(&registration).unwrap();
     let control_thread = thread::current().id();
 
     control.advance(CONTROLLED_TIMER_STEP);
 
-    let observed_threads = completion.recv_timeout(testing::TEST_TIMEOUT);
+    let observed_threads = testing::recv_with_watchdog(&completion);
     runtime.stop().unwrap();
 
     assert_eq!(

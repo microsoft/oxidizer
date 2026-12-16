@@ -29,7 +29,6 @@ use opentelemetry_sdk::logs::{LogProcessor, LoggerProviderBuilder, SdkLogRecord}
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 use performables::arc::{Arc, Arc as PerformablesArc};
-use performables::sync::channel as mpsc;
 use performables::sync::mutex::Mutex;
 use testing::execute_or_abandon;
 use tick::SimpleClock;
@@ -835,8 +834,8 @@ fn flush_sends_saved_records_before_returning_provider_error() {
 fn sample_runs_while_sampler_flush_runs() {
     struct PausedFlush {
         sampler: SaveUntilFlush,
-        paused_sender: mpsc::Sender<()>,
-        resume_receiver: Mutex<Option<mpsc::Receiver<()>>>,
+        paused_sender: std::sync::mpsc::Sender<()>,
+        resume_receiver: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
     impl LogSampler for PausedFlush {
@@ -856,8 +855,8 @@ fn sample_runs_while_sampler_flush_runs() {
     }
 
     let probe = LogProbe::default();
-    let (paused_sender, paused_receiver) = mpsc::unbounded();
-    let (resume_sender, resume_receiver) = mpsc::unbounded();
+    let (paused_sender, paused_receiver) = std::sync::mpsc::channel();
+    let (resume_sender, resume_receiver) = std::sync::mpsc::channel();
     let sampler = PausedFlush {
         sampler: SaveUntilFlush::new(&probe),
         paused_sender,
@@ -872,7 +871,7 @@ fn sample_runs_while_sampler_flush_runs() {
 
     thread::scope(|scope| {
         let flush = scope.spawn(|| sink.flush());
-        paused_receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        testing::recv_with_watchdog(&paused_receiver).unwrap();
 
         // A time limit turns sampling that waits for the paused flush into a test failure instead of a hang.
         let emitting_sink = sink.clone();
