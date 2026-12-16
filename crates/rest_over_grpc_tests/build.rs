@@ -3,16 +3,18 @@
 
 #![forbid(unsafe_code)]
 
-//! Generates the static router and service fixtures used by benchmarks.
+//! Generates the static routers exercised by this crate's benchmark and tests.
 //!
-//! The benchmark router comes from `bench_routes.rs`. The custom library service
-//! fixture backs the generation benchmarks and the crate's OpenAPI coverage.
+//! Both are produced from route tables with `rest_over_grpc::build::generate_router`
+//! (no `.proto`, no `prost`): a large GitHub-like table (`bench_routes.rs`) for
+//! the `grs_router_vs_matchit` benchmark and its smoke test, and a small table of
+//! tricky routing cases for the correctness tests.
 
 use std::path::PathBuf;
 use std::{env, fs};
 
 use http_path_template::{Grammar, PathTemplate};
-use rest_over_grpc::build::{DescriptorOptions, Generator, HttpRule, OpenApiInfo, ServiceDefinition, generate_router};
+use rest_over_grpc::build::{DescriptorOptions, Generator, HttpRule, OpenApiInfo, ServiceDefinition, compile_fds, generate_router};
 use routerama::HttpMethod;
 
 include!("bench_routes.rs");
@@ -30,14 +32,100 @@ fn main() {
     let bench_router = generate_router(rules);
     fs::write(out_dir.join("bench_router.rs"), bench_router.to_string()).expect("writing the benchmark router succeeds");
 
+    let coverage_table: &[(&str, &str, &str)] = &[
+        ("SystemConfig", "GET", "/v1/system/config"),
+        ("TenantSettings", "GET", "/v1/{tenant}/settings"),
+        ("GetBook", "GET", "/v1/books/{book}"),
+        ("ArchiveBook", "POST", "/v1/books/{book}:archive"),
+        ("GetItem", "GET", "/v1/items/{item.id}"),
+        ("GetTree", "GET", "/v1/tree/{path=**}"),
+        ("GetFixedPrefix", "GET", "/v1/lookup/{name=items/*}"),
+        ("SearchShelf", "GET", "/v1/search/{name=shelves/*}"),
+        ("GetX", "GET", "/v1/x"),
+        ("GetXY", "GET", "/v1/x/y"),
+    ];
+    let mut coverage_rules = Vec::new();
+    for (rpc, method, pattern) in coverage_table {
+        let http = http_method(method).expect("known HTTP method in the coverage route table");
+        let template = PathTemplate::parse(pattern, Grammar::default()).expect("coverage route templates parse cleanly");
+        coverage_rules.push(HttpRule::new(*rpc, http, template));
+    }
+    let coverage_router = generate_router(coverage_rules);
+    fs::write(out_dir.join("coverage_router.rs"), coverage_router.to_string()).expect("writing the coverage router succeeds");
+
+    // Each pipeline emits `transcoder.rest.rs`, so their output directories must differ.
     let proto_dir = manifest.join("proto");
+    build_tonic_bridge(&proto_dir, &out_dir.join("tonic_bridge"));
+    build_bridge_path_fixture(&proto_dir, &out_dir.join("bridge_path_fixture"));
     build_custom(&proto_dir, &out_dir.join("custom"));
 
     println!("cargo:rerun-if-changed=bench_routes.rs");
+    println!("cargo:rerun-if-changed=proto/greeter.proto");
+    println!("cargo:rerun-if-changed=proto/bridge_paths.proto");
+    println!("cargo:rerun-if-changed=proto/other.proto");
     println!("cargo:rerun-if-changed=proto/library.proto");
     println!("cargo:rerun-if-changed=proto/google/api/annotations.proto");
     println!("cargo:rerun-if-changed=proto/google/api/http.proto");
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// Compiles a generated bridge whose acronym-bearing service uses both a
+/// same-name package message and a cross-package message.
+fn build_bridge_path_fixture(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
+    fs::create_dir_all(out_dir).expect("the bridge path fixture output directory is created");
+
+    let mut compiler = protox::Compiler::new([proto_dir]).expect("protox compiler initializes");
+    compiler.include_imports(true);
+    compiler.open_file("bridge_paths.proto").expect("the bridge path fixture compiles");
+    let descriptor_bytes = compiler.encode_file_descriptor_set();
+
+    tonic_prost_build::configure()
+        .build_client(false)
+        .build_server(true)
+        .build_transport(false)
+        .out_dir(out_dir)
+        .compile_fds(compiler.file_descriptor_set())
+        .expect("tonic generates the bridge path fixture");
+
+    pbjson_build::Builder::new()
+        .register_descriptors(&descriptor_bytes)
+        .expect("pbjson registers the bridge path fixture descriptors")
+        .out_dir(out_dir)
+        .build(&[".bridge_paths", ".other"])
+        .expect("pbjson generates the bridge path fixture serde impls");
+
+    compile_fds(&descriptor_bytes, out_dir).expect("the bridge path fixture REST code is written");
+}
+
+/// The tonic-bridge modality: the greeter service.
+///
+/// `tonic` generates the messages and the `greeter_server::Greeter` server
+/// trait; `rest_over_grpc::build` then emits the REST trait + transcoder and the
+/// guarded `tonic` bridge (on by default).
+fn build_tonic_bridge(proto_dir: &std::path::Path, out_dir: &std::path::Path) {
+    fs::create_dir_all(out_dir).expect("the tonic_bridge output directory is created");
+
+    let mut compiler = protox::Compiler::new([proto_dir]).expect("protox compiler initializes");
+    compiler.include_imports(true);
+    compiler.open_file("greeter.proto").expect("the greeter proto compiles");
+    let descriptor_bytes = compiler.encode_file_descriptor_set();
+
+    tonic_prost_build::configure()
+        .build_client(false)
+        .build_server(true)
+        .build_transport(false)
+        .out_dir(out_dir)
+        .compile_fds(compiler.file_descriptor_set())
+        .expect("tonic generates the messages and server trait");
+
+    pbjson_build::Builder::new()
+        .register_descriptors(&descriptor_bytes)
+        .expect("pbjson registers the descriptors")
+        .out_dir(out_dir)
+        .build(&[".greeter"])
+        .expect("pbjson generates the serde impls");
+
+    compile_fds(&descriptor_bytes, out_dir).expect("the http annotations decode and the generated REST service code is written");
 }
 
 /// The custom-handler modality: the library service.
