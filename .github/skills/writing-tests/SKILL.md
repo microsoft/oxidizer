@@ -55,6 +55,14 @@ Follow these rules when the tests need shared support:
 Do not compile a shared helper module under `tests/` into multiple integration
 test binaries. Use a shared support crate instead.
 
+Prefer a dedicated `publish = false` `foo_testing` crate, or `private-test-util`
+on a private crate, over merging integration test binaries with different
+feature requirements. Merge integration test binaries only when all consumers
+have the exact same Cargo `required-features`. Do not gate test cases in an
+integration test binary with `#[cfg(feature = "...")]`, because this hides
+skipped tests when the feature is disabled. Declare feature requirements with
+Cargo `[[test]] required-features` instead.
+
 Never let conditionally compiled test-only code alter unconditional production
 behavior.
 
