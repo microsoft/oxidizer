@@ -43,7 +43,6 @@ typeid = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true }
-insta = { workspace = true }
 regex = { workspace = true, features = ["unicode-perl"] }
 testing = { path = "../testing" }
 tokio = { workspace = true, features = [

@@ -7,7 +7,9 @@ use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 
 use fetch_options::SocketOptions;
+use http::Uri;
 use hyper_util::client::legacy::connect::HttpConnector as NativeConnector;
+use tower_service::Service;
 
 thread_local! {
     static OBSERVED: Cell<Option<SocketOptions>> = const { Cell::new(None) };
@@ -58,6 +60,20 @@ impl Deref for HttpConnector {
 impl DerefMut for HttpConnector {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.inner
+    }
+}
+
+impl Service<Uri> for HttpConnector {
+    type Response = <NativeConnector as Service<Uri>>::Response;
+    type Error = <NativeConnector as Service<Uri>>::Error;
+    type Future = <NativeConnector as Service<Uri>>::Future;
+
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Uri) -> Self::Future {
+        self.inner.call(req)
     }
 }
 

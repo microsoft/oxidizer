@@ -5,35 +5,30 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
-use std::path::{Path, PathBuf};
+use std::io::Write as _;
+use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 
-fn fixture() -> PathBuf {
-    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args([
-            "build",
-            "--quiet",
-            "--jobs",
-            "2",
-            "--package",
-            "metabench",
-            "--example",
-            "native_probe_contracts",
-            "--message-format=json",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|message| {
-            (message["target"]["name"] == "native_probe_contracts")
-                .then(|| message["executable"].as_str().map(PathBuf::from))
-                .flatten()
-        })
-        .unwrap()
+const CHILD_FLAG: &str = "--metabench-probe-contract";
+
+static TEST_OPTIONS: OnceLock<TestOptions> = OnceLock::new();
+
+struct TestOptions {
+    require_untracked: bool,
+    ordering: bool,
+    panic_workload: bool,
+}
+
+fn event(value: &str) {
+    if let Some(path) = std::env::var_os("METABENCH_TEST_LIFECYCLE") {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .expect("open lifecycle log");
+        writeln!(file, "{value}").expect("write lifecycle log");
+    }
 }
 
 fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], expected: &str) {
@@ -42,6 +37,7 @@ fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], ex
     let _ = std::fs::remove_file(&events);
     let mut command = Command::new(executable);
     command
+        .arg(CHILD_FLAG)
         .args(arguments)
         .env("TMPDIR", directory)
         .env("TMP", directory)
@@ -78,17 +74,9 @@ fn assert_rejected(executable: &Path, directory: &Path, arguments: &[String], ex
     );
 }
 
-#[test]
-#[cfg_attr(
-    careful,
-    ignore = "spawns a cold cargo build of examples/native_probe_contracts into target/ under cargo careful; covered natively"
-)]
-fn authenticated_workers_reject_malformed_arguments_and_table_indices() {
-    let executable = fixture();
-    let directory = tempfile::Builder::new()
-        .prefix("metabench-protocol-")
-        .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .unwrap();
+fn run_parent() {
+    let executable = std::env::current_exe().unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let base = ["--metabench-probe", "0", "0", "0", "-"].map(String::from);
     let protocol_error = "expected private native probe worker arguments";
     for count in 0..5 {
@@ -103,7 +91,7 @@ fn authenticated_workers_reject_malformed_arguments_and_table_indices() {
         assert_rejected(&executable, directory.path(), &arguments, protocol_error);
     }
     for field in 1..5 {
-        for invalid in ["not-a-number", "-1", "99999999999999999999999999999999999999999"] {
+        for invalid in ["not-a-number", "-1", "99999999999999999999999999999999999999"] {
             let mut arguments = base.clone();
             arguments[field] = invalid.into();
             let expected = invalid.parse::<usize>().unwrap_err().to_string();
@@ -117,9 +105,111 @@ fn authenticated_workers_reject_malformed_arguments_and_table_indices() {
     ] {
         for index in ["1".to_owned(), usize::MAX.to_string()] {
             let mut arguments = base.clone();
-            // The fixture has two native cases, unlike its single group and benchmark.
             arguments[field] = if field == 3 && index == "1" { "2".into() } else { index };
             assert_rejected(&executable, directory.path(), &arguments, expected);
         }
+    }
+}
+
+mod fixture {
+    use std::hint::black_box;
+
+    use super::{TEST_OPTIONS, TestOptions, event};
+
+    fn suite_setup() {
+        TEST_OPTIONS.get_or_init(|| TestOptions {
+            require_untracked: std::env::var_os("METABENCH_TEST_REQUIRE_UNTRACKED").is_some(),
+            ordering: std::env::var_os("METABENCH_TEST_ORDERING").is_some(),
+            panic_workload: std::env::var_os("METABENCH_TEST_PANIC_WORKLOAD").is_some(),
+        });
+        event("suite setup");
+    }
+
+    fn suite_teardown() {
+        event("suite teardown");
+    }
+
+    fn group_setup() {
+        event("group setup");
+    }
+
+    fn group_teardown() {
+        event("group teardown");
+    }
+
+    fn prepare(size: usize) -> Vec<u8> {
+        event("case setup");
+        black_box(vec![1; size])
+    }
+
+    fn cleanup(output: (Vec<u8>, Vec<u8>)) {
+        event("case teardown");
+        assert_eq!(output.0.len(), output.1.len());
+        drop(output);
+        drop(black_box(vec![1; 256]));
+    }
+
+    #[metabench::benchmark(ITER, "contracts", "iterator", gungraun_setup = prepare, gungraun_teardown = cleanup)]
+    #[benches::sizes(iter = [8, 16])]
+    #[cfg_attr(all(), bench::conditional(args = (24), setup = prepare, teardown = cleanup))]
+    #[cfg_attr(any(), bench::disabled(32))]
+    fn allocate(input: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+        let options = TEST_OPTIONS
+            .get()
+            .expect("suite setup initializes test options before workloads run");
+        if options.require_untracked {
+            let session = alloc_tracker::Session::new().no_stdout().no_file();
+            let span = session.operation("untracked").measure_process().iterations(1);
+            drop(black_box(vec![42; 128]));
+            drop(span);
+            for (_, operation) in session.to_report().operations() {
+                assert_eq!(operation.total_allocations_count(), 0);
+                assert_eq!(operation.total_bytes_allocated(), 0);
+            }
+        }
+        if options.ordering {
+            event("workload entry");
+            assert!(!options.panic_workload, "native workload panic");
+        }
+        let output = black_box(vec![42; black_box(input.len())]);
+        if options.ordering {
+            event("workload exit");
+        }
+        (input, output)
+    }
+
+    #[expect(dead_code, reason = "the child branch executes probe adapters without Criterion registration")]
+    #[expect(clippy::panic, reason = "process fixture fails if a probe executes Criterion registration")]
+    fn criterion_benchmarks(_: &mut criterion::Criterion) {
+        panic!("native probes must not execute Criterion registration");
+    }
+
+    metabench::main!(
+        criterion = criterion_benchmarks,
+        gungraun = { setup = suite_setup(); teardown = suite_teardown(); },
+        groups = {
+            CONTRACTS {
+                benchmarks = [ITER],
+                gungraun_setup = group_setup(),
+                gungraun_teardown = group_teardown(),
+            },
+        },
+    );
+}
+
+fn main() {
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some(CHILD_FLAG) {
+        if let Err(error) = metabench::__private::consume_worker_token() {
+            eprintln!("metabench: native benchmark worker authorization failed: {error}");
+            std::process::exit(2);
+        }
+        let arguments = arguments.collect::<Vec<_>>();
+        if let Err(error) = fixture::__metabench_run_probe_with(&arguments) {
+            eprintln!("metabench: native benchmark probe failed: {error}");
+            std::process::exit(2);
+        }
+    } else {
+        run_parent();
     }
 }

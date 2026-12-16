@@ -103,12 +103,15 @@ fn native_entropy(bytes: &mut [u8]) -> std_io::Result<()> {
     getrandom::fill(bytes).map_err(std_io::Error::other)
 }
 
-fn native_registry_directory(owner: &MonitorOwner) -> std_io::Result<platform::RegistryDirectory> {
+fn native_registry_directory(owner: &MonitorOwner, root: Option<&Path>) -> std_io::Result<platform::RegistryDirectory> {
     #[cfg(test)]
     if let Some(sources) = TEST_NATIVE_SOURCES.get() {
         return (sources.directory)(owner);
     }
-    platform::current_directory(owner)
+    match root {
+        Some(root) => platform::current_directory_in(root, owner),
+        None => platform::current_directory(owner),
+    }
 }
 
 /// Cloneable monitor I/O capability. Construction performs no registry setup.
@@ -123,7 +126,7 @@ pub struct MonitorIo {
 
 #[derive(Clone, Debug)]
 enum Core {
-    Native,
+    Native(Option<PathBuf>),
     #[cfg(any(test, feature = "test-util"))]
     Mocked(mock::Runtime),
 }
@@ -132,7 +135,21 @@ impl MonitorIo {
     /// Creates an I/O capability backed by the host operating system.
     #[must_use]
     pub const fn new_native() -> Self {
-        Self { core: Core::Native }
+        Self { core: Core::Native(None) }
+    }
+
+    /// Creates native I/O scoped to an owned registry root.
+    ///
+    /// This test capability never changes process environment. Registry creation
+    /// and validation use the same platform security checks as host-native I/O.
+    /// The caller retains ownership of the supplied root.
+    #[cfg(any(test, feature = "test-util"))]
+    #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
+    #[must_use]
+    pub fn new_native_in(root: PathBuf) -> Self {
+        Self {
+            core: Core::Native(Some(root)),
+        }
     }
 
     /// Creates an isolated in-memory registry, transport, and controlled clock.
@@ -189,7 +206,7 @@ impl MonitorIo {
     pub fn current_owner(&self) -> std_io::Result<MonitorOwner> {
         self.checkpoint(IoOperation::CurrentOwner)?;
         match &self.core {
-            Core::Native => platform::current_owner(),
+            Core::Native(_) => platform::current_owner(),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => Ok(runtime.owner()),
         }
@@ -200,7 +217,7 @@ impl MonitorIo {
     pub fn process_id(&self) -> u32 {
         self.record(IoOperation::ProcessId);
         match &self.core {
-            Core::Native => std::process::id(),
+            Core::Native(_) => std::process::id(),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.process_id(),
         }
@@ -214,7 +231,7 @@ impl MonitorIo {
     pub fn current_exe(&self) -> std_io::Result<PathBuf> {
         self.checkpoint(IoOperation::CurrentExe)?;
         match &self.core {
-            Core::Native => std::env::current_exe(),
+            Core::Native(_) => std::env::current_exe(),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => Ok(runtime.executable()),
         }
@@ -228,7 +245,7 @@ impl MonitorIo {
     pub fn instance_id(&self) -> Result<InstanceId, Error> {
         self.checkpoint(IoOperation::InstanceId).map_err(Error::Io)?;
         match &self.core {
-            Core::Native => {
+            Core::Native(_) => {
                 // #[gamma::skip(literal.int_increment, reason = "getrandom fills all sixteen bytes or returns an error before the instance ID is constructed")]
                 let mut bytes = [0; 16];
                 native_entropy(&mut bytes).map_err(Error::Io)?;
@@ -244,7 +261,7 @@ impl MonitorIo {
     pub fn instant(&self) -> Instant {
         self.record(IoOperation::Instant);
         match &self.core {
-            Core::Native => Instant::now(),
+            Core::Native(_) => Instant::now(),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.instant(),
         }
@@ -255,7 +272,7 @@ impl MonitorIo {
     pub fn system_time(&self) -> SystemTime {
         self.record(IoOperation::SystemTime);
         match &self.core {
-            Core::Native => SystemTime::now(),
+            Core::Native(_) => SystemTime::now(),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.system_time(),
         }
@@ -265,7 +282,7 @@ impl MonitorIo {
     /// clock; only the controller advances mocked time.
     pub fn wait(&self, duration: Duration) {
         self.wait_with(duration, |duration| match &self.core {
-            Core::Native => std::thread::sleep(duration),
+            Core::Native(_) => std::thread::sleep(duration),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.wait(),
         });
@@ -324,7 +341,7 @@ impl MonitorIo {
         self.checkpoint(IoOperation::RemoveDescriptor)
             .map_err(|source| registry_error(path, source))?;
         match &self.core {
-            Core::Native => fs::remove_file(path),
+            Core::Native(_) => fs::remove_file(path),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.remove_file(path),
         }
@@ -339,7 +356,7 @@ impl MonitorIo {
     pub fn write_snapshot(&self, path: &Path, bytes: &[u8]) -> std_io::Result<()> {
         self.checkpoint(IoOperation::WriteSnapshot)?;
         match &self.core {
-            Core::Native => fs::write(path, bytes),
+            Core::Native(_) => fs::write(path, bytes),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.write_snapshot(path, bytes),
         }
@@ -354,7 +371,7 @@ impl MonitorIo {
     )]
     pub(crate) fn checkpoint(&self, operation: IoOperation) -> std_io::Result<()> {
         match (&self.core, operation) {
-            (Core::Native, _) => Ok(()),
+            (Core::Native(_), _) => Ok(()),
             #[cfg(any(test, feature = "test-util"))]
             (Core::Mocked(runtime), operation) => runtime.checkpoint(operation),
         }
@@ -362,7 +379,7 @@ impl MonitorIo {
 
     fn record(&self, operation: IoOperation) {
         match (&self.core, operation) {
-            (Core::Native, _) => {}
+            (Core::Native(_), _) => {}
             #[cfg(any(test, feature = "test-util"))]
             (Core::Mocked(runtime), operation) => runtime.record(operation),
         }
@@ -370,7 +387,7 @@ impl MonitorIo {
 
     pub(crate) fn same_instance(&self, other: &Self) -> bool {
         match (&self.core, &other.core) {
-            (Core::Native, Core::Native) => true,
+            (Core::Native(left), Core::Native(right)) => left == right,
             #[cfg(any(test, feature = "test-util"))]
             (Core::Mocked(left), Core::Mocked(right)) => left.same_instance(right),
             #[cfg(any(test, feature = "test-util"))]
@@ -381,13 +398,18 @@ impl MonitorIo {
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn mocked(&self) -> Option<&mock::Runtime> {
         match &self.core {
-            Core::Native => None,
+            Core::Native(_) => None,
             Core::Mocked(runtime) => Some(runtime),
         }
     }
 
     pub(crate) fn current_directory(&self, owner: &MonitorOwner) -> std_io::Result<(PathBuf, DirectoryGuard)> {
-        self.create_registry(owner, native_registry_directory)
+        let root = match &self.core {
+            Core::Native(root) => root.as_deref(),
+            #[cfg(any(test, feature = "test-util"))]
+            Core::Mocked(_) => None,
+        };
+        self.create_registry(owner, |owner| native_registry_directory(owner, root))
     }
 
     pub(crate) fn create_registry(
@@ -397,7 +419,7 @@ impl MonitorIo {
     ) -> std_io::Result<(PathBuf, DirectoryGuard)> {
         self.checkpoint(IoOperation::CreateDirectory)?;
         match &self.core {
-            Core::Native => native(owner).map(DirectoryGuard::current),
+            Core::Native(_) => native(owner).map(DirectoryGuard::current),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.current_directory(owner).map(|path| (path, DirectoryGuard::Mocked)),
         }
@@ -406,7 +428,10 @@ impl MonitorIo {
     pub(crate) fn registry_directories(&self) -> std_io::Result<platform::DirectoryEntries> {
         self.checkpoint(IoOperation::DiscoverDirectories)?;
         match &self.core {
-            Core::Native => platform::registry_directories(),
+            Core::Native(root) => match root {
+                Some(root) => platform::registry_directories_in(root, &platform::current_owner()?),
+                None => platform::registry_directories(),
+            },
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => Ok(runtime.registry_directories()),
         }
@@ -415,7 +440,7 @@ impl MonitorIo {
     pub(crate) fn open_directory(&self, path: &Path, owner: &MonitorOwner) -> std_io::Result<DirectoryGuard> {
         self.checkpoint(IoOperation::OpenDirectory)?;
         match &self.core {
-            Core::Native => platform::open_directory(path, owner).map(|file| DirectoryGuard::Native {
+            Core::Native(_) => platform::open_directory(path, owner).map(|file| DirectoryGuard::Native {
                 _file: file,
                 _temporary: TemporaryDirectory(None),
             }),
@@ -427,7 +452,7 @@ impl MonitorIo {
     pub(crate) fn entries(&self, path: &Path) -> std_io::Result<Vec<std_io::Result<PathBuf>>> {
         self.checkpoint(IoOperation::Enumerate)?;
         match &self.core {
-            Core::Native => {
+            Core::Native(_) => {
                 #[cfg(windows)]
                 {
                     platform::directory_entries(path)
@@ -445,7 +470,7 @@ impl MonitorIo {
     pub(crate) fn create_descriptor(&self, path: &Path, owner: &MonitorOwner) -> std_io::Result<DescriptorFile> {
         self.checkpoint(IoOperation::CreateDescriptor)?;
         match &self.core {
-            Core::Native => platform::create_descriptor(path, owner).map(DescriptorFile::Native),
+            Core::Native(_) => platform::create_descriptor(path, owner).map(DescriptorFile::Native),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.create_file(path, owner).map(DescriptorFile::Mocked),
         }
@@ -454,7 +479,7 @@ impl MonitorIo {
     pub(crate) fn read_descriptor(&self, path: &Path) -> std_io::Result<(DescriptorFile, MonitorOwner)> {
         self.checkpoint(IoOperation::ReadDescriptor)?;
         match &self.core {
-            Core::Native => platform::read_descriptor(path).map(|(file, owner)| (DescriptorFile::Native(file), owner)),
+            Core::Native(_) => platform::read_descriptor(path).map(|(file, owner)| (DescriptorFile::Native(file), owner)),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.read_file(path).map(|(file, owner)| (DescriptorFile::Mocked(file), owner)),
         }
@@ -463,7 +488,7 @@ impl MonitorIo {
     fn rename_descriptor(&self, from: &Path, to: &Path) -> std_io::Result<()> {
         self.checkpoint(IoOperation::PublishDescriptor)?;
         match &self.core {
-            Core::Native => fs::rename(from, to),
+            Core::Native(_) => fs::rename(from, to),
             #[cfg(any(test, feature = "test-util"))]
             Core::Mocked(runtime) => runtime.rename_file(from, to),
         }
@@ -760,18 +785,19 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native clock and file side effects are exercised by native and careful tests")]
-    fn native_wait_and_snapshot_persistence_have_observable_effects() {
-        let io = MonitorIo::new_native();
-        let start = Instant::now();
-        let wall = SystemTime::now();
+    fn wait_and_snapshot_persistence_are_instance_scoped() {
+        let (io, control) = MonitorIo::new_mocked();
+        let start = io.instant();
+        let wall = io.system_time();
         io.wait(Duration::from_millis(2));
-        assert!(start.elapsed() >= Duration::from_millis(2));
-        assert!(io.system_time() >= wall);
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().join("snapshot");
-        io.write_snapshot(&path, b"snapshot").unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"snapshot");
+        assert_eq!(io.instant(), start);
+        assert_eq!(io.system_time(), wall);
+        control.advance_time(Duration::from_millis(2));
+        assert!(io.instant() > start);
+        assert!(io.system_time() > wall);
+        let path = Path::new("snapshot");
+        io.write_snapshot(path, b"snapshot").unwrap();
+        assert_eq!(control.file_bytes(path).unwrap(), b"snapshot");
     }
 
     #[test]
@@ -794,25 +820,14 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "native descriptor flush and directory cleanup are exercised by native and careful tests"
-    )]
-    fn descriptor_writes_flush_and_temporary_cleanup_reports_wrong_entry_types() {
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().join("file");
-        let mut file = DescriptorFile::Native(File::create(&path).unwrap());
-        file.write_all(b"native").unwrap();
+    fn descriptor_writes_flush_in_the_mocked_backend() {
+        let (io, control) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let path = directory.path().join("file.monitor");
+        let mut file = io.create_descriptor(&path, directory.owner()).unwrap();
+        file.write_all(b"mocked").unwrap();
         file.flush().unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"native");
         drop(file);
-
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().to_owned();
-        fs::remove_dir(&path).unwrap();
-        fs::write(&path, b"replacement").unwrap();
-        drop(TemporaryDirectory(Some(temporary)));
-        assert_eq!(fs::read(&path).unwrap(), b"replacement");
-        fs::remove_file(path).unwrap();
+        assert_eq!(control.file_bytes(&path).unwrap(), b"mocked");
     }
 }

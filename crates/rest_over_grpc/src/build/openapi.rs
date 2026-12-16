@@ -712,16 +712,10 @@ mod tests {
         }
     }
 
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{env, fs, process};
-
     use serde_json::Value;
 
     use super::*;
     use crate::build::{DescriptorOptions, Generator, ServiceDefinition};
-
-    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn message_and_enum_cache_hits_retain_the_exact_preexisting_schema() {
@@ -889,24 +883,7 @@ mod tests {
     }
 
     fn compile_files(files: &[(&str, &str)]) -> Vec<u8> {
-        let suffix = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("openapi_tests")
-            .join(format!("{}-{suffix}", process::id()));
-        fs::create_dir_all(&dir).expect("scratch dir");
-        for (name, source) in files {
-            fs::write(dir.join(name), source).expect("write proto");
-        }
-
-        let annotations = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("proto");
-        let includes = [dir.as_path(), annotations.as_path()];
-        let mut compiler = protox::Compiler::new(includes).expect("compiler");
-        compiler.include_imports(true);
-        for (name, _) in files {
-            compiler.open_file(name).expect("proto compiles");
-        }
-        compiler.encode_file_descriptor_set()
+        crate::build::test_proto::compile_files(files)
     }
 
     fn info() -> OpenApiInfo {

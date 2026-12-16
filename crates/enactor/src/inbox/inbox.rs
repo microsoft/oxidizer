@@ -480,9 +480,9 @@ mod tests {
     /// and checks each step against a model of the inbox. The inbox has no
     /// stream and no timers here. Fixed tests cover those sources.
     ///
-    /// Miri skips this module, because Bolero's generator does not build under
-    /// Miri. The fixed tests above run the same inbox paths under Miri.
-    #[cfg(not(miri))]
+    /// The model remains available under Miri. Ordinary tests use bounded,
+    /// deterministic scripts; optional Bolero campaigns use the same runner.
+    #[expect(unexpected_cfgs, reason = "cargo bolero sets --cfg fuzzing when running fuzz targets")]
     mod generated_scripts {
         use std::collections::VecDeque;
         use std::num::NonZeroUsize;
@@ -490,8 +490,10 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::Ordering;
         use std::task::{Context as TaskContext, Poll, Waker};
+        #[cfg(fuzzing)]
         use std::time::Duration;
 
+        #[cfg(fuzzing)]
         use bolero::TypeGenerator;
 
         use super::super::REQUESTS_PER_RECEIVE;
@@ -502,14 +504,16 @@ mod tests {
         /// the yield out.
         const MAX_STEPS: usize = 32;
 
-        #[derive(Clone, Debug, TypeGenerator)]
+        #[derive(Clone, Debug)]
+        #[cfg_attr(fuzzing, derive(TypeGenerator))]
         struct Script {
             /// Picks a mailbox capacity from 1 to 4.
             capacity: u8,
             steps: Vec<Step>,
         }
 
-        #[derive(Clone, Copy, Debug, TypeGenerator)]
+        #[derive(Clone, Copy, Debug)]
+        #[cfg_attr(fuzzing, derive(TypeGenerator))]
         enum Step {
             /// A sender puts the next value in the mailbox with `try_send`.
             Send,
@@ -660,13 +664,41 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(miri, ignore = "Bolero reads its corpus from files, which Miri isolation blocks")]
+        fn bounded_scripts_match_the_inbox_model() {
+            for capacity_index in 0_u8..4 {
+                let capacity = usize::from(capacity_index + 1);
+                let full_mailbox = (0..=capacity)
+                    .map(|_| Step::Send)
+                    .chain(std::iter::repeat_n(Step::Recv, capacity))
+                    .collect();
+                run(&Script {
+                    capacity: capacity_index,
+                    steps: full_mailbox,
+                });
+
+                for (stop, close) in [(false, false), (false, true), (true, false), (true, true)] {
+                    for count in [62, 63, 64] {
+                        run(&Script {
+                            capacity: capacity_index,
+                            steps: vec![
+                                Step::Recv,
+                                Step::Request { stop, count, close },
+                                Step::Send,
+                                Step::Recv,
+                                Step::CloseMailbox,
+                                Step::Recv,
+                            ],
+                        });
+                    }
+                }
+            }
+        }
+
+        #[cfg(fuzzing)]
+        #[test]
         fn generated_scripts_match_the_inbox_model() {
-            // `cargo test` runs a bounded number of random scripts. A fuzzer
-            // that `cargo bolero test` starts ignores both limits.
             bolero::check!()
-                .with_iterations(1_000)
-                .with_test_time(Duration::from_millis(400))
+                .with_test_time(Duration::from_secs(1))
                 .with_type::<Script>()
                 .for_each(run);
         }

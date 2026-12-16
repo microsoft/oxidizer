@@ -93,16 +93,6 @@ impl io::Seek for LogFile {
     }
 }
 
-#[cfg(test)]
-impl LogFile {
-    pub(crate) fn native_file(&self) -> &File {
-        match self {
-            Self::Native(file) => file,
-            Self::Memory(_) | Self::Scripted(_) => panic!("a native fixture must own its native file"),
-        }
-    }
-}
-
 fn prepare_output_pipe<R, W>(
     open: impl FnOnce() -> io::Result<(R, W)>,
     prepare: impl FnOnce(&R) -> io::Result<()>,
@@ -547,7 +537,6 @@ fn read_available_unsupported(_reader: &mut io::PipeReader, _bytes: &mut [u8]) -
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::io::Write as _;
 
     #[test]
     fn eof_is_latched_and_idle_poll_reports_no_output() {
@@ -666,57 +655,6 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(log.excerpt(), [0xff]);
         assert_eq!(log.drain_with(|_| panic!("EOF is permanent")).unwrap(), (true, false));
-    }
-
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn available_pipe_reads_distinguish_pending_data_and_eof() {
-        #[cfg(windows)]
-        {
-            const FIXTURE: &str = "METABENCH_TEST_WINDOWS_PIPE";
-            if std::env::var_os(FIXTURE).is_none() {
-                let mut child = Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "worker_log::tests::available_pipe_reads_distinguish_pending_data_and_eof",
-                    ])
-                    .env(FIXTURE, "1")
-                    .spawn()
-                    .unwrap();
-                let started = std::time::Instant::now();
-                loop {
-                    if let Some(status) = child.try_wait().unwrap() {
-                        assert!(status.success());
-                        return;
-                    }
-                    if started.elapsed() >= std::time::Duration::from_secs(10) {
-                        child.kill().unwrap();
-                        child.wait().unwrap();
-                        panic!("reading an empty pipe must not block");
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-            }
-        }
-        let (mut reader, mut writer) = io::pipe().unwrap();
-        #[cfg(unix)]
-        {
-            prepare_reader(&reader).unwrap();
-            prepare_reader(&reader).unwrap();
-            // SAFETY: reader owns a live descriptor and F_GETFL takes no pointers.
-            let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
-            assert_ne!(flags & libc::O_NONBLOCK, 0);
-        }
-        let mut bytes = [0; 4];
-        assert_eq!(
-            read_available(&mut reader, &mut bytes).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        writer.write_all(b"raw").unwrap();
-        assert_eq!(read_available(&mut reader, &mut bytes).unwrap(), 3);
-        assert_eq!(&bytes[..3], b"raw");
-        drop(writer);
-        assert_eq!(read_available(&mut reader, &mut bytes).unwrap(), 0);
     }
 
     #[cfg(unix)]

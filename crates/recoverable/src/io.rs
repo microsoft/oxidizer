@@ -89,12 +89,59 @@ mod tests {
     use testing::ALL_ERROR_KINDS;
 
     use super::*;
+    use crate::RecoveryKind;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn from_io_error_kind() {
-        let classifications: Vec<_> = ALL_ERROR_KINDS.iter().map(|&kind| (kind, RecoveryInfo::from(kind))).collect();
+        let expected = [
+            (ErrorKind::WouldBlock, RecoveryKind::Retry),
+            (ErrorKind::TimedOut, RecoveryKind::Retry),
+            (ErrorKind::ConnectionReset, RecoveryKind::Retry),
+            (ErrorKind::ConnectionAborted, RecoveryKind::Retry),
+            (ErrorKind::NotConnected, RecoveryKind::Retry),
+            (ErrorKind::ConnectionRefused, RecoveryKind::Retry),
+            (ErrorKind::AddrInUse, RecoveryKind::Retry),
+            (ErrorKind::AddrNotAvailable, RecoveryKind::Retry),
+            (ErrorKind::BrokenPipe, RecoveryKind::Retry),
+            (ErrorKind::Interrupted, RecoveryKind::Retry),
+            (ErrorKind::StaleNetworkFileHandle, RecoveryKind::Retry),
+            (ErrorKind::ResourceBusy, RecoveryKind::Retry),
+            (ErrorKind::HostUnreachable, RecoveryKind::Unavailable),
+            (ErrorKind::NetworkUnreachable, RecoveryKind::Unavailable),
+            (ErrorKind::NetworkDown, RecoveryKind::Unavailable),
+            (ErrorKind::NotFound, RecoveryKind::Never),
+            (ErrorKind::PermissionDenied, RecoveryKind::Never),
+            (ErrorKind::AlreadyExists, RecoveryKind::Never),
+            (ErrorKind::InvalidData, RecoveryKind::Never),
+            (ErrorKind::InvalidInput, RecoveryKind::Never),
+            (ErrorKind::UnexpectedEof, RecoveryKind::Never),
+            (ErrorKind::WriteZero, RecoveryKind::Never),
+            (ErrorKind::Unsupported, RecoveryKind::Never),
+            (ErrorKind::OutOfMemory, RecoveryKind::Unavailable),
+            (ErrorKind::NotADirectory, RecoveryKind::Never),
+            (ErrorKind::IsADirectory, RecoveryKind::Never),
+            (ErrorKind::DirectoryNotEmpty, RecoveryKind::Never),
+            (ErrorKind::ReadOnlyFilesystem, RecoveryKind::Never),
+            (ErrorKind::StorageFull, RecoveryKind::Unavailable),
+            (ErrorKind::NotSeekable, RecoveryKind::Never),
+            (ErrorKind::QuotaExceeded, RecoveryKind::Retry),
+            (ErrorKind::FileTooLarge, RecoveryKind::Never),
+            (ErrorKind::ExecutableFileBusy, RecoveryKind::Retry),
+            (ErrorKind::Deadlock, RecoveryKind::Retry),
+            (ErrorKind::CrossesDevices, RecoveryKind::Never),
+            (ErrorKind::TooManyLinks, RecoveryKind::Never),
+            (ErrorKind::InvalidFilename, RecoveryKind::Never),
+            (ErrorKind::ArgumentListTooLong, RecoveryKind::Never),
+            (ErrorKind::Other, RecoveryKind::Never),
+        ];
 
-        insta::assert_debug_snapshot!(classifications);
+        assert_eq!(expected.len(), ALL_ERROR_KINDS.len(), "every I/O error kind needs an expectation");
+        for &kind in ALL_ERROR_KINDS {
+            let (_, classification) = expected
+                .iter()
+                .find(|(expected_kind, _)| *expected_kind == kind)
+                .unwrap_or_else(|| panic!("missing I/O error kind expectation: {kind:?}"));
+            assert_eq!(RecoveryInfo::from(kind).kind(), *classification, "{kind:?}");
+        }
     }
 }
