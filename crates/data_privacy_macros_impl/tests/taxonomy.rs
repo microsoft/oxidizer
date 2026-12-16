@@ -144,7 +144,10 @@ fn test_taxonomy_impl_invalid_syn_parse() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn test_success() {
     let args = quote! { tax };
     let input = quote! {
