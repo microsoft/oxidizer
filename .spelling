@@ -2,6 +2,10 @@
 doctests
 executables
 subprocesses
+lossily
+retune
+unvisited
+vtables
 ACL
 IPC
 UID

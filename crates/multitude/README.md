@@ -111,7 +111,7 @@ arbitrary DSTs.
 |**`&mut T` access**|✅|✅|when uniquely owned|when uniquely owned|
 |**Can outlive the arena**|❌|✅|✅|✅|
 |**Shared strong count**|none|none|non-atomic|atomic|
-|**Cross-thread *sharing***|❌|❌|❌ (`!Send`)|✅ (`T: Send + Sync`)|
+|**Cross-thread *sharing***|✅ for scoped `&Alloc<T>` when `T: Sync`|❌ (detached owner)|❌ (`!Send`)|✅ (`T: Send + Sync`)|
 |**Width (64-bit)**|1 word (sized); fat ref for DSTs|8 bytes; 16 for vtable metadata|8 bytes; 16 for vtable metadata|8 bytes; 16 for vtable metadata|
 
 The cheapest option is [`Alloc<T>`][__link23]: an owning handle whose lifetime
@@ -186,10 +186,12 @@ drop(v); // The vec drop runs here, freeing its heap buffer.
 ```
 
 Although [`Arena`][__link32] itself is `!Sync`, it is [`Send`][__link33] when its allocator is:
-an arena with no outstanding borrows can be moved between threads. Eligible handles can also
-be moved independently; an [`Alloc`][__link34] remains borrowed from its arena, while
-escape-capable smart pointers do not. For cross-thread *sharing* of an
-individual value, allocate an [`Arc`][__link35] and `.clone()` it across threads.
+an arena with no outstanding borrows can be moved between threads. Eligible
+handles can also be moved independently; an [`Alloc`][__link34] remains borrowed from
+its arena, while escape-capable smart pointers do not. A shared `&Alloc<T>`
+can be used across threads when `T: Sync` and all uses remain within the
+arena borrow. To clone a detached owner for cross-thread sharing, allocate
+an [`Arc`][__link35] and clone it across threads.
 
 ## Collections
 
@@ -460,15 +462,15 @@ including a custom DST with a trait-object tail.
 |-------|-----------|
 |`std` *(default)*|Enables [`std::io::Write`][__link87] on [`Vec<u8>`][__link88] for use with `write!`, `std::io::copy`, `serde_json::to_writer`, and similar. Disable for `#![no_std]` environments (the crate still requires `alloc`).|
 |`stats`|Enables runtime instrumentation counters returned by `Arena::stats`. Disable for the tightest allocation throughput when you don’t need observability.|
-|`serde`|Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through [`de::DeserializeIn`][__link89] and [`Arena::deserialize`][__link90]. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire).|
-|`serde_json`|Implies `serde` and adds [`Arena::deserialize_json`][__link91] convenience methods with trailing-input checks and optional resource limits.|
+|`serde`|Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through `DeserializeIn` and `Arena::deserialize`. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire).|
+|`serde_json`|Implies `serde` and adds [`Arena::deserialize_json`][__link89] convenience methods with trailing-input checks and optional resource limits.|
 |`dst`|Enables the `dst` module for constructing true dynamically-sized types and trait objects in the arena via the `Arena::alloc_dst_*` families.|
-|`utf16`|Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, [`Utf16String`][__link92], and [`format_utf16!`][__link93]) backed by the [`widestring`][__link94] crate. Lengths are counted in `u16` elements.|
-|`zerocopy`|Provides [`ZerocopyView`][__link95] for safe zero-initialized allocation of types implementing [`zerocopy::FromZeros`][__link96]. Access via [`Arena::zerocopy()`][__link97].|
-|`bytemuck`|Provides [`BytemuckView`][__link98] for safe zero-initialized allocation of types implementing [`bytemuck::Zeroable`][__link99]. Access via [`Arena::bytemuck()`][__link100].|
-|`bytes`|Adds [`From`][__link101] conversions from [`Arc<[u8]>`][__link102] and [`Arc<str>`][__link103] into [`bytes::Bytes`][__link104], enabling zero-copy integration with the Tokio / Hyper async ecosystem.|
-|`bytesbuf`|Implements [`bytesbuf::mem::Memory`][__link105] directly on [`Arena`][__link106], so that [`BytesBuf`][__link107] buffers can be backed by arena chunks. Implies `std`.|
-|`hashbrown`|Lets [`Arena`][__link108] back [`hashbrown`][__link109] collections via [`Arena::alloc_hash_map`][__link110], [`Arena::alloc_hash_map_with_capacity`][__link111], [`Arena::alloc_set`][__link112], and [`Arena::alloc_set_with_capacity`][__link113].|
+|`utf16`|Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, `Utf16String`, and `format_utf16!`) backed by the [`widestring`][__link90] crate. Lengths are counted in `u16` elements.|
+|`zerocopy`|Provides [`ZerocopyView`][__link91] for safe zero-initialized allocation of types implementing [`zerocopy::FromZeros`][__link92]. Access via [`Arena::zerocopy()`][__link93].|
+|`bytemuck`|Provides [`BytemuckView`][__link94] for safe zero-initialized allocation of types implementing [`bytemuck::Zeroable`][__link95]. Access via [`Arena::bytemuck()`][__link96].|
+|`bytes`|Adds [`From`][__link97] conversions from [`Arc<[u8]>`][__link98] and [`Arc<str>`][__link99] into [`bytes::Bytes`][__link100], enabling zero-copy integration with the Tokio / Hyper async ecosystem.|
+|`bytesbuf`|Implements [`bytesbuf::mem::Memory`][__link101] directly on [`Arena`][__link102], so that [`BytesBuf`][__link103] buffers can be backed by arena chunks. Implies `std`.|
+|`hashbrown`|Lets [`Arena`][__link104] back [`hashbrown`][__link105] collections via [`Arena::alloc_hash_map`][__link106], [`Arena::alloc_hash_map_with_capacity`][__link107], [`Arena::alloc_set`][__link108], and [`Arena::alloc_set_with_capacity`][__link109].|
 
 
 <hr/>
@@ -476,25 +478,21 @@ including a custom DST with a trait-object tail.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/multitude">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbsPDWt438bisbkMh3Rx2B2aMbx5_CJ_u4DrMbgrz6oBHPzfdhZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjCCaW11bHRpdHVkZWYwLjE2LjCCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbZiXmW8fLlAobWbx430m42LwbY8pwO_xJO9EbjngZCBbnMVBhZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjCCaW11bHRpdHVkZWYwLjE2LjCCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
  [__link0]: https://docs.rs/multitude/0.16.0/multitude/?search=Alloc
  [__link1]: https://docs.rs/multitude/0.16.0/multitude/?search=Arc
  [__link10]: https://docs.rs/multitude/0.16.0/multitude/?search=vec::Vec
- [__link100]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::bytemuck
- [__link101]: https://doc.rust-lang.org/stable/std/convert/trait.From.html
- [__link102]: https://docs.rs/multitude/0.16.0/multitude/?search=Arc
- [__link103]: https://docs.rs/multitude/0.16.0/multitude/?search=Arc
- [__link104]: https://docs.rs/bytes/1.12.1/bytes/?search=Bytes
- [__link105]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=mem::Memory
- [__link106]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena
- [__link107]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
- [__link108]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena
- [__link109]: https://crates.io/crates/hashbrown
+ [__link100]: https://docs.rs/bytes/1.12.1/bytes/?search=Bytes
+ [__link101]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=mem::Memory
+ [__link102]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena
+ [__link103]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
+ [__link104]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena
+ [__link105]: https://crates.io/crates/hashbrown
+ [__link106]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_hash_map
+ [__link107]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_hash_map_with_capacity
+ [__link108]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_set
+ [__link109]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_set_with_capacity
  [__link11]: https://docs.rs/multitude/0.16.0/multitude/?search=strings::format
- [__link110]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_hash_map
- [__link111]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_hash_map_with_capacity
- [__link112]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_set
- [__link113]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::alloc_set_with_capacity
  [__link12]: https://github.com/microsoft/oxidizer/blob/main/crates/multitude/docs/BUMPALO.md
  [__link13]: https://crates.io/crates/bumpalo
  [__link14]: https://github.com/microsoft/oxidizer/blob/main/crates/multitude/docs/PERF.md
@@ -579,15 +577,15 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link86]: `coerce!`
  [__link87]: https://doc.rust-lang.org/stable/std/?search=io::Write
  [__link88]: https://docs.rs/multitude/0.16.0/multitude/?search=vec::Vec
- [__link89]: https://docs.rs/multitude/0.16.0/multitude/?search=de::DeserializeIn
+ [__link89]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::deserialize_json
  [__link9]: https://docs.rs/multitude/0.16.0/multitude/?search=strings::Utf16String
- [__link90]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::deserialize
- [__link91]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::deserialize_json
- [__link92]: https://docs.rs/multitude/0.16.0/multitude/?search=strings::Utf16String
- [__link93]: https://docs.rs/multitude/0.16.0/multitude/?search=strings::format_utf16
- [__link94]: https://crates.io/crates/widestring
- [__link95]: https://docs.rs/multitude/0.16.0/multitude/?search=zerocopy::ZerocopyView
- [__link96]: https://docs.rs/zerocopy/0.8.63/zerocopy/?search=FromZeros
- [__link97]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::zerocopy
- [__link98]: https://docs.rs/multitude/0.16.0/multitude/?search=bytemuck::BytemuckView
- [__link99]: https://docs.rs/bytemuck/1.25.2/bytemuck/?search=Zeroable
+ [__link90]: https://crates.io/crates/widestring
+ [__link91]: https://docs.rs/multitude/0.16.0/multitude/?search=zerocopy::ZerocopyView
+ [__link92]: https://docs.rs/zerocopy/0.8.63/zerocopy/?search=FromZeros
+ [__link93]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::zerocopy
+ [__link94]: https://docs.rs/multitude/0.16.0/multitude/?search=bytemuck::BytemuckView
+ [__link95]: https://docs.rs/bytemuck/1.25.2/bytemuck/?search=Zeroable
+ [__link96]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena::bytemuck
+ [__link97]: https://doc.rust-lang.org/stable/std/convert/trait.From.html
+ [__link98]: https://docs.rs/multitude/0.16.0/multitude/?search=Arc
+ [__link99]: https://docs.rs/multitude/0.16.0/multitude/?search=Arc

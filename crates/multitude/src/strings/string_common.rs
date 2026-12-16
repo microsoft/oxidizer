@@ -59,6 +59,8 @@ macro_rules! impl_arena_string_common {
             }
 
             /// Returns `true` if this string has a length of zero.
+            ///
+            /// An empty string can retain capacity reserved by earlier writes.
             #[must_use]
             #[inline]
             pub const fn is_empty(&self) -> bool {
@@ -95,9 +97,10 @@ macro_rules! impl_arena_string_common {
                 self.inner.try_reserve(additional)
             }
 
-            #[doc = concat!("Reserve exactly enough capacity for `additional` ", $units, ".")]
+            #[doc = concat!("Ensure capacity for `len + additional` ", $units, ".")]
             ///
-            /// This omits the amortized-growth slack of [`Self::reserve`].
+            /// This does not shrink existing capacity. On growth, it avoids the
+            /// amortized-growth slack of [`Self::reserve`].
             #[inline]
             pub fn reserve_exact(&mut self, additional: usize) {
                 self.inner.reserve_exact(additional);

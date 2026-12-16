@@ -3,8 +3,9 @@
 
 //! Arena-backed UTF-8 and UTF-16 string builders.
 //!
-//! [`String`] stores valid UTF-8 and mirrors the common mutation operations of
-//! [`std::string::String`]. Create one through
+//! [`String`] and [`Utf16String`] are arena-backed builders for UTF-8 and
+//! UTF-16 text. [`String`] mirrors the common mutation operations of
+//! [`std::string::String`]. Create a UTF-8 builder through
 //! [`Arena::alloc_string`](crate::Arena::alloc_string),
 //! [`Arena::alloc_string_with_capacity`](crate::Arena::alloc_string_with_capacity),
 //! or [`format!`]. The optional
@@ -12,8 +13,9 @@
 //! native UTF-16 construction without an intermediate UTF-8 allocation.
 //!
 //! Both builders borrow their arena and grow using arena-backed vectors.
-//! Operations preserve their encoding invariant; APIs that accept indices
-//! require UTF-8 byte boundaries or UTF-16 code-unit boundaries as documented.
+//! Operations preserve their encoding invariant. Offsets count UTF-8 bytes or
+//! UTF-16 code units. When an operation requires a character boundary, the
+//! offset must not split a multibyte UTF-8 sequence or a UTF-16 surrogate pair.
 //! Invalid boundaries panic, while fallible growth methods return
 //! [`crate::AllocError`]. Freezing a builder into an arena smart pointer can
 //! reuse its storage without copying.

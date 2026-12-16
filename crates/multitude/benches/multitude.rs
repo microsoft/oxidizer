@@ -34,8 +34,11 @@ mod serde_shared;
 mod teardown_shared;
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::borrow::{Borrow, BorrowMut};
 use std::hint::black_box;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::rc::Rc as StdRc;
 use std::time::{Duration, Instant};
 
 use alloc_common as common;
@@ -224,7 +227,7 @@ macro_rules! arena_only_benchmark {
     ($const_name:ident, $fn_name:ident, $group:literal, $label:literal, $setup:expr, $hot:path) => {
         #[metabench::benchmark($const_name, $group, $label)]
         #[bench::run(std::boxed::Box::new($setup))]
-        fn $fn_name<S: std::borrow::BorrowMut<Arena>>(mut state: S) -> ((), S) {
+        fn $fn_name<S: BorrowMut<Arena>>(mut state: S) -> ((), S) {
             $hot(state.borrow_mut());
             ((), state)
         }
@@ -235,7 +238,7 @@ macro_rules! bump_only_benchmark {
     ($const_name:ident, $fn_name:ident, $group:literal, $label:literal, $hot:path) => {
         #[metabench::benchmark($const_name, $group, $label)]
         #[bench::run(std::boxed::Box::new(common::warm_bump()))]
-        fn $fn_name<S: std::borrow::BorrowMut<bumpalo::Bump>>(mut state: S) -> ((), S) {
+        fn $fn_name<S: BorrowMut<bumpalo::Bump>>(mut state: S) -> ((), S) {
             $hot(state.borrow_mut());
             ((), state)
         }
@@ -246,7 +249,7 @@ macro_rules! arena_collect_benchmark {
     ($const_name:ident, $fn_name:ident, $group:literal, $label:literal, $ty:ty, $count:expr, $hot:path) => {
         #[metabench::benchmark($const_name, $group, $label)]
         #[bench::run(std::boxed::Box::new(common::setup_arena_out::<$ty>($count)))]
-        fn $fn_name<S: std::borrow::BorrowMut<(Arena, Vec<$ty>)>>(mut state: S) -> ((), S) {
+        fn $fn_name<S: BorrowMut<(Arena, Vec<$ty>)>>(mut state: S) -> ((), S) {
             let (arena, out) = state.borrow_mut();
             $hot(arena, out);
             ((), state)
@@ -258,7 +261,7 @@ macro_rules! arena_words_collect_benchmark {
     ($const_name:ident, $fn_name:ident, $group:literal, $label:literal, $ty:ty, $hot:path) => {
         #[metabench::benchmark($const_name, $group, $label)]
         #[bench::run(std::boxed::Box::new(common::setup_arena_words_out::<$ty>()))]
-        fn $fn_name<S: std::borrow::BorrowMut<(Arena, Vec<String>, Vec<$ty>)>>(mut state: S) -> ((), S) {
+        fn $fn_name<S: BorrowMut<(Arena, Vec<String>, Vec<$ty>)>>(mut state: S) -> ((), S) {
             let (arena, words, out) = state.borrow_mut();
             $hot(arena, words, out);
             ((), state)
@@ -270,7 +273,7 @@ macro_rules! arena_slice_input_benchmark {
     ($const_name:ident, $fn_name:ident, $group:literal, $label:literal, $count:expr, $hot:path) => {
         #[metabench::benchmark($const_name, $group, $label)]
         #[bench::run(std::boxed::Box::new(common::setup_arena_slices($count)))]
-        fn $fn_name<S: std::borrow::BorrowMut<(Arena, Vec<[u64; common::SLICE_LEN]>)>>(mut state: S) -> ((), S) {
+        fn $fn_name<S: BorrowMut<(Arena, Vec<[u64; common::SLICE_LEN]>)>>(mut state: S) -> ((), S) {
             let (arena, slices) = state.borrow_mut();
             $hot(arena, slices);
             ((), state)
@@ -282,7 +285,7 @@ macro_rules! arena_slice_collect_benchmark {
     ($const_name:ident, $fn_name:ident, $group:literal, $label:literal, $ty:ty, $count:expr, $hot:path) => {
         #[metabench::benchmark($const_name, $group, $label)]
         #[bench::run(std::boxed::Box::new(common::setup_arena_slices_out::<$ty>($count)))]
-        fn $fn_name<S: std::borrow::BorrowMut<(Arena, Vec<[u64; common::SLICE_LEN]>, Vec<$ty>)>>(mut state: S) -> ((), S) {
+        fn $fn_name<S: BorrowMut<(Arena, Vec<[u64; common::SLICE_LEN]>, Vec<$ty>)>>(mut state: S) -> ((), S) {
             let (arena, slices, out) = state.borrow_mut();
             $hot(arena, slices, out);
             ((), state)
@@ -343,7 +346,7 @@ arena_collect_benchmark!(
     alloc_u64_alloc_uninit_box,
     "criterion_alloc/alloc_u64",
     "alloc_uninit_box",
-    Box<std::mem::MaybeUninit<u64>>,
+    Box<MaybeUninit<u64>>,
     common::N,
     common::alloc_uninit_box
 );
@@ -352,7 +355,7 @@ arena_collect_benchmark!(
     alloc_u64_alloc_zeroed_box,
     "criterion_alloc/alloc_u64",
     "alloc_zeroed_box",
-    Box<std::mem::MaybeUninit<u64>>,
+    Box<MaybeUninit<u64>>,
     common::N,
     common::alloc_zeroed_box
 );
@@ -379,7 +382,7 @@ arena_collect_benchmark!(
     alloc_u64_alloc_uninit_arc,
     "criterion_alloc/alloc_u64",
     "alloc_uninit_arc",
-    Arc<std::mem::MaybeUninit<u64>>,
+    Arc<MaybeUninit<u64>>,
     common::N,
     common::alloc_uninit_arc
 );
@@ -388,7 +391,7 @@ arena_collect_benchmark!(
     alloc_u64_alloc_zeroed_arc,
     "criterion_alloc/alloc_u64",
     "alloc_zeroed_arc",
-    Arc<std::mem::MaybeUninit<u64>>,
+    Arc<MaybeUninit<u64>>,
     common::N,
     common::alloc_zeroed_arc
 );
@@ -415,7 +418,7 @@ arena_collect_benchmark!(
     alloc_u64_alloc_uninit_rc,
     "criterion_alloc/alloc_u64",
     "alloc_uninit_rc",
-    Rc<std::mem::MaybeUninit<u64>>,
+    Rc<MaybeUninit<u64>>,
     common::N,
     common::alloc_uninit_rc
 );
@@ -424,14 +427,14 @@ arena_collect_benchmark!(
     alloc_u64_alloc_zeroed_rc,
     "criterion_alloc/alloc_u64",
     "alloc_zeroed_rc",
-    Rc<std::mem::MaybeUninit<u64>>,
+    Rc<MaybeUninit<u64>>,
     common::N,
     common::alloc_zeroed_rc
 );
 
 #[metabench::benchmark(ALLOC_STR_ALLOC_STR, "criterion_alloc/alloc_str", "alloc_str")]
 #[bench::run(std::boxed::Box::new(common::setup_arena_words()))]
-fn alloc_str_alloc_str<S: std::borrow::BorrowMut<(Arena, Vec<String>)>>(mut owned_input: S) -> ((), S) {
+fn alloc_str_alloc_str<S: BorrowMut<(Arena, Vec<String>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (arena, words) = state;
@@ -442,7 +445,7 @@ fn alloc_str_alloc_str<S: std::borrow::BorrowMut<(Arena, Vec<String>)>>(mut owne
 
 #[metabench::benchmark(ALLOC_STR_BUMPALO_ALLOC_STR, "criterion_alloc/alloc_str", "bumpalo_alloc_str")]
 #[bench::run(std::boxed::Box::new(common::setup_bump_words()))]
-fn alloc_str_bumpalo_alloc_str<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<String>)>>(mut owned_input: S) -> ((), S) {
+fn alloc_str_bumpalo_alloc_str<S: BorrowMut<(bumpalo::Bump, Vec<String>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, words) = state;
@@ -486,9 +489,7 @@ arena_slice_input_benchmark!(
 );
 #[metabench::benchmark(ALLOC_SLICE_BUMPALO_ALLOC_SLICE_COPY, "criterion_alloc/alloc_slice", "bumpalo_alloc_slice_copy")]
 #[bench::run(std::boxed::Box::new(common::setup_bump_slices()))]
-fn alloc_slice_bumpalo_alloc_slice_copy<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<[u64; common::SLICE_LEN]>)>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn alloc_slice_bumpalo_alloc_slice_copy<S: BorrowMut<(bumpalo::Bump, Vec<[u64; common::SLICE_LEN]>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, slices) = state;
@@ -507,9 +508,7 @@ arena_slice_input_benchmark!(
 );
 #[metabench::benchmark(ALLOC_SLICE_BUMPALO_ALLOC_SLICE_CLONE, "criterion_alloc/alloc_slice", "bumpalo_alloc_slice_clone")]
 #[bench::run(std::boxed::Box::new(common::setup_bump_slices()))]
-fn alloc_slice_bumpalo_alloc_slice_clone<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<[u64; common::SLICE_LEN]>)>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn alloc_slice_bumpalo_alloc_slice_clone<S: BorrowMut<(bumpalo::Bump, Vec<[u64; common::SLICE_LEN]>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, slices) = state;
@@ -589,7 +588,7 @@ arena_collect_benchmark!(
     alloc_slice_alloc_uninit_slice_box,
     "criterion_alloc/alloc_slice",
     "alloc_uninit_slice_box",
-    Box<[std::mem::MaybeUninit<u64>]>,
+    Box<[MaybeUninit<u64>]>,
     common::OWNED_SLICE_N,
     common::alloc_uninit_slice_box
 );
@@ -598,7 +597,7 @@ arena_collect_benchmark!(
     alloc_slice_alloc_zeroed_slice_box,
     "criterion_alloc/alloc_slice",
     "alloc_zeroed_slice_box",
-    Box<[std::mem::MaybeUninit<u64>]>,
+    Box<[MaybeUninit<u64>]>,
     common::OWNED_SLICE_N,
     common::alloc_zeroed_slice_box
 );
@@ -643,7 +642,7 @@ arena_collect_benchmark!(
     alloc_slice_alloc_uninit_slice_arc,
     "criterion_alloc/alloc_slice",
     "alloc_uninit_slice_arc",
-    Arc<[std::mem::MaybeUninit<u64>]>,
+    Arc<[MaybeUninit<u64>]>,
     common::OWNED_SLICE_N,
     common::alloc_uninit_slice_arc
 );
@@ -652,7 +651,7 @@ arena_collect_benchmark!(
     alloc_slice_alloc_zeroed_slice_arc,
     "criterion_alloc/alloc_slice",
     "alloc_zeroed_slice_arc",
-    Arc<[std::mem::MaybeUninit<u64>]>,
+    Arc<[MaybeUninit<u64>]>,
     common::OWNED_SLICE_N,
     common::alloc_zeroed_slice_arc
 );
@@ -697,7 +696,7 @@ arena_collect_benchmark!(
     alloc_slice_alloc_uninit_slice_rc,
     "criterion_alloc/alloc_slice",
     "alloc_uninit_slice_rc",
-    Rc<[std::mem::MaybeUninit<u64>]>,
+    Rc<[MaybeUninit<u64>]>,
     common::OWNED_SLICE_N,
     common::alloc_uninit_slice_rc
 );
@@ -706,14 +705,14 @@ arena_collect_benchmark!(
     alloc_slice_alloc_zeroed_slice_rc,
     "criterion_alloc/alloc_slice",
     "alloc_zeroed_slice_rc",
-    Rc<[std::mem::MaybeUninit<u64>]>,
+    Rc<[MaybeUninit<u64>]>,
     common::OWNED_SLICE_N,
     common::alloc_zeroed_slice_rc
 );
 
 #[metabench::benchmark(STRING_BUILDER_ALLOC_STRING, "criterion_alloc/string_builder", "alloc_string")]
 #[bench::run(std::boxed::Box::new(common::setup_arena_words()))]
-fn string_builder_alloc_string<S: std::borrow::BorrowMut<(Arena, Vec<String>)>>(mut owned_input: S) -> ((), S) {
+fn string_builder_alloc_string<S: BorrowMut<(Arena, Vec<String>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (arena, words) = state;
@@ -724,7 +723,7 @@ fn string_builder_alloc_string<S: std::borrow::BorrowMut<(Arena, Vec<String>)>>(
 
 #[metabench::benchmark(STRING_BUILDER_BUMPALO_STRING_NEW_IN, "criterion_alloc/string_builder", "bumpalo_string_new_in")]
 #[bench::run(std::boxed::Box::new(common::setup_bump_words()))]
-fn string_builder_bumpalo_string_new_in<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<String>)>>(mut owned_input: S) -> ((), S) {
+fn string_builder_bumpalo_string_new_in<S: BorrowMut<(bumpalo::Bump, Vec<String>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, words) = state;
@@ -739,7 +738,7 @@ fn string_builder_bumpalo_string_new_in<S: std::borrow::BorrowMut<(bumpalo::Bump
     "alloc_string_with_capacity"
 )]
 #[bench::run(std::boxed::Box::new(common::setup_arena_words_with_len()))]
-fn string_builder_alloc_string_with_capacity<S: std::borrow::BorrowMut<(Arena, Vec<String>, usize)>>(mut owned_input: S) -> ((), S) {
+fn string_builder_alloc_string_with_capacity<S: BorrowMut<(Arena, Vec<String>, usize)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (arena, words, len) = state;
@@ -754,9 +753,7 @@ fn string_builder_alloc_string_with_capacity<S: std::borrow::BorrowMut<(Arena, V
     "bumpalo_string_with_capacity_in"
 )]
 #[bench::run(std::boxed::Box::new(common::setup_bump_words_with_len()))]
-fn string_builder_bumpalo_string_with_capacity_in<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<String>, usize)>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn string_builder_bumpalo_string_with_capacity_in<S: BorrowMut<(bumpalo::Bump, Vec<String>, usize)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, words, len) = state;
@@ -767,7 +764,7 @@ fn string_builder_bumpalo_string_with_capacity_in<S: std::borrow::BorrowMut<(bum
 
 #[metabench::benchmark(VEC_BUILDER_ALLOC_VEC, "criterion_alloc/vec_builder", "alloc_vec")]
 #[bench::run(std::boxed::Box::new(common::setup_arena_ints()))]
-fn vec_builder_alloc_vec<S: std::borrow::BorrowMut<(Arena, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
+fn vec_builder_alloc_vec<S: BorrowMut<(Arena, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (arena, ints) = state;
@@ -778,7 +775,7 @@ fn vec_builder_alloc_vec<S: std::borrow::BorrowMut<(Arena, Vec<i32>)>>(mut owned
 
 #[metabench::benchmark(VEC_BUILDER_BUMPALO_VEC_NEW_IN, "criterion_alloc/vec_builder", "bumpalo_vec_new_in")]
 #[bench::run(std::boxed::Box::new(common::setup_bump_ints()))]
-fn vec_builder_bumpalo_vec_new_in<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
+fn vec_builder_bumpalo_vec_new_in<S: BorrowMut<(bumpalo::Bump, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, ints) = state;
@@ -789,7 +786,7 @@ fn vec_builder_bumpalo_vec_new_in<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<
 
 #[metabench::benchmark(VEC_BUILDER_ALLOC_VEC_WITH_CAPACITY, "criterion_alloc/vec_builder", "alloc_vec_with_capacity")]
 #[bench::run(std::boxed::Box::new(common::setup_arena_ints()))]
-fn vec_builder_alloc_vec_with_capacity<S: std::borrow::BorrowMut<(Arena, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
+fn vec_builder_alloc_vec_with_capacity<S: BorrowMut<(Arena, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (arena, ints) = state;
@@ -804,7 +801,7 @@ fn vec_builder_alloc_vec_with_capacity<S: std::borrow::BorrowMut<(Arena, Vec<i32
     "bumpalo_vec_with_capacity_in"
 )]
 #[bench::run(std::boxed::Box::new(common::setup_bump_ints()))]
-fn vec_builder_bumpalo_vec_with_capacity_in<S: std::borrow::BorrowMut<(bumpalo::Bump, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
+fn vec_builder_bumpalo_vec_with_capacity_in<S: BorrowMut<(bumpalo::Bump, Vec<i32>)>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         let (bump, ints) = state;
@@ -881,16 +878,16 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
     alloc_u64_collect!(
         ALLOC_U64_ALLOC_UNINIT_BOX,
         alloc_u64_alloc_uninit_box,
-        Box<std::mem::MaybeUninit<u64>>,
+        Box<MaybeUninit<u64>>,
         common::N,
-        || common::setup_arena_out::<Box<std::mem::MaybeUninit<u64>>>(common::N)
+        || common::setup_arena_out::<Box<MaybeUninit<u64>>>(common::N)
     );
     alloc_u64_collect!(
         ALLOC_U64_ALLOC_ZEROED_BOX,
         alloc_u64_alloc_zeroed_box,
-        Box<std::mem::MaybeUninit<u64>>,
+        Box<MaybeUninit<u64>>,
         common::N,
-        || common::setup_arena_out::<Box<std::mem::MaybeUninit<u64>>>(common::N)
+        || common::setup_arena_out::<Box<MaybeUninit<u64>>>(common::N)
     );
     alloc_u64_collect!(ALLOC_U64_ALLOC_ARC, alloc_u64_alloc_arc, Arc<u64>, common::N, || {
         common::setup_arena_out::<Arc<u64>>(common::N)
@@ -901,16 +898,16 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
     alloc_u64_collect!(
         ALLOC_U64_ALLOC_UNINIT_ARC,
         alloc_u64_alloc_uninit_arc,
-        Arc<std::mem::MaybeUninit<u64>>,
+        Arc<MaybeUninit<u64>>,
         common::N,
-        || common::setup_arena_out::<Arc<std::mem::MaybeUninit<u64>>>(common::N)
+        || common::setup_arena_out::<Arc<MaybeUninit<u64>>>(common::N)
     );
     alloc_u64_collect!(
         ALLOC_U64_ALLOC_ZEROED_ARC,
         alloc_u64_alloc_zeroed_arc,
-        Arc<std::mem::MaybeUninit<u64>>,
+        Arc<MaybeUninit<u64>>,
         common::N,
-        || common::setup_arena_out::<Arc<std::mem::MaybeUninit<u64>>>(common::N)
+        || common::setup_arena_out::<Arc<MaybeUninit<u64>>>(common::N)
     );
     alloc_u64_collect!(ALLOC_U64_ALLOC_RC, alloc_u64_alloc_rc, Rc<u64>, common::N, || {
         common::setup_arena_out::<Rc<u64>>(common::N)
@@ -921,16 +918,16 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
     alloc_u64_collect!(
         ALLOC_U64_ALLOC_UNINIT_RC,
         alloc_u64_alloc_uninit_rc,
-        Rc<std::mem::MaybeUninit<u64>>,
+        Rc<MaybeUninit<u64>>,
         common::N,
-        || common::setup_arena_out::<Rc<std::mem::MaybeUninit<u64>>>(common::N)
+        || common::setup_arena_out::<Rc<MaybeUninit<u64>>>(common::N)
     );
     alloc_u64_collect!(
         ALLOC_U64_ALLOC_ZEROED_RC,
         alloc_u64_alloc_zeroed_rc,
-        Rc<std::mem::MaybeUninit<u64>>,
+        Rc<MaybeUninit<u64>>,
         common::N,
-        || common::setup_arena_out::<Rc<std::mem::MaybeUninit<u64>>>(common::N)
+        || common::setup_arena_out::<Rc<MaybeUninit<u64>>>(common::N)
     );
     alloc_u64.finish();
 
@@ -1043,13 +1040,13 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
     alloc_slice_generated!(
         ALLOC_SLICE_ALLOC_UNINIT_SLICE_BOX,
         alloc_slice_alloc_uninit_slice_box,
-        Box<[std::mem::MaybeUninit<u64>]>,
+        Box<[MaybeUninit<u64>]>,
         common::OWNED_SLICE_N
     );
     alloc_slice_generated!(
         ALLOC_SLICE_ALLOC_ZEROED_SLICE_BOX,
         alloc_slice_alloc_zeroed_slice_box,
-        Box<[std::mem::MaybeUninit<u64>]>,
+        Box<[MaybeUninit<u64>]>,
         common::OWNED_SLICE_N
     );
     alloc_slice_collect!(
@@ -1079,13 +1076,13 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
     alloc_slice_generated!(
         ALLOC_SLICE_ALLOC_UNINIT_SLICE_ARC,
         alloc_slice_alloc_uninit_slice_arc,
-        Arc<[std::mem::MaybeUninit<u64>]>,
+        Arc<[MaybeUninit<u64>]>,
         common::OWNED_SLICE_N
     );
     alloc_slice_generated!(
         ALLOC_SLICE_ALLOC_ZEROED_SLICE_ARC,
         alloc_slice_alloc_zeroed_slice_arc,
-        Arc<[std::mem::MaybeUninit<u64>]>,
+        Arc<[MaybeUninit<u64>]>,
         common::OWNED_SLICE_N
     );
     alloc_slice_collect!(
@@ -1115,13 +1112,13 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
     alloc_slice_generated!(
         ALLOC_SLICE_ALLOC_UNINIT_SLICE_RC,
         alloc_slice_alloc_uninit_slice_rc,
-        Rc<[std::mem::MaybeUninit<u64>]>,
+        Rc<[MaybeUninit<u64>]>,
         common::OWNED_SLICE_N
     );
     alloc_slice_generated!(
         ALLOC_SLICE_ALLOC_ZEROED_SLICE_RC,
         alloc_slice_alloc_zeroed_slice_rc,
-        Rc<[std::mem::MaybeUninit<u64>]>,
+        Rc<[MaybeUninit<u64>]>,
         common::OWNED_SLICE_N
     );
     alloc_slice.finish();
@@ -1181,14 +1178,19 @@ fn criterion_alloc_benchmarks(criterion: &mut Criterion) {
 
 const ARC_ARRAY_PROPERTIES: usize = 8;
 const ARC_ARRAY_PROPERTY_SIZE: usize = 16;
+/// Holds the Arc and Rc array fixtures at one convenient arena capacity.
+///
+/// The paired setups use the same value so independent tuning cannot change
+/// refill behavior for only one ownership model.
+const ARRAY_ARENA_CAPACITY: usize = 128 * 1024;
 
 type GlobalArcArray = std::sync::Arc<[std::sync::Arc<[u8]>]>;
 type ArenaArcArrayOfArena = Arc<[Arc<[u8]>]>;
 type ArenaArcArrayOfGlobal = Arc<[std::sync::Arc<[u8]>]>;
 
-type GlobalRcArray = std::rc::Rc<[std::rc::Rc<[u8]>]>;
+type GlobalRcArray = StdRc<[StdRc<[u8]>]>;
 type ArenaRcArrayOfArena = Rc<[Rc<[u8]>]>;
-type ArenaRcArrayOfGlobal = Rc<[std::rc::Rc<[u8]>]>;
+type ArenaRcArrayOfGlobal = Rc<[StdRc<[u8]>]>;
 
 fn build_global_arc_array(payload: &[u8]) -> GlobalArcArray {
     let mut properties = Vec::with_capacity(ARC_ARRAY_PROPERTIES);
@@ -1219,7 +1221,7 @@ fn global_arc_properties(payload: &[u8]) -> Vec<std::sync::Arc<[u8]>> {
 }
 
 fn warm_arc_arena() -> Arena {
-    let arena = Arena::builder().with_capacity(128 * 1024).build();
+    let arena = Arena::builder().with_capacity(ARRAY_ARENA_CAPACITY).build();
     let _ = arena.alloc(0_u64);
     let _ = arena.alloc_arc(0_u64);
     arena
@@ -1306,13 +1308,13 @@ fn criterion_arc_array_benchmarks(criterion: &mut Criterion) {
 fn build_global_rc_array(payload: &[u8]) -> GlobalRcArray {
     let mut properties = Vec::with_capacity(ARC_ARRAY_PROPERTIES);
     for _ in 0..ARC_ARRAY_PROPERTIES {
-        properties.push(std::rc::Rc::<[u8]>::from(payload));
+        properties.push(StdRc::<[u8]>::from(payload));
     }
-    std::rc::Rc::from(properties)
+    StdRc::from(properties)
 }
 
-fn build_global_rc_array_from_slice(properties: &[std::rc::Rc<[u8]>]) -> GlobalRcArray {
-    std::rc::Rc::from(properties)
+fn build_global_rc_array_from_slice(properties: &[StdRc<[u8]>]) -> GlobalRcArray {
+    StdRc::from(properties)
 }
 
 fn build_arena_rc_array(arena: &Arena, payload: &[u8]) -> ArenaRcArrayOfArena {
@@ -1323,16 +1325,16 @@ fn build_arena_rc_array(arena: &Arena, payload: &[u8]) -> ArenaRcArrayOfArena {
     properties.try_into_rc_slice().unwrap()
 }
 
-fn build_arena_rc_array_from_slice(arena: &Arena, properties: &[std::rc::Rc<[u8]>]) -> ArenaRcArrayOfGlobal {
+fn build_arena_rc_array_from_slice(arena: &Arena, properties: &[StdRc<[u8]>]) -> ArenaRcArrayOfGlobal {
     arena.alloc_slice_clone_rc(properties)
 }
 
-fn global_rc_properties(payload: &[u8]) -> Vec<std::rc::Rc<[u8]>> {
-    (0..ARC_ARRAY_PROPERTIES).map(|_| std::rc::Rc::<[u8]>::from(payload)).collect()
+fn global_rc_properties(payload: &[u8]) -> Vec<StdRc<[u8]>> {
+    (0..ARC_ARRAY_PROPERTIES).map(|_| StdRc::<[u8]>::from(payload)).collect()
 }
 
 fn warm_rc_arena() -> Arena {
-    let arena = Arena::builder().with_capacity(128 * 1024).build();
+    let arena = Arena::builder().with_capacity(ARRAY_ARENA_CAPACITY).build();
     let _ = arena.alloc(0_u64);
     let _ = arena.alloc_rc(0_u64);
     arena
@@ -1346,11 +1348,11 @@ fn setup_rc_array_arena() -> (Arena, Vec<u8>) {
     (warm_rc_arena(), setup_rc_array_global())
 }
 
-fn setup_rc_array_global_from_slice() -> Vec<std::rc::Rc<[u8]>> {
+fn setup_rc_array_global_from_slice() -> Vec<StdRc<[u8]>> {
     global_rc_properties(&setup_rc_array_global())
 }
 
-fn setup_rc_array_arena_from_slice() -> (Arena, Vec<std::rc::Rc<[u8]>>) {
+fn setup_rc_array_arena_from_slice() -> (Arena, Vec<StdRc<[u8]>>) {
     (warm_rc_arena(), setup_rc_array_global_from_slice())
 }
 
@@ -1371,14 +1373,14 @@ fn rc_array_arena(state: (Arena, Vec<u8>)) -> (ArenaRcArrayOfArena, Arena, Vec<u
 
 #[metabench::benchmark(RC_ARRAY_GLOBAL_FROM_SLICE, "criterion_rc_array/rc_array", "global_from_slice")]
 #[bench::run(setup_rc_array_global_from_slice())]
-fn rc_array_global_from_slice(properties: Vec<std::rc::Rc<[u8]>>) -> (GlobalRcArray, Vec<std::rc::Rc<[u8]>>) {
+fn rc_array_global_from_slice(properties: Vec<StdRc<[u8]>>) -> (GlobalRcArray, Vec<StdRc<[u8]>>) {
     let result = black_box(build_global_rc_array_from_slice(black_box(&properties)));
     (result, properties)
 }
 
 #[metabench::benchmark(RC_ARRAY_ARENA_FROM_SLICE, "criterion_rc_array/rc_array", "arena_from_slice")]
 #[bench::run(setup_rc_array_arena_from_slice())]
-fn rc_array_arena_from_slice(state: (Arena, Vec<std::rc::Rc<[u8]>>)) -> (ArenaRcArrayOfGlobal, Arena, Vec<std::rc::Rc<[u8]>>) {
+fn rc_array_arena_from_slice(state: (Arena, Vec<StdRc<[u8]>>)) -> (ArenaRcArrayOfGlobal, Arena, Vec<StdRc<[u8]>>) {
     let (arena, properties) = state;
     let result = black_box(build_arena_rc_array_from_slice(&arena, black_box(&properties)));
     (result, arena, properties)
@@ -1499,7 +1501,7 @@ fn setup_arena_vs_allocator_system() -> ArenaVsAllocatorSystemState {
 
 #[metabench::benchmark(ARENA_VS_ALLOCATOR_ARENA, "criterion_arena_vs_allocator/arena_vs_allocator", "arena")]
 #[bench::run(std::boxed::Box::new(setup_arena_vs_allocator_arena()))]
-fn arena_vs_allocator_arena<S: std::borrow::BorrowMut<ArenaVsAllocatorArenaState>>(mut owned_input: S) -> ((), S) {
+fn arena_vs_allocator_arena<S: BorrowMut<ArenaVsAllocatorArenaState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         alloc_arena_workload(&state.arena, &state.words, black_box(state.payload.as_slice()));
@@ -1510,7 +1512,7 @@ fn arena_vs_allocator_arena<S: std::borrow::BorrowMut<ArenaVsAllocatorArenaState
 
 #[metabench::benchmark(ARENA_VS_ALLOCATOR_SYSTEM, "criterion_arena_vs_allocator/arena_vs_allocator", "system")]
 #[bench::run(std::boxed::Box::new(setup_arena_vs_allocator_system()))]
-fn arena_vs_allocator_system<S: std::borrow::Borrow<ArenaVsAllocatorSystemState>>(owned_input: S) -> ((), S) {
+fn arena_vs_allocator_system<S: Borrow<ArenaVsAllocatorSystemState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         alloc_system_workload(&state.words, black_box(state.payload.as_slice()));
@@ -1543,6 +1545,11 @@ fn criterion_arena_vs_allocator_benchmarks(criterion: &mut Criterion) {
 
 const DROP_N: usize = 1_000;
 const DROP_SLICE_LEN: usize = 8;
+/// Uses one convenient capacity across drop fixtures.
+///
+/// Owner and payload changes must not also retune the arena setup, because the
+/// group compares their teardown work.
+const DROP_ARENA_CAPACITY: usize = 64 * 1024;
 
 type DroppyT = std::boxed::Box<u64>;
 
@@ -1552,7 +1559,7 @@ fn make_droppy(index: usize) -> DroppyT {
 }
 
 fn setup_drop_box_u64() -> (Vec<Box<u64>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_box(index as u64));
@@ -1561,7 +1568,7 @@ fn setup_drop_box_u64() -> (Vec<Box<u64>>, Arena) {
 }
 
 fn setup_drop_rc_u64() -> (Vec<Rc<u64>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_rc(index as u64));
@@ -1570,7 +1577,7 @@ fn setup_drop_rc_u64() -> (Vec<Rc<u64>>, Arena) {
 }
 
 fn setup_drop_arc_u64() -> (Vec<Arc<u64>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_arc(index as u64));
@@ -1579,7 +1586,7 @@ fn setup_drop_arc_u64() -> (Vec<Arc<u64>>, Arena) {
 }
 
 fn setup_drop_box_droppy() -> (Vec<Box<DroppyT>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_box(make_droppy(index)));
@@ -1588,7 +1595,7 @@ fn setup_drop_box_droppy() -> (Vec<Box<DroppyT>>, Arena) {
 }
 
 fn setup_drop_rc_droppy() -> (Vec<Rc<DroppyT>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_rc(make_droppy(index)));
@@ -1597,7 +1604,7 @@ fn setup_drop_rc_droppy() -> (Vec<Rc<DroppyT>>, Arena) {
 }
 
 fn setup_drop_arc_droppy() -> (Vec<Arc<DroppyT>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_arc(make_droppy(index)));
@@ -1606,7 +1613,7 @@ fn setup_drop_arc_droppy() -> (Vec<Arc<DroppyT>>, Arena) {
 }
 
 fn setup_drop_str_box() -> (Vec<Box<str>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_str_box(format!("word{index}")));
@@ -1615,7 +1622,7 @@ fn setup_drop_str_box() -> (Vec<Box<str>>, Arena) {
 }
 
 fn setup_drop_str_rc() -> (Vec<Rc<str>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_str_rc(format!("word{index}")));
@@ -1624,7 +1631,7 @@ fn setup_drop_str_rc() -> (Vec<Rc<str>>, Arena) {
 }
 
 fn setup_drop_str_arc() -> (Vec<Arc<str>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for index in 0..DROP_N {
         handles.push(arena.alloc_str_arc(format!("word{index}")));
@@ -1633,7 +1640,7 @@ fn setup_drop_str_arc() -> (Vec<Arc<str>>, Arena) {
 }
 
 fn setup_drop_slice_box_u64() -> (Vec<Box<[u64]>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for _ in 0..DROP_N {
         handles.push(arena.alloc_slice_fill_with_box::<u64, _>(DROP_SLICE_LEN, |index| index as u64));
@@ -1642,7 +1649,7 @@ fn setup_drop_slice_box_u64() -> (Vec<Box<[u64]>>, Arena) {
 }
 
 fn setup_drop_slice_rc_u64() -> (Vec<Rc<[u64]>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for _ in 0..DROP_N {
         handles.push(arena.alloc_slice_fill_with_rc::<u64, _>(DROP_SLICE_LEN, |index| index as u64));
@@ -1651,7 +1658,7 @@ fn setup_drop_slice_rc_u64() -> (Vec<Rc<[u64]>>, Arena) {
 }
 
 fn setup_drop_slice_arc_u64() -> (Vec<Arc<[u64]>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for _ in 0..DROP_N {
         handles.push(arena.alloc_slice_fill_with_arc::<u64, _>(DROP_SLICE_LEN, |index| index as u64));
@@ -1660,7 +1667,7 @@ fn setup_drop_slice_arc_u64() -> (Vec<Arc<[u64]>>, Arena) {
 }
 
 fn setup_drop_slice_box_droppy() -> (Vec<Box<[DroppyT]>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for _ in 0..DROP_N {
         handles.push(arena.alloc_slice_fill_with_box::<DroppyT, _>(DROP_SLICE_LEN, make_droppy));
@@ -1669,7 +1676,7 @@ fn setup_drop_slice_box_droppy() -> (Vec<Box<[DroppyT]>>, Arena) {
 }
 
 fn setup_drop_slice_rc_droppy() -> (Vec<Rc<[DroppyT]>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for _ in 0..DROP_N {
         handles.push(arena.alloc_slice_fill_with_rc::<DroppyT, _>(DROP_SLICE_LEN, make_droppy));
@@ -1678,7 +1685,7 @@ fn setup_drop_slice_rc_droppy() -> (Vec<Rc<[DroppyT]>>, Arena) {
 }
 
 fn setup_drop_slice_arc_droppy() -> (Vec<Arc<[DroppyT]>>, Arena) {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     let mut handles = Vec::with_capacity(DROP_N);
     for _ in 0..DROP_N {
         handles.push(arena.alloc_slice_fill_with_arc::<DroppyT, _>(DROP_SLICE_LEN, make_droppy));
@@ -1687,7 +1694,7 @@ fn setup_drop_slice_arc_droppy() -> (Vec<Arc<[DroppyT]>>, Arena) {
 }
 
 fn setup_drop_arena_drop() -> Arena {
-    let arena = Arena::builder().with_capacity(64 * 1024).build();
+    let arena = Arena::builder().with_capacity(DROP_ARENA_CAPACITY).build();
     for index in 0..DROP_N {
         let _ = black_box(arena.alloc(black_box(index as u64)));
     }
@@ -1904,7 +1911,7 @@ fn criterion_drop_benchmarks(criterion: &mut Criterion) {
 
 #[metabench::benchmark(RECORD_BATCH_DECODE_STANDARD_VEC, "multitude_record_batch/decode", "standard_vec")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_decode_standard_vec<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_decode_standard_vec<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         standard_vec_hot_path(&state.input);
@@ -1914,7 +1921,7 @@ fn record_batch_decode_standard_vec<S: std::borrow::Borrow<RecordBatchState>>(ow
 
 #[metabench::benchmark(RECORD_BATCH_DECODE_ARENA_BOX_SLICE, "multitude_record_batch/decode", "arena_box_slice")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_decode_arena_box_slice<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_decode_arena_box_slice<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_box_slice_hot_path(&mut state.arena, &state.input);
@@ -1924,7 +1931,7 @@ fn record_batch_decode_arena_box_slice<S: std::borrow::BorrowMut<RecordBatchStat
 
 #[metabench::benchmark(RECORD_BATCH_DECODE_ARENA_VEC_BASELINE, "multitude_record_batch/decode", "arena_vec_baseline")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_decode_arena_vec_baseline<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_decode_arena_vec_baseline<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_vec_baseline_hot_path(&mut state.arena, &state.input);
@@ -1938,7 +1945,7 @@ fn record_batch_decode_arena_vec_baseline<S: std::borrow::BorrowMut<RecordBatchS
     "standard_vec_unescaped"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_strings_standard_vec_unescaped<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_strings_standard_vec_unescaped<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         standard_vec_hot_path(&state.input);
@@ -1952,7 +1959,7 @@ fn record_batch_strings_standard_vec_unescaped<S: std::borrow::Borrow<RecordBatc
     "standard_vec_escaped"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::escaped_state()))]
-fn record_batch_strings_standard_vec_escaped<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_strings_standard_vec_escaped<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         standard_vec_hot_path(&state.input);
@@ -1962,7 +1969,7 @@ fn record_batch_strings_standard_vec_escaped<S: std::borrow::Borrow<RecordBatchS
 
 #[metabench::benchmark(RECORD_BATCH_STRINGS_ARENA_VEC_UNESCAPED, "multitude_record_batch/strings", "arena_vec_unescaped")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_strings_arena_vec_unescaped<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_strings_arena_vec_unescaped<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_vec_baseline_hot_path(&mut state.arena, &state.input);
@@ -1972,7 +1979,7 @@ fn record_batch_strings_arena_vec_unescaped<S: std::borrow::BorrowMut<RecordBatc
 
 #[metabench::benchmark(RECORD_BATCH_STRINGS_ARENA_VEC_ESCAPED, "multitude_record_batch/strings", "arena_vec_escaped")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::escaped_state()))]
-fn record_batch_strings_arena_vec_escaped<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_strings_arena_vec_escaped<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_vec_baseline_hot_path(&mut state.arena, &state.input);
@@ -1982,7 +1989,7 @@ fn record_batch_strings_arena_vec_escaped<S: std::borrow::BorrowMut<RecordBatchS
 
 #[metabench::benchmark(RECORD_BATCH_REUSE_REPEATED_NO_RESET, "multitude_record_batch/reuse", "repeated_no_reset")]
 #[bench::run(std::boxed::Box::new(reusable_vector_state()))]
-fn record_batch_reuse_repeated_no_reset<S: std::borrow::BorrowMut<ReusableVectorState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_reuse_repeated_no_reset<S: BorrowMut<ReusableVectorState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         repeated_no_reset_iteration(state);
@@ -1992,7 +1999,7 @@ fn record_batch_reuse_repeated_no_reset<S: std::borrow::BorrowMut<ReusableVector
 
 #[metabench::benchmark(RECORD_BATCH_REUSE_RESET_RECREATE, "multitude_record_batch/reuse", "reset_recreate")]
 #[bench::run(std::boxed::Box::new(reset_recreate_state()))]
-fn record_batch_reuse_reset_recreate<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_reuse_reset_recreate<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         reset_recreate_hot_path(&mut state.arena, &state.input);
@@ -2006,7 +2013,7 @@ fn record_batch_reuse_reset_recreate<S: std::borrow::BorrowMut<RecordBatchState>
     "standard_one_in_eight"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_sparse_retention_standard_one_in_eight<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_sparse_retention_standard_one_in_eight<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         sparse_standard_hot_path(&state.input);
@@ -2020,7 +2027,7 @@ fn record_batch_sparse_retention_standard_one_in_eight<S: std::borrow::Borrow<Re
     "arena_one_in_eight"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_sparse_retention_arena_one_in_eight<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_sparse_retention_arena_one_in_eight<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         sparse_arena_hot_path(&mut state.arena, &state.input);
@@ -2034,7 +2041,7 @@ fn record_batch_sparse_retention_arena_one_in_eight<S: std::borrow::BorrowMut<Re
     "eager_sparse_escaped"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::escaped_state()))]
-fn record_batch_lazy_raw_strings_eager_sparse_escaped<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_lazy_raw_strings_eager_sparse_escaped<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         sparse_standard_hot_path(&state.input);
@@ -2048,7 +2055,7 @@ fn record_batch_lazy_raw_strings_eager_sparse_escaped<S: std::borrow::Borrow<Rec
     "lazy_sparse_escaped"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::escaped_state()))]
-fn record_batch_lazy_raw_strings_lazy_sparse_escaped<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_lazy_raw_strings_lazy_sparse_escaped<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         sparse_lazy_standard_hot_path(&state.input);
@@ -2058,7 +2065,7 @@ fn record_batch_lazy_raw_strings_lazy_sparse_escaped<S: std::borrow::Borrow<Reco
 
 #[metabench::benchmark(RECORD_BATCH_ERRORS_MALFORMED_STANDARD, "multitude_record_batch/errors", "malformed_standard")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::malformed_state()))]
-fn record_batch_errors_malformed_standard<S: std::borrow::Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
+fn record_batch_errors_malformed_standard<S: Borrow<RecordBatchState>>(owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow();
         malformed_standard_hot_path(&state.input);
@@ -2068,7 +2075,7 @@ fn record_batch_errors_malformed_standard<S: std::borrow::Borrow<RecordBatchStat
 
 #[metabench::benchmark(RECORD_BATCH_ERRORS_MALFORMED_ARENA, "multitude_record_batch/errors", "malformed_arena")]
 #[bench::run(std::boxed::Box::new(record_batch_shared::malformed_state()))]
-fn record_batch_errors_malformed_arena<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_errors_malformed_arena<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         malformed_arena_hot_path(&mut state.arena, &state.input);
@@ -2082,7 +2089,7 @@ fn record_batch_errors_malformed_arena<S: std::borrow::BorrowMut<RecordBatchStat
     "resource_limited_arena"
 )]
 #[bench::run(std::boxed::Box::new(record_batch_shared::unescaped_state()))]
-fn record_batch_errors_resource_limited_arena<S: std::borrow::BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_errors_resource_limited_arena<S: BorrowMut<RecordBatchState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         resource_limited_hot_path(&mut state.arena, &state.input);
@@ -2096,7 +2103,7 @@ fn record_batch_errors_resource_limited_arena<S: std::borrow::BorrowMut<RecordBa
     "standard_global_select"
 )]
 #[bench::run(std::boxed::Box::new(standard_refresh_state()))]
-fn record_batch_refresh_workload_standard_global_select<S: std::borrow::BorrowMut<StandardRefreshState>>(mut owned_input: S) -> ((), S) {
+fn record_batch_refresh_workload_standard_global_select<S: BorrowMut<StandardRefreshState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         standard_refresh_iteration(state);
@@ -2110,9 +2117,7 @@ fn record_batch_refresh_workload_standard_global_select<S: std::borrow::BorrowMu
     "arena_vec_reset_global_select"
 )]
 #[bench::run(std::boxed::Box::new(arena_vec_refresh_state()))]
-fn record_batch_refresh_workload_arena_vec_reset_global_select<S: std::borrow::BorrowMut<ArenaRefreshState>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn record_batch_refresh_workload_arena_vec_reset_global_select<S: BorrowMut<ArenaRefreshState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_vec_refresh_iteration(state);
@@ -2126,9 +2131,7 @@ fn record_batch_refresh_workload_arena_vec_reset_global_select<S: std::borrow::B
     "arena_each_reset_global_select"
 )]
 #[bench::run(std::boxed::Box::new(arena_each_refresh_state()))]
-fn record_batch_refresh_workload_arena_each_reset_global_select<S: std::borrow::BorrowMut<ArenaRefreshState>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn record_batch_refresh_workload_arena_each_reset_global_select<S: BorrowMut<ArenaRefreshState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_each_refresh_iteration(state);
@@ -2142,9 +2145,7 @@ fn record_batch_refresh_workload_arena_each_reset_global_select<S: std::borrow::
     "arena_raw_each_reset_global_select"
 )]
 #[bench::run(std::boxed::Box::new(arena_raw_each_refresh_state()))]
-fn record_batch_refresh_workload_arena_raw_each_reset_global_select<S: std::borrow::BorrowMut<ArenaRefreshState>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn record_batch_refresh_workload_arena_raw_each_reset_global_select<S: BorrowMut<ArenaRefreshState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_raw_each_refresh_iteration(state);
@@ -2158,9 +2159,7 @@ fn record_batch_refresh_workload_arena_raw_each_reset_global_select<S: std::borr
     "arena_raw_index_reset_global_select"
 )]
 #[bench::run(std::boxed::Box::new(arena_raw_index_refresh_state()))]
-fn record_batch_refresh_workload_arena_raw_index_reset_global_select<S: std::borrow::BorrowMut<ArenaRefreshState>>(
-    mut owned_input: S,
-) -> ((), S) {
+fn record_batch_refresh_workload_arena_raw_index_reset_global_select<S: BorrowMut<ArenaRefreshState>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         arena_raw_index_refresh_iteration(state);
@@ -2358,7 +2357,7 @@ fn criterion_record_batch_benchmarks(criterion: &mut Criterion) {
 
 #[metabench::benchmark(SERDE_TYPED_ARENA_OWNED, "multitude_serde/typed", "arena_owned")]
 #[bench::run(std::boxed::Box::new(arena_output::<SerdeArenaRecord>()))]
-fn serde_typed_arena_owned<S: std::borrow::BorrowMut<ArenaOutput<SerdeArenaRecord>>>(mut owned_input: S) -> ((), S) {
+fn serde_typed_arena_owned<S: BorrowMut<ArenaOutput<SerdeArenaRecord>>>(mut owned_input: S) -> ((), S) {
     {
         let output = owned_input.borrow_mut();
         typed_arena_hot_path(output);
@@ -2368,7 +2367,7 @@ fn serde_typed_arena_owned<S: std::borrow::BorrowMut<ArenaOutput<SerdeArenaRecor
 
 #[metabench::benchmark(SERDE_TYPED_SERDE_JSON_OWNED, "multitude_serde/typed", "serde_json_owned")]
 #[bench::run(std::boxed::Box::new(None::<SerdeStandardRecord>))]
-fn serde_typed_serde_json_owned<S: std::borrow::BorrowMut<Option<SerdeStandardRecord>>>(mut owned_input: S) -> ((), S) {
+fn serde_typed_serde_json_owned<S: BorrowMut<Option<SerdeStandardRecord>>>(mut owned_input: S) -> ((), S) {
     {
         let output = owned_input.borrow_mut();
         typed_standard_hot_path(output);
@@ -2378,7 +2377,7 @@ fn serde_typed_serde_json_owned<S: std::borrow::BorrowMut<Option<SerdeStandardRe
 
 #[metabench::benchmark(SERDE_DYNAMIC_ARENA_VALUE, "multitude_serde/dynamic", "arena_value")]
 #[bench::run(std::boxed::Box::new(arena_output::<multitude::de::Value>()))]
-fn serde_dynamic_arena_value<S: std::borrow::BorrowMut<ArenaOutput<multitude::de::Value>>>(mut owned_input: S) -> ((), S) {
+fn serde_dynamic_arena_value<S: BorrowMut<ArenaOutput<multitude::de::Value>>>(mut owned_input: S) -> ((), S) {
     {
         let output = owned_input.borrow_mut();
         dynamic_arena_hot_path(output);
@@ -2388,7 +2387,7 @@ fn serde_dynamic_arena_value<S: std::borrow::BorrowMut<ArenaOutput<multitude::de
 
 #[metabench::benchmark(SERDE_DYNAMIC_SERDE_JSON_VALUE, "multitude_serde/dynamic", "serde_json_value")]
 #[bench::run(std::boxed::Box::new(None::<serde_json::Value>))]
-fn serde_dynamic_serde_json_value<S: std::borrow::BorrowMut<Option<serde_json::Value>>>(mut owned_input: S) -> ((), S) {
+fn serde_dynamic_serde_json_value<S: BorrowMut<Option<serde_json::Value>>>(mut owned_input: S) -> ((), S) {
     {
         let output = owned_input.borrow_mut();
         dynamic_standard_hot_path(output);
@@ -2398,7 +2397,7 @@ fn serde_dynamic_serde_json_value<S: std::borrow::BorrowMut<Option<serde_json::V
 
 #[metabench::benchmark(SERDE_TYPED_LIFECYCLE_SERDE_JSON, "multitude_serde/typed_lifecycle", "serde_json")]
 #[bench::run(std::boxed::Box::new(()))]
-fn serde_typed_lifecycle_serde_json<S: std::borrow::BorrowMut<()>>(mut owned_input: S) -> ((), S) {
+fn serde_typed_lifecycle_serde_json<S: BorrowMut<()>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         typed_standard_lifecycle(state);
@@ -2408,7 +2407,7 @@ fn serde_typed_lifecycle_serde_json<S: std::borrow::BorrowMut<()>>(mut owned_inp
 
 #[metabench::benchmark(SERDE_TYPED_LIFECYCLE_MULTITUDE, "multitude_serde/typed_lifecycle", "multitude")]
 #[bench::run(std::boxed::Box::new(warm_reset_arena()))]
-fn serde_typed_lifecycle_multitude<S: std::borrow::BorrowMut<Arena>>(mut owned_input: S) -> ((), S) {
+fn serde_typed_lifecycle_multitude<S: BorrowMut<Arena>>(mut owned_input: S) -> ((), S) {
     {
         let arena = owned_input.borrow_mut();
         typed_multitude_lifecycle(arena);
@@ -2418,7 +2417,7 @@ fn serde_typed_lifecycle_multitude<S: std::borrow::BorrowMut<Arena>>(mut owned_i
 
 #[metabench::benchmark(SERDE_TYPED_LIFECYCLE_BUMPALO, "multitude_serde/typed_lifecycle", "bumpalo")]
 #[bench::run(std::boxed::Box::new(warm_serde_bump()))]
-fn serde_typed_lifecycle_bumpalo<S: std::borrow::BorrowMut<bumpalo::Bump>>(mut owned_input: S) -> ((), S) {
+fn serde_typed_lifecycle_bumpalo<S: BorrowMut<bumpalo::Bump>>(mut owned_input: S) -> ((), S) {
     {
         let bump = owned_input.borrow_mut();
         typed_bumpalo_lifecycle(bump);
@@ -2428,7 +2427,7 @@ fn serde_typed_lifecycle_bumpalo<S: std::borrow::BorrowMut<bumpalo::Bump>>(mut o
 
 #[metabench::benchmark(SERDE_BATCH_LIFECYCLE_SERDE_JSON, "multitude_serde/batch_lifecycle", "serde_json")]
 #[bench::run(std::boxed::Box::new(()))]
-fn serde_batch_lifecycle_serde_json<S: std::borrow::BorrowMut<()>>(mut owned_input: S) -> ((), S) {
+fn serde_batch_lifecycle_serde_json<S: BorrowMut<()>>(mut owned_input: S) -> ((), S) {
     {
         let state = owned_input.borrow_mut();
         batch_standard_lifecycle(state);
@@ -2438,7 +2437,7 @@ fn serde_batch_lifecycle_serde_json<S: std::borrow::BorrowMut<()>>(mut owned_inp
 
 #[metabench::benchmark(SERDE_BATCH_LIFECYCLE_MULTITUDE, "multitude_serde/batch_lifecycle", "multitude")]
 #[bench::run(std::boxed::Box::new(warm_reset_arena()))]
-fn serde_batch_lifecycle_multitude<S: std::borrow::BorrowMut<Arena>>(mut owned_input: S) -> ((), S) {
+fn serde_batch_lifecycle_multitude<S: BorrowMut<Arena>>(mut owned_input: S) -> ((), S) {
     {
         let arena = owned_input.borrow_mut();
         batch_multitude_lifecycle(arena);
@@ -2448,7 +2447,7 @@ fn serde_batch_lifecycle_multitude<S: std::borrow::BorrowMut<Arena>>(mut owned_i
 
 #[metabench::benchmark(SERDE_BATCH_LIFECYCLE_BUMPALO, "multitude_serde/batch_lifecycle", "bumpalo")]
 #[bench::run(std::boxed::Box::new(warm_serde_bump()))]
-fn serde_batch_lifecycle_bumpalo<S: std::borrow::BorrowMut<bumpalo::Bump>>(mut owned_input: S) -> ((), S) {
+fn serde_batch_lifecycle_bumpalo<S: BorrowMut<bumpalo::Bump>>(mut owned_input: S) -> ((), S) {
     {
         let bump = owned_input.borrow_mut();
         batch_bumpalo_lifecycle(bump);
@@ -2563,35 +2562,35 @@ macro_rules! teardown_benchmark_count {
     ($count:ident, $standard_const:ident, $standard_fn:ident, $multitude_const:ident, $multitude_fn:ident, $bumpalo_const:ident, $bumpalo_fn:ident, $multitude_reset_const:ident, $multitude_reset_fn:ident, $bumpalo_reset_const:ident, $bumpalo_reset_fn:ident, $label:literal) => {
         #[metabench::benchmark($standard_const, $label, "standard")]
         #[bench::run(std::boxed::Box::new(standard_state::<$count>()))]
-        fn $standard_fn<S: std::borrow::BorrowMut<StandardState<$count>>>(mut state: S) -> ((), S) {
+        fn $standard_fn<S: BorrowMut<StandardState<$count>>>(mut state: S) -> ((), S) {
             free_standard(state.borrow_mut());
             ((), state)
         }
 
         #[metabench::benchmark($multitude_const, $label, "multitude")]
         #[bench::run(std::boxed::Box::new(multitude_state::<$count>()))]
-        fn $multitude_fn<S: std::borrow::BorrowMut<Arena>>(mut arena: S) -> ((), S) {
+        fn $multitude_fn<S: BorrowMut<Arena>>(mut arena: S) -> ((), S) {
             reset_multitude(arena.borrow_mut());
             ((), arena)
         }
 
         #[metabench::benchmark($bumpalo_const, $label, "bumpalo")]
         #[bench::run(std::boxed::Box::new(bumpalo_state::<$count>()))]
-        fn $bumpalo_fn<S: std::borrow::BorrowMut<bumpalo::Bump>>(mut bump: S) -> ((), S) {
+        fn $bumpalo_fn<S: BorrowMut<bumpalo::Bump>>(mut bump: S) -> ((), S) {
             reset_bumpalo(bump.borrow_mut());
             ((), bump)
         }
 
         #[metabench::benchmark($multitude_reset_const, $label, "multitude_reset_allocate")]
         #[bench::run(std::boxed::Box::new(multitude_state::<$count>()))]
-        fn $multitude_reset_fn<S: std::borrow::BorrowMut<Arena>>(mut arena: S) -> ((), S) {
+        fn $multitude_reset_fn<S: BorrowMut<Arena>>(mut arena: S) -> ((), S) {
             reset_allocate_multitude(arena.borrow_mut());
             ((), arena)
         }
 
         #[metabench::benchmark($bumpalo_reset_const, $label, "bumpalo_reset_allocate")]
         #[bench::run(std::boxed::Box::new(bumpalo_state::<$count>()))]
-        fn $bumpalo_reset_fn<S: std::borrow::BorrowMut<bumpalo::Bump>>(mut bump: S) -> ((), S) {
+        fn $bumpalo_reset_fn<S: BorrowMut<bumpalo::Bump>>(mut bump: S) -> ((), S) {
             reset_allocate_bumpalo(bump.borrow_mut());
             ((), bump)
         }

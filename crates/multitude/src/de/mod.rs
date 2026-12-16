@@ -199,6 +199,7 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use allocator_api2::alloc::Allocator;
+use serde::Deserialize;
 use serde::de::{self, DeserializeSeed as _, Deserializer, Error as _, SeqAccess, Visitor};
 
 use crate::{Alloc, Arc, Arena, Box, Cow, Rc, SmartPointerPointee};
@@ -376,7 +377,7 @@ macro_rules! deserialize_via_serde {
                 where
                     D: Deserializer<'de>,
                 {
-                    serde::Deserialize::deserialize(deserializer)
+                    Deserialize::deserialize(deserializer)
                 }
             }
         )+

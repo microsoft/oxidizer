@@ -14,13 +14,17 @@ use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
 
-use super::alloc_prefixed::PREFIX_BYTES;
-use super::alloc_value::acquire_chunk_ref;
-use super::{Arena, ExpectAlloc};
+use crate::arena::ExpectAlloc;
+use crate::arena::alloc_prefixed::PREFIX_BYTES;
+use crate::arena::reserve::SmartReservation;
 use crate::internal::thin_dst::{AtomicStrong, LocalStrong, Strong};
 use crate::strings::{Utf16Str, Utf16String};
-use crate::{AllocError, Arc, Box, Rc};
+use crate::{AllocError, Arc, Arena, Box, Rc};
 
+/// Computes the checked length-prefixed UTF-16 payload layout.
+///
+/// The first result value is the full reservation size. The second is the
+/// alignment required for the payload.
 fn prefixed_utf16_layout(exact: usize) -> Result<(usize, usize), AllocError> {
     let elem_size = mem::size_of::<u16>();
     let elem_align = mem::align_of::<u16>();
@@ -32,6 +36,9 @@ fn prefixed_utf16_layout(exact: usize) -> Result<(usize, usize), AllocError> {
     Ok((total, elem_align))
 }
 
+/// Runs an allocation callback after UTF-16 layout sizing succeeds.
+///
+/// The callback receives the complete reservation size and payload alignment.
 fn with_prefixed_utf16_layout<T>(exact: usize, allocate: impl FnOnce(usize, usize) -> Result<T, AllocError>) -> Result<T, AllocError> {
     let (total, elem_align) = prefixed_utf16_layout(exact)?;
     allocate(total, elem_align)
@@ -39,20 +46,28 @@ fn with_prefixed_utf16_layout<T>(exact: usize, allocate: impl FnOnce(usize, usiz
 
 #[test]
 fn utf16_count_overflow_is_propagated_before_dispatching_any_allocation() {
+    // This first value overflows unit-to-byte multiplication. The second fits
+    // multiplication but overflows when the length prefix is added.
     for exact in [usize::MAX, usize::MAX / 2] {
         assert_eq!(
             with_prefixed_utf16_layout::<()>(exact, |_, _| panic!("overflow cannot dispatch an allocation")),
             Err(AllocError::CAPACITY_OVERFLOW)
         );
     }
+}
+
+#[test]
+fn valid_utf16_layout_is_dispatched() {
     assert_eq!(
         with_prefixed_utf16_layout(7, |total, alignment| Ok((total, alignment))).unwrap(),
         (PREFIX_BYTES + 14, 2)
     );
-    assert_eq!(
-        with_prefixed_utf16_layout::<()>(7, |_, _| Err(AllocError::CAPACITY_OVERFLOW)),
-        Err(AllocError::CAPACITY_OVERFLOW)
-    );
+}
+
+#[test]
+fn utf16_layout_callback_errors_are_forwarded() {
+    let error = AllocError::ALIGNMENT_TOO_LARGE;
+    assert_eq!(with_prefixed_utf16_layout::<()>(7, |_, _| Err(error)), Err(error));
 }
 
 #[test]
@@ -66,6 +81,11 @@ fn utf16_prefix_size_overflow_is_a_recoverable_plan_error() {
 #[cfg_attr(docsrs, doc(cfg(feature = "utf16")))]
 impl<A: Allocator + Clone> Arena<A> {
     /// Copy `s` into a chunk and return an `Arc<Utf16Str>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if layout sizing or allocation fails. Use
+    /// [`Self::try_alloc_utf16_str_arc`] for a fallible variant.
     ///
     /// # Example
     ///
@@ -110,10 +130,15 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: Send + Sync,
     {
-        self.impl_alloc_utf16_str_smart::<AtomicStrong>(s.as_ref().as_slice())
+        self.impl_alloc_utf16_str_smart::<AtomicStrong>(s.as_ref())
     }
 
     /// Copy `s` into a chunk and return an `Rc<Utf16Str>` (non-atomic).
+    ///
+    /// # Panics
+    ///
+    /// Panics if layout sizing or allocation fails. Use
+    /// [`Self::try_alloc_utf16_str_rc`] for a fallible variant.
     ///
     /// # Example
     ///
@@ -152,7 +177,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     #[inline]
     pub fn try_alloc_utf16_str_rc(&self, s: impl AsRef<widestring::Utf16Str>) -> Result<Rc<Utf16Str, A>, AllocError> {
-        self.impl_alloc_utf16_str_smart::<LocalStrong>(s.as_ref().as_slice())
+        self.impl_alloc_utf16_str_smart::<LocalStrong>(s.as_ref())
     }
 
     /// Copy a `u16` code-unit slice into a strong-prefixed chunk allocation and
@@ -160,17 +185,22 @@ impl<A: Allocator + Clone> Arena<A> {
     /// or [`Rc<Utf16Str>`]). The payload is laid out like a `[u16]` slice;
     /// `Utf16Str` reinterprets it (its metadata is the `u16` length).
     #[inline]
-    fn impl_alloc_utf16_str_smart<S: Strong>(&self, units: &[u16]) -> Result<S::Ptr<Utf16Str, A>, AllocError> {
-        let thin = self.impl_alloc_prefixed_shared_arc::<S, u16>(units)?;
-        // SAFETY: `impl_alloc_prefixed_shared_arc` returns a thin pointer to a
-        // `len`-prefixed `[u16]` payload whose chunk prefix holds a strong count
-        // of 1 and whose chunk it took a `+1` on, all within the chunk's first
+    fn impl_alloc_utf16_str_smart<S: Strong>(&self, units: &widestring::Utf16Str) -> Result<S::Ptr<Utf16Str, A>, AllocError> {
+        let thin = self.alloc_strong_prefixed_copy::<S, u16>(units.as_slice())?;
+        // SAFETY: `alloc_strong_prefixed_copy` returns a thin pointer to a
+        // `len`-prefixed `[u16]` payload whose allocation prefix holds a strong
+        // count of 1, and whose hosting chunk it retained separately, all within the chunk's first
         // tile. `Utf16Str` and `[u16]` share that storage layout, so adopting it
         // as `S::Ptr<Utf16Str, A>` is sound — exactly `S::adopt`'s contract.
         Ok(unsafe { S::adopt::<Utf16Str, A>(thin.cast::<u8>()) })
     }
 
     /// Copy `s` into the arena and return a `Box<Utf16Str>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if layout sizing or allocation fails. Use
+    /// [`Self::try_alloc_utf16_str_box`] for a fallible variant.
     ///
     /// # Example
     ///
@@ -220,6 +250,11 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Transcode `s` from UTF-8 to UTF-16 and return an `Arc<Utf16Str>`.
     ///
+    /// # Panics
+    ///
+    /// Panics if layout sizing or allocation fails. Use
+    /// [`Self::try_alloc_utf16_str_arc_from_str`] for a fallible variant.
+    ///
     /// # Example
     ///
     /// ```
@@ -263,10 +298,15 @@ impl<A: Allocator + Clone> Arena<A> {
     where
         A: Send + Sync,
     {
-        self.impl_alloc_utf16_prefixed_from_str_arc::<AtomicStrong>(s.as_ref())
+        self.impl_alloc_utf16_strong_prefixed_from_str::<AtomicStrong>(s.as_ref())
     }
 
     /// Transcode `s` from UTF-8 to UTF-16 and return an `Rc<Utf16Str>` (non-atomic).
+    ///
+    /// # Panics
+    ///
+    /// Panics if layout sizing or allocation fails. Use
+    /// [`Self::try_alloc_utf16_str_rc_from_str`] for a fallible variant.
     ///
     /// # Example
     ///
@@ -305,10 +345,15 @@ impl<A: Allocator + Clone> Arena<A> {
     /// ```
     #[inline]
     pub fn try_alloc_utf16_str_rc_from_str(&self, s: impl AsRef<str>) -> Result<Rc<Utf16Str, A>, AllocError> {
-        self.impl_alloc_utf16_prefixed_from_str_arc::<LocalStrong>(s.as_ref())
+        self.impl_alloc_utf16_strong_prefixed_from_str::<LocalStrong>(s.as_ref())
     }
 
     /// Transcode `s` from UTF-8 to UTF-16 and return a `Box<Utf16Str>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if layout sizing or allocation fails. Use
+    /// [`Self::try_alloc_utf16_str_box_from_str`] for a fallible variant.
     ///
     /// # Example
     ///
@@ -331,7 +376,7 @@ impl<A: Allocator + Clone> Arena<A> {
     /// # Errors
     ///
     /// Returns [`AllocError`] if the backing allocator fails or if the source
-    /// string is too large to allocate.
+    /// string is too large to represent.
     ///
     /// # Example
     ///
@@ -381,7 +426,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails. Use
+    /// Panics if the backing allocator fails or if the requested capacity is
+    /// too large to represent. Use
     /// [`Self::try_alloc_utf16_string_with_capacity`] for a fallible variant.
     ///
     /// # Example
@@ -404,8 +450,8 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if the source
-    /// string is too large to allocate.
+    /// Returns [`AllocError`] if the backing allocator fails or if the
+    /// requested code-unit capacity is too large to represent.
     ///
     /// # Example
     ///
@@ -424,15 +470,12 @@ impl<A: Allocator + Clone> Arena<A> {
         Utf16String::try_with_capacity_in(cap, self)
     }
 
-    /// Shared body for `alloc_utf16_str_arc_from_str` /
-    /// `alloc_utf16_str_box_from_str` (and their `try_*` siblings).
+    /// Transcodes UTF-8 into a boxed UTF-16 payload.
     ///
-    /// Reserves a length-prefixed region (`[usize u16-count][u16 payload]`,
-    /// payload `u16`-aligned, prefix unaligned) sized exactly to hold
-    /// the UTF-16 transcoding of `s`, bumps the chunk's strong refcount
-    /// by one for the new smart pointer, writes the prefix and
-    /// in-place-transcoded `u16`s, and returns a thin `NonNull<u16>` to
-    /// the first payload element.
+    /// This helper owns the length-prefixed Box path. It checks layout, reserves
+    /// the exact transcoded size, retains the chunk, writes the prefix and
+    /// payload, and returns the payload pointer. The strong-prefixed smart owner
+    /// path uses [`Self::impl_alloc_utf16_strong_prefixed_from_str`].
     #[inline(always)]
     fn impl_alloc_utf16_prefixed_from_str(&self, s: &str) -> Result<NonNull<u16>, AllocError> {
         // Precompute the exact UTF-16 length; it cannot exceed `s.len()`.
@@ -444,16 +487,15 @@ impl<A: Allocator + Clone> Arena<A> {
         with_prefixed_utf16_layout(exact, |total, elem_align| {
             loop {
                 if let Some((uninit, chunk_ptr)) = self.current().try_alloc_with_chunk(total, elem_align) {
-                    let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                    let payload = transcode_utf16_into(uninit.as_non_null(), s, exact);
-                    let _ = chunk_ref.forget();
+                    let reservation = SmartReservation::from_current(uninit, self, chunk_ptr);
+                    let payload = reservation.init_with(|uninit| transcode_utf16_into(uninit.as_non_null(), s, exact));
                     return Ok(payload);
                 }
                 if self.is_oversized(total) {
                     return self.alloc_oversized_shared_with(
                         // #[gamma::skip(expr.increment, reason = "The usize prefix plus u16 payload is even; acquire_oversized adds word-minus-one slack and rounds to a word, so increasing this even minimum by one preserves the same rounded payload and allocation result")]
                         total,
-                        |mutator, chunk_ptr| {
+                        |mutator, _chunk_ptr| {
                             let (base, _chunk_unused) = mutator
                                 .try_alloc_with_chunk(
                                     total,
@@ -461,10 +503,8 @@ impl<A: Allocator + Clone> Arena<A> {
                                     elem_align,
                                 )
                                 .expect("dedicated oversized chunk sized to fit utf-16 payload");
-                            let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                            let payload = transcode_utf16_into(base.as_non_null(), s, exact);
-                            let _ = chunk_ref.forget();
-                            payload
+                            let reservation = SmartReservation::from_oversized(base, mutator);
+                            reservation.init_with(|base| transcode_utf16_into(base.as_non_null(), s, exact))
                         },
                     );
                 }
@@ -476,19 +516,16 @@ impl<A: Allocator + Clone> Arena<A> {
         })
     }
 
-    /// Strong-prefixed `Arc<Utf16Str>`
-    /// variant of [`Self::impl_alloc_utf16_prefixed_from_str`]: reserves
-    /// a shared strong count and slice-length prefix, transcodes `s`
-    /// into the `u16` payload, and returns a thin pointer to the first
-    /// payload element.
-    /// Transcode `s` from UTF-8 to UTF-16 into a strong-prefixed chunk
-    /// allocation and adopt it into `S`'s thin UTF-16 string smart pointer.
+    /// Transcodes UTF-8 into a smart UTF-16 owner selected by `S`.
+    ///
+    /// This strong-prefixed path reserves shared ownership state and the slice
+    /// length before transcoding the payload.
     #[inline(always)]
-    fn impl_alloc_utf16_prefixed_from_str_arc<S: Strong>(&self, s: &str) -> Result<S::Ptr<Utf16Str, A>, AllocError> {
-        let thin = self.alloc_utf16_prefixed_from_str_raw::<S>(s)?;
-        // SAFETY: `alloc_utf16_prefixed_from_str_raw` returns a thin pointer to
-        // a `len`-prefixed `[u16]` payload whose chunk prefix holds a strong
-        // count of 1 and whose chunk it took a `+1` on, all within the chunk's
+    fn impl_alloc_utf16_strong_prefixed_from_str<S: Strong>(&self, s: &str) -> Result<S::Ptr<Utf16Str, A>, AllocError> {
+        let thin = self.alloc_utf16_strong_prefixed_from_str_raw::<S>(s)?;
+        // SAFETY: `alloc_utf16_strong_prefixed_from_str_raw` returns a thin pointer to
+        // a `len`-prefixed `[u16]` payload whose allocation prefix holds a
+        // strong count of 1 and whose hosting chunk it retained separately, all within the chunk's
         // first tile. `Utf16Str` shares the `[u16]` storage layout, so adopting
         // it as `S::Ptr<Utf16Str, A>` is sound — exactly `S::adopt`'s contract.
         Ok(unsafe { S::adopt::<Utf16Str, A>(thin.cast::<u8>()) })
@@ -496,9 +533,9 @@ impl<A: Allocator + Clone> Arena<A> {
 
     /// Raw UTF-8→UTF-16 transcode returning the thin `u16` payload pointer
     /// (before adoption). Split out so the single `S::adopt` lives in
-    /// [`Self::impl_alloc_utf16_prefixed_from_str_arc`].
+    /// [`Self::impl_alloc_utf16_strong_prefixed_from_str`].
     #[inline(always)]
-    fn alloc_utf16_prefixed_from_str_raw<S: Strong>(&self, s: &str) -> Result<NonNull<u16>, AllocError> {
+    fn alloc_utf16_strong_prefixed_from_str_raw<S: Strong>(&self, s: &str) -> Result<NonNull<u16>, AllocError> {
         // The exact UTF-16 length cannot exceed `s.len()`.
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Each UTF16 unit count is bounded by the corresponding UTF8 byte count, so every partial sum is bounded by the valid str length")]
         let exact = s
@@ -507,20 +544,17 @@ impl<A: Allocator + Clone> Arena<A> {
             .ok_or(AllocError::CAPACITY_OVERFLOW)?;
         let bytes_needed = super::alloc_prefixed::worst_case_strong_slice_payload::<S, u16>(exact);
         loop {
-            if let Some((uninit, chunk_ptr)) = self.try_reserve_arc_slice::<S, u16>(exact) {
-                let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
-                let payload = uninit.init_from_iter_ptr(s.encode_utf16());
-                let _ = chunk_ref.forget();
+            if let Some(reservation) = self.try_reserve_strong_prefixed_slice::<S, u16>(exact) {
+                let payload = reservation.init_with(|ticket| ticket.init_from_iter_ptr(s.encode_utf16()));
                 return Ok(payload.cast::<u16>());
             }
             if self.is_oversized(bytes_needed) {
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let (ticket, _chunk) = mutator
-                        .try_alloc_arc_slice::<S, u16>(exact)
-                        .expect("dedicated oversized chunk sized to fit utf-16 Arc payload");
-                    let chunk_ref = acquire_chunk_ref::<A>(chunk_ptr);
-                    let payload = ticket.init_from_iter_ptr(s.encode_utf16());
-                    let _ = chunk_ref.forget();
+                        .try_alloc_strong_prefixed_slice::<S, u16>(exact)
+                        .expect("dedicated oversized chunk sized to fit UTF-16 strong-prefixed payload");
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    let payload = reservation.init_with(|ticket| ticket.init_from_iter_ptr(s.encode_utf16()));
                     payload.cast::<u16>()
                 });
             }
@@ -533,7 +567,6 @@ impl<A: Allocator + Clone> Arena<A> {
 /// via `encode_utf16` into the `u16` payload immediately after, and
 /// returns a thin pointer to the first payload element. `exact` must
 /// match `s.chars().map(char::len_utf16).sum()` from a pre-walk.
-#[cfg_attr(not(coverage_nightly), inline(always))]
 #[expect(
     clippy::cast_ptr_alignment,
     reason = "see callers: `base + PREFIX_BYTES` is u16-aligned by construction"

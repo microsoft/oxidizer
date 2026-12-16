@@ -156,7 +156,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Arc<T, A> {
     /// - `thin` must lie within the first `CHUNK_ALIGN` bytes of the
     ///   chunk so the header-from-mask helper recovers the chunk
     ///   address correctly.
-    #[inline]
     pub(crate) unsafe fn from_raw(thin: NonNull<u8>) -> Self {
         Self {
             ptr: thin,
@@ -172,7 +171,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Arc<T, A> {
     /// `thin` and `metadata` must describe the same initialized `T`, and the
     /// allocation must carry the strong-count and chunk references required by
     /// [`Self::from_raw`].
-    #[inline]
     pub(crate) unsafe fn from_raw_with_metadata(thin: NonNull<u8>, metadata: T::Metadata) -> Self {
         Self {
             ptr: thin,
@@ -188,7 +186,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Arc<T, A> {
     /// `strings/str_impls.rs` to retag between `Arc<str>` and
     /// `Arc<[u8]>` without losing the chunk-recovery borrow-stack tag
     /// the smart pointer's `Drop` walks back through.
-    #[inline]
     pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
         self.ptr
     }
@@ -198,9 +195,14 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Arc<T, A> {
     /// # Safety
     ///
     /// No unpinned alias to this allocation may exist or be created.
-    #[inline]
     pub(crate) unsafe fn pin_fresh(this: Self) -> Pin<Self> {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: the caller guarantees that no unpinned alias exists or can
+        // be created. `Arc::get_mut` can expose the pointee only through an
+        // exclusive unpinned owner; moving the handle moves only this handle
+        // metadata and leaves the chunk-resident pointee stationary; final
+        // drop destroys the pointee in place. `unsize_pin` re-pins the owner
+        // before it escapes. Any API that weakens one of these facts requires
+        // revisiting this pin construction.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -287,8 +289,8 @@ impl<T, A: Allocator + Clone> Arc<T, A> {
         // changes pointer metadata without moving the allocation, and the
         // resulting owner is re-pinned before it can escape.
         unsafe {
-            let owner = Pin::into_inner_unchecked(this);
-            Arc::pin_fresh(Self::unsize(owner, coercion))
+            let this = Pin::into_inner_unchecked(this);
+            Arc::pin_fresh(Self::unsize(this, coercion))
         }
     }
 }
@@ -300,14 +302,14 @@ impl<T, A: Allocator + Clone> Arc<MaybeUninit<T>, A> {
     ///
     /// # Safety
     ///
-    /// The `MaybeUninit<T>` must contain a fully-initialized, valid
-    /// `T`. The allocation must come from
+    /// The `MaybeUninit<T>` must contain a fully-initialized, valid `T`. The
+    /// allocation must come from
     /// [`Arena::alloc_uninit_arc`](crate::Arena::alloc_uninit_arc) or
     /// [`Arena::alloc_zeroed_arc`](crate::Arena::alloc_zeroed_arc).
     ///
-    /// If this allocation has clones, every clone must be converted before
-    /// the last handle drops, or a converted `Arc<T>` must be the last handle.
-    /// Otherwise the last `Arc<MaybeUninit<T>>` drops no `T` and leaks it.
+    /// This conversion leaves other handles unchanged. To destroy `T`, a
+    /// converted `Arc<T>` must be the last handle to drop. If an unconverted
+    /// `Arc<MaybeUninit<T>>` drops last, the value is not destroyed.
     ///
     /// ```
     /// use multitude::{Arc, Arena};
@@ -339,16 +341,16 @@ impl<T, A: Allocator + Clone> Arc<[MaybeUninit<T>], A> {
     ///
     /// # Safety
     ///
-    /// Every element of the slice must contain a fully-initialized,
-    /// valid `T`. The allocation must come from
+    /// Every element of the slice must contain a fully-initialized, valid
+    /// `T`. The allocation must come from
     /// [`Arena::alloc_uninit_slice_arc`](crate::Arena::alloc_uninit_slice_arc)
     /// or
     /// [`Arena::alloc_zeroed_slice_arc`](crate::Arena::alloc_zeroed_slice_arc).
     ///
-    /// If this allocation has clones, every clone must be converted before
-    /// the last handle drops, or a converted `Arc<[T]>` must be the last
-    /// handle. Otherwise the last `Arc<[MaybeUninit<T>]>` drops no elements
-    /// and leaks them.
+    /// This conversion leaves other handles unchanged. To destroy the
+    /// elements, a converted `Arc<[T]>` must be the last handle to drop. If an
+    /// unconverted `Arc<[MaybeUninit<T>]>` drops last, the elements are not
+    /// destroyed.
     ///
     /// ```
     /// use multitude::{Arc, Arena};
@@ -384,7 +386,6 @@ fn strong_overflow_abort() -> ! {
 }
 
 impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>> Clone for Arc<T, A, M> {
-    #[inline]
     fn clone(&self) -> Self {
         let value_align = mem::align_of_val::<T>(&**self);
         // SAFETY: `self` keeps the value (and its strong-count prefix)
@@ -406,7 +407,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
 }
 
 impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>> Drop for Arc<T, A, M> {
-    #[inline]
     fn drop(&mut self) {
         let value_align = mem::align_of_val::<T>(&**self);
         // SAFETY: the value (and its strong-count prefix) is still live
@@ -447,10 +447,8 @@ where
     T: Send + Sync,
     A: Send + Sync,
 {
-    /// Freeze a [`Vec`](crate::vec::Vec) into an immutable
-    /// [`Arc<[T], A>`](crate::Arc). This parallels `std`'s
-    /// `From<Vec<T>> for Arc<[T]>`, while retaining Multitude's `Send + Sync`
-    /// construction bounds on `T` and `A`.
+    /// Freezes the vector into a fixed-length thread-safe reference-counted
+    /// slice while retaining the existing `Send + Sync` construction bounds.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
     /// rare edge cases where it falls back to an **O(n)** element move.

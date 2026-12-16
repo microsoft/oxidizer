@@ -1,15 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Every allocation entry point rejects a type aligned at or above the
-//! arena's cap.
+//! Allocation entry points reject unsupported alignments.
 //!
-//! Smart pointers recover their chunk header by masking the value
-//! pointer's offset within its chunk tile. A value aligned at or above
-//! the cap can land outside the first tile, where the mask recovers a
-//! different chunk's header and `Drop` corrupts it. The guards make that
-//! unreachable from safe code, and these tests hold every entry point to
-//! it.
+//! Smart-pointer paths use the lower cap because they recover the chunk header
+//! by masking the payload address. Plain reference paths can use the higher
+//! chunk cap. These tests exercise representative boundaries for each path.
 //!
 //! The tests run against [`capped_arena`], whose caps are lowered so the
 //! boundary is reachable by an alignment every codegen backend accepts.
@@ -38,6 +34,8 @@ fn set_align_cap_rejects_raising_the_cap() {
 #[test]
 #[should_panic(expected = "alignment cap must leave room")]
 fn set_align_cap_rejects_a_degenerate_cap() {
+    // One is a power of two and does not exceed the arena cap, so it reaches
+    // the minimum-cap guard rather than an earlier assertion.
     Arena::new().set_align_cap(1);
 }
 
@@ -70,92 +68,88 @@ fn guards_accept_alignments_below_the_cap() {
 }
 
 #[test]
-fn rejection_reports_alignment_too_large() {
-    let arena = capped_arena();
-    let err = arena.try_alloc_with(|| SmartPtrOverAligned(0)).unwrap_err();
-    assert!(err.is_alignment_too_large());
-
-    let err = arena.try_alloc_arc_with(|| SmartPtrOverAlignedDrop(0)).unwrap_err();
-    assert!(err.is_alignment_too_large());
-
-    // A local binding, not `&[…][..]`: an over-aligned temporary that gets
-    // const-promoted lands in a section the linker rejects.
-    let src = [ChunkOverAligned(0)];
-    let err = arena.try_alloc_slice_copy(&src[..]).unwrap_err();
-    assert!(err.is_alignment_too_large());
-}
-
-#[test]
 fn try_alloc_with_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_with(|| SmartPtrOverAligned(0)).unwrap_err();
+    let error = arena.try_alloc_with(|| SmartPtrOverAligned(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_arc_with_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_arc_with(|| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    let error = arena.try_alloc_arc_with(|| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_box_with_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_box_with(|| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    let error = arena.try_alloc_box_with(|| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_uninit_box_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_uninit_box::<SmartPtrOverAlignedDrop>().unwrap_err();
+    let error = arena.try_alloc_uninit_box::<SmartPtrOverAlignedDrop>().unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_uninit_arc_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_uninit_arc::<SmartPtrOverAlignedDrop>().unwrap_err();
+    let error = arena.try_alloc_uninit_arc::<SmartPtrOverAlignedDrop>().unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_slice_copy_arc_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
     let src = [SmartPtrOverAligned(0), SmartPtrOverAligned(1)];
-    arena.try_alloc_slice_copy_arc(&src[..]).unwrap_err();
+    let error = arena.try_alloc_slice_copy_arc(&src[..]).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_arc_with_no_drop_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_arc_with(|| SmartPtrOverAligned(0)).unwrap_err();
+    let error = arena.try_alloc_arc_with(|| SmartPtrOverAligned(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_slice_fill_with_arc_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_slice_fill_with_arc(1, |_| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    let error = arena.try_alloc_slice_fill_with_arc(1, |_| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_slice_fill_with_arc_no_drop_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_slice_fill_with_arc(2, |_| SmartPtrOverAligned(0)).unwrap_err();
+    let error = arena.try_alloc_slice_fill_with_arc(2, |_| SmartPtrOverAligned(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_slice_fill_with_box_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_slice_fill_with_box(1, |_| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    let error = arena.try_alloc_slice_fill_with_box(1, |_| SmartPtrOverAlignedDrop(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_uninit_slice_arc_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_uninit_slice_arc::<SmartPtrOverAlignedDrop>(1).unwrap_err();
+    let error = arena.try_alloc_uninit_slice_arc::<SmartPtrOverAlignedDrop>(1).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_uninit_slice_box_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_uninit_slice_box::<SmartPtrOverAlignedDrop>(1).unwrap_err();
+    let error = arena.try_alloc_uninit_slice_box::<SmartPtrOverAlignedDrop>(1).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 // A pinned box hands out a smart pointer, so it rejects at the smart-pointer
@@ -163,7 +157,8 @@ fn try_alloc_uninit_slice_box_rejects_smart_ptr_alignment() {
 #[test]
 fn try_alloc_uninit_box_pin_rejects_smart_ptr_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_uninit_box_pin::<SmartPtrOverAligned>().unwrap_err();
+    let error = arena.try_alloc_uninit_box_pin::<SmartPtrOverAligned>().unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 // Simple-reference slices hand back a plain `&mut [T]` with no header
@@ -171,20 +166,23 @@ fn try_alloc_uninit_box_pin_rejects_smart_ptr_alignment() {
 #[test]
 fn try_alloc_slice_fill_with_rejects_chunk_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_slice_fill_with(1, |_| ChunkOverAligned(0)).unwrap_err();
+    let error = arena.try_alloc_slice_fill_with(1, |_| ChunkOverAligned(0)).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_slice_copy_rejects_chunk_alignment() {
     let arena = capped_arena();
     let src = [ChunkOverAligned(0)];
-    arena.try_alloc_slice_copy(&src[..]).unwrap_err();
+    let error = arena.try_alloc_slice_copy(&src[..]).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 #[test]
 fn try_alloc_slice_fill_iter_rejects_chunk_alignment() {
     let arena = capped_arena();
-    arena.try_alloc_slice_fill_iter((0..1).map(|_| ChunkOverAligned(0))).unwrap_err();
+    let error = arena.try_alloc_slice_fill_iter((0..1).map(|_| ChunkOverAligned(0))).unwrap_err();
+    assert!(error.is_alignment_too_large());
 }
 
 // A type aligned below the chunk cap is accepted by the simple-reference
@@ -203,42 +201,42 @@ fn alloc_slice_ref_accepts_below_chunk_alignment_for_non_drop() {
 // Panicking entry points route through the same guards and surface the
 // rejection as the arena's allocation-failure panic.
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "requested alignment exceeds the arena's supported maximum")]
 fn alloc_with_panics_on_over_alignment() {
     let arena = capped_arena();
     let _ = arena.alloc_with(|| SmartPtrOverAligned(0));
 }
 
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "requested alignment exceeds the arena's supported maximum")]
 fn alloc_arc_with_panics_on_over_alignment() {
     let arena = capped_arena();
     let _ = arena.alloc_arc_with(|| SmartPtrOverAligned(0));
 }
 
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "requested alignment exceeds the arena's supported maximum")]
 fn alloc_box_with_panics_on_over_alignment() {
     let arena = capped_arena();
     let _ = arena.alloc_box_with(|| SmartPtrOverAligned(0));
 }
 
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "requested alignment exceeds the arena's supported maximum")]
 fn alloc_uninit_box_panics_on_over_alignment() {
     let arena = capped_arena();
     let _ = arena.alloc_uninit_box::<SmartPtrOverAligned>();
 }
 
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "requested alignment exceeds the arena's supported maximum")]
 fn alloc_uninit_arc_panics_on_over_alignment() {
     let arena = capped_arena();
     let _ = arena.alloc_uninit_arc::<SmartPtrOverAligned>();
 }
 
 #[test]
-#[should_panic(expected = "multitude: allocator returned AllocError")]
+#[should_panic(expected = "requested alignment exceeds the arena's supported maximum")]
 fn alloc_slice_copy_panics_on_over_alignment() {
     let arena = capped_arena();
     let src = [ChunkOverAligned(0)];

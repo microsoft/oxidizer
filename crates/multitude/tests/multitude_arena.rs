@@ -13,7 +13,10 @@
 
 #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
 #![allow(clippy::std_instead_of_core, reason = "tests use std for thread/sync primitives")]
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "these tests require fixture setup and checked operations to succeed; unexpected failures fail the test"
+)]
 #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
 #![allow(clippy::collection_is_never_read, reason = "tests retain smart pointers to keep chunks alive")]
 #![allow(clippy::manual_assert, reason = "explicit panic clarifies safety-net intent")]
@@ -31,6 +34,12 @@ fn allocator_accessor() {
 }
 
 #[test]
+fn default_builder_is_unpin() {
+    fn assert_unpin<T: Unpin>() {}
+    assert_unpin::<multitude::ArenaBuilder<allocator_api2::alloc::Global>>();
+}
+
+#[test]
 #[should_panic(expected = "max_normal_alloc must be in")]
 fn builder_max_normal_alloc_zero_rejected() {
     let _ = Arena::builder().max_normal_alloc(0).try_build();
@@ -45,10 +54,70 @@ fn builder_max_normal_alloc_below_min_rejected() {
 
 #[test]
 fn failed_backing_allocation_returns_byte_budget_reservation() {
+    // One initial SizeClass::ZERO chunk is 512 bytes, so the retry only fits if
+    // the failed allocation returned its reservation.
     let arena = Arena::builder_in(common::FailOnceAllocator::new()).byte_budget(512).build();
 
-    let _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
+    _ = arena.try_alloc(1_u8).expect_err("first backing allocation must fail");
     assert_eq!(*arena.try_alloc(2_u8).expect("first failure must return the one-chunk budget"), 2);
+}
+
+#[test]
+fn backing_allocator_panic_returns_shared_reservations() {
+    for oversized in [false, true] {
+        let allocator = common::PanicOnceAllocator::new(0);
+        // Tight one-allocation budget: 512 bytes fits one initial chunk and
+        // 16 KiB fits one 8 KiB oversized chunk (two exceed the budget).
+        let budget = if oversized { 16 * 1024 } else { 512 };
+        let arena = Arena::builder_in(allocator).byte_budget(budget).max_normal_alloc(4096).build();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if oversized {
+                _ = arena.try_alloc_arc([0_u8; 8 * 1024]).unwrap();
+            } else {
+                _ = arena.try_alloc_arc(0_u8).unwrap();
+            }
+        }));
+        assert!(result.is_err(), "the first backing allocation must panic");
+
+        if oversized {
+            _ = arena.try_alloc_arc([1_u8; 8 * 1024]).unwrap();
+        } else {
+            _ = arena.try_alloc_arc(1_u8).unwrap();
+        }
+    }
+}
+
+#[test]
+fn shared_panic_refund_coexists_with_detached_release() {
+    use std::sync::{Arc as StdArc, Barrier};
+
+    let allocator = common::PanicOnceAllocator::new(2);
+    let arena = Arena::builder_in(allocator).byte_budget(32 * 1024).max_normal_alloc(4096).build();
+    let retained = arena.try_alloc_arc([1_u8; 8 * 1024]).unwrap();
+    let detached = arena.try_alloc_arc([2_u8; 8 * 1024]).unwrap();
+    let barrier = StdArc::new(Barrier::new(2));
+
+    std::thread::scope(|scope| {
+        let worker_barrier = barrier.clone();
+        let worker = scope.spawn(move || {
+            worker_barrier.wait();
+            drop(detached);
+        });
+        barrier.wait();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            _ = arena.try_alloc_arc([3_u8; 8 * 1024]).unwrap();
+        }));
+        assert!(result.is_err(), "the coordinated backing allocation must panic");
+        worker.join().unwrap();
+    });
+
+    assert_eq!(retained[0], 1);
+    let recovered = arena.try_alloc_arc([4_u8; 8 * 1024]).unwrap();
+    assert_eq!(recovered[0], 4);
+    let additional = arena.try_alloc_arc([5_u8; 8 * 1024]).unwrap();
+    assert_eq!(additional[0], 5);
+    _ = arena.try_alloc_arc([6_u8; 8 * 1024]).unwrap_err();
 }
 
 #[test]
@@ -168,6 +237,17 @@ fn try_alloc_string_with_capacity_zero_works() {
     let s = arena.try_alloc_string_with_capacity(0).unwrap();
     assert_eq!(s.capacity(), 0);
     assert_eq!(s.len(), 0);
+}
+
+#[cfg(feature = "utf16")]
+#[test]
+fn empty_utf16_lossy_strings_do_not_allocate() {
+    let arena = Arena::builder().byte_budget(0).build();
+    let little = arena.try_alloc_string_from_utf16le_lossy([]).unwrap();
+    let big = arena.try_alloc_string_from_utf16be_lossy([]).unwrap();
+
+    assert!(little.is_empty());
+    assert!(big.is_empty());
 }
 
 #[test]
@@ -381,7 +461,7 @@ fn panic_in_normal_alloc_box_with_does_not_leak() {
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _b: multitude::Box<u64, _> = arena.alloc_box_with(|| panic!("synthetic panic"));
+            _ = arena.alloc_box_with::<u64, _>(|| panic!("synthetic panic"));
         }));
         assert!(result.is_err());
     }
@@ -397,12 +477,93 @@ fn panic_in_normal_alloc_arc_with_does_not_leak() {
     {
         let arena = Arena::builder_in(alloc.clone()).build();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _a: multitude::Arc<u64, _> = arena.alloc_arc_with(|| panic!("synthetic panic"));
+            _ = arena.alloc_arc_with::<u64, _>(|| panic!("synthetic panic"));
         }));
         assert!(result.is_err());
     }
     assert_eq!(alloc.live_chunks(), 0);
     assert_eq!(alloc.live_bytes(), 0);
+}
+
+#[test]
+fn slice_callback_destructor_panic_drops_initialized_elements() {
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Element(StdArc<AtomicUsize>);
+    impl Drop for Element {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    struct PanickyProducer;
+    impl Drop for PanickyProducer {
+        fn drop(&mut self) {
+            panic!("planned producer drop panic");
+        }
+    }
+
+    let dropped = StdArc::new(AtomicUsize::new(0));
+    let arena = Arena::new();
+    let producer = PanickyProducer;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe({
+        let dropped = dropped.clone();
+        move || {
+            _ = arena.alloc_slice_fill_with_box(4, move |_| {
+                let _ = &producer;
+                Element(dropped.clone())
+            });
+        }
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(dropped.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn slice_iterator_destructor_panic_drops_initialized_elements() {
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Element(StdArc<AtomicUsize>);
+    impl Drop for Element {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    struct PanickyIterator {
+        next: std::ops::Range<usize>,
+        dropped: StdArc<AtomicUsize>,
+    }
+    impl Iterator for PanickyIterator {
+        type Item = Element;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.next.next().map(|_| Element(self.dropped.clone()))
+        }
+    }
+    impl ExactSizeIterator for PanickyIterator {
+        fn len(&self) -> usize {
+            self.next.len()
+        }
+    }
+    impl Drop for PanickyIterator {
+        fn drop(&mut self) {
+            panic!("planned iterator drop panic");
+        }
+    }
+
+    let dropped = StdArc::new(AtomicUsize::new(0));
+    let arena = Arena::new();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        _ = arena.alloc_slice_fill_iter_box(PanickyIterator {
+            next: 0..4,
+            dropped: dropped.clone(),
+        });
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(dropped.load(Ordering::Relaxed), 4);
 }
 
 // High-half addresses are rejected before pointer arithmetic.
@@ -1708,7 +1869,7 @@ mod allocator_impl {
         let arena = Arena::new();
         let allocator: &Arena = &arena;
         let layout = core::alloc::Layout::from_size_align(8, 128 * 1024).unwrap();
-        let _ = allocator.allocate(layout).unwrap_err();
+        _ = allocator.allocate(layout).unwrap_err();
     }
 
     #[test]
@@ -1723,7 +1884,7 @@ mod allocator_impl {
         let arena = Arena::new();
         let allocator: &Arena = &arena;
         let layout = core::alloc::Layout::from_size_align(8, 64 * 1024).unwrap();
-        let _ = allocator.allocate(layout).unwrap_err();
+        _ = allocator.allocate(layout).unwrap_err();
     }
 }
 
@@ -2415,7 +2576,7 @@ mod fallible_allocation {
 
     #[cfg(feature = "std")]
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_copy_panics_when_refill_fails() {
         let alloc = common::FailingAllocator::new(1);
         let arena = Arena::new_in(alloc);
@@ -3232,6 +3393,136 @@ mod allocator_impl_paths {
             // Allocator API requires the caller to release the +1 chunk
             // refcount the grow path took; otherwise the chunk leaks.
             alloc.deallocate(grown.cast::<u8>(), new);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_oversized_block_retains_its_chunk() {
+        let tracker = crate::common::TrackingAllocator::new();
+        let arena = Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build();
+        let alloc = &arena;
+        let layout = Layout::from_size_align(5000, 1).unwrap();
+        let allocation = alloc.allocate(layout).unwrap();
+        assert_eq!(tracker.live_chunks(), 1);
+
+        // SAFETY: `allocation` addresses 5000 writable bytes.
+        unsafe {
+            allocation.cast::<u8>().as_ptr().write(0xA5);
+            assert_eq!(allocation.cast::<u8>().as_ptr().read(), 0xA5);
+            alloc.deallocate(allocation.cast::<u8>(), layout);
+        }
+        drop(arena);
+        assert_eq!(tracker.live_chunks(), 0);
+    }
+
+    #[test]
+    fn arena_as_allocator_grows_one_byte_in_place() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let byte = Layout::from_size_align(1, 1).unwrap();
+        let first = alloc.allocate(byte).unwrap();
+        let original = alloc.allocate(byte).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses one writable byte.
+        unsafe { original.as_ptr().write(0xC7) };
+        let larger = Layout::from_size_align(8, 1).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `byte`; `larger` is larger.
+        let grown = unsafe { alloc.grow(original, byte, larger) }.unwrap();
+        assert_eq!(grown.cast::<u8>(), original);
+        // SAFETY: `grown` contains the original initialized byte.
+        assert_eq!(unsafe { grown.cast::<u8>().as_ptr().read() }, 0xC7);
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(grown.cast(), larger);
+            alloc.deallocate(first.cast(), byte);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_grow_realigns_the_destination() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let byte = Layout::from_size_align(1, 1).unwrap();
+        let first = alloc.allocate(byte).unwrap();
+        let original = alloc.allocate(byte).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses one writable byte.
+        unsafe { original.as_ptr().write(0xD3) };
+        let alignment = [2, 4, 8, 16]
+            .into_iter()
+            .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+            .unwrap();
+        let larger = Layout::from_size_align(16, alignment).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `byte`; `larger` is larger.
+        let grown = unsafe { alloc.grow(original, byte, larger) }.unwrap();
+        assert_eq!(grown.cast::<u8>().as_ptr().addr() % alignment, 0);
+        // SAFETY: Grow preserves the original byte in the realigned block.
+        assert_eq!(unsafe { grown.cast::<u8>().as_ptr().read() }, 0xD3);
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(grown.cast(), larger);
+            alloc.deallocate(first.cast(), byte);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_grow_zeroed_realigns_the_destination() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let byte = Layout::from_size_align(1, 1).unwrap();
+        let first = alloc.allocate(byte).unwrap();
+        let original = alloc.allocate(byte).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses one writable byte.
+        unsafe { original.as_ptr().write(0xE1) };
+        let alignment = [2, 4, 8, 16]
+            .into_iter()
+            .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+            .unwrap();
+        let larger = Layout::from_size_align(16, alignment).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `byte`; `larger` is larger.
+        let grown = unsafe { alloc.grow_zeroed(original, byte, larger) }.unwrap();
+        assert_eq!(grown.cast::<u8>().as_ptr().addr() % alignment, 0);
+        // SAFETY: The prefix and zeroed tail are both initialized by grow_zeroed.
+        let bytes = unsafe { grown.as_ref() };
+        assert_eq!(bytes[0], 0xE1);
+        assert!(bytes[1..].iter().all(|byte| *byte == 0));
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(grown.cast(), larger);
+            alloc.deallocate(first.cast(), byte);
+        }
+    }
+
+    #[test]
+    fn arena_as_allocator_shrink_realigns_and_copies() {
+        let arena: Arena<Global> = Arena::new();
+        let alloc = &arena;
+        let blocker_layout = Layout::from_size_align(1, 1).unwrap();
+        let old_layout = Layout::from_size_align(8, 1).unwrap();
+        let blocker = alloc.allocate(blocker_layout).unwrap();
+        let original = alloc.allocate(old_layout).unwrap().cast::<u8>();
+        // SAFETY: `original` addresses 8 writable bytes.
+        unsafe { original.as_ptr().copy_from_nonoverlapping([1, 2, 3, 4].as_ptr(), 4) };
+        let alignment = [2, 4, 8, 16]
+            .into_iter()
+            .find(|alignment| !original.as_ptr().addr().is_multiple_of(*alignment))
+            .unwrap();
+        let smaller = Layout::from_size_align(4, alignment).unwrap();
+
+        // SAFETY: `original` came from `alloc` with `old_layout`; `smaller` fits.
+        let shrunk = unsafe { alloc.shrink(original, old_layout, smaller) }.unwrap();
+        assert_eq!(shrunk.cast::<u8>().as_ptr().addr() % alignment, 0);
+        // SAFETY: Shrink copies the retained prefix to its realigned result.
+        assert_eq!(unsafe { shrunk.as_ref() }, &[1, 2, 3, 4]);
+
+        // SAFETY: Every result is returned with its matching layout.
+        unsafe {
+            alloc.deallocate(shrunk.cast(), smaller);
+            alloc.deallocate(blocker.cast(), blocker_layout);
         }
     }
 }
@@ -5974,14 +6265,14 @@ mod public_surface_behavior {
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_box(0_u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_box_with_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_box_with(|| 0_u32);
@@ -6165,70 +6456,70 @@ mod public_surface_behavior {
     // shows as covered.
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_arc(0_u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_arc_with_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_arc_with(|| 0_u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_copy_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_copy_arc([0_u8; 4]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_clone_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_clone_arc([1_u32, 2]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_fill_with_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_fill_with_arc::<u32, _>(4, |i| i as u32);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_slice_fill_iter_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_slice_fill_iter_arc([1_u32, 2, 3]);
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_str_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_str("hi");
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_str_arc_panics_on_failing_allocator() {
         let arena: Arena<SendFailingAllocator> = Arena::new_in(SendFailingAllocator::new(0));
         let _ = arena.alloc_str_arc("hi");
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_str_box_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_str_box("hi");
     }
 
     #[test]
-    #[should_panic(expected = "multitude: allocator returned AllocError")]
+    #[should_panic(expected = "multitude: allocation failed:")]
     fn alloc_string_with_capacity_panics_on_failing_allocator() {
         let arena: Arena<FailingAllocator> = Arena::new_in(FailingAllocator::new(0));
         let _ = arena.alloc_string_with_capacity(64);
@@ -6780,7 +7071,7 @@ mod public_surface_behavior {
         let _stable = arena.alloc_arc(0_u32);
 
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let _: multitude::Arc<u64> = arena.alloc_arc_with(|| panic!("deliberate panic in alloc_arc_with"));
+            _ = arena.alloc_arc_with::<u64, _>(|| panic!("deliberate panic in alloc_arc_with"));
         }));
         assert!(result.is_err());
 
@@ -6796,7 +7087,7 @@ mod public_surface_behavior {
         let _stable = arena.alloc_box(0_u32);
 
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let _: multitude::Box<u64> = arena.alloc_box_with(|| panic!("deliberate panic in alloc_box_with"));
+            _ = arena.alloc_box_with::<u64, _>(|| panic!("deliberate panic in alloc_box_with"));
         }));
         assert!(result.is_err());
 
@@ -6995,7 +7286,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "the backing allocator failed to provide memory")]
     fn string_push_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut s = arena.alloc_string();
@@ -7003,7 +7294,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "the backing allocator failed to provide memory")]
     fn string_reserve_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut s = arena.alloc_string();
@@ -7011,7 +7302,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn string_replace_range_panics_from_grow_to_at_least() {
         let arena = Arena::builder_in(FailingAllocator::new(1)).build();
         let mut s = ArenaString::from_in("a", &arena);
@@ -7033,14 +7324,14 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn vec_with_capacity_panics_on_allocator_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let _v: ArenaVec<'_, u8, _> = arena.alloc_vec_with_capacity(8);
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn vec_into_arc_panics_on_shared_allocator_error() {
         let arena = Arena::builder_in(SendFailingAllocator::new(1)).build();
         // Fill most of the first chunk, then split: the tail has no freeze
@@ -7065,7 +7356,7 @@ mod public_surface_behavior_2 {
     }
 
     #[test]
-    #[should_panic(expected = "allocator returned AllocError")]
+    #[should_panic(expected = "allocation failed:")]
     fn vec_into_box_panics_on_zst_drop_alloc_error() {
         let arena = Arena::builder_in(FailingAllocator::new(0)).build();
         let mut v = arena.alloc_vec::<DropZst>();

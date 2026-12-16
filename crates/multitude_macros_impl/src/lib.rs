@@ -24,7 +24,10 @@ use std::collections::HashSet;
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{ToTokens, format_ident, quote};
-use syn::{Data, DataEnum, DeriveInput, Field, Fields, GenericParam, Generics, Ident, Lifetime, LifetimeParam, Path, Variant, parse_quote};
+use syn::{
+    Data, DataEnum, DeriveInput, Error, Field, Fields, GenericParam, Generics, Ident, Lifetime, LifetimeParam, Path, Variant, parse_quote,
+    parse2,
+};
 
 mod attrs;
 
@@ -32,14 +35,14 @@ mod attrs;
 #[path = "generator_tests.rs"]
 mod generator_tests;
 
-use attrs::{ContainerAttrs, DefaultValue, FieldAttrs, RenameRule, parse_container, parse_field, parse_variant};
+use attrs::{ContainerAttrs, DefaultValue, EnumRepresentation, FieldAttrs, RenameRule, parse_container, parse_field, parse_variant};
 
 /// Generates an implementation of `DeserializeIn` using `root_path`.
 #[must_use]
 pub fn derive_deserialize_in(input: TokenStream2, root_path: &Path) -> TokenStream2 {
-    syn::parse2::<DeriveInput>(input)
+    parse2::<DeriveInput>(input)
         .and_then(|input| expand(&input, root_path))
-        .unwrap_or_else(syn::Error::into_compile_error)
+        .unwrap_or_else(Error::into_compile_error)
 }
 
 #[derive(Clone)]
@@ -123,18 +126,30 @@ fn expand(input: &DeriveInput, default_root: &Path) -> syn::Result<TokenStream2>
         }
         _ => None,
     }) {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             ident,
             format!("`DeserializeIn` reserves the internal generic parameter name `{ident}`"),
         ));
     }
     if let Some(lifetime) = input.generics.lifetimes().find(|param| param.lifetime.ident == "de") {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &lifetime.lifetime,
             "`DeserializeIn` reserves the deserializer lifetime name `'de`",
         ));
     }
     let container = parse_container(&input.attrs)?;
+    if container.enum_representation != EnumRepresentation::External {
+        if !matches!(&input.data, Data::Enum(_)) {
+            return Err(Error::new_spanned(
+                input,
+                "Serde `tag`, `content`, and `untagged` attributes are only supported on enums",
+            ));
+        }
+        return Err(Error::new_spanned(
+            input,
+            "tagged and untagged serde enums cannot replay buffered Value payloads because `&Value<A>` ties the Deserializer lifetime to its temporary borrow",
+        ));
+    }
     let names = internal_names(input);
     let custom_root = container.multitude_crate.as_ref().map(|multitude_crate| {
         let mut root = multitude_crate.clone();
@@ -157,14 +172,14 @@ fn expand(input: &DeriveInput, default_root: &Path) -> syn::Result<TokenStream2>
         Data::Union(_) => Vec::new(),
     };
     if container.default.is_some() && !matches!(&input.data, Data::Struct(data) if matches!(data.fields, Fields::Named(_))) {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &input.ident,
             "serde container `default` is supported only for named structs",
         ));
     }
     if container.transparent {
         let Data::Struct(data) = &input.data else {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 &input.ident,
                 "serde `transparent` is supported only for structs",
             ));
@@ -172,13 +187,13 @@ fn expand(input: &DeriveInput, default_root: &Path) -> syn::Result<TokenStream2>
         // #[gamma::skip(try.propagate_to_unwrap, reason = "The unchanged struct fields and rename rule were already successfully parsed into all_fields before entering the transparent validation branch")]
         let fields = fields_info(&data.fields, container.rename_all)?;
         if fields.iter().filter(|field| !field.attrs.skip).count() != 1 {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 &input.ident,
                 "serde `transparent` requires exactly one non-skipped field",
             ));
         }
         if container.default.is_some() {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 &input.ident,
                 "serde container `default` cannot be combined with `transparent`",
             ));
@@ -206,10 +221,7 @@ fn expand(input: &DeriveInput, default_root: &Path) -> syn::Result<TokenStream2>
         )?,
         Data::Enum(data) => enum_tokens(input, data, &container, root, &de, &arena, &bounded, &helper_base, &visitor, &names)?,
         Data::Union(_) => {
-            return Err(syn::Error::new_spanned(
-                &input.ident,
-                "#[derive(DeserializeIn)] does not support unions",
-            ));
+            return Err(Error::new_spanned(&input.ident, "#[derive(DeserializeIn)] does not support unions"));
         }
     };
 
@@ -364,12 +376,12 @@ fn custom_seed_name(owner: &Ident, index: usize) -> Ident {
     format_ident!("{owner}Field{index}Seed")
 }
 
-fn seed(info: &FieldInfo<'_>, root: &Path, owner: &Ident, index: usize, names: &InternalNames) -> TokenStream2 {
+fn field_seed(info: &FieldInfo<'_>, root: &Path, owner: &Ident, index: usize, arena: TokenStream2, names: &InternalNames) -> TokenStream2 {
     let allocator = &names.allocator;
     let ty = &info.field.ty;
     if info.attrs.serde_with.is_some() || info.attrs.multitude_with.is_some() {
         let seed = custom_seed_name(owner, index);
-        quote!(#seed { arena: self.arena, marker: ::core::marker::PhantomData })
+        quote!(#seed { arena: #arena, marker: ::core::marker::PhantomData })
     } else if info.attrs.via_serde {
         quote!(#root::DeserializeSeed::<#ty>::new())
     } else {
@@ -576,7 +588,7 @@ fn field_enum(name: &Ident, infos: &[FieldInfo<'_>], deny_unknown: bool, names: 
         };
         for wire_name in std::iter::once(&info.wire_name).chain(&info.attrs.aliases) {
             if !seen.insert(wire_name.clone()) {
-                return Err(syn::Error::new_spanned(
+                return Err(Error::new_spanned(
                     info.field,
                     format!("duplicate deserialization field name or alias `{wire_name}`"),
                 ));
@@ -713,7 +725,7 @@ fn named_visitor(
     let map_arms = infos.iter().enumerate().filter(|(_, info)| !info.attrs.skip).map(|(index, info)| {
         let variant = format_ident!("Field{index}");
         let binding = format_ident!("__field{index}");
-        let value_seed = seed(info, root, visitor, index, names);
+        let value_seed = field_seed(info, root, visitor, index, quote!(self.arena), names);
         let wire_name = &info.wire_name;
         quote! {
             #field_name::#variant => {
@@ -813,7 +825,7 @@ fn named_visitor(
 
         let current_ordinal = ordinal;
         ordinal += 1;
-        let value_seed = seed(info, root, visitor, index, names);
+        let value_seed = field_seed(info, root, visitor, index, quote!(self.arena), names);
         let missing = if container.default.is_some() && info.attrs.default.is_none() {
             let default = format_ident!("__container_default{index}");
             quote! {
@@ -917,7 +929,7 @@ fn tuple_visitor(
         if info.attrs.skip {
             default_expr(info, quote!(__S::Error), names)
         } else {
-            let value_seed = seed(info, root, visitor, index, names);
+            let value_seed = field_seed(info, root, visitor, index, quote!(self.arena), names);
             let missing = default_expr(info, quote!(__S::Error), names);
             quote! {
                 match #serde::de::SeqAccess::next_element_seed(&mut __seq, #value_seed)? {
@@ -1005,7 +1017,7 @@ fn newtype_visitor(
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
     let visitor_args = visitor_type_args(input, arena, names);
     let target = original_type(input);
-    let value_seed = seed(info, root, visitor, 0, names);
+    let value_seed = field_seed(info, root, visitor, 0, quote!(self.arena), names);
     let expecting = container.expecting.as_deref().unwrap_or("a newtype value");
     quote! {
         #custom_seed
@@ -1061,7 +1073,7 @@ fn transparent_visitor(
     let (impl_params, _, where_clause) = helper_impl.split_for_impl();
     let visitor_args = visitor_type_args(input, arena, names);
     let target = original_type(input);
-    let value_seed = seed(&infos[active_index], root, visitor, active_index, names);
+    let value_seed = field_seed(&infos[active_index], root, visitor, active_index, quote!(self.arena), names);
     let expecting = container.expecting.as_deref().unwrap_or("a transparent value");
     let name = &input.ident;
     let values: Vec<_> = infos
@@ -1268,7 +1280,7 @@ fn variants_info(data: &DataEnum, rename_all: Option<RenameRule>) -> syn::Result
             // #[gamma::skip(try.propagate_to_unwrap, reason = "The sole caller is reached only after expand successfully parsed every enum variant's unchanged attributes while collecting all_fields")]
             let attrs = parse_variant(&variant.attrs)?;
             if (attrs.default.is_some() && !attrs.skip) || attrs.via_serde {
-                return Err(syn::Error::new_spanned(
+                return Err(Error::new_spanned(
                     variant,
                     "`default` and `via_serde` are field-only multitude attributes",
                 ));
@@ -1301,7 +1313,7 @@ fn variant_enum(name: &Ident, infos: &[VariantInfo<'_>], names: &InternalNames) 
         let variant = &variants[index];
         for wire_name in std::iter::once(&info.wire_name).chain(&info.attrs.aliases) {
             if !seen.insert(wire_name.clone()) {
-                return Err(syn::Error::new_spanned(
+                return Err(Error::new_spanned(
                     info.variant,
                     format!("duplicate deserialization variant name or alias `{wire_name}`"),
                 ));
@@ -1445,11 +1457,21 @@ fn enum_tokens(
                 {
                     payload_visitors.push(definition);
                 }
-                let value_seed = seed(&fields[0], root, &seed_owner, 0, names);
+                let value_seed = field_seed(&fields[0], root, &seed_owner, 0, quote!(self.arena), names);
                 variant_arms.push(quote! {
                     #variant_key::#variant_key_arm => {
                         let __value = #serde::de::VariantAccess::newtype_variant_seed(__access, #value_seed)?;
                         ::core::result::Result::Ok(#enum_name::#variant(__value))
+                    }
+                });
+            }
+            // #[gamma::skip(logical.and_remove_right, reason = "A single non-skipped unnamed field reaches the preceding match arm, so reaching this arm already proves that field is skipped")]
+            Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 && fields[0].attrs.skip => {
+                let default = default_expr(&fields[0], quote!(__E::Error), names);
+                variant_arms.push(quote! {
+                    #variant_key::#variant_key_arm => {
+                        #serde::de::VariantAccess::unit_variant(__access)?;
+                        ::core::result::Result::Ok(#enum_name::#variant(#default))
                     }
                 });
             }
@@ -1546,6 +1568,8 @@ fn enum_tokens(
 
 #[cfg(test)]
 mod tests {
+    use syn::parse_str;
+
     use super::*;
 
     fn expand(source: &str) -> String {
@@ -1630,9 +1654,20 @@ mod tests {
 
     #[test]
     fn rejects_representation_changes() {
-        let input: DeriveInput = syn::parse_str("#[serde(untagged)] enum E { A }").unwrap();
         let root: Path = parse_quote!(::multitude::de);
-        assert!(super::expand(&input, &root).unwrap_err().to_string().contains("temporary borrow"));
+        for source in ["#[serde(untagged)] enum E { A }", "#[serde(tag = \"kind\")] enum E { A }"] {
+            let input: DeriveInput = parse_str(source).unwrap();
+            assert!(super::expand(&input, &root).unwrap_err().to_string().contains("temporary borrow"));
+        }
+        let input: DeriveInput = parse_str("#[serde(untagged)] struct S;").unwrap();
+        assert!(
+            super::expand(&input, &root)
+                .unwrap_err()
+                .to_string()
+                .contains("only supported on enums")
+        );
+        let input: DeriveInput = parse_str("#[serde(tag = \"kind\", untagged)] enum E { A }").unwrap();
+        let _ = super::expand(&input, &root).unwrap_err();
     }
 
     #[test]
@@ -1919,8 +1954,8 @@ mod tests {
         let shapes = expand("enum Shapes { New(u8), OneSkipped(#[serde(skip)] u8), Unit, Named { value: u8 } }");
         let compact: String = shapes.split_whitespace().collect();
         assert!(compact.contains("__MultitudeVariantForShapes::Variant0=>{let__value=__Serde::de::VariantAccess::newtype_variant_seed"));
-        assert!(compact.contains("__MultitudeVariantForShapes::Variant1=>{__Serde::de::VariantAccess::tuple_variant(__access,0usize,"));
-        assert!(shapes.contains("tuple_variant"));
+        assert!(compact.contains("__MultitudeVariantForShapes::Variant1=>{__Serde::de::VariantAccess::unit_variant(__access)"));
+        assert!(compact.contains("Shapes::OneSkipped(::core::default::Default::default())"));
         assert!(shapes.contains("struct_variant"));
         assert!(shapes.contains("unit_variant"));
 

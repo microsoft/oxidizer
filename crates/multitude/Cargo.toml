@@ -147,12 +147,12 @@ name = "arena_arc"
 required-features = ["dst"]
 
 [[test]]
-name = "arena_box"
-required-features = ["dst"]
+name = "multitude_arena_box"
+path = "tests/multitude_arena_box.rs"
 
 [[test]]
-name = "arena_rc"
-required-features = ["serde", "utf16", "dst", "bytemuck", "zerocopy"]
+name = "multitude_arena_rc"
+path = "tests/multitude_arena_rc.rs"
 
 [[test]]
 name = "arena_string"
@@ -160,15 +160,13 @@ required-features = ["utf16"]
 
 [[test]]
 name = "arena_vec"
-required-features = ["std", "stats"]
 
 [[test]]
-name = "arena"
-required-features = ["stats", "utf16", "dst", "bytesbuf", "std"]
+name = "multitude_arena"
+path = "tests/multitude_arena.rs"
 
 [[test]]
 name = "bolero_arena"
-required-features = ["utf16", "stats"]
 
 [[test]]
 name = "bytemuck_integration"
@@ -211,8 +209,8 @@ name = "reservation_failures"
 required-features = ["serde"]
 
 [[test]]
-name = "arena_collections"
-required-features = ["stats", "utf16", "dst", "bytesbuf"]
+name = "multitude_arena_collections"
+path = "tests/multitude_arena_collections.rs"
 
 [[test]]
 name = "serde_callbacks"
@@ -235,7 +233,8 @@ name = "serialization_coverage"
 required-features = ["serde_json"]
 
 [[test]]
-name = "serialization"
+name = "multitude_serialization"
+path = "tests/multitude_serialization.rs"
 required-features = ["serde_json"]
 
 [[test]]

@@ -8,9 +8,24 @@ use core::fmt;
 use allocator_api2::alloc::Allocator;
 use serde::de::{DeserializeSeed, Error as _, SeqAccess, Visitor};
 
-use super::{DeserializationLimits, DeserializeIn, DeserializeInSeed, JsonEachError, JsonError};
+use crate::de::limits::deserialize_seed_with_limits_detailed;
+use crate::de::{DeserializationLimits, DeserializeIn, DeserializeInSeed, JsonEachError, JsonError};
 use crate::vec::Vec;
 use crate::{Alloc, Arena};
+
+/// Visits arena-aware sequence elements and passes them to a result-producing handler.
+fn deserialize_each<'de, T, A, S, F>(mut sequence: S, arena: &Arena<A>, mut handle: F) -> Result<(), S::Error>
+where
+    T: DeserializeIn<'de, A>,
+    A: Allocator + Clone,
+    S: SeqAccess<'de>,
+    F: FnMut(T) -> Result<(), S::Error>,
+{
+    while let Some(item) = sequence.next_element_seed(DeserializeInSeed::<T, A>::new(arena))? {
+        handle(item)?;
+    }
+    Ok(())
+}
 
 struct DeserializeEachSeed<'arena, 'callback, T, A: Allocator + Clone, F> {
     arena: &'arena Arena<A>,
@@ -21,6 +36,7 @@ struct DeserializeEachSeed<'arena, 'callback, T, A: Allocator + Clone, F> {
 struct TryDeserializeEachSeed<'arena, 'callback, 'error, T, A: Allocator + Clone, F, E> {
     arena: &'arena Arena<A>,
     callback: &'callback mut F,
+    /// Carries the original callback error across Serde's visitor boundary.
     callback_error: &'error mut Option<E>,
     marker: core::marker::PhantomData<fn() -> T>,
 }
@@ -56,17 +72,18 @@ where
                 formatter.write_str("a sequence")
             }
 
-            fn visit_seq<S>(self, mut seq: S) -> Result<Self::Value, S::Error>
+            fn visit_seq<S>(self, seq: S) -> Result<Self::Value, S::Error>
             where
                 S: SeqAccess<'de>,
             {
-                while let Some(item) = seq.next_element_seed(DeserializeInSeed::<T, A>::new(self.arena))? {
+                deserialize_each::<T, A, _, _>(seq, self.arena, |item| {
                     if let Err(error) = (self.callback)(item) {
                         *self.callback_error = Some(error);
-                        return Err(S::Error::custom("JSON element callback failed"));
+                        Err(S::Error::custom("JSON element callback failed"))
+                    } else {
+                        Ok(())
                     }
-                }
-                Ok(())
+                })
             }
         }
 
@@ -109,14 +126,14 @@ where
                 formatter.write_str("a sequence")
             }
 
-            fn visit_seq<S>(self, mut seq: S) -> Result<Self::Value, S::Error>
+            fn visit_seq<S>(self, seq: S) -> Result<Self::Value, S::Error>
             where
                 S: SeqAccess<'de>,
             {
-                while let Some(item) = seq.next_element_seed(DeserializeInSeed::<T, A>::new(self.arena))? {
+                deserialize_each::<T, A, _, _>(seq, self.arena, |item| {
                     (self.callback)(item);
-                }
-                Ok(())
+                    Ok(())
+                })
             }
         }
 
@@ -131,7 +148,7 @@ where
 impl<A: Allocator + Clone> Arena<A> {
     /// Deserialize JSON into an arena-aware value.
     ///
-    /// Strings represented by arena-aware fields are copied into the arena.
+    /// Owning arena-aware fields such as [`Box<str>`](crate::Box) copy strings into the arena.
     /// [`crate::Cow<'de, str>`] fields borrow unescaped strings directly from
     /// `input` and copy strings that require decoding. The return type selects
     /// root ownership.
@@ -181,9 +198,9 @@ impl<A: Allocator + Clone> Arena<A> {
         I: AsRef<[u8]> + ?Sized,
     {
         let mut deserializer = serde_json::Deserializer::from_slice(input.as_ref());
-        let value = self.deserialize_alloc(&mut deserializer)?;
+        let value: T = self.deserialize(&mut deserializer)?;
         deserializer.end()?;
-        Ok(value)
+        self.try_alloc(value).map_err(serde_json::Error::custom)
     }
 
     /// Deserialize JSON into an arena-aware value while enforcing resource limits.
@@ -204,9 +221,9 @@ impl<A: Allocator + Clone> Arena<A> {
     /// use multitude::{Arena, Box};
     ///
     /// let arena = Arena::new();
-    /// let value: Box<u64> =
-    ///     arena.deserialize_json_with_limits("24", DeserializationLimits::unlimited())?;
-    /// assert_eq!(*value, 24);
+    /// let limits = DeserializationLimits::unlimited().with_max_sequence_len(2);
+    /// let value: Box<[u64]> = arena.deserialize_json_with_limits("[24,25]", limits)?;
+    /// assert_eq!(&*value, &[24, 25]);
     /// # Ok(())
     /// # }
     /// # #[cfg(not(feature = "serde_json"))]
@@ -219,7 +236,7 @@ impl<A: Allocator + Clone> Arena<A> {
     {
         let mut deserializer = serde_json::Deserializer::from_slice(input.as_ref());
         let (value, limit_exceeded) =
-            super::limits::deserialize_seed_with_limits_detailed(&mut deserializer, DeserializeInSeed::<T, A>::new(self), limits);
+            deserialize_seed_with_limits_detailed(&mut deserializer, DeserializeInSeed::<T, A>::new(self), limits);
         let value = value.map_err(|source| JsonError::new(source, limit_exceeded))?;
         deserializer.end().map_err(JsonError::from)?;
         Ok(value)
@@ -244,13 +261,11 @@ impl<A: Allocator + Clone> Arena<A> {
     {
         let mut deserializer = serde_json::Deserializer::from_slice(input.as_ref());
         let (value, limit_exceeded) =
-            super::limits::deserialize_seed_with_limits_detailed(&mut deserializer, DeserializeInSeed::<T, A>::new(self), limits);
+            deserialize_seed_with_limits_detailed(&mut deserializer, DeserializeInSeed::<T, A>::new(self), limits);
         let value = value.map_err(|source| JsonError::new(source, limit_exceeded))?;
-        let value = self
-            .try_alloc(value)
-            .map_err(|error| JsonError::from(serde_json::Error::custom(error)))?;
         deserializer.end().map_err(JsonError::from)?;
-        Ok(value)
+        self.try_alloc(value)
+            .map_err(|error| JsonError::from(serde_json::Error::custom(error)))
     }
 
     /// Deserialize each element of a complete top-level JSON array.
@@ -337,7 +352,7 @@ impl<A: Allocator + Clone> Arena<A> {
         F: FnMut(T),
     {
         let mut deserializer = serde_json::Deserializer::from_slice(input.as_ref());
-        let (result, limit_exceeded) = super::limits::deserialize_seed_with_limits_detailed(
+        let (result, limit_exceeded) = deserialize_seed_with_limits_detailed(
             &mut deserializer,
             DeserializeEachSeed {
                 arena: self,
@@ -385,8 +400,7 @@ impl<A: Allocator + Clone> Arena<A> {
         deserializer.end().map_err(|source| JsonEachError::Json(JsonError::from(source)))
     }
 
-    /// Deserialize each element of a complete top-level JSON array with a
-    /// fallible callback while enforcing resource limits.
+    /// Decode a top-level JSON array with a fallible callback and resource limits.
     ///
     /// This has the same immediate callback-failure and suffix-validation
     /// behavior as [`Self::try_deserialize_json_each`]. The top-level array
@@ -410,7 +424,7 @@ impl<A: Allocator + Clone> Arena<A> {
     {
         let mut deserializer = serde_json::Deserializer::from_slice(input.as_ref());
         let mut callback_error = None;
-        let (result, limit_exceeded) = super::limits::deserialize_seed_with_limits_detailed(
+        let (result, limit_exceeded) = deserialize_seed_with_limits_detailed(
             &mut deserializer,
             TryDeserializeEachSeed {
                 arena: self,
@@ -429,16 +443,17 @@ impl<A: Allocator + Clone> Arena<A> {
 }
 
 impl<T, A: Allocator + Clone> Vec<'_, T, A> {
-    /// Replaces this vector from complete JSON input while retaining its
-    /// capacity.
+    /// Replace this vector from complete JSON while retaining reusable capacity.
     ///
     /// Reuse is useful for several refreshes between arena resets. The vector
     /// borrows its arena, so it must be dropped before [`Arena::reset`] and
-    /// recreated from the same arena afterward. Reset retains reusable chunk
-    /// memory, so subsequent allocations can reuse it.
+    /// recreated from the same arena afterward. [`Arena::reset`] retains the
+    /// current chunk for immediate reuse only when it can rewind that chunk;
+    /// outstanding owning handles can keep the chunk detached from the arena.
     ///
-    /// If deserialization fails, the vector remains valid but may contain a
-    /// partially deserialized prefix.
+    /// The previous contents are cleared before array decoding. A decoding
+    /// error can leave the vector empty or partially filled. A trailing-input
+    /// error can leave the complete decoded array in the vector.
     ///
     /// # Errors
     ///
@@ -467,11 +482,11 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
         deserializer.end()
     }
 
-    /// Replaces this vector from complete JSON input while retaining its
-    /// capacity and enforcing resource limits.
+    /// Replace this vector from JSON, reusing capacity and enforcing limits.
     ///
-    /// If deserialization fails, the vector remains valid but may contain a
-    /// partially deserialized prefix.
+    /// The previous contents are cleared before array decoding. A decoding
+    /// error can leave the vector empty or partially filled. A trailing-input
+    /// error can leave the complete decoded array in the vector.
     ///
     /// # Errors
     ///

@@ -11,8 +11,8 @@ use core::{fmt, slice};
 
 use allocator_api2::alloc::Allocator;
 
-use super::{IntoIter, Vec};
 use crate::Arena;
+use crate::vec::{IntoIter, Vec};
 
 impl<T, A: Allocator + Clone> Deref for Vec<'_, T, A> {
     type Target = [T];
@@ -88,9 +88,9 @@ impl<T: fmt::Debug, A: Allocator + Clone> fmt::Debug for Vec<'_, T, A> {
     }
 }
 
-// `PartialEq` mirrors `std::vec::Vec`'s cross-type matrix: comparison is by
-// element (`T: PartialEq<U>`) and works in both directions against slices,
-// arrays, `Cow`, and other `Vec`s (any allocator).
+// `PartialEq` mirrors `std::vec::Vec`'s comparison matrix: slices compare in
+// either direction, arrays and array references are right operands, and Cow is
+// a left operand.
 impl<'b, T: PartialEq<U>, U, A: Allocator + Clone, A2: Allocator + Clone> PartialEq<Vec<'b, U, A2>> for Vec<'_, T, A> {
     #[inline]
     fn eq(&self, other: &Vec<'b, U, A2>) -> bool {
@@ -228,8 +228,11 @@ use std::io;
 
 #[cfg(any(test, feature = "std"))]
 impl<A: Allocator + Clone> io::Write for Vec<'_, u8, A> {
-    /// Appends `buf` to the vector. Always succeeds with `buf.len()`.
-    /// Panics if the backing allocator fails (matching `std::vec::Vec`).
+    /// Appends the entire `buf` and returns its length.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the backing allocator fails.
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.extend_from_slice(buf);
@@ -280,17 +283,18 @@ impl<T, A: Allocator + Clone> AsMut<Self> for Vec<'_, T, A> {
 impl<'a, T, A: Allocator + Clone, const N: usize> TryFrom<Vec<'a, T, A>> for [T; N] {
     type Error = Vec<'a, T, A>;
 
-    /// Consume the `Vec` into an array `[T; N]` when `len == N`; on a length
-    /// mismatch the original `Vec` is returned unchanged. Mirrors `std`'s
-    /// `TryFrom<Vec<T>> for [T; N]`.
+    /// Consume an equal-length `Vec` into an array `[T; N]`.
+    ///
+    /// A length mismatch returns the original `Vec` unchanged. This mirrors
+    /// `std`'s `TryFrom<Vec<T>> for [T; N]`.
     fn try_from(mut v: Vec<'a, T, A>) -> Result<Self, Self::Error> {
         if v.len() != N {
             return Err(v);
         }
         // SAFETY: `v` has exactly `N` initialized elements. Read them out as
         // an array, then set the length to 0 so the `Vec`'s `Drop` does not
-        // re-drop the moved-out elements (the backing buffer is released
-        // without touching them).
+        // re-drop the moved-out elements. The arena may or may not reclaim the
+        // empty buffer's storage.
         unsafe {
             let arr = core::ptr::read(v.as_ptr().cast::<[T; N]>());
             v.set_len(0);

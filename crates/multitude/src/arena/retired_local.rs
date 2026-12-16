@@ -11,10 +11,9 @@
 //! pushes entries, while reset, drop, and oversized vector growth drain or
 //! splice them.
 //!
-//! The drain is iterative *and* re-checks `head` on each pass so that
-//! reentrant pushes performed by user-supplied chunk-teardown destructors
-//! (eager `Arc`/`Box`/`Rc` drops invoked from `Chunk::teardown_and_release`)
-//! never leak.
+//! Clearing the list releases its strong references one at a time. Reentrant
+//! pushes performed by teardown callbacks join the new head and remain visible
+//! to the drain.
 
 use core::cell::Cell;
 use core::marker::PhantomData;
@@ -65,7 +64,6 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     /// The mutator's `+1` becomes the list's; its `Drop` is bypassed (via
     /// [`ChunkMutator::forget_into_chunk`]) so the chunk stays pinned for the
     /// `&Arena` borrow (its `Alloc` handles already run their own destructors).
-    #[inline]
     pub(in crate::arena) fn push(&self, mutator: ChunkMutator<A>) {
         let Some(chunk) = mutator.forget_into_chunk() else {
             return;
@@ -78,36 +76,41 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
         }
     }
 
-    /// Drop every retained chunk. Iterative on two levels:
-    /// * The inner `while` walks the chain one node at a time (re-using the
-    ///   chunk's own `next` link to advance), so a long list never overflows
-    ///   the stack via recursive `Drop`.
-    /// * The outer `loop` re-checks `self.head` after each chain drain so
-    ///   reentrant pushes performed by chunk-teardown drop shims are
-    ///   captured rather than leaked.
+    /// Unlinks every retired chunk and releases the list's strong reference.
+    ///
+    /// Other owners can keep a chunk alive. The final release may recycle the
+    /// chunk through its provider or destroy it. Each node's remaining tail is
+    /// installed as the list head before release so an unwind cannot make
+    /// remaining nodes unreachable. Teardown callbacks can push reentrant
+    /// entries onto that head.
     pub(in crate::arena) fn clear(&self) {
-        loop {
-            let mut cur = self.head.replace(ptr::null_mut());
+        let mut guard = RetiredLocalDrainGuard { list: self, armed: true };
+        self.drain();
+        // #[gamma::skip(stmt.delete_assign, reason = "drain leaves the list empty, so the guard's repeated drain cannot affect observable state")]
+        // #[gamma::skip(literal.bool_flip, reason = "drain leaves the list empty, so the guard's repeated drain cannot affect observable state")]
+        guard.armed = false;
+    }
+
+    /// Drains retired chunks while each next link remains reachable on panic.
+    fn drain(&self) {
+        while !self.head.get().is_null() {
+            let current = self.head.get();
             if
             // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            cur.is_null() {
+            current.is_null() {
                 return;
             }
-            while !cur.is_null() {
-                // SAFETY: while a node sits in this list we own its `+1`, so
-                // the chunk allocation is live. `header_to_fat` reads the
-                // header's `capacity` field through the live allocation.
-                unsafe {
-                    let fat = Chunk::<A>::header_to_fat(cur);
-                    let chunk = NonNull::new_unchecked(fat);
-                    // Detach before release to prevent reentrant list access
-                    // and leave recycled chunks unlinked.
-                    let next = Chunk::next(chunk);
-                    Chunk::set_next(chunk, ptr::null_mut());
-                    Self::release_retired_chunk(chunk);
-                    // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "The campaign timed out. Without this assignment the loop revisits the released chunk, which may already be freed.")]
-                    cur = next;
-                }
+            // SAFETY: the list owns this live node and the current head's
+            // link. Reentrant pushes cannot access the old chain until the
+            // next head is published, and the list's reference prevents
+            // cache reuse until this link is cleared.
+            unsafe {
+                let fat = Chunk::<A>::header_to_fat(current);
+                let chunk = NonNull::new_unchecked(fat);
+                let next = Chunk::next(chunk);
+                Chunk::set_next(chunk, ptr::null_mut());
+                self.head.set(next);
+                Self::release_retired_chunk(chunk);
             }
         }
     }
@@ -130,6 +133,23 @@ impl<A: Allocator + Clone> RetiredLocalChunks<A> {
     }
 }
 
+/// Resumes retired-chunk cleanup if the main drain unwinds from a node drop.
+struct RetiredLocalDrainGuard<'a, A: Allocator + Clone> {
+    /// List whose nodes remain linked when cleanup unwinds.
+    list: &'a RetiredLocalChunks<A>,
+    /// Whether this guard must resume the interrupted drain.
+    armed: bool,
+}
+
+impl<A: Allocator + Clone> Drop for RetiredLocalDrainGuard<'_, A> {
+    fn drop(&mut self) {
+        // #[gamma::skip(cond.always_true, reason = "a normally disarmed guard has an empty list, so draining it is observationally equivalent")]
+        if self.armed {
+            self.list.drain();
+        }
+    }
+}
+
 impl<A: Allocator + Clone> Drop for RetiredLocalChunks<A> {
     fn drop(&mut self) {
         self.clear();
@@ -138,10 +158,50 @@ impl<A: Allocator + Clone> Drop for RetiredLocalChunks<A> {
 
 #[cfg(test)]
 mod tests {
-    use allocator_api2::alloc::Global;
+    use core::alloc::Layout;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+    use allocator_api2::alloc::{AllocError, Global};
 
     use super::*;
     use crate::internal::chunk_provider::{ChunkProvider, ChunkProviderConfig};
+
+    /// Allocator wrapper that panics once after forwarding deallocation.
+    #[derive(Clone)]
+    struct PanicOnceDeallocator {
+        panic_next: StdArc<AtomicBool>,
+        live_allocations: StdArc<AtomicIsize>,
+    }
+
+    impl PanicOnceDeallocator {
+        /// Creates a wrapper whose first successful deallocation panics.
+        fn new() -> Self {
+            Self {
+                panic_next: StdArc::new(AtomicBool::new(true)),
+                live_allocations: StdArc::new(AtomicIsize::new(0)),
+            }
+        }
+    }
+
+    // SAFETY: Every operation forwards to Global exactly once. The intentional
+    // panic occurs only after deallocation has completed.
+    unsafe impl Allocator for PanicOnceDeallocator {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            let pointer = Global.allocate(layout)?;
+            self.live_allocations.fetch_add(1, Ordering::Relaxed);
+            Ok(pointer)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            // SAFETY: The caller provides the allocation contract to this
+            // implementation, which forwards it unchanged.
+            unsafe { Global.deallocate(ptr, layout) };
+            self.live_allocations.fetch_sub(1, Ordering::Relaxed);
+            assert!(!self.panic_next.swap(false, Ordering::Relaxed), "planned deallocation panic");
+        }
+    }
 
     #[test]
     fn clearing_retired_chunks_unlinks_nodes_still_owned_by_escaped_handles() {
@@ -177,5 +237,25 @@ mod tests {
         let retired = RetiredLocalChunks::<Global>::new();
         retired.push(ChunkMutator::<Global>::empty());
         // Nothing was retained; the list drops cleanly.
+    }
+
+    #[test]
+    fn clear_resumes_drain_when_release_panics() {
+        let allocator = PanicOnceDeallocator::new();
+        let live_allocations = StdArc::clone(&allocator.live_allocations);
+        let provider = ChunkProvider::new(allocator, ChunkProviderConfig::default());
+        let retired = RetiredLocalChunks::new();
+
+        for _ in 0..3 {
+            let chunk = provider.acquire_oversized(64).unwrap();
+            // SAFETY: `acquire_oversized` returns a live chunk with one
+            // reference, which this mutator transfers to the list.
+            retired.push(unsafe { ChunkMutator::from_owned(chunk) });
+        }
+
+        let result = catch_unwind(AssertUnwindSafe(|| retired.clear()));
+        assert!(result.is_err());
+        assert!(retired.is_empty());
+        assert_eq!(live_allocations.load(Ordering::Relaxed), 0);
     }
 }

@@ -9,9 +9,10 @@ use allocator_api2::alloc::AllocError as BackingAllocError;
 /// Why an [`Arena`](crate::Arena) allocation failed.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum ErrorKind {
-    /// The backing allocator failed to provide memory for a new chunk, or
-    /// the arena reached its configured byte budget and cannot grow.
+    /// The backing allocator failed to provide memory for a new chunk.
     AllocatorFailed,
+    /// The arena reached its configured byte budget and cannot grow.
+    BudgetExceeded,
     /// The requested allocation needs an alignment larger than the arena can
     /// satisfy. Such a request can never succeed, regardless of how much
     /// memory is available.
@@ -33,6 +34,11 @@ enum ErrorKind {
 ///   arena reached its configured byte budget and cannot grow;
 /// * the request needs an alignment larger than the arena can satisfy; or
 /// * computing the request's layout overflowed the addressable range.
+///
+/// The backing-allocator and byte-budget causes both make
+/// [`is_allocator_failure`](Self::is_allocator_failure) return `true`, but
+/// remain distinct error values. [`PartialEq`]/[`Eq`] compare them as unequal,
+/// and [`Display`](core::fmt::Display) renders a different message for each.
 ///
 /// Like [`core::alloc::AllocError`], this carries no backtrace or source error.
 ///
@@ -59,6 +65,11 @@ impl AllocError {
         kind: ErrorKind::AllocatorFailed,
     };
 
+    /// The configured arena byte budget prevented a backing allocation.
+    pub(crate) const BUDGET_EXCEEDED: Self = Self {
+        kind: ErrorKind::BudgetExceeded,
+    };
+
     /// The requested alignment exceeds the arena's maximum (see
     /// [`is_alignment_too_large`]).
     ///
@@ -77,6 +88,11 @@ impl AllocError {
 
     /// Report whether the backing allocator or byte budget prevented growth.
     ///
+    /// This returns `true` for both a backing-allocator failure and exhaustion
+    /// of the configured byte budget. [`PartialEq`]/[`Eq`] still distinguish
+    /// those causes as unequal values, and [`Display`](core::fmt::Display)
+    /// renders a different message for each cause.
+    ///
     /// ```
     /// let arena = multitude::Arena::builder().byte_budget(0).build();
     /// let Some(error) = arena.try_alloc(1_u8).err() else {
@@ -86,7 +102,7 @@ impl AllocError {
     /// ```
     #[must_use]
     pub fn is_allocator_failure(self) -> bool {
-        matches!(self.kind, ErrorKind::AllocatorFailed)
+        matches!(self.kind, ErrorKind::AllocatorFailed | ErrorKind::BudgetExceeded)
     }
 
     /// Report whether the request exceeded the arena's supported alignment.
@@ -131,6 +147,7 @@ impl fmt::Display for AllocError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
             ErrorKind::AllocatorFailed => "the backing allocator failed to provide memory",
+            ErrorKind::BudgetExceeded => "the arena's configured byte budget prevented allocation",
             ErrorKind::AlignmentTooLarge => "the requested alignment exceeds the arena's supported maximum",
             ErrorKind::CapacityOverflow => "the requested allocation size exceeds the addressable limit",
         })
@@ -172,6 +189,11 @@ mod tests {
         assert!(!failed.is_alignment_too_large());
         assert!(!failed.is_capacity_overflow());
 
+        let budget = AllocError::BUDGET_EXCEEDED;
+        assert!(budget.is_allocator_failure());
+        assert!(!budget.is_alignment_too_large());
+        assert!(!budget.is_capacity_overflow());
+
         let align = AllocError::ALIGNMENT_TOO_LARGE;
         assert!(align.is_alignment_too_large());
         assert!(!align.is_allocator_failure());
@@ -188,6 +210,10 @@ mod tests {
         assert_eq!(
             AllocError::ALLOCATOR_FAILED.to_string(),
             "the backing allocator failed to provide memory"
+        );
+        assert_eq!(
+            AllocError::BUDGET_EXCEEDED.to_string(),
+            "the arena's configured byte budget prevented allocation"
         );
         assert_eq!(
             AllocError::ALIGNMENT_TOO_LARGE.to_string(),
@@ -216,6 +242,7 @@ mod tests {
         let err = AllocError::ALIGNMENT_TOO_LARGE;
         let copied = err;
         assert_eq!(err, copied);
+        assert_ne!(AllocError::ALLOCATOR_FAILED, AllocError::BUDGET_EXCEEDED);
         assert_ne!(AllocError::ALLOCATOR_FAILED, AllocError::CAPACITY_OVERFLOW);
     }
 
@@ -228,6 +255,7 @@ mod tests {
             AllocError::ALLOCATOR_FAILED,
             AllocError::ALIGNMENT_TOO_LARGE,
             AllocError::CAPACITY_OVERFLOW,
+            AllocError::BUDGET_EXCEEDED,
         ] {
             let _: BackingAllocError = kind.into();
         }
