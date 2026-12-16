@@ -14,7 +14,20 @@ rust-version = { workspace = true }
 authors = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
-include = { workspace = true }
+# The workspace allowlist without `/tests/**`. The integration tests need
+# path-only development dependencies that publishing removes, so they cannot
+# build from the published crate. Bolero keeps its corpus in a `__fuzz__`
+# folder next to the source file of a fuzz target, so the list leaves out
+# every such folder under `src/`, not only the top one.
+include = [
+    "/src/**",
+    "!/src/**/__fuzz__/**",
+    "/build.rs",
+    "/docs/**/*.md",
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE*",
+]
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/enactor"
 autotests = false
 
@@ -44,13 +57,14 @@ tick = { workspace = true }
 [dev-dependencies]
 arty = { path = "../arty", features = ["rt", "macros", "test-util"] }
 benchmarking = { path = "../benchmarking" }
+bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
-flume = { workspace = true, features = ["async"] }
 futures = { workspace = true, features = ["std", "executor", "async-await"] }
+static_assertions = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
 
 [[test]]
-name = "integration"
+name = "enactor_integration"
 path = "tests/main.rs"
 
 [[bench]]
@@ -68,9 +82,6 @@ name = "enactor_worker_pool"
 
 [[example]]
 name = "enactor_supervisor"
-
-[[example]]
-name = "enactor_handshake"
 
 # >>> anvil-managed: anvil-lints
 [lints]

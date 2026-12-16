@@ -886,8 +886,10 @@ impl<T> Receiver<T> {
         RecvFuture::new(&self.shared, ContentionRecording::Pending, Location::caller())
     }
 
-    /// Polls for the next value. While the channel is empty, the task of `cx`
-    /// gets a wake-up when a value arrives or the channel closes.
+    /// Polls for the next value.
+    ///
+    /// While the channel is empty, the task of `cx` gets a wake-up when a value
+    /// arrives or the channel closes.
     ///
     /// Use it in your own `poll` function, for example to check this channel
     /// and other sources in a fixed order. The receiver keeps its place in the
@@ -907,6 +909,24 @@ impl<T> Receiver<T> {
     /// have been received.
     ///
     /// # Examples
+    ///
+    /// Pass on the context that your own poll function gets. A value that
+    /// arrives later then wakes the task that awaits your future.
+    ///
+    /// ```
+    /// use std::future::poll_fn;
+    ///
+    /// use performables::sync::channel::Receiver;
+    ///
+    /// // Waits for the next value, or returns `None` after the channel closes.
+    /// async fn next(receiver: &mut Receiver<u32>) -> Option<u32> {
+    ///     // `poll_fn` gives the closure the context of the task that awaits it.
+    ///     poll_fn(|cx| receiver.poll_recv(cx).map(Result::ok)).await
+    /// }
+    /// ```
+    ///
+    /// This probe polls with a waker that does nothing, to show the result of
+    /// each call:
     ///
     /// ```
     /// use std::task::{Context, Poll, Waker};
@@ -1053,24 +1073,31 @@ impl<T> Clone for Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        if let Some(key) = self.registration.take() {
-            self.shared.cancel_receive(key);
-        }
+        // Count the receiver out before the cancel below, which can run waker
+        // code. A waker that panics then cannot leave the channel open with
+        // no receiver. The buffered values leave the lock first, because
+        // their destructors can use this channel.
         let (senders, buffered) = {
             let mut state = self.shared.state();
             state.receivers -= 1;
             if state.receivers != 0 {
-                return;
+                (None, VecDeque::new())
+            } else {
+                state.closed = true;
+                let buffered = std::mem::take(&mut state.values);
+                self.shared.publish(&mut state);
+                let mut senders = WakeList::new();
+                drain_waiters(&mut state.send_waiters, &mut senders);
+                (Some(senders), buffered)
             }
-            state.closed = true;
-            let buffered = std::mem::take(&mut state.values);
-            self.shared.publish(&mut state);
-            let mut senders = WakeList::new();
-            drain_waiters(&mut state.send_waiters, &mut senders);
-            (senders, buffered)
         };
-        self.shared.record_without_location(EventKind::ChannelClose);
-        senders.wake();
+        if let Some(senders) = senders {
+            self.shared.record_without_location(EventKind::ChannelClose);
+            senders.wake();
+        }
+        if let Some(key) = self.registration.take() {
+            self.shared.cancel_receive(key);
+        }
         drop(buffered);
     }
 }
@@ -2416,6 +2443,28 @@ mod tests {
             crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
             before + 1
         );
+    }
+
+    #[test]
+    fn poll_recv_records_one_contention_for_each_wait() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        crate::telemetry_test_util::enable_recording();
+        let count = || crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
+        let (sender, mut receiver) = bounded::<u32>(1);
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let before = count();
+        for _ in 0..3 {
+            assert!(receiver.poll_recv(&mut cx).is_pending());
+        }
+        let after_wait = count();
+        sender.try_send(1).unwrap();
+        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(1)));
+        let after_value = count();
+        assert!(receiver.poll_recv(&mut cx).is_pending());
+
+        assert_eq!([after_wait - before, after_value - after_wait, count() - after_value], [1, 0, 1]);
     }
 
     #[test]

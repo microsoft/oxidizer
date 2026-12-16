@@ -56,10 +56,12 @@ These are the primary crates built out of this repo:
 - [`layered`](./crates/layered/README.md) - A foundational service abstraction for building composable, middleware-driven systems.
 - [`metabench`](./crates/metabench/README.md) - Run Criterion, Gungraun, Linux perf, Intel VTune, and allocation benchmarks together and combine their reports.
 - [`multitude`](./crates/multitude/README.md) - Fast and flexible arena allocator.
+- [`observed_delayed`](./crates/observed_delayed/README.md) - Allows buffering startup telemetry until event processors are initialized, then replays buffered events and forwards new events directly.
 - [`observed_destination_file`](./crates/observed_destination_file/README.md) - File destination for Observed pipeline.
 - [`observed_destination_memory`](./crates/observed_destination_memory/README.md) - In-memory destination for Observed pipeline.
 - [`observed_destination_stdout`](./crates/observed_destination_stdout/README.md) - stdout destination for Observed pipeline.
 - [`observed_otel`](./crates/observed_otel/README.md) - OpenTelemetry destinations for the observed crate
+- [`observed_tracing`](./crates/observed_tracing/README.md) - Interoperability layer for observed and tracing
 - [`ohno`](./crates/ohno/README.md) - High-quality Rust error handling.
 - [`performables`](./crates/performables/README.md) - Thread-aware synchronization and ownership primitives.
 - [`plurality`](./crates/plurality/README.md) - A highly efficient pooling memory allocator.

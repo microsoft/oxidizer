@@ -3,10 +3,9 @@
 
 //! Errors that actor handles return.
 
-use std::error::Error;
 use std::time::Duration;
 
-use crate::inbox::{SendError as ChannelSendError, TryRecvKind};
+use crate::inbox::SendError as ChannelSendError;
 
 /// An actor did not end before the deadline of a completion wait.
 ///
@@ -20,47 +19,12 @@ pub struct CompletionTimeoutError {
 }
 
 impl CompletionTimeoutError {
-    /// Returns the deadline of the wait that failed.
+    /// Returns the timeout that the caller set for the wait.
     ///
-    /// This is the time that the caller allowed for the wait, not the time
-    /// that the actor ran.
+    /// It is not the time that the actor ran.
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
-    }
-}
-
-/// An inbox is closed, and no message is left to receive.
-///
-/// [`Inbox::recv`](crate::Inbox::recv) returns this error after a stop, or
-/// after a drain delivers the last message.
-#[ohno::error]
-#[display("the inbox is closed")]
-pub struct RecvError;
-
-/// A receive that does not wait returned no message.
-///
-/// [`Inbox::try_recv`](crate::Inbox::try_recv) returns this error.
-/// [`is_empty`](Self::is_empty) and [`is_closed`](Self::is_closed) tell why.
-/// The inbox is closed after a stop, or after a drain delivers the last
-/// message, even while handles still exist.
-#[ohno::error]
-#[display("the inbox is {}", kind.as_str())]
-pub struct TryRecvError {
-    kind: TryRecvKind,
-}
-
-impl TryRecvError {
-    /// Returns `true` if the inbox is open, but no message is ready.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.kind == TryRecvKind::Empty
-    }
-
-    /// Returns `true` if the inbox is closed, and no message is left to receive.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.kind == TryRecvKind::Closed
     }
 }
 
@@ -71,7 +35,7 @@ impl TryRecvError {
 /// [`ActorRef::stop`](crate::ActorRef::stop), and
 /// [`ActorRef::drain`](crate::ActorRef::drain) return this error.
 #[ohno::error]
-#[display("failed to send message to actor")]
+#[display("the actor inbox is closed")]
 pub struct TellError;
 
 impl<T> From<ChannelSendError<T>> for TellError {
@@ -87,12 +51,12 @@ impl<T> From<ChannelSendError<T>> for TellError {
 /// The actor dropped the reply channel before sending a response.
 #[ohno::error]
 #[display("actor dropped the reply channel before sending a response")]
-pub struct CanceledError;
+pub(crate) struct CanceledError;
 
 /// The actor did not reply before the deadline of a timed ask.
 #[ohno::error]
 #[display("actor did not reply within {} ms", timeout.as_millis())]
-pub struct AskTimeoutError {
+pub(crate) struct AskTimeoutError {
     timeout: Duration,
 }
 
@@ -134,16 +98,29 @@ pub struct AskTimeoutError {
 /// }
 /// ```
 #[ohno::error]
-#[from(TellError)]
-#[from(CanceledError)]
-#[from(AskTimeoutError)]
-pub struct AskError;
+#[from(TellError(kind: AskErrorKind::Closed))]
+#[from(CanceledError(kind: AskErrorKind::Canceled))]
+#[from(AskTimeoutError(kind: AskErrorKind::Timeout))]
+pub struct AskError {
+    kind: AskErrorKind,
+}
+
+/// Why an ask did not get an answer.
+///
+/// The error keeps the cause in a field, not only in its source. So the
+/// checks of [`AskError`] stay right when another error wraps the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskErrorKind {
+    Closed,
+    Canceled,
+    Timeout,
+}
 
 impl AskError {
     /// Returns `true` if the mailbox was closed, so the actor did not get the request.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.source().and_then(|s| s.downcast_ref::<TellError>()).is_some()
+        self.kind == AskErrorKind::Closed
     }
 
     /// Returns `true` if the actor dropped the [`Reply`](crate::Reply) without an answer.
@@ -152,12 +129,12 @@ impl AskError {
     /// mailbox, for example after a stop.
     #[must_use]
     pub fn is_canceled(&self) -> bool {
-        self.source().and_then(|s| s.downcast_ref::<CanceledError>()).is_some()
+        self.kind == AskErrorKind::Canceled
     }
 
     /// Returns `true` if the deadline of an ask passed before the answer arrived.
     #[must_use]
     pub fn is_timeout(&self) -> bool {
-        self.source().and_then(|s| s.downcast_ref::<AskTimeoutError>()).is_some()
+        self.kind == AskErrorKind::Timeout
     }
 }
