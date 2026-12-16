@@ -261,13 +261,14 @@ impl ApplyState {
     }
 }
 
-/// Restores slot heads installed by an [`EnrichmentTransfer`].
+/// Restores slot heads installed by an [`EnrichmentTransfer`] and returns the
+/// lent heads to it.
 ///
 /// Borrows reusable storage owned by the attached future so transfers with
 /// more than [`INLINE_SLOT_CAPACITY`] slots do not allocate on every poll.
 #[must_use]
 pub(crate) struct AppliedGuard<'a> {
-    slots: &'a [(Slot, OptEnrichmentNode)],
+    slots: &'a mut [(Slot, OptEnrichmentNode)],
     state: &'a mut ApplyState,
 }
 
@@ -281,8 +282,8 @@ impl Drop for AppliedGuard<'_> {
     fn drop(&mut self) {
         debug_assert_eq!(self.slots.len(), self.state.previous_heads.len());
         while let Some(previous) = self.state.previous_heads.pop() {
-            let slot = &self.slots[self.state.previous_heads.len()].0;
-            let _ = slot.replace(previous);
+            let (slot, head) = &mut self.slots[self.state.previous_heads.len()];
+            *head = slot.replace(previous);
         }
     }
 }
@@ -311,23 +312,29 @@ impl EnrichmentTransfer {
         self.slots.push((slot.clone(), slot.current()));
     }
 
-    /// Restores every captured `(slot, head)` on this thread, returning a
-    /// guard that pops each slot back to its prior head on drop.
-    ///
-    /// Borrows `self` so the same transfer can be applied repeatedly (e.g.
-    /// from a future's `poll` loop) without cloning the captured slots.
+    /// Creates the scratch storage that [`apply`](Self::apply) uses to
+    /// remember the heads it replaces.
     pub(crate) fn apply_state(&self) -> ApplyState {
         ApplyState::new(self.slots.len())
     }
 
-    /// Restores captured heads using scratch storage retained by the caller.
-    pub(crate) fn apply<'a>(&'a self, state: &'a mut ApplyState) -> AppliedGuard<'a> {
+    /// Lends every captured head to its slot on this thread until the returned
+    /// guard drops.
+    ///
+    /// Each head moves into its slot, and the guard moves it back when it
+    /// drops, also during unwinding. The same transfer can thus be applied on
+    /// every poll of a future without reference-count updates on the captured
+    /// chains. While the guard lives, the transfer holds no heads.
+    pub(crate) fn apply<'a>(&'a mut self, state: &'a mut ApplyState) -> AppliedGuard<'a> {
         debug_assert!(state.previous_heads.is_empty());
-        for (slot, head) in &self.slots {
-            let previous = slot.replace(head.clone());
+        for (slot, head) in &mut self.slots {
+            let previous = slot.replace(head.take());
             state.previous_heads.push(previous);
         }
-        AppliedGuard { slots: &self.slots, state }
+        AppliedGuard {
+            slots: &mut self.slots,
+            state,
+        }
     }
 
     /// Restores captured heads with an owned guard that can outlive this transfer.
@@ -456,6 +463,39 @@ mod coverage_tests {
         assert!(Arc::ptr_eq(&slot.current().unwrap(), &current));
         drop(current_guard);
         assert!(slot.current().is_none());
+    }
+
+    #[test]
+    fn applying_a_transfer_lends_its_heads_and_gets_them_back() {
+        let slot = Slot::new();
+        let captured_guard = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("captured", 1_i64)]));
+        let mut transfer = EnrichmentTransfer::default();
+        transfer.add_slot(&slot);
+        drop(captured_guard);
+        let captured = Arc::clone(transfer.slots[0].1.as_ref().unwrap());
+        let references = Arc::strong_count(&captured);
+        let mut state = transfer.apply_state();
+
+        for _ in 0..2 {
+            {
+                let _applied = transfer.apply(&mut state);
+                assert_eq!(
+                    Arc::strong_count(&captured),
+                    references,
+                    "applying must move the head, not clone it"
+                );
+                assert!(Arc::ptr_eq(&slot.current().unwrap(), &captured));
+
+                let nested = slot.push(Arc::from(vec![EnrichmentEntry::unclassified("nested", 2_i64)]));
+                assert!(Arc::ptr_eq(slot.current().unwrap().parent.as_ref().unwrap(), &captured));
+                drop(nested);
+                assert!(Arc::ptr_eq(&slot.current().unwrap(), &captured));
+            }
+
+            assert!(slot.current().is_none());
+            assert!(Arc::ptr_eq(transfer.slots[0].1.as_ref().unwrap(), &captured));
+            assert_eq!(Arc::strong_count(&captured), references);
+        }
     }
 
     #[test]
