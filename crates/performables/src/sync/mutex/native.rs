@@ -108,3 +108,40 @@ impl<'a, T: ?Sized> MutexGuard<'a, T, Sync> {
         mutex.record_without_location(EventKind::MutexRelease);
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod ownership_telemetry_tests {
+    use seismograph::recorder::event::EventKind as RecordedKind;
+
+    use super::*;
+
+    #[test]
+    fn native_mutex_cold_acquisition_records_the_already_detected_conflict() {
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let mutex = Mutex::new(43);
+        let held = mutex.lock();
+        assert!(mutex.try_lock().is_none());
+        drop(held);
+        let before = capture.count(RecordedKind::MutexContention);
+        let raw = mutex.lock_contended_native();
+        let guard = mutex.acquired_native(raw, false).unwrap();
+        assert_eq!(*guard, 43);
+        drop(guard);
+        assert_eq!(capture.count(RecordedKind::MutexContention), before + 1);
+    }
+
+    #[test]
+    fn native_guard_transfer_records_release_before_handing_off_ownership() {
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let mutex = Mutex::new(41);
+        let guard = mutex.lock();
+        let before = capture.count(RecordedKind::MutexRelease);
+        let (raw, panicking) = guard.into_native();
+        let after = capture.count(RecordedKind::MutexRelease);
+        mutex.raw.inner.unlock(raw);
+        assert!(!panicking);
+        assert_eq!(after, before + 1);
+        assert_eq!(*mutex.lock(), 41);
+    }
+}

@@ -941,6 +941,38 @@ mod tests {
         assert_eq!(effects::take().locks, 2);
     }
 
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn a_blocking_acquisition_records_contention_once_for_its_whole_wait() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let count = |kind| capture.count(kind);
+        let semaphore = Arc::new(Semaphore::<Async>::new(1));
+        let mut held = Semaphore::try_acquire_owned(&semaphore);
+        let before = (count(RecordedKind::SemaphoreContention), count(RecordedKind::SemaphoreAccess));
+        // The injected park returns the held permit, so the blocked thread gets it.
+        effects::with_park(move || drop(held.take()), || Semaphore::acquire_owned(&semaphore).forget());
+        assert_eq!(
+            (
+                count(RecordedKind::SemaphoreContention) - before.0,
+                count(RecordedKind::SemaphoreAccess) - before.1,
+            ),
+            (1, 1)
+        );
+        assert_blocked_acquisition_names_its_caller(&capture);
+    }
+
+    // The access after a blocking wait names the same call as the failed attempt before it.
+    #[cfg(any(test, feature = "seismograph"))]
+    fn assert_blocked_acquisition_names_its_caller(capture: &crate::telemetry_test_util::EventCapture) {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let contention = capture.last_location(RecordedKind::SemaphoreContention).unwrap();
+        assert_eq!(contention.file(), file!());
+        assert_eq!(capture.last_location(RecordedKind::SemaphoreAccess), Some(contention));
+    }
+
     // Waits until `sleepers` threads wait for a permit of `semaphore`.
     fn wait_for_sleepers(semaphore: &Semaphore<Sync>, sleepers: usize) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -951,6 +983,36 @@ mod tests {
             );
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn a_native_blocking_acquisition_records_contention_once_and_access_when_it_wakes() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let count = |kind| capture.count(kind);
+        let semaphore = Arc::new(Semaphore::<Sync>::new(1));
+        let held = Semaphore::try_acquire_owned(&semaphore).unwrap();
+        let before = (count(RecordedKind::SemaphoreContention), count(RecordedKind::SemaphoreAccess));
+        // The other thread returns the permit only after this thread waits for it.
+        let releaser = std::thread::spawn({
+            let semaphore = Arc::clone(&semaphore);
+            move || {
+                wait_for_sleepers(&semaphore, 1);
+                drop(held);
+            }
+        });
+        Semaphore::acquire_owned(&semaphore).forget();
+        releaser.join().unwrap();
+        assert_eq!(
+            (
+                count(RecordedKind::SemaphoreContention) - before.0,
+                count(RecordedKind::SemaphoreAccess) - before.1,
+            ),
+            (1, 1)
+        );
+        assert_blocked_acquisition_names_its_caller(&capture);
     }
 
     #[test]

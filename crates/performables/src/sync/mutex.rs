@@ -568,6 +568,30 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for MutexGuard<'_, T, M> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn blocking_async_mutex_pre_records_contention_once_before_waiting() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let mutex = super::Mutex::<_, crate::sync::Async>::new(7);
+        let held = mutex.lock();
+        let before = capture.count(RecordedKind::MutexContention);
+        let guard = mutex.lock_result_with(|mut future| {
+            assert!(future.contention_recorded);
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
+            assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
+            drop(held);
+            let Poll::Ready(result) = Pin::new(&mut future).poll(&mut context) else {
+                panic!("released mutex must complete the queued acquisition");
+            };
+            result
+        });
+        assert_eq!(*guard.unwrap(), 7);
+        assert_eq!(capture.count(RecordedKind::MutexContention), before + 1);
+    }
+
     use std::sync::Arc as StdArc;
     use std::sync::atomic::AtomicUsize;
     use std::task::{Wake, Waker};
