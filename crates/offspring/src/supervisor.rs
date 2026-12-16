@@ -67,9 +67,8 @@ pub(crate) fn run(platform: &dyn Platform, command: &Command) -> Result<Output, 
     let waited = wait(platform, process.as_mut(), command);
 
     // Kill the rest of the tree, so that no descendant outlives the run and
-    // keeps an output pipe open. The tree can already be empty, so an error
-    // here has no effect on the result.
-    let _ignored = process.kill();
+    // keeps an output pipe open. An empty tree is a success here.
+    let killed = process.kill();
 
     let (status, stop) = match waited {
         Ok(result) => result,
@@ -77,6 +76,13 @@ pub(crate) fn run(platform: &dyn Platform, command: &Command) -> Result<Output, 
             return Err(Error::io(ErrorKind::Io, format!("`{command_line}` could not be supervised"), error));
         }
     };
+    if let Err(error) = killed {
+        return Err(Error::io(
+            ErrorKind::Io,
+            format!("`{command_line}` could not stop the rest of its process tree"),
+            error,
+        ));
+    }
 
     wait_for_streams(platform, &sinks, command.grace_period);
     let output = Output::new(
@@ -198,7 +204,9 @@ fn wait(platform: &dyn Platform, process: &mut dyn Process, command: &Command) -
             None => {
                 let reason = if command.cancel.as_ref().is_some_and(crate::CancelToken::is_cancelled) {
                     Some(StopReason::Cancelled)
+                // #[gamma::skip(cond.always_false, relational.ge_to_gt, tag = "timeout", reason = "The mutant never stops a child that runs until killed, or pauses zero time at the deadline, so fake time stops and the test hangs. The exact-time tests also reject it.")]
                 } else if deadline.is_some_and(|deadline| now >= deadline) {
+                    // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "The mutant never stops a child that runs until killed, so the test hangs.")]
                     Some(StopReason::TimedOut)
                 } else {
                     None
@@ -214,6 +222,7 @@ fn wait(platform: &dyn Platform, process: &mut dyn Process, command: &Command) -
                 }
             }
             Some((_, kill_at)) => {
+                // #[gamma::skip(cond.always_false, relational.ge_to_gt, tag = "timeout", reason = "The mutant never kills a child that ignores the stop request, or pauses zero time at the kill time, so fake time stops and the test hangs. The exact-time tests also reject it.")]
                 if kill_at.is_some_and(|kill_at| now >= kill_at) {
                     // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "The default of an option is None.")]
                     *kill_at = None;
@@ -222,19 +231,29 @@ fn wait(platform: &dyn Platform, process: &mut dyn Process, command: &Command) -
             }
         }
 
+        // Wake at the next deadline or kill time, so that no stop comes late.
+        let next = match stop {
+            None => deadline,
+            Some((_, kill_at)) => kill_at,
+        };
+        let pause = next.map_or(POLL_INTERVAL, |next| next.saturating_duration_since(now).min(POLL_INTERVAL));
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
-        platform.pause(POLL_INTERVAL);
+        platform.pause(pause);
     }
 }
 
 /// Waits up to `grace_period` for the captured streams to close.
 fn wait_for_streams(platform: &dyn Platform, sinks: &Sinks, grace_period: Duration) {
     let clock = platform.clock();
-    let until = clock.instant().checked_add(grace_period);
+    let Some(until) = clock.instant().checked_add(grace_period) else {
+        return;
+    };
     // #[gamma::skip(logical.and_remove_right, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
-    while !sinks.all_done() && until.is_some_and(|until| clock.instant() < until) {
+    // #[gamma::skip(relational.lt_to_le, tag = "timeout", reason = "The mutant pauses zero time at the end of the grace period, so fake time stops and the test hangs.")]
+    while !sinks.all_done() && clock.instant() < until {
+        let pause = until.saturating_duration_since(clock.instant()).min(POLL_INTERVAL);
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
-        platform.pause(POLL_INTERVAL);
+        platform.pause(pause);
     }
 }
 
@@ -257,6 +276,8 @@ mod tests {
         Terminate,
         Kill,
         TerminateAndKill,
+        /// The child exits at once, and the kill of the rest of the tree fails.
+        CleanupKill,
         /// The child exits only on the third poll after a kill.
         SlowKill,
     }
@@ -350,6 +371,9 @@ mod tests {
                 *polls += 1;
                 self.exited = *polls >= 3;
             }
+            if self.fault == Fault::CleanupKill {
+                return Ok(Some(ExitStatus::from_code(0)));
+            }
             Ok(self.exited.then_some(ExitStatus::from_signal(9)))
         }
 
@@ -361,7 +385,7 @@ mod tests {
         }
 
         fn kill(&mut self) -> io::Result<()> {
-            if matches!(self.fault, Fault::Kill | Fault::TerminateAndKill) {
+            if matches!(self.fault, Fault::Kill | Fault::TerminateAndKill | Fault::CleanupKill) {
                 return Err(io::Error::other("kill failed"));
             }
             self.kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -422,6 +446,47 @@ mod tests {
     fn terminate_and_kill_failure_is_io_error() {
         let error = run(&Failing::new(Fault::TerminateAndKill), &timed()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Io);
+    }
+
+    #[test]
+    fn failed_cleanup_kill_is_io_error() {
+        let error = run(&Failing::new(Fault::CleanupKill), &Command::new("tool")).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Io);
+        assert!(error.message().starts_with("`tool` could not stop the rest of its process tree"));
+    }
+
+    #[test]
+    fn deadline_between_polls_is_not_missed() {
+        let fake = crate::FakeLauncher::new();
+        fake.respond("tool", crate::FakeResponse::new().runs_for(Duration::from_millis(8)));
+        let command = Command::new("tool").timeout(Duration::from_millis(5));
+        let (result, elapsed) = fake_run(&fake, &command);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        // The stop request goes out at 5 ms, and the next poll sees the exit.
+        assert_eq!(elapsed, Duration::from_millis(5) + POLL_INTERVAL);
+    }
+
+    #[test]
+    fn short_grace_period_is_not_extended() {
+        let fake = crate::FakeLauncher::new();
+        let response = crate::FakeResponse::new().runs_for(Duration::from_mins(1)).ignores_terminate();
+        fake.respond("tool", response);
+        let command = Command::new("tool")
+            .timeout(Duration::from_millis(5))
+            .grace_period(Duration::from_millis(3));
+        let (result, elapsed) = fake_run(&fake, &command);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        // The kill goes out at 8 ms, and the next poll sees the exit.
+        assert_eq!(elapsed, Duration::from_millis(8) + POLL_INTERVAL);
+    }
+
+    #[test]
+    fn short_stream_grace_period_is_not_extended() {
+        let fake = crate::FakeLauncher::new();
+        fake.respond("tool", crate::FakeResponse::new().keeps_output_open());
+        let command = Command::new("tool").grace_period(Duration::from_millis(5));
+        let (_, elapsed) = fake_run(&fake, &command);
+        assert_eq!(elapsed, Duration::from_millis(5));
     }
 
     #[test]

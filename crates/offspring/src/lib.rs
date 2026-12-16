@@ -25,7 +25,8 @@
 //!   directory of the running executable, and it finds `.cmd` and `.bat`
 //!   scripts only if you allow them.
 //! - **Explicit environment.** The child gets a complete environment that you
-//!   control, with secrets out of messages.
+//!   control. Messages never show environment values, stdin bytes, or
+//!   secret arguments.
 //! - **Clear errors.** An [`ErrorKind`] tells a missing program from a missing
 //!   working directory, a failed spawn, a timeout, and a non-zero exit.
 //! - **Testable.** With the `test-util` feature, `FakeLauncher` replaces the

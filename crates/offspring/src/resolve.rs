@@ -40,9 +40,10 @@ impl Resolution<'_> {
             return self.candidates(&path).into_iter().find(|candidate| is_executable(candidate));
         }
 
+        // A relative entry is relative to the working directory of the child.
         self.path_entries()
             .into_iter()
-            .flat_map(|dir| self.candidates(&dir.join(self.program)))
+            .flat_map(|dir| self.candidates(&self.base_dir.join(dir).join(self.program)))
             .find(|candidate| is_executable(candidate))
     }
 
@@ -151,8 +152,19 @@ mod tests {
 
     #[test]
     fn unix_keeps_quotes_in_path_entries() {
+        // The quoted entry is a relative directory named `"`, not `/q`.
         let resolution = unix("git", Some("\"/q\""));
-        assert_eq!(resolve(&resolution, &["\"/q\"/git"]).as_deref(), Some("\"/q\"/git"));
+        assert_eq!(resolve(&resolution, &["/work/\"/q\"/git"]).as_deref(), Some("/work/\"/q\"/git"));
+    }
+
+    #[test]
+    fn relative_path_entries_use_base_dir() {
+        let resolution = unix("git", Some("bin:/usr/bin"));
+        assert_eq!(
+            resolve(&resolution, &["/work/bin/git", "/usr/bin/git"]).as_deref(),
+            Some("/work/bin/git")
+        );
+        assert_eq!(resolve(&resolution, &["bin/git"]), None);
     }
 
     #[test]

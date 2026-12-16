@@ -33,7 +33,7 @@ nix = { workspace = true, features = ["process"] }
 
 [dependencies]
 ohno.workspace = true
-process-wrap = { workspace = true, features = ["job-object", "process-group", "std"] }
+process-wrap = { workspace = true, features = ["job-object", "kill-on-drop", "process-group", "std"] }
 tick.workspace = true
 
 [dev-dependencies]

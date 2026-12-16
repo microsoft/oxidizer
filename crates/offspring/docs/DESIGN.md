@@ -83,8 +83,8 @@ The main types are:
   `test-util`).
 - `Output` holds the exit status and the captured stdout and stderr.
 - `Captured` holds the bytes of one captured stream, inside its limits.
-- `Error` has an `ErrorKind`. Errors that occur after the spawn, such as a
-  timeout, also hold the partial `Output`.
+- `Error` has an `ErrorKind`. A timeout, a cancellation, and a failed exit
+  also hold the partial `Output`.
 - `CancelToken` stops a run from another thread.
 
 ## Run lifecycle
@@ -92,22 +92,27 @@ The main types are:
 `Launcher::run` blocks until the run completes. It does these steps in this
 sequence:
 
-1. Resolve the program to an absolute path. See "Program resolution".
-2. Make sure that the working directory exists. If it does not exist, the run
+1. Make sure that the working directory exists. If it does not exist, the run
    fails with `ErrorKind::WorkingDirectoryNotFound`.
-3. Calculate the full environment of the child from the environment policy.
+2. Calculate the full environment of the child from the environment policy.
+3. Resolve the program to an absolute path in the `PATH` of that environment.
+   See "Program resolution".
 4. Start the child inside a new process tree container.
 5. Start one thread for each piped stream: one writes stdin, and one reads each
    captured output stream.
 6. Wait for the child to exit. While it waits, the supervisor checks the
-   deadline and the cancellation token every 10 ms.
+   deadline and the cancellation token every 10 ms, and wakes at the deadline
+   and at the kill time, so that no stop comes late.
 7. If the deadline passes or the token is cancelled, ask the tree to stop. Wait
    for the grace period. Then kill the tree.
-8. After the main child exits, kill the rest of the tree.
+8. After the main child exits, kill the rest of the tree. If this kill fails,
+   the run fails with `ErrorKind::Io`. A tree that is already empty is not a
+   failure.
 9. Wait for the output readers to finish. If a reader does not finish within
    the grace period, return what it captured and mark the stream as
    incomplete. This occurs when a process outside the container keeps a pipe
-   open.
+   open. The reader thread, the stdin writer thread, and their pipes then stay
+   until that process closes the pipe. Offspring does not cancel them.
 10. Return the `Output`, or an `Error` that holds the partial `Output`.
 
 A `Launcher` keeps no state between runs. You can share one `Launcher` between
@@ -118,8 +123,10 @@ threads.
 The native platform uses `process-wrap` 11.
 
 - On Windows, the child starts suspended. `process-wrap` assigns it to a new job
-  object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and then resumes it. The
-  child cannot start a process outside the job before the assignment.
+  object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (the `KillOnDrop` wrapper),
+  and then resumes it. The child cannot start a process outside the job before
+  the assignment. If the parent exits, even without destructors, the job
+  handle closes and the job kills the tree.
 - On Unix, the child starts in a new process group. The child calls `setpgid`
   before `exec`, so the program never runs outside the group. A process that
   calls `setsid` leaves the group. Offspring does not stop such a process.
@@ -173,8 +180,9 @@ the operating system. These rules apply:
   working directory, the path is relative to the working directory of the
   parent.
 - Otherwise, Offspring searches the `PATH` entries of the child environment, in
-  sequence. It skips empty entries. It does not search the directory of the
-  running executable or the working directory.
+  sequence. It skips empty entries. A relative entry is relative to the working
+  directory of the child. It does not search the directory of the running
+  executable or the working directory.
 - On Windows, a bare name gets the extensions `.exe` and `.com`. Scripts with
   the extensions `.cmd` and `.bat` are found only if you call
   `Command::allow_scripts`. The standard library escapes the arguments of
@@ -193,14 +201,18 @@ has a base and a list of changes:
 - `Command::env_remove(name)` removes a variable.
 
 The changes apply in the sequence that you add them. On Windows, variable names
-are not case sensitive.
+are not case sensitive. Offspring compares them with a one-to-one Unicode
+uppercase mapping, so `ä_token` matches `Ä_TOKEN`.
 
 ## Stdin and secrets
 
 `Stdin::bytes` sends bytes to the child on a separate thread, then closes
 stdin. Use it for secrets, because other processes can read arguments.
 `Command::secret_arg` adds an argument that `Display` and errors show as
-`***`. Offspring never shows environment values or stdin bytes.
+`***`. Offspring never shows environment values or stdin bytes. Offspring does
+not redact what the child writes: a `Failed` error message contains the end of
+stderr as the child wrote it. Do not use `ensure_success` messages in logs if
+the child can print a secret.
 
 ## Errors
 
@@ -211,13 +223,14 @@ stdin. Use it for secrets, because other processes can read arguments.
 | `ProgramNotFound` | No file for the program was found. |
 | `WorkingDirectoryNotFound` | The working directory does not exist. |
 | `Spawn` | The operating system did not start the child. |
-| `Io` | A wait or stop operation failed after the spawn. |
+| `Io` | A wait or stop operation failed after the spawn, or the rest of the tree could not be killed. |
 | `TimedOut` | The deadline passed. The error holds the partial `Output`. |
 | `Cancelled` | The token was cancelled. The error holds the partial `Output`. |
 | `Failed` | Returned by `Output::ensure_success` for a non-zero exit. |
 
 Every error message contains the redacted command line. A `Failed` error also
-contains the end of stderr.
+contains the end of stderr. `TimedOut`, `Cancelled`, and `Failed` errors hold
+the `Output`. An `Io` error does not, because the exit status is not known.
 
 ## Testing
 

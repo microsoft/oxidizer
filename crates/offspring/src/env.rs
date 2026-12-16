@@ -64,10 +64,24 @@ fn set(env: &mut Vec<EnvVar>, name: &OsStr, value: &OsStr, case_insensitive: boo
 }
 
 fn same_name(left: &OsStr, right: &OsStr, case_insensitive: bool) -> bool {
-    if case_insensitive {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
+    if !case_insensitive {
+        return left == right;
+    }
+    match (left.to_str(), right.to_str()) {
+        (Some(left), Some(right)) => left.chars().map(simple_uppercase).eq(right.chars().map(simple_uppercase)),
+        _ => left.eq_ignore_ascii_case(right),
+    }
+}
+
+/// Returns the uppercase form of `c` when it is one character, else `c`.
+///
+/// Windows compares variable names with a one-to-one uppercase mapping, so
+/// `ä` matches `Ä`, but `ß` does not match `SS`.
+fn simple_uppercase(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) => upper,
+        _ => c,
     }
 }
 
@@ -136,6 +150,38 @@ mod tests {
                 var("CARGO_TARGET_DIR", "/tmp/target")
             ]
         );
+    }
+
+    #[test]
+    fn case_insensitive_names_use_unicode_uppercase() {
+        let parent = vec![var("Ä_TOKEN", "1"), var("STRASSE", "2"), var("straße", "3")];
+        let changes = [EnvChange::Remove("ä_token".into()), EnvChange::Remove("STRAßE".into())];
+        let env = build(EnvBase::Inherit, &changes, &parent, true);
+        // `ß` has no one-character uppercase form, so it matches only itself.
+        assert_eq!(env, vec![var("STRASSE", "2")]);
+        // The Kelvin sign lowercases to `k`, but Windows compares uppercase forms.
+        assert!(!same_name(OsStr::new("\u{212a}"), OsStr::new("k"), true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_unicode_names_compare_ascii_case() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let name = OsStr::from_bytes(b"a\xff");
+        assert!(same_name(name, OsStr::from_bytes(b"A\xff"), true));
+        assert!(!same_name(name, OsStr::new("a"), true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_unicode_names_compare_ascii_case() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let name = OsString::from_wide(&[u16::from(b'a'), 0xD800]);
+        let upper = OsString::from_wide(&[u16::from(b'A'), 0xD800]);
+        assert!(same_name(&name, &upper, true));
+        assert!(!same_name(&name, OsStr::new("a"), true));
     }
 
     #[test]

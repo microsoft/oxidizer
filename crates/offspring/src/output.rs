@@ -125,6 +125,9 @@ impl Output {
     /// Returns an [`ErrorKind::Failed`] error if the child exited with another
     /// code or a signal stopped it. The message contains the command line and
     /// the end of stderr. The error holds the output.
+    ///
+    /// Offspring does not redact stderr. If the child can write a secret to
+    /// stderr, do not log the message of this error.
     pub fn ensure_success(self) -> Result<Self, Error> {
         if self.status.success() {
             return Ok(self);

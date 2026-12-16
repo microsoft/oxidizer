@@ -4,10 +4,10 @@
 //! A fake platform for tests of code that runs commands.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use std::{fmt, io};
 
 use tick::{ClockControl, SimpleClock};
 
@@ -64,7 +64,6 @@ struct FakeState {
     invocations: Mutex<Vec<FakeInvocation>>,
 }
 
-#[derive(Debug)]
 struct FakeConfig {
     rules: Vec<Rule>,
     parent_env: Vec<EnvVar>,
@@ -73,7 +72,23 @@ struct FakeConfig {
     missing_dirs: Vec<PathBuf>,
 }
 
-#[derive(Debug)]
+impl fmt::Debug for FakeConfig {
+    /// Shows variable names only, and no argument matchers, which can hold secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeConfig")
+            .field("rules", &format_args!("<{} responses>", self.rules.len()))
+            .field("parent_env", &env_names(&self.parent_env))
+            .field("current_dir", &self.current_dir)
+            .field("missing_programs", &self.missing_programs)
+            .field("missing_dirs", &self.missing_dirs)
+            .finish()
+    }
+}
+
+fn env_names(env: &[EnvVar]) -> Vec<&OsStr> {
+    env.iter().map(|(name, _)| name.as_os_str()).collect()
+}
+
 struct Rule {
     program: OsString,
     args: Option<Vec<OsString>>,
@@ -296,7 +311,11 @@ pub enum FakeSignal {
 }
 
 /// A record of one fake run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` shows the number of arguments, the names of the variables, and the
+/// number of stdin bytes, but not their values, which can be secrets. Use the
+/// accessors to inspect the values.
+#[derive(Clone, PartialEq, Eq)]
 pub struct FakeInvocation {
     program: OsString,
     resolved: PathBuf,
@@ -305,6 +324,20 @@ pub struct FakeInvocation {
     current_dir: Option<PathBuf>,
     stdin: Vec<u8>,
     signals: Vec<FakeSignal>,
+}
+
+impl fmt::Debug for FakeInvocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeInvocation")
+            .field("program", &self.program)
+            .field("resolved", &self.resolved)
+            .field("args", &format_args!("<{} arguments>", self.args.len()))
+            .field("env", &env_names(&self.env))
+            .field("current_dir", &self.current_dir)
+            .field("stdin", &format_args!("<{} bytes>", self.stdin.len()))
+            .field("signals", &self.signals)
+            .finish()
+    }
 }
 
 impl FakeInvocation {

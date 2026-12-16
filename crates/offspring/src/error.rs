@@ -13,7 +13,8 @@ pub enum ErrorKind {
     WorkingDirectoryNotFound,
     /// The operating system did not start the child, or did not put it in a container.
     Spawn,
-    /// A wait or stop operation failed after the child started.
+    /// A wait or stop operation failed after the child started, or the rest
+    /// of the process tree could not be killed.
     Io,
     /// The timeout of the command passed before the child exited.
     TimedOut,
@@ -28,8 +29,10 @@ pub enum ErrorKind {
 /// An error from a run.
 ///
 /// The message contains the command line of the run. Secret arguments show as
-/// `***`. Errors that occur after the child started, such as
-/// [`ErrorKind::TimedOut`], hold the output that was captured.
+/// `***`. Errors of the kinds [`ErrorKind::TimedOut`],
+/// [`ErrorKind::Cancelled`], and [`ErrorKind::Failed`] hold the output that
+/// was captured. An [`ErrorKind::Io`] error holds no output, because the exit
+/// status is not known.
 #[ohno::error]
 #[display("{message}")]
 pub struct Error {
@@ -57,13 +60,13 @@ impl Error {
         self.kind
     }
 
-    /// Returns the output that was captured before the error, if the child started.
+    /// Returns the output that was captured before the error, if the error holds it.
     #[must_use]
     pub fn output(&self) -> Option<&Output> {
         self.output.as_deref()
     }
 
-    /// Returns the output that was captured before the error, if the child started.
+    /// Returns the output that was captured before the error, if the error holds it.
     #[must_use]
     pub fn into_output(self) -> Option<Output> {
         self.output.map(|output| *output)

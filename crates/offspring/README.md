@@ -34,7 +34,8 @@ meets:
   directory of the running executable, and it finds `.cmd` and `.bat`
   scripts only if you allow them.
 * **Explicit environment.** The child gets a complete environment that you
-  control, with secrets out of messages.
+  control. Messages never show environment values, stdin bytes, or
+  secret arguments.
 * **Clear errors.** An [`ErrorKind`][__link3] tells a missing program from a missing
   working directory, a failed spawn, a timeout, and a non-zero exit.
 * **Testable.** With the `test-util` feature, `FakeLauncher` replaces the
@@ -88,7 +89,7 @@ example.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/offspring">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbl7_h6pfiPv0b0hmUs03FWA4bz69Km-Hqc9EbXB1oxXnbofZhZIGCaW9mZnNwcmluZ2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbwrmtoS48iRsb5IyZbhbyumkbaPDQ5nXjf6sbF3AL3qGX-SVhZIGCaW9mZnNwcmluZ2UwLjEuMA
  [__link0]: https://docs.rs/offspring/0.1.0/offspring/?search=CaptureLimit
  [__link1]: https://docs.rs/offspring/0.1.0/offspring/?search=Command
  [__link2]: https://docs.rs/offspring/0.1.0/offspring/?search=CancelToken

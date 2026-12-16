@@ -390,6 +390,29 @@ fn secret_arguments_stay_out_of_messages() {
 }
 
 #[test]
+fn fake_debug_output_hides_values() {
+    let fake = FakeLauncher::new();
+    fake.set_parent_env([("PATH", "/bin"), ("PARENT_TOKEN", "hunter1")]);
+    fake.respond_to("tool", ["hunter2"], FakeResponse::new());
+
+    let command = Command::new("tool")
+        .secret_arg("hunter2")
+        .env("CHILD_TOKEN", "hunter3")
+        .stdin(Stdin::bytes("hunter4"));
+    Launcher::fake(&fake).run(&command).unwrap();
+
+    let invocation = format!("{:?}", fake.invocations()[0]);
+    let launcher = format!("{fake:?}");
+    for debug in [&invocation, &launcher] {
+        assert!(!debug.contains("hunter"), "{debug}");
+    }
+    assert!(invocation.contains("CHILD_TOKEN"));
+    assert!(invocation.contains("<1 arguments>"));
+    assert!(invocation.contains("<7 bytes>"));
+    assert!(launcher.contains("PARENT_TOKEN"));
+}
+
+#[test]
 fn clones_share_one_fake() {
     let fake = FakeLauncher::default();
     let other = fake.clone();

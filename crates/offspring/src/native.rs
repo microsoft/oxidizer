@@ -27,6 +27,10 @@ use crate::platform::{Pipe, Platform, Process, SpawnRequest, Stream};
 #[cfg(unix)]
 const SIGTERM: i32 = 15;
 
+/// The error number of `ESRCH` (no such process) on every supported Unix platform.
+#[cfg(unix)]
+const ESRCH: i32 = 3;
+
 #[derive(Debug)]
 pub(crate) struct Native {
     clock: SimpleClock,
@@ -100,10 +104,14 @@ impl Platform for Native {
 
         let mut wrap = CommandWrap::from(command);
         // The job object starts the child suspended, assigns it, then resumes
-        // it. The job kills every member when its last handle closes.
+        // it. With `KillOnDrop`, the job kills every member when its last
+        // handle closes, also when this process exits without destructors.
         // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real process tree shows its container.")]
         #[cfg(windows)]
         wrap.wrap(process_wrap::std::JobObject);
+        // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real process tree shows its container.")]
+        #[cfg(windows)]
+        wrap.wrap(process_wrap::std::KillOnDrop);
         // The child joins the new group before `exec`.
         #[cfg(unix)]
         wrap.wrap(process_wrap::std::ProcessGroup::leader());
@@ -219,7 +227,7 @@ impl Process for NativeProcess {
             return Ok(());
         }
         // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real process tree can be killed.")]
-        self.child.start_kill()?;
+        self.child.start_kill().or_else(tree_is_gone)?;
         // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, option.is_some_to_is_none, tag = "native-adapter", reason = "Only a real child can be reaped.")]
         if self.leader.is_some() {
             // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child can be reaped.")]
@@ -234,11 +242,18 @@ impl NativeProcess {
     #[cfg(windows)]
     // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child exits.")]
     fn poll_leader(&mut self) -> io::Result<Option<ExitStatus>> {
-        // The job wrapper reports an exit only when the whole job is empty, so
-        // ask the native child directly. Its handle stays open, so the process
-        // ID cannot be reused.
+        // The job wrapper reports an exit only when the whole job is empty,
+        // and `KillOnDrop` wraps the job wrapper, so ask the native child at
+        // the end of the chain. Its handle stays open, so the process ID
+        // cannot be reused.
+        let mut child: &mut dyn ChildWrapper = self.child.as_mut();
+        // #[gamma::skip(cond.negate, unary.remove_not, tag = "native-adapter", reason = "Only a real child exits.")]
+        while !(&*child as &dyn std::any::Any).is::<std::process::Child>() {
+            // #[gamma::skip(stmt.delete_assign, tag = "native-adapter", reason = "Only a real child exits.")]
+            child = child.inner_mut();
+        }
         // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child exits.")]
-        Ok(self.child.inner_mut().try_wait()?.map(exit_status))
+        Ok(child.try_wait()?.map(exit_status))
     }
 
     /// Returns the exit status of the leader and leaves it not reaped.
@@ -266,7 +281,7 @@ impl NativeProcess {
         if status.is_some() {
             self.reaped = true;
             // Kill the rest of the group now, while the window is shortest.
-            let _ignored = self.child.start_kill();
+            self.child.start_kill().or_else(tree_is_gone)?;
         }
         Ok(status)
     }
@@ -292,6 +307,20 @@ impl Drop for NativeProcess {
             let _ignored = self.reap();
         }
     }
+}
+
+/// Treats a kill of a process group that no longer exists as a success.
+///
+/// After the leader is reaped on Unix, `killpg` fails with `ESRCH` when no
+/// member of the group is left. Every other error is real.
+// #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real process tree can fail to be killed.")]
+fn tree_is_gone(error: io::Error) -> io::Result<()> {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(ESRCH) {
+        return Ok(());
+    }
+    // #[gamma::skip(result.err_to_ok, tag = "native-adapter", reason = "Only a real process tree can fail to be killed.")]
+    Err(error)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "freebsd", target_os = "linux")))]
