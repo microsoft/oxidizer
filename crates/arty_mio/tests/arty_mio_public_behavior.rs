@@ -165,8 +165,9 @@ fn read_readiness_is_consumed_and_rearms_after_would_block() {
     let mut registration = io.register(receiver, Interest::READABLE).unwrap();
 
     sender.send(&[1]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-    expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
+    poll_until(&mut driver, || {
+        matches!(poll_read_ready(&registration, Waker::noop()), Poll::Ready(Ok(())))
+    });
 
     let mut buffer = [0; 8];
     assert_eq!(registration.source_mut().unwrap().recv(&mut buffer).unwrap(), 1);
@@ -177,8 +178,9 @@ fn read_readiness_is_consumed_and_rearms_after_would_block() {
     assert!(poll_read_ready(&registration, Waker::noop()).is_pending());
 
     sender.send(&[2]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-    expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
+    poll_until(&mut driver, || {
+        matches!(poll_read_ready(&registration, Waker::noop()), Poll::Ready(Ok(())))
+    });
 
     drop(registration);
     driver.shutdown().unwrap();
@@ -194,8 +196,9 @@ fn readiness_before_first_poll_and_waiter_replacement_are_lossless() {
     let mut registration = io.register(receiver, Interest::READABLE).unwrap();
 
     sender.send(&[1]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-    expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
+    poll_until(&mut driver, || {
+        matches!(poll_read_ready(&registration, Waker::noop()), Poll::Ready(Ok(())))
+    });
     let mut buffer = [0; 8];
     assert_eq!(registration.source_mut().unwrap().recv(&mut buffer).unwrap(), 1);
     assert_eq!(
@@ -209,7 +212,7 @@ fn readiness_before_first_poll_and_waiter_replacement_are_lossless() {
     assert!(poll_read_ready(&registration, &Waker::from(Arc::clone(&second))).is_pending());
 
     sender.send(&[2]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
+    poll_until(&mut driver, || second.count() == 1);
     assert_eq!((first.count(), second.count()), (0, 1));
 
     drop(registration);
@@ -434,8 +437,9 @@ fn relocation_keeps_existing_sources_on_their_original_poller() {
             .unwrap();
 
         old_sender.send(&[1]).unwrap();
-        driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-        expect_ready(poll_read_ready(&old_registration, Waker::noop())).unwrap();
+        poll_until(&mut driver, || {
+            matches!(poll_read_ready(&old_registration, Waker::noop()), Poll::Ready(Ok(())))
+        });
         driver.shutdown().unwrap();
         _ = registration.source().unwrap();
 
@@ -669,8 +673,11 @@ fn shutdown_reports_accumulated_readiness_before_closure() {
     let (receiver, sender) = udp_pair();
     let registration = io.register(receiver, Interest::READABLE).unwrap();
 
+    let wake = Arc::new(WakeCounter::default());
+    assert!(poll_read_ready(&registration, &Waker::from(Arc::clone(&wake))).is_pending());
+
     sender.send(&[1]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
+    poll_until(&mut driver, || wake.count() == 1);
     driver.shutdown().unwrap();
 
     expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
