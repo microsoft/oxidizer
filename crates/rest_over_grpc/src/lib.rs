@@ -309,7 +309,7 @@ pub mod transcoding {
     #[doc(inline)]
     pub use crate::stream::StreamEncoding;
     #[doc(inline)]
-    pub use crate::transcode_api::{TonicTranscoder, Transcode};
+    pub use crate::transcode_api::{Transcode, TranscodeBuilder};
     #[doc(inline)]
     pub use crate::transcode_response::{FrameStream, StreamingResponse, TranscodeResponse};
 }
