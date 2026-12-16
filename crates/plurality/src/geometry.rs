@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! Slot geometry: the offsets and stride of a `#[repr(C)] SlotCell<T>`,
-//! expressed as a pure function of the value's size and alignment.
+//! expressed from the value layout and selected counter storage.
 //!
 //! Two independent consumers must agree on these numbers exactly: the pool,
 //! when it lays out a chunk and addresses a slot, and the handle, when it walks
 //! from a value pointer back to the slot and the chunk header. The handle
 //! cannot ask the pool, because finding the pool is the point of the walk, so
 //! agreement is structural — both evaluate the formulas here over the same
-//! inputs. See `docs/implementation/geometry.md`.
+//! value layout and selected counter storage type (`AtomicU32`). Layout
+//! construction and pointer recovery must select that same storage type.
+//! See `docs/implementation/geometry.md`.
 
 #![expect(
     clippy::multiple_unsafe_ops_per_block,
@@ -31,8 +33,8 @@ pub(crate) const fn round_up(x: usize, align: usize) -> usize {
     (x + align - 1) & !(align - 1)
 }
 
-/// Alignment of one slot: the value's alignment widened to hold the trailing
-/// `u32` metadata words.
+/// Alignment of one slot: the value alignment widened for counter storage
+/// (`AtomicU32`) and the fixed `u32` in-chunk index.
 #[inline]
 #[must_use]
 pub(crate) const fn cell_align(align: usize) -> usize {
@@ -50,24 +52,14 @@ pub(crate) const fn cell_align(align: usize) -> usize {
 /// byte-identical chunks and are served by one pool. Widening is idempotent, so
 /// building a pool from the key yields the geometry the original layout asked
 /// for, and a value is never under-aligned: the key's alignment is never
-/// narrower than the layout's own.
+/// narrower than the layout's own. Returns `None` when the widened alignment
+/// makes the requested layout unrepresentable.
 /// Ref: docs/design/multi-pool.md, "Exact sizes, no size classes".
 #[inline]
 #[must_use]
-pub(crate) const fn routing_key(layout: Layout) -> Layout {
+pub(crate) fn routing_key(layout: Layout) -> Option<Layout> {
     let align = cell_align(layout.align());
-
-    // Widening cannot make a representable layout unrepresentable: the floor is
-    // a primitive alignment, and a layout describing a value leaves that much
-    // room below the size ceiling.
-    debug_assert!(
-        Layout::from_size_align(layout.size(), align).is_ok(),
-        "widening a value layout must stay representable"
-    );
-
-    // SAFETY: `align` is a power of two, being either the layout's own or the
-    // alignment of a primitive type, and the size fits as argued above.
-    unsafe { Layout::from_size_align_unchecked(layout.size(), align) }
+    Layout::from_size_align(layout.size(), align).ok()
 }
 
 /// Byte offset of the reference count within a slot.
@@ -275,10 +267,10 @@ impl<T> Clone for TypedGeometry<T> {
 
 impl<T> Copy for TypedGeometry<T> {}
 
-// SAFETY: `TypedGeometry<T>` derives every number from `T`'s size and
-// alignment, and `CHECK` compares the stride, alignment and metadata offsets
-// with the compiler's `#[repr(C)] SlotCell<T>` layout. Chunk layout uses the
-// same formulas for the header and slot array, and the typed addressing
+// SAFETY: `TypedGeometry<T>` derives every number from `T`'s size, alignment,
+// and the selected `AtomicU32` counter storage. `CHECK` compares the stride,
+// alignment and metadata offsets with the compiler's `#[repr(C)] SlotCell<T>`
+// layout. Chunk layout uses the same formulas for the header and slot array, and the typed addressing
 // overrides use `SlotCell<T>` pointer arithmetic over that slot array, so the
 // two addressing directions agree with the layout they describe.
 // Ref: docs/implementation/geometry.md, "Proving the formulas".
@@ -521,6 +513,12 @@ mod tests {
         check_type!(OverAligned);
         check_type!(PageAligned);
         check_type!(Option<alloc::boxed::Box<u32>>);
+    }
+
+    #[test]
+    fn routing_key_rejects_an_unrepresentable_widened_layout() {
+        let layout = Layout::from_size_align(isize::MAX as usize - 1, 1).unwrap();
+        assert!(routing_key(layout).is_none());
     }
 
     #[test]

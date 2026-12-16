@@ -15,13 +15,13 @@ use core::ptr::{NonNull, addr_eq};
 use allocator_api2::alloc::{Allocator, Global};
 
 use crate::atomic::AtomicU32;
-use crate::coerce::{self, Coercion};
 use crate::common::impl_handle_common_unsized;
 use crate::pool::{drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
+use crate::{Coercion, coerce};
 
 /// A shared, **non-atomically** reference-counted handle to a value in a
-/// [`Pool`](crate::Pool).
+/// [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// `Rc` is `Arc` without the atomic refcount: cloning and dropping use plain
 /// integer increments/decrements instead of locked atomics, which is cheaper for
@@ -38,8 +38,11 @@ use crate::slot::{SlotCell, check_refcount_overflow};
 /// provides no safe conversion for an existing owner of a `!Unpin` value after
 /// an ordinary alias may have escaped.
 pub struct Rc<T: ?Sized, A: Allocator = Global> {
-    /// Pointer to the **value** (field 0 of its `SlotCell<T>`); a fat pointer for
-    /// unsized `T`. The refcount is recovered from the value's size.
+    /// Offset-zero payload address of the originating live occupied slot.
+    ///
+    /// The slot contains an initialized `AtomicU32` reference count at the
+    /// geometry-defined offset. Unsizing can change pointer metadata, but it
+    /// preserves this address and therefore the originating slot.
     slot: NonNull<T>,
     _marker: PhantomData<A>,
     _not_send_sync: PhantomData<alloc::rc::Rc<()>>,
@@ -124,8 +127,17 @@ unsafe fn read_count(refcount: *mut AtomicU32) -> u32 {
 }
 
 impl<T, A: Allocator> Rc<T, A> {
+    /// Constructs an `Rc` claim from an occupied slot.
+    ///
+    /// # Safety
+    /// `slot` must be a live, occupied slot initialized for `T`, with an
+    /// initialized non-atomic shared count of one. `A` must be the allocator
+    /// type used by the originating pool, including any lifetime carried by
+    /// that type; a different `A` could falsely grant cross-thread teardown or
+    /// extend the allocator lifetime. Ownership of the corresponding detached
+    /// pool claim must transfer exactly once to this handle.
     #[inline]
-    pub(crate) fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot address.
             slot: slot.cast::<T>(),
@@ -159,7 +171,10 @@ impl<T, A: Allocator> Rc<T, A> {
         let value = coerce::unsize(this.slot, coercion);
         // The returned handle inherits this handle's share of the slot.
         forget(this);
-        Rc::from_value(value)
+        // SAFETY: coercion preserves the field invariant's payload address,
+        // and `forget` transfers this handle's one slot and pool claim. The
+        // resulting handle preserves this handle's `A`.
+        unsafe { Rc::from_value(value) }
     }
 
     /// Erases a pinned sized owner while preserving its pinning guarantee.
@@ -192,8 +207,18 @@ impl<T, A: Allocator> Rc<T, A> {
 }
 
 impl<T: ?Sized, A: Allocator> Rc<T, A> {
+    /// Constructs an `Rc` claim from an occupied value pointer.
+    ///
+    /// # Safety
+    /// `value` must satisfy the `slot` field invariant and one live slot count
+    /// claim from the non-atomic counter must transfer or be newly established
+    /// for the returned handle. `A` must be the allocator type used by the
+    /// originating pool, including any lifetime carried by that type; a
+    /// different `A` could falsely grant cross-thread teardown or extend the
+    /// allocator lifetime. The corresponding detached pool claim must remain
+    /// outstanding.
     #[inline]
-    pub(crate) fn from_value(value: NonNull<T>) -> Self {
+    pub(crate) unsafe fn from_value(value: NonNull<T>) -> Self {
         Self {
             slot: value,
             _marker: PhantomData,
@@ -228,7 +253,8 @@ impl<T: ?Sized, A: Allocator> Rc<T, A> {
         reason = "the unsafe deref must stay lazy: materializing `&mut T` when the handle is not unique would alias existing shared references"
     )]
     pub fn get_mut(this: &mut Self) -> Option<&mut T> {
-        // SAFETY: occupied slot; `Rc` is single-threaded.
+        // SAFETY: the field invariant provides a live occupied slot with the
+        // counter at this address; `Rc` is confined to one thread.
         let unique = unsafe { read_count(refcount_ptr(this.slot)) == 1 };
         // SAFETY: a unique handle, so `&mut` to the slot value is exclusive.
         unique.then(|| unsafe { this.slot.as_mut() })
@@ -260,18 +286,24 @@ impl<T, A: Allocator> Rc<MaybeUninit<T>, A> {
         let value = self.slot.cast::<T>();
         // Don't run the uninit handle's destructor; transfer the slot as-is.
         forget(self);
-        Rc::from_value(value)
+        // SAFETY: the caller initialized the value and `forget` transfers this
+        // handle's one slot and detached pool claim at the same address. `A` is
+        // preserved from the uninitialized owner.
+        unsafe { Rc::from_value(value) }
     }
 }
 
 impl<T: ?Sized, A: Allocator> Clone for Rc<T, A> {
     #[inline]
     fn clone(&self) -> Self {
-        // SAFETY: `Rc` is `!Send + !Sync`, so this occupied slot's refcount is
-        // exclusive to this thread; the non-atomic increment is sound.
+        // SAFETY: the field invariant recovers the occupied slot's initialized
+        // counter. `Rc` is `!Send + !Sync`, so non-atomic access is exclusive
+        // to this thread.
         let old = unsafe { inc_count(refcount_ptr(self.slot)) };
         check_refcount_overflow(old);
-        Self::from_value(self.slot)
+        // SAFETY: the increment established one additional live slot claim at
+        // the same payload address, preserving the field invariant and `A`.
+        unsafe { Self::from_value(self.slot) }
     }
 }
 
@@ -288,7 +320,8 @@ impl<T: ?Sized, A: Allocator> Deref for Rc<T, A> {
 impl<T: ?Sized, A: Allocator> Drop for Rc<T, A> {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: exclusive single-thread access; non-atomic decrement is sound.
+        // SAFETY: the field invariant recovers the occupied slot's initialized
+        // counter, and `Rc` confines non-atomic access to one thread.
         let prev = unsafe { dec_count(refcount_ptr(self.slot)) };
         if prev != 1 {
             return;

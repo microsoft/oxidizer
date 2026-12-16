@@ -12,6 +12,7 @@
     clippy::borrow_as_ptr,
     clippy::doc_markdown,
     clippy::cast_precision_loss,
+    clippy::too_many_lines,
     reason = "test and benchmark code"
 )]
 
@@ -139,8 +140,11 @@ struct Oracle {
     /// referencing it goes away, which makes this a count and not a set.
     live: HashMap<usize, usize>,
 
-    /// Layout tags the op stream asked for.
-    requested: HashSet<u8>,
+    /// Live allocations for each admitted layout.
+    live_per_layout: HashMap<u8, usize>,
+
+    /// Layout tags for which the router admitted an allocation pool.
+    admitted: HashSet<u8>,
 }
 
 impl Oracle {
@@ -155,7 +159,10 @@ impl Oracle {
             self.live.insert(address, 1).is_none(),
             "slot {address:#x} was served again while a handle to it was still live"
         );
-        _ = self.requested.insert(layout);
+        _ = self.admitted.insert(layout);
+        let live = self.live_per_layout.entry(layout).or_insert(0);
+        *live += 1;
+        assert!(*live <= MAX_SLOTS_PER_LAYOUT, "layout {layout} exceeded its configured slot cap");
     }
 
     /// Records another entry referencing an already live `address`.
@@ -169,12 +176,31 @@ impl Oracle {
         *entries -= 1;
         if *entries == 0 {
             _ = self.live.remove(&address);
+            let layout = *self.owner.get(&address).expect("every live allocation has a recorded layout owner");
+            let live = self
+                .live_per_layout
+                .get_mut(&layout)
+                .expect("every live allocation has a recorded layout count");
+            assert!(*live > 0, "layout {layout} count must remain positive while a slot is live");
+            *live -= 1;
+            if *live == 0 {
+                _ = self.live_per_layout.remove(&layout);
+            }
         }
     }
 
-    /// Number of distinct layouts the op stream asked for.
+    /// Predicts whether the configured slot and layout caps admit an allocation.
+    fn can_allocate(&self, layout: u8) -> bool {
+        if self.admitted.contains(&layout) {
+            self.live_per_layout.get(&layout).copied().unwrap_or(0) < MAX_SLOTS_PER_LAYOUT
+        } else {
+            self.admitted.len() < MAX_LAYOUTS
+        }
+    }
+
+    /// Number of distinct layouts admitted by the router.
     fn layouts(&self) -> usize {
-        self.requested.len()
+        self.admitted.len()
     }
 }
 
@@ -184,12 +210,34 @@ const NARROW: u8 = 0;
 const WIDE: u8 = 1;
 const ALIGNED: u8 = 2;
 
+// Two-slot chunks exercise adjacent-slot geometry inside each chunk, including
+// the non-zero slot offset.
+const CHUNK_SIZE: usize = 2;
+
+// Two chunks exercise growth and non-zero chunk numbers while keeping each
+// layout small enough for generated streams to reach exhaustion and reuse.
+const MAX_CHUNKS: u32 = 2;
+
+const MAX_SLOTS_PER_LAYOUT: usize = CHUNK_SIZE * MAX_CHUNKS as usize;
+
+// Two layouts keep the generated stream able to exercise rejection of the
+// third layout without making routing-state combinations large.
+const MAX_LAYOUTS: usize = 2;
+
+// This is enough input to mix allocation, clone, drop, and exhaustion while
+// keeping a single generated case fast under repeated Bolero runs.
+const MAX_INPUT_BYTES: usize = 64;
+
 /// Interprets `input` as an op stream and checks the invariants.
 fn run(input: &[u8]) {
     let counter = StdArc::new(AtomicUsize::new(0));
-    let pool = MultiPool::builder().chunk_size(4).build();
+    let pool = MultiPool::builder()
+        .chunk_size(CHUNK_SIZE as u32)
+        .max_chunks(MAX_CHUNKS)
+        .max_layouts(MAX_LAYOUTS)
+        .build();
     let mut handles: Vec<Entry> = Vec::new();
-    let mut allocations = 0_usize;
+    let mut created = 0_usize;
     let mut oracle = Oracle::default();
 
     // Every allocation carries a stamp no other allocation carries, so a
@@ -202,27 +250,37 @@ fn run(input: &[u8]) {
     macro_rules! alloc {
         ($method:ident, $value:ident, $variant:ident, $layout:ident) => {{
             let stamp = stamps.next().unwrap();
-            let held = pool.$method($value::new(&counter, stamp));
-            let address = from_ref(&*held) as usize;
-            oracle.claim(address, $layout);
-            handles.push(Entry {
-                handle: Handle::$variant(held),
-                address,
-                stamp,
-            });
-            allocations += 1;
+            let result = pool.$method($value::new(&counter, stamp));
+            let admitted = oracle.can_allocate($layout);
+            created += 1;
+            match result {
+                Ok(held) => {
+                    assert!(admitted, "allocation succeeded despite exhausted finite capacity");
+                    let address = from_ref(&*held) as usize;
+                    oracle.claim(address, $layout);
+                    handles.push(Entry {
+                        handle: Handle::$variant(held),
+                        address,
+                        stamp,
+                    });
+                }
+                Err(err) => {
+                    assert!(!admitted, "allocation failed while finite capacity remained");
+                    assert!(err.is_capacity_exhausted());
+                }
+            }
         }};
     }
 
-    let mut bytes = input.iter().copied();
+    let mut bytes = input.iter().copied().take(MAX_INPUT_BYTES);
     while let Some(cmd) = bytes.next() {
         match cmd % 8 {
-            0 => alloc!(alloc_box, Narrow, NarrowBoxed, NARROW),
-            1 => alloc!(alloc_arc, Narrow, NarrowShared, NARROW),
-            2 => alloc!(alloc_box, Wide, WideBoxed, WIDE),
-            3 => alloc!(alloc_arc, Wide, WideShared, WIDE),
-            4 => alloc!(alloc_box, Aligned, AlignedBoxed, ALIGNED),
-            5 => alloc!(alloc_arc, Aligned, AlignedShared, ALIGNED),
+            0 => alloc!(try_alloc_box, Narrow, NarrowBoxed, NARROW),
+            1 => alloc!(try_alloc_arc, Narrow, NarrowShared, NARROW),
+            2 => alloc!(try_alloc_box, Wide, WideBoxed, WIDE),
+            3 => alloc!(try_alloc_arc, Wide, WideShared, WIDE),
+            4 => alloc!(try_alloc_box, Aligned, AlignedBoxed, ALIGNED),
+            5 => alloc!(try_alloc_arc, Aligned, AlignedShared, ALIGNED),
             6 => {
                 if !handles.is_empty() {
                     let idx = bytes.next().unwrap_or(0) as usize % handles.len();
@@ -260,8 +318,8 @@ fn run(input: &[u8]) {
 
     assert_eq!(
         counter.load(Ordering::Relaxed),
-        allocations,
-        "expected {allocations} drops, saw {}",
+        created,
+        "expected {created} drops, saw {}",
         counter.load(Ordering::Relaxed)
     );
     assert_eq!(pool.len(), 0, "pool should have no live allocations");
@@ -269,8 +327,46 @@ fn run(input: &[u8]) {
     assert_eq!(
         pool.layouts(),
         oracle.layouts(),
-        "the pool must hold one layout pool per layout the op stream asked for"
+        "the pool must hold one layout pool per layout it admitted"
     );
+}
+
+#[test]
+fn single_slot_exhaustion_and_reuse() {
+    let counter = StdArc::new(AtomicUsize::new(0));
+    let pool = MultiPool::builder().chunk_size(1).max_chunks(1).max_layouts(MAX_LAYOUTS).build();
+    let mut created = 0_usize;
+    let mut oracle = Oracle::default();
+
+    let first_stamp = 0;
+    let first = pool.try_alloc_box(Narrow::new(&counter, first_stamp)).unwrap();
+    let first_address = from_ref(&*first) as usize;
+    oracle.claim(first_address, NARROW);
+    created += 1;
+
+    assert!(
+        oracle.live_per_layout.get(&NARROW).copied().unwrap_or(0) == 1,
+        "the one-slot layout is occupied"
+    );
+    let rejected = pool.try_alloc_box(Narrow::new(&counter, 1)).err().unwrap();
+    assert!(rejected.is_capacity_exhausted());
+    created += 1;
+
+    drop(first);
+    oracle.release(first_address);
+    let reused_stamp = 2;
+    let reused = pool.try_alloc_box(Narrow::new(&counter, reused_stamp)).unwrap();
+    assert_eq!(from_ref(&*reused) as usize, first_address);
+    assert_eq!(pool.chunks_allocated_of::<Narrow>(), 1);
+    reused.verify(reused_stamp);
+    oracle.claim(first_address, NARROW);
+    created += 1;
+    drop(reused);
+    oracle.release(first_address);
+
+    assert_eq!(counter.load(Ordering::Relaxed), created);
+    assert!(oracle.live.is_empty());
+    assert_eq!(pool.len(), 0);
 }
 
 #[test]

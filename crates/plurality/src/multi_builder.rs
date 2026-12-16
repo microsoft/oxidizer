@@ -1,16 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use core::fmt;
+
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::multi_pool::{ChunkSizing, MultiPool};
-use crate::slot::MAX_CHUNK_SIZE_SLOTS;
-
-/// Default per-chunk byte target.
-///
-/// Chosen so that a chunk of small values costs about one page while a chunk of
-/// kilobyte-scale values still holds several slots.
-const DEFAULT_CHUNK_BYTES: usize = 4096;
+use crate::MultiPool;
+use crate::multi_pool::{ChunkSizing, DEFAULT_CHUNK_BYTES};
 
 /// Configures and builds a [`MultiPool`].
 ///
@@ -21,12 +17,21 @@ const DEFAULT_CHUNK_BYTES: usize = 4096;
 ///     .build();
 /// assert_eq!(pool.max_layouts(), Some(16));
 /// ```
-#[derive(Debug)]
 pub struct MultiPoolBuilder<A: Allocator + Clone = Global> {
     sizing: ChunkSizing,
     max_chunks: Option<u32>,
     max_layouts: Option<usize>,
     allocator: A,
+}
+
+impl<A: Allocator + Clone> fmt::Debug for MultiPoolBuilder<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(core::any::type_name::<Self>())
+            .field("sizing", &self.sizing)
+            .field("max_chunks", &self.max_chunks)
+            .field("max_layouts", &self.max_layouts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MultiPoolBuilder<Global> {
@@ -39,7 +44,7 @@ impl MultiPoolBuilder<Global> {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
-            // #[gamma::skip(expr.increment, reason = "Every slot stride is a multiple of four, so byte targets 4096 and 4097 produce the same integer quotient and power-of-two slot count.")]
+            // #[gamma::skip(expr.increment, reason = "Slot strides are multiples of four, so adding one to the aligned byte target does not cross a stride boundary.")]
             sizing: ChunkSizing::Bytes(DEFAULT_CHUNK_BYTES),
             max_chunks: None,
             max_layouts: None,
@@ -49,8 +54,10 @@ impl MultiPoolBuilder<Global> {
 }
 
 impl<A: Allocator + Clone> MultiPoolBuilder<A> {
-    /// Sizes chunks by a byte target, so that layouts of very different sizes
-    /// commit comparable memory per growth step.
+    /// Sets a byte target for chunk sizing.
+    ///
+    /// Layouts of very different sizes then commit comparable memory per
+    /// growth step.
     ///
     /// Each layout pool derives its own slot count by dividing the target by
     /// its slot stride, rounded down to a power of two and clamped to at least
@@ -103,9 +110,10 @@ impl<A: Allocator + Clone> MultiPoolBuilder<A> {
     /// Each layout pool owns its own clone, so the allocator must be
     /// cloneable.
     ///
-    /// The allocator may allocate from, and free into, the pool it serves. An
-    /// allocator that does so unconditionally recurses until the stack is
-    /// exhausted, since serving the nested allocation calls it again.
+    /// The allocator may allocate from, and free into, the pools it serves.
+    /// Nested calls, including calls triggered while cloning the allocator,
+    /// must terminate, for example by using a reentry guard or a non-recursive
+    /// fallback.
     #[must_use]
     pub fn allocator<A2: Allocator + Clone>(self, allocator: A2) -> MultiPoolBuilder<A2> {
         MultiPoolBuilder {
@@ -126,19 +134,7 @@ impl<A: Allocator + Clone> MultiPoolBuilder<A> {
     #[must_use]
     #[cold]
     pub fn build(self) -> MultiPool<A> {
-        // The caller-supplied request is validated here; the per-layout
-        // reduction each layout pool then applies is a property of the layout,
-        // not of the request. Ref: docs/design/multi-pool.md, "Bounding growth".
-        match self.sizing {
-            ChunkSizing::Bytes(bytes) => assert!(bytes >= 1, "chunk_bytes must be >= 1"),
-            ChunkSizing::Slots(slots) => {
-                assert!(slots >= 1, "chunk_size must be >= 1");
-                assert!(
-                    slots <= MAX_CHUNK_SIZE_SLOTS,
-                    "chunk_size exceeds the largest slot count with a representable next power of two"
-                );
-            }
-        }
-        MultiPool::from_parts(self.sizing, self.max_chunks, self.max_layouts, self.allocator)
+        let sizing = self.sizing.validate();
+        MultiPool::from_parts(sizing, self.max_chunks, self.max_layouts, self.allocator)
     }
 }

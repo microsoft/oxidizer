@@ -7,9 +7,11 @@ honest. Back to the [implementation hub](../IMPLEMENTATION.md).
 
 ## One formula, two consumers
 
-A slot is a value followed by a `u32` reference count and a `u32` in-chunk
-index, laid out as `#[repr(C)]`. Every offset in the pool follows from the
-value's size and alignment alone:
+A slot is a value followed by counter/free-list storage and a fixed `u32`
+in-chunk index, laid out as `#[repr(C)]`. For the current pool family, the
+counter storage type is `AtomicU32`; its logical `u32` count must not be
+confused with the storage type. Every offset follows from the value's size and
+alignment plus the selected counter storage type:
 
 ```text
 cell_align   = max(align, align_of::<AtomicU32>(), align_of::<u32>())
@@ -21,9 +23,8 @@ chunk_align  = max(align_of::<ChunkHeader>(), cell_align)
 chunk_bytes  = pad_to_align(slots_off + stride * slot_count, chunk_align)
 ```
 
-A slot's alignment must hold both metadata words as well as the value, and
-`AtomicU32` is named beside `u32` because a target may align an atomic more
-strictly than the plain integer of the same width.
+A slot's alignment must hold the counter storage, the index, and the value.
+The target may align `AtomicU32` more strictly than a plain `u32`.
 
 These formulas have two independent consumers that must agree exactly:
 
@@ -34,7 +35,8 @@ These formulas have two independent consumers that must agree exactly:
 
 The handle cannot ask the pool, because finding the pool is the whole point of
 the walk. Agreement is therefore structural, not negotiated — both sides
-evaluate the same formulas over the same inputs. Housing those formulas in one
+evaluate the same formulas over the same value layout and counter storage type.
+Construction and pointer recovery must agree on that selected type. Housing those formulas in one
 place is what makes that guarantee auditable, and it is what makes a
 layout-parameterised pool possible at all: the reclamation half of the pool
 does not depend on the element type, only on its layout.

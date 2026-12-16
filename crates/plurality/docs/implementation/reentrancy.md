@@ -27,10 +27,9 @@ Two distinct allocators can re-enter, and both are supported:
   chunk-growth paths are the mirror image: they are reachable from `A`, and
   from the global allocator only where a directory grows alongside.
 
-An allocator that re-enters unconditionally recurses until the stack is
-exhausted, because serving the nested allocation calls it again. That is a
-livelock in the allocator's own logic, not a memory-safety problem, so it is
-the allocator author's to avoid — nothing in the pool bounds the depth.
+Nested allocator calls must terminate, because serving each nested allocation
+can call the allocator again. A reentry guard or a non-recursive fallback
+satisfies this requirement.
 
 ## The two hazards
 

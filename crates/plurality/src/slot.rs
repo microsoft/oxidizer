@@ -85,23 +85,24 @@ mod refcount_overflow_tests {
     }
 }
 
-/// A single slot in a chunk: storage for one `T`, an atomic refcount that
-/// doubles as the free-list link when the slot is free, and the slot's
-/// immutable in-chunk index.
+/// A single slot in a chunk: storage for one `T`, counter/link storage, and the
+/// slot's immutable in-chunk index.
 #[repr(C)]
 pub(crate) struct SlotCell<T> {
     /// The value. Initialized only while the slot is occupied.
     pub(crate) value: UnsafeCell<MaybeUninit<T>>,
-    /// Dual-role:
-    /// - Occupied: the reference count (`>= 1`) for a shared handle (`Arc`/`Rc`);
-    ///   `Box` and `Alloc` neither write nor read it, so their unique-owner
-    ///   paths leave the stale free-list value in place — `push_free`
-    ///   overwrites it on drop.
-    /// - Free: the next free *global* index, or [`FREE_END`].
+    /// Dual-role slot metadata.
     ///
-    /// `Arc` accesses this atomically; `Rc` accesses it non-atomically via
-    /// `AtomicU32::as_ptr()` (sound because `Rc` is `!Send`). The free-list
-    /// protocol always accesses it atomically.
+    /// While occupied, shared handles (`Arc` and `Rc`) keep a reference count
+    /// of at least one here. Unique handles (`Box` and `Alloc`) leave the stale
+    /// value unchanged until reclamation overwrites it. While free, this field
+    /// stores the next global slot index, or [`FREE_END`].
+    ///
+    /// `AtomicU32` is the selected storage type. Access still depends on the
+    /// slot state and operation: free-list producers and consumers use atomic
+    /// accesses, as does `Arc`; production `Rc` uses non-atomic access through
+    /// `AtomicU32::as_ptr` because `Rc` is confined to one thread, while Loom
+    /// models that access with relaxed atomic operations.
     pub(crate) refcount: AtomicU32,
     /// Immutable in-chunk index (`0..N`), written once at chunk init. Drives the
     /// pointer-to-chunk-header recovery in [`crate::chunk`].
