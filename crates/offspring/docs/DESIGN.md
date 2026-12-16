@@ -179,6 +179,14 @@ the operating system. These rules apply:
   relative to the working directory of the command. If the command has no
   working directory, the path is relative to the working directory of the
   parent.
+- On Windows, a root-relative path, such as `\tools\tool.exe`, gets the drive
+  of that working directory. A drive-relative path, such as `C:tool.exe`, is
+  relative to that working directory if it names the same drive. For another
+  drive, the working directory of the child on that drive is not known, so
+  Offspring does not use the path. The same rules apply to `PATH` entries.
+- On Windows, the standard library starts `<file>.exe` instead of a file
+  without the `.exe` extension when both exist. Offspring does not select
+  such a file, so that the file it resolves is the file that runs.
 - Otherwise, Offspring searches the `PATH` entries of the child environment, in
   sequence. It skips empty entries. A relative entry is relative to the working
   directory of the child. On Windows, a `;` inside double quotes is part of the

@@ -33,30 +33,42 @@ impl Resolution<'_> {
         if self.program.is_empty() {
             return None;
         }
+        let usable = |candidate: &PathBuf| is_executable(candidate) && !self.shadowed_by_exe(candidate, &is_executable);
 
         if self.has_separator() {
-            let path = self.join_to_base(self.program);
-            return self.candidates(&path).into_iter().find(|candidate| is_executable(candidate));
+            let path = self.join_to_base(self.program)?;
+            return self.candidates(&path).into_iter().find(usable);
         }
 
         // A relative entry is relative to the working directory of the child.
         self.path_entries()
             .into_iter()
-            .flat_map(|dir| self.candidates(&self.join_to_base(dir.as_os_str()).join(self.program)))
-            .find(|candidate| is_executable(candidate))
+            .filter_map(|dir| self.join_to_base(dir.as_os_str()))
+            .flat_map(|dir| self.candidates(&dir.join(self.program)))
+            .find(usable)
     }
 
-    /// Joins `path` to the base directory, and keeps an absolute `path` as it is.
+    /// Returns `true` if Windows would start another file than `candidate`.
     ///
-    /// `Path::join` uses the rules of the host. A Windows drive or root path
-    /// is also kept on another host, so that the Windows rules give the same
-    /// result on every host.
-    fn join_to_base(&self, path: &OsStr) -> PathBuf {
-        // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "On a Windows host, Path::join also keeps a drive or root path, and a Unix rule path never has a drive.")]
-        if self.windows && is_windows_rooted(path) {
-            PathBuf::from(path)
-        } else {
-            self.base_dir.join(path)
+    /// The standard library starts `<file>.exe` instead of a file without the
+    /// `.exe` extension when both exist. Offspring does not select such a
+    /// file, so that the file it reports is the file that runs.
+    fn shadowed_by_exe(&self, candidate: &Path, is_executable: impl Fn(&Path) -> bool) -> bool {
+        if !self.windows || has_exe_extension(candidate.as_os_str()) {
+            return false;
+        }
+        let mut exe = OsString::from(candidate.as_os_str());
+        exe.push(".exe");
+        is_executable(Path::new(&exe))
+    }
+
+    /// Joins `path` to the base directory, or returns `None` if the working
+    /// directory that `path` is relative to is not known.
+    fn join_to_base(&self, path: &OsStr) -> Option<PathBuf> {
+        match (self.windows, path.to_str(), self.base_dir.to_str()) {
+            (true, Some(path), Some(base)) => join_windows(base, path),
+            // Only a host value can be invalid Unicode, so the host rule applies.
+            _ => Some(self.base_dir.join(path)),
         }
     }
 
@@ -116,10 +128,40 @@ fn split_windows_path(text: &str) -> Vec<String> {
     entries
 }
 
-/// Returns `true` if `path` starts with a root or a drive, by the Windows rules.
-fn is_windows_rooted(path: &OsStr) -> bool {
+/// Joins `path` to `base` by the Windows rules, the same way on every host.
+///
+/// An absolute path, with a drive and a root or a `\\` prefix, is kept. A
+/// root-relative path, such as `\tools\tool.exe`, gets the drive of `base`. A
+/// drive-relative path, such as `C:tool.exe`, is relative to `base` when it
+/// names the drive of `base`. For another drive, the working directory is not
+/// known, so the result is `None`.
+fn join_windows(base: &str, path: &str) -> Option<PathBuf> {
+    let is_separator = |c: char| c == '\\' || c == '/';
+    let mut chars = path.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(first), Some(second), _) if is_separator(first) && is_separator(second) => Some(PathBuf::from(path)),
+        (Some(first), _, _) if is_separator(first) => Some(PathBuf::from(format!("{}{path}", windows_drive(base)?))),
+        (Some(drive), Some(':'), third) if drive.is_ascii_alphabetic() => {
+            if third.is_some_and(is_separator) {
+                return Some(PathBuf::from(path));
+            }
+            let (drive, rest) = path.split_at(2);
+            windows_drive(base)?.eq_ignore_ascii_case(drive).then(|| Path::new(base).join(rest))
+        }
+        _ => Some(Path::new(base).join(path)),
+    }
+}
+
+/// Returns the drive of `path`, such as `C:`, if it starts with one.
+fn windows_drive(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    (bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':')).then(|| &path[..2])
+}
+
+/// Returns `true` if the last component of `path` has the extension `.exe`, in any case.
+fn has_exe_extension(path: &OsStr) -> bool {
     let bytes = path.as_encoded_bytes();
-    matches!(bytes.first(), Some(b'\\' | b'/')) || bytes.get(1) == Some(&b':')
+    bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe")
 }
 
 /// Returns `true` if the last component of `path` has an extension, by the Windows rules.
@@ -250,23 +292,101 @@ mod tests {
     }
 
     #[test]
-    fn windows_drive_prefix_makes_a_path() {
+    fn windows_drive_relative_paths_use_base_dir_on_the_same_drive_only() {
         // A path is never searched in `PATH`, even without a slash.
         assert_eq!(
-            resolve(&windows("C:tool", None, false), &["C:tool.exe"]).as_deref(),
-            Some("C:tool.exe")
+            resolve(
+                &windows("c:tool", Some("C:/bin"), false),
+                &["C:/work/tool.exe", "C:/bin/c:tool.exe"]
+            )
+            .as_deref(),
+            Some("C:/work/tool.exe")
         );
+        // The working directory on another drive is not known.
+        assert_eq!(resolve(&windows("D:tool", None, false), &["D:tool.exe", "C:/work/tool.exe"]), None);
     }
 
     #[test]
-    fn windows_absolute_paths_are_kept() {
+    fn windows_absolute_paths_are_kept_and_root_paths_get_the_base_drive() {
         assert_eq!(
             resolve(&windows("C:\\x\\tool", None, false), &["C:\\x\\tool.exe"]).as_deref(),
             Some("C:/x/tool.exe")
         );
         assert_eq!(
-            resolve(&windows("\\x\\tool.exe", None, false), &["\\x\\tool.exe"]).as_deref(),
-            Some("/x/tool.exe")
+            resolve(&windows("\\x\\tool.exe", None, false), &["C:\\x\\tool.exe", "\\x\\tool.exe"]).as_deref(),
+            Some("C:/x/tool.exe")
+        );
+        assert_eq!(
+            resolve(&windows("\\\\srv\\share\\tool.exe", None, false), &["\\\\srv\\share\\tool.exe"]).as_deref(),
+            Some("//srv/share/tool.exe")
+        );
+    }
+
+    #[test]
+    fn windows_path_entries_follow_the_same_drive_rules() {
+        let resolution = windows("git", Some("D:bin;C:bin;\\tools"), false);
+        assert_eq!(resolve(&resolution, &["D:bin/git.exe"]), None);
+        assert_eq!(
+            resolve(&resolution, &["C:/work/bin/git.exe"]).as_deref(),
+            Some("C:/work/bin/git.exe")
+        );
+        assert_eq!(resolve(&resolution, &["C:\\tools/git.exe"]).as_deref(), Some("C:/tools/git.exe"));
+    }
+
+    #[test]
+    fn windows_join_without_base_drive_rejects_drive_and_root_relative_paths() {
+        let base = "\\\\srv\\share";
+        assert_eq!(join_windows(base, "\\tools"), None);
+        assert_eq!(join_windows(base, "C:tools"), None);
+        assert_eq!(join_windows(base, "tools"), Some(Path::new(base).join("tools")));
+        // Only a letter makes a drive.
+        assert_eq!(join_windows("C:/work", "1:x"), Some(Path::new("C:/work").join("1:x")));
+        assert_eq!(join_windows("C:/work", ":x"), Some(Path::new("C:/work").join(":x")));
+        assert_eq!(windows_drive("1:/x"), None);
+        assert_eq!(windows_drive("C"), None);
+        // Forward slashes are separators too.
+        assert_eq!(join_windows("C:/work", "/tools"), Some(PathBuf::from("C:/tools")));
+        assert_eq!(join_windows("C:/work", "//srv/x"), Some(PathBuf::from("//srv/x")));
+        // An absolute path on another drive is kept.
+        assert_eq!(join_windows("C:/work", "D:/x"), Some(PathBuf::from("D:/x")));
+        assert_eq!(join_windows("C:/work", "D:\\x"), Some(PathBuf::from("D:\\x")));
+    }
+
+    #[test]
+    fn exe_extension_ignores_case_and_needs_the_dot() {
+        assert!(has_exe_extension(OsStr::new(".exe")));
+        assert!(has_exe_extension(OsStr::new("a.EXE")));
+        assert!(!has_exe_extension(OsStr::new("exe")));
+        assert!(!has_exe_extension(OsStr::new("x")));
+        assert!(!has_exe_extension(OsStr::new("a.com")));
+    }
+
+    #[test]
+    fn windows_skips_files_that_an_exe_file_shadows() {
+        let shadowed = ["C:/work/tool.com", "C:/work/tool.com.exe"];
+        assert_eq!(resolve(&windows("./tool.com", None, false), &shadowed), None);
+        assert_eq!(
+            resolve(&windows("./tool.com", None, false), &shadowed[..1]).as_deref(),
+            Some("C:/work/./tool.com")
+        );
+        // A bare name then gets the next extension.
+        assert_eq!(
+            resolve(
+                &windows("tool", Some("C:/work"), false),
+                &["C:/work/tool.com", "C:/work/tool.com.exe", "C:/work/tool.exe"]
+            )
+            .as_deref(),
+            Some("C:/work/tool.exe")
+        );
+        // An `.exe` file in any case is never shadowed.
+        assert_eq!(
+            resolve(&windows("./x.EXE", None, false), &["C:/work/./x.EXE", "C:/work/./x.EXE.exe"]).as_deref(),
+            Some("C:/work/./x.EXE")
+        );
+        // The Unix rules have no such search.
+        assert_eq!(
+            resolve(&unix("./t", None), &["/work/./t", "/work/./t.exe"]).as_deref(),
+            Some("/work/./t")
         );
     }
 
@@ -279,16 +399,6 @@ mod tests {
             resolve(&resolution, &["C:/work/rel/git.exe"]).as_deref(),
             Some("C:/work/rel/git.exe")
         );
-    }
-
-    #[test]
-    fn windows_rooted_paths_have_a_root_or_a_drive() {
-        for rooted in ["\\x", "/x", "C:x", "C:\\x"] {
-            assert!(is_windows_rooted(OsStr::new(rooted)), "{rooted}");
-        }
-        for relative in ["x", ":x", "Cx:", ""] {
-            assert!(!is_windows_rooted(OsStr::new(relative)), "{relative}");
-        }
     }
 
     #[test]
