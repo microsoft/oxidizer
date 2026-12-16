@@ -791,6 +791,7 @@ mod tests {
         assert!(!event.is_priority());
         assert!(!event.is_aio());
         assert!(!event.is_lio());
+        assert_eq!(super::event_signals(event), super::READABLE);
 
         let state = RegistrationEntry::default();
         let write_wake = StdArc::new(WakeCount::default());
