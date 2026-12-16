@@ -1061,24 +1061,22 @@ mod allocation_tests {
     struct Align64([u8; 64]);
 
     #[test]
-    fn lowered_alignment_guards_with_nonzero_sized_values() {
+    fn allocation_entry_points_accept_nonzero_values_below_production_caps() {
         let arena = Arena::new();
-        arena.set_align_cap(64);
-        expect_error(arena.try_alloc(Align64([7; 64])));
-        expect_error(arena.try_alloc_box(Align32([9; 32])));
-        expect_error(arena.try_alloc_rc(Align32([9; 32])));
-        expect_error(arena.try_alloc_arc(Align32([9; 32])));
-        expect_error(arena.try_alloc_slice_copy([Align64([7; 64])]));
-        expect_error(arena.try_alloc_slice_clone([Align64([7; 64])]));
-        expect_error(arena.try_alloc_slice_fill_with(2, |_| Align64([7; 64])));
-        expect_error(arena.try_alloc_slice_fill_iter([Align64([7; 64])]));
-        expect_error(arena.try_alloc_slice_copy_box([Align32([9; 32])]));
-        expect_error(arena.try_alloc_slice_fill_with_box(2, |_| Align32([9; 32])));
-        expect_error(arena.try_alloc_slice_fill_with_rc(2, |_| Align32([9; 32])));
-        expect_error(arena.try_alloc_slice_fill_with_arc(2, |_| Align32([9; 32])));
-        let unrestricted = Arena::new();
-        assert_eq!(unrestricted.alloc(Align64([7; 64])).0, [7; 64]);
-        assert_eq!(unrestricted.alloc_box(Align32([9; 32])).0, [9; 32]);
+        assert_eq!(arena.try_alloc(Align64([7; 64])).unwrap().0, [7; 64]);
+        assert_eq!(arena.try_alloc_box(Align32([9; 32])).unwrap().0, [9; 32]);
+        assert_eq!(arena.try_alloc_rc(Align32([9; 32])).unwrap().0, [9; 32]);
+        assert_eq!(arena.try_alloc_arc(Align32([9; 32])).unwrap().0, [9; 32]);
+        assert_eq!(arena.try_alloc_slice_copy([Align64([7; 64])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_clone([Align64([7; 64])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_fill_with(2, |_| Align64([7; 64])).unwrap().len(), 2);
+        assert_eq!(arena.try_alloc_slice_fill_iter([Align64([7; 64])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_copy_box([Align32([9; 32])]).unwrap().len(), 1);
+        assert_eq!(arena.try_alloc_slice_fill_with_box(2, |_| Align32([9; 32])).unwrap().len(), 2);
+        assert_eq!(arena.try_alloc_slice_fill_with_rc(2, |_| Align32([9; 32])).unwrap().len(), 2);
+        assert_eq!(arena.try_alloc_slice_fill_with_arc(2, |_| Align32([9; 32])).unwrap().len(), 2);
+        assert_eq!(arena.alloc(Align64([7; 64])).0, [7; 64]);
+        assert_eq!(arena.alloc_box(Align32([9; 32])).0, [9; 32]);
     }
 
     fn check<T>() {
@@ -1099,12 +1097,5 @@ mod allocation_tests {
         check::<u64>();
         check::<u128>();
         check::<[u8; 65]>();
-    }
-
-    fn expect_error<T, E>(result: Result<T, E>) {
-        let Err(_) = result else {
-            panic!("the lowered alignment cap must reject this nonzero-sized value");
-        };
-        drop(result);
     }
 }

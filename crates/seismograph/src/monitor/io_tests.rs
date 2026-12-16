@@ -418,11 +418,7 @@ fn monitor_reader_propagates_mock_deadline_configuration_error() {
 }
 
 fn wait_for_blocked(control: &MonitorIoControl) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !control.operations().contains(&IoOperation::Wait) {
-        assert!(Instant::now() < deadline, "mock transport did not block");
-        thread::yield_now();
-    }
+    wait_until_test(|| control.operations().contains(&IoOperation::Wait));
 }
 
 #[test]
@@ -491,7 +487,7 @@ fn listener_reports_fatal_accept_errors_without_using_native_io() {
         );
         completed.send(()).unwrap();
     });
-    let result = completion.recv_timeout(Duration::from_secs(5));
+    let result = testing::recv_with_watchdog(&completion);
     stop.store(true, Ordering::Release);
     result.unwrap();
     worker.join().unwrap();
@@ -594,13 +590,9 @@ fn listener_reports_registration_and_rejection_close_failures() {
             run_listener(&io, &listener, &descriptor, &worker_stop, &worker_clients, &worker_error);
             completed.send(()).unwrap();
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while error.lock().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "listener did not report {operation:?}");
-            thread::yield_now();
-        }
+        wait_until_test(|| error.lock().unwrap().is_some());
         stop.store(true, Ordering::Release);
-        completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&completion).unwrap();
         worker.join().unwrap();
         assert_eq!(error.lock().unwrap().as_deref(), Some("client tracking failed"));
         clients.shutdown_all();

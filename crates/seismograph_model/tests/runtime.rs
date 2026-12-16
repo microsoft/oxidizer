@@ -595,25 +595,6 @@ fn runtime_producer_keeps_a_terminal_outcome_adjacent_to_its_final_poll() {
     lifecycle.poll_started(true);
     lifecycle.poll_finished();
 
-    let before = seismograph::snapshot::decode(
-        seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default())
-            .unwrap()
-            .as_bytes(),
-    )
-    .unwrap();
-    let finished_at = before
-        .events
-        .events
-        .iter()
-        .find(|event| {
-            event.kind == EventKind::TaskPollFinished && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get())
-        })
-        .unwrap()
-        .timestamp;
-    while EventTimestamp::now() == finished_at {
-        std::hint::spin_loop();
-    }
-
     lifecycle.complete(TaskOutcome::Completed);
 
     let decoded = seismograph::snapshot::decode(

@@ -7,7 +7,7 @@ use std::io;
 use std::io::Write as _;
 use std::path::PathBuf;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use seismograph_protocol::io::MonitorIo;
@@ -177,11 +177,7 @@ mod tests {
         };
         let before = waits();
         control.advance_time(Duration::ZERO);
-        let watchdog = Instant::now() + Duration::from_secs(5);
-        while waits() <= before {
-            assert!(Instant::now() < watchdog, "client did not block on its response read");
-            thread::yield_now();
-        }
+        crate::commands::test_support::wait_until(|| waits() > before);
     }
 
     fn descriptor_in(directory: &Directory, name: &str, instance_id: InstanceId) -> MonitorDescriptor {
@@ -225,7 +221,7 @@ mod tests {
         ]);
         assert_eq!(capture_snapshot_and_stop(&io, &descriptor).unwrap(), vec![42]);
         clear_event_buffers(&io, &descriptor).unwrap();
-        let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
+        let requests = testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
         assert_eq!(
             requests,
@@ -247,7 +243,7 @@ mod tests {
         let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello.clone())], vec![(1, hello)]]);
         let stop = capture_snapshot_and_stop(&io, &descriptor).unwrap_err();
         let clear = clear_event_buffers(&io, &descriptor).unwrap_err();
-        let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
+        let requests = testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
         assert!(matches!(stop, Error::Protocol(_)));
         assert!(matches!(clear, Error::Protocol(_)));
@@ -272,7 +268,7 @@ mod tests {
             Err(Error::UnexpectedResponse)
         ));
         assert!(matches!(clear_event_buffers(&io, &descriptor), Err(Error::UnexpectedResponse)));
-        requests.recv_timeout(Duration::from_secs(3)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -289,7 +285,7 @@ mod tests {
             (2, Response::Snapshot(vec![7])),
         ]]);
         assert_eq!(capture_snapshot(&io, &descriptor, SnapshotOptions::default()).unwrap(), vec![7]);
-        let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
+        let requests = testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
         assert_eq!(requests[1], (2, Request::CaptureSnapshot(SnapshotOptions::default())));
     }
@@ -347,7 +343,7 @@ mod tests {
         let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |control, _server| {
             wait_for_client_read(control);
             control.advance_time(Duration::from_secs(10));
-            let _ = done_rx.recv_timeout(Duration::from_secs(1));
+            let _ = testing::recv_with_watchdog(&done_rx);
         });
 
         assert!(matches!(
@@ -442,7 +438,7 @@ mod tests {
         let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |control, _server| {
             wait_for_client_read(control);
             control.advance_time(Duration::from_secs(10));
-            let _ = done_rx.recv_timeout(Duration::from_secs(1));
+            let _ = testing::recv_with_watchdog(&done_rx);
         });
         assert!(matches!(
             recorder_activity(&io, &descriptor),

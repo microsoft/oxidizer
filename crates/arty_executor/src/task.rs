@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::any::Any;
 use std::cell::{Cell, OnceCell, UnsafeCell};
 use std::fmt::Debug;
 use std::mem::MaybeUninit;
@@ -351,27 +352,26 @@ where
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(clippy::needless_pass_by_value, reason = "semantically correct to consume the panic")
-)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) fn on_unhandled_task_panic(panic: TaskPanicPayload) -> ! {
-    #[cfg(test)]
-    {
-        tests::UNHANDLED_TASK_PANICS.with(|count| count.set(count.get() + 1));
-        std::panic::resume_unwind(panic);
-    }
+    let panic = std::mem::ManuallyDrop::new(panic);
+    on_unhandled_task_panic_with(
+        &panic,
+        |panic| {
+            if let Some(message) = panic.downcast_ref::<&str>() {
+                eprintln!("unhandled panic in async task - terminating process: {message}");
+            } else {
+                eprintln!("unhandled panic in async task - terminating process");
+            }
+        },
+        || std::process::abort(),
+    )
+}
 
-    #[cfg(not(test))]
-    if let Some(s) = panic.downcast_ref::<&str>() {
-        eprintln!("unhandled panic in async task - terminating process: {s}");
-    } else {
-        eprintln!("unhandled panic in async task - terminating process");
-    }
-
-    #[cfg(not(test))]
-    std::process::abort();
+fn on_unhandled_task_panic_with(panic: &TaskPanicPayload, report: impl FnOnce(&dyn Any), abort: impl FnOnce()) -> ! {
+    report(panic.as_ref());
+    abort();
+    unreachable!("abort dispatch must not return")
 }
 
 /// Stores the future and completion target for a task.
@@ -581,10 +581,6 @@ mod tests {
         assert!(std::mem::size_of::<UnmonitoredTask>() < std::mem::size_of::<MonitoredTask>());
     }
 
-    std::thread_local! {
-        pub(super) static UNHANDLED_TASK_PANICS: Cell<usize> = const { Cell::new(0) };
-    }
-
     fn initialized_task<R: 'static>(pool: &MultiPool, future: impl Future<Output = R> + 'static) -> TaskHandle {
         let handle = TaskHandle::new(allocate_task(
             pool,
@@ -721,13 +717,21 @@ mod tests {
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         }
 
-        let drops = Arc::new(AtomicUsize::new(0));
-        let before = UNHANDLED_TASK_PANICS.get();
-        // The destructor runs inline before catch_unwind returns. The count publishes no other state.
-        let panic = catch_unwind(|| drop(FutureStorage::new(PanickingDropFuture(Arc::clone(&drops))))).unwrap_err();
-        assert_eq!(panic.downcast_ref::<&str>(), Some(&"future destructor panic"));
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!(UNHANDLED_TASK_PANICS.get(), before + 1);
+        let reported = Cell::new(false);
+        let panic: TaskPanicPayload = Box::new("future destructor panic");
+        let aborted = catch_unwind(AssertUnwindSafe(|| {
+            on_unhandled_task_panic_with(
+                &panic,
+                |panic| {
+                    reported.set(panic.downcast_ref::<&str>() == Some(&"future destructor panic"));
+                },
+                || panic!("abort requested"),
+            )
+        }))
+        .unwrap_err();
+
+        assert!(reported.get());
+        assert_eq!(aborted.downcast_ref::<&str>(), Some(&"abort requested"));
     }
 
     #[test]

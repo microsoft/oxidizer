@@ -60,6 +60,7 @@ miniz_oxide = { workspace = true }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 serde_json = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
+testing = { path = "../testing" }
 
 [[test]]
 name = "configuration"

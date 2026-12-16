@@ -5,32 +5,22 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc as StdArc, Mutex as StdMutex, MutexGuard};
-use std::task::{Context, Wake, Waker};
-use std::time::{Duration, Instant};
+use std::task::{Context, Poll, Wake, Waker};
 
 use performables::arc::{Arc, PerThread};
 use performables::sync::once::OnceLock;
-use performables::sync::{barrier, condition, lock, mutex};
+use performables::sync::{Async, barrier, condition, lock, mutex};
 use seismograph::recorder::Configuration;
 use seismograph::recorder::event::{self as recorder, EventKind};
-use testing::is_mutation_testing;
+use testing::execute_or_abandon;
 use thread_aware::Relocator;
 
 type Mutex<T> = mutex::Mutex<T, performables::sync::Async>;
 type RwLock<T> = lock::RwLock<T, performables::sync::Async>;
 type Barrier = barrier::Barrier<performables::sync::Async>;
 type Condvar = condition::Condvar<performables::sync::Async>;
-
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
-const TEST_DEADLINE: Duration = Duration::from_secs(2);
-#[cfg(miri)]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(not(miri))]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// Serializes recorder use within this integration-test executable.
 static RECORDING: StdMutex<()> = StdMutex::new(());
@@ -122,17 +112,11 @@ fn waker(counter: &StdArc<WakeCounter>) -> Waker {
     Waker::from(StdArc::clone(counter))
 }
 
-#[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-fn join_with_timeout<T>(worker: &mut WorkerGuard<T>) -> T {
-    let thread = worker.0.as_ref().unwrap();
-    if !is_mutation_testing() {
-        let deadline = Instant::now() + TEST_DEADLINE.max(Duration::from_secs(10));
-        while !thread.is_finished() {
-            assert!(Instant::now() < deadline, "thread did not finish within the bounded test deadline");
-            std::thread::sleep(THREAD_POLL_INTERVAL);
-        }
-    }
-    worker.take().join().unwrap()
+fn join_with_timeout<T: Send + 'static>(worker: &mut WorkerGuard<T>) -> T {
+    let worker = worker.take();
+    execute_or_abandon(move || worker.join())
+        .expect("worker watchdog expired")
+        .expect("worker panicked")
 }
 
 #[test]
@@ -201,15 +185,26 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let once = OnceLock::<_>::new();
     let once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&once).cast::<()>());
     assert_eq!(once.get_or_init(|| 17), &17);
-    let waiting_once = Arc::new(OnceLock::<_>::new());
-    let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*waiting_once).cast::<()>());
-    let setter_once = Arc::clone(&waiting_once);
-    let mut once_setter = WorkerGuard::new(std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        setter_once.set(19).unwrap();
-    }));
-    assert_eq!(waiting_once.wait(), &19);
-    join_with_timeout(&mut once_setter);
+    let waiting_once = OnceLock::<_, Async>::new();
+    let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&waiting_once).cast::<()>());
+    let ready = StdArc::new(AtomicBool::new(false));
+    let mut initialize = {
+        let ready = StdArc::clone(&ready);
+        pin!(waiting_once.get_or_init_async(move || std::future::poll_fn(move |_| {
+            if ready.load(Ordering::Acquire) {
+                Poll::Ready(19)
+            } else {
+                Poll::Pending
+            }
+        })))
+    };
+    let mut wait = pin!(waiting_once.get_or_init_async(|| async { 23 }));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(initialize.as_mut().poll(&mut context).is_pending());
+    assert!(wait.as_mut().poll(&mut context).is_pending());
+    ready.store(true, Ordering::Release);
+    assert_eq!(initialize.as_mut().poll(&mut context), Poll::Ready(&19));
+    assert_eq!(wait.as_mut().poll(&mut context), Poll::Ready(&19));
 
     let (channel_sender, channel_receiver) = performables::sync::channel::unbounded::<usize>();
     assert!(channel_receiver.try_recv().unwrap_err().is_empty());

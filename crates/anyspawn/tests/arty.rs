@@ -10,7 +10,6 @@ use std::error::Error as _;
 use std::future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
 
 use anyspawn::{JoinHandle, Spawner};
 use arty::runtime::hook::{HookFn, TaskPanic, TaskSpawn};
@@ -20,9 +19,6 @@ use futures::future::join_all;
 use thread_aware::{Thread, ThreadAware, Unaware};
 
 static_assertions::assert_impl_all!(Spawner: Send, Sync, ThreadAware);
-
-// This is a generous scheduling allowance for ordering checks, not an API completion-time guarantee.
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct RelocationProbe(Option<ThreadId>);
 
@@ -65,13 +61,15 @@ fn arty_spawn_methods_preserve_the_callers_source_location() {
         .build()
         .unwrap();
     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
-    let plain = Spawner::new_arty(scheduler.clone());
+    #[cfg(feature = "observed")]
+    let observed_scheduler = scheduler.clone();
+    let plain = Spawner::new_arty(scheduler);
     #[cfg(not(feature = "observed"))]
     let spawners = [plain];
     #[cfg(feature = "observed")]
     let spawners = [
         plain,
-        Spawner::builder_arty(scheduler)
+        Spawner::builder_arty(observed_scheduler)
             .sink(observed::Sink::builder("caller_tracking").build())
             .build(),
     ];
@@ -107,7 +105,7 @@ fn dropping_arty_join_handle_does_not_cancel_task() {
     drop(handle);
     release.send(()).unwrap();
 
-    assert_eq!(receiver.recv_timeout(TEST_TIMEOUT).unwrap(), 42);
+    assert_eq!(testing::recv_with_watchdog(&receiver).unwrap(), 42);
     runtime.stop().unwrap();
 }
 
@@ -210,7 +208,7 @@ fn arty_shutdown_cancels_pending_task() {
         started.send(()).unwrap();
         future::pending::<()>().await;
     });
-    task_started.recv_timeout(TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&task_started).unwrap();
     runtime.stop().unwrap();
 
     let error = futures::executor::block_on(handle).unwrap_err();

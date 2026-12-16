@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::thread::{self, ThreadId};
-use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
 use arty::runtime::hook::{self, HookFn, TaskObserver, TaskPanic, TaskSpawn, WorkerRun};
@@ -67,7 +66,7 @@ fn worker_run_runs_on_each_worker_with_its_relocated_data() {
         .unwrap();
 
     let observations = (0..2)
-        .map(|_| observations.recv_timeout(Duration::from_secs(5)).unwrap())
+        .map(|_| testing::recv_with_watchdog(&observations).unwrap())
         .collect::<Vec<_>>();
     assert_ne!(observations[0].event, observations[1].event);
     for observation in observations {
@@ -764,11 +763,11 @@ fn spawn_hook_uses_the_actual_submitting_worker() {
 
     // The outer task comes from the test thread, so the worker-neutral hook
     // instance runs. The inner task comes from `destination`, so its instance runs.
-    let instances: Vec<_> = (0..2).map(|_| observations.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    let instances: Vec<_> = (0..2).map(|_| testing::recv_with_watchdog(&observations).unwrap()).collect();
     assert!(instances.contains(&None));
     assert!(instances.contains(&Some(destination.id())));
     let relocated: Vec<_> = (0..2)
-        .map(|_| observer_observations.recv_timeout(Duration::from_secs(5)).unwrap())
+        .map(|_| testing::recv_with_watchdog(&observer_observations).unwrap())
         .collect();
     assert!(relocated.contains(&(None, destination.id(), destination.id())));
     assert!(relocated.contains(&(Some(destination.id()), target.id(), target.id())));
@@ -1019,7 +1018,7 @@ fn control_registration_precedes_later_task_submissions() {
         },
     ));
     for _ in 0..control.workers().len() {
-        initialization.recv_timeout(Duration::from_secs(5)).unwrap();
+        testing::recv_with_watchdog(&initialization).unwrap();
     }
 
     let tasks: Vec<_> = control
@@ -1337,7 +1336,7 @@ fn control_appends_panic_hooks_in_registration_order() {
             Ok(())
         },
     ));
-    installation.recv_timeout(Duration::from_secs(5)).unwrap();
+    testing::recv_with_watchdog(&installation).unwrap();
     assert!(
         runtime
             .scheduler()
@@ -1362,7 +1361,7 @@ fn control_appends_panic_hooks_in_registration_order() {
             Ok(())
         },
     ));
-    installation.recv_timeout(Duration::from_secs(5)).unwrap();
+    testing::recv_with_watchdog(&installation).unwrap();
     assert!(
         runtime
             .scheduler()
@@ -1465,7 +1464,7 @@ fn worker_registration_relocates_and_runs_on_every_worker() {
         .unwrap();
 
     let installed: Vec<_> = (0..workers.len())
-        .map(|_| installations.recv_timeout(Duration::from_secs(5)).unwrap())
+        .map(|_| testing::recv_with_watchdog(&installations).unwrap())
         .collect();
     assert!(workers.iter().all(|worker| installed.contains(&(source, worker.id()))));
 
@@ -1480,7 +1479,7 @@ fn worker_registration_relocates_and_runs_on_every_worker() {
     }
 
     for _ in &workers {
-        let (current, observed_source, destination, payload) = observations.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (current, observed_source, destination, payload) = testing::recv_with_watchdog(&observations).unwrap();
         assert_eq!(observed_source, source);
         assert_eq!(current, destination);
         assert_eq!(destination, workers[usize::from(payload)].id());
@@ -1543,7 +1542,7 @@ fn control_worker_run_runs_on_every_worker() {
         },
     ));
     for _ in 0..control.workers().len() {
-        initialization.recv_timeout(Duration::from_secs(5)).unwrap();
+        testing::recv_with_watchdog(&initialization).unwrap();
     }
 
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -1589,7 +1588,7 @@ impl Drop for BlockingDrop {
     fn drop(&mut self) {
         if self.retained {
             self.started.send(()).unwrap();
-            self.release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            testing::recv_with_watchdog(&self.release.lock().unwrap()).unwrap();
         }
     }
 }
@@ -1647,9 +1646,9 @@ fn shutdown_does_not_drop_retained_hook_data() {
 
     let (stopped, stop_result) = mpsc::sync_channel(1);
     let stop = std::thread::spawn(move || stopped.send(runtime.stop()).unwrap());
-    drop_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    testing::recv_with_watchdog(&drop_started).unwrap();
     release.send(()).unwrap();
-    stop_result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    testing::recv_with_watchdog(&stop_result).unwrap().unwrap();
     stop.join().unwrap();
 }
 
@@ -1762,7 +1761,7 @@ fn worker_run_hooks_wrap_the_run_of_a_worker_in_registration_order() {
         worker.run();
         run_scopes()
     });
-    let scheduler = attached.recv_timeout(Duration::from_secs(5)).unwrap();
+    let scheduler = testing::recv_with_watchdog(&attached).unwrap();
 
     let in_task = scheduler.spawn(async |_| run_scopes()).join().unwrap();
 
@@ -1825,7 +1824,7 @@ fn a_worker_drops_its_tasks_inside_its_worker_run_hooks_at_shutdown() {
         started_tx.send(()).unwrap();
         std::future::pending::<()>().await;
     });
-    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    testing::recv_with_watchdog(&started).unwrap();
 
     runtime.stop().unwrap();
     thread.join().unwrap();
@@ -1917,7 +1916,7 @@ fn an_inner_worker_run_error_ends_the_outer_callback_and_stops_the_runtime() {
         .build()
         .unwrap();
 
-    outer_end.recv_timeout(Duration::from_secs(5)).unwrap();
+    testing::recv_with_watchdog(&outer_end).unwrap();
     assert_eq!(runtime.stop().unwrap_err().to_string(), "inner setup failed");
 }
 

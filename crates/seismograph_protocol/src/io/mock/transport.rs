@@ -19,6 +19,10 @@ pub(super) struct PendingListener {
 pub(crate) struct Listener {
     runtime: Runtime,
     path: PathBuf,
+    #[cfg(test)]
+    wait_observer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    #[cfg(test)]
+    teardown_observer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Listener {
@@ -47,6 +51,10 @@ impl Listener {
         Ok(Self {
             runtime: runtime.clone(),
             path: path.to_owned(),
+            #[cfg(test)]
+            wait_observer: Mutex::new(None),
+            #[cfg(test)]
+            teardown_observer: Mutex::new(None),
         })
     }
 
@@ -78,6 +86,13 @@ impl Listener {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             state.operations.push(IoOperation::Wait);
+            #[cfg(test)]
+            {
+                let observer = self.wait_observer.lock().unwrap().take();
+                if let Some(observer) = observer {
+                    let _waiter_connected = observer.send(());
+                }
+            }
             // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             state = self
                 .runtime
@@ -94,6 +109,13 @@ impl Drop for Listener {
         // Readers hold the channel lock while consulting the registry clock.
         // Release the registry lock before queued clients acquire channel locks.
         let pending = self.runtime.state().listeners.remove(&self.path);
+        #[cfg(test)]
+        {
+            let observer = self.teardown_observer.lock().unwrap().take();
+            if let Some(observer) = observer {
+                let _observer_connected = observer.send(());
+            }
+        }
         drop(pending);
         self.runtime.shared.changed.notify_all();
     }
@@ -529,18 +551,16 @@ mod tests {
         assert!(runtime.state().listeners.get(&listener.path).unwrap().nonblocking);
         listener.set_nonblocking(false).unwrap();
         assert!(!runtime.state().listeners.get(&listener.path).unwrap().nonblocking);
+        let (waited, wait) = std::sync::mpsc::channel();
+        *listener.wait_observer.lock().unwrap() = Some(waited);
         let (send, receive) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || send.send(listener.accept()).unwrap());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !runtime.state().operations.contains(&IoOperation::Wait) {
-            assert!(Instant::now() < deadline, "mock accept did not wait");
-            std::thread::yield_now();
-        }
+        testing::recv_with_watchdog(&wait).unwrap();
         let mut client = Connection::connect(&runtime, &descriptor).unwrap();
-        let mut server = receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        let mut server = testing::recv_with_watchdog(&receive).unwrap().unwrap();
         let (completed, written) = std::sync::mpsc::channel();
         let writer = std::thread::spawn(move || completed.send(client.write(b"ready")).unwrap());
-        assert_eq!(written.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), 5);
+        assert_eq!(testing::recv_with_watchdog(&written).unwrap().unwrap(), 5);
         writer.join().unwrap();
         let mut bytes = [0; 5];
         assert_eq!(server.read(&mut bytes).unwrap(), 5);
@@ -564,7 +584,7 @@ mod tests {
         assert_eq!(server.write(&[0]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         let (send, receive) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || send.send(server.read(&mut [0])).unwrap());
-        assert_eq!(receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), 0);
+        assert_eq!(testing::recv_with_watchdog(&receive).unwrap().unwrap(), 0);
         reader.join().unwrap();
     }
 
@@ -629,17 +649,11 @@ mod tests {
         let listener = Listener::bind(&runtime, &descriptor).unwrap();
         let client = Connection::connect(&runtime, &descriptor).unwrap();
         let guard = client.channel.state.lock().unwrap();
+        let (teardown_started, teardown) = std::sync::mpsc::channel();
+        *listener.teardown_observer.lock().unwrap() = Some(teardown_started);
         let worker = std::thread::spawn(move || drop(listener));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(state) = runtime.shared.state.try_lock()
-                && !state.listeners.contains_key(descriptor.endpoint.path())
-            {
-                break;
-            }
-            assert!(Instant::now() < deadline, "pending client teardown retained the registry lock");
-            std::thread::yield_now();
-        }
+        testing::recv_with_watchdog(&teardown).unwrap();
+        assert!(!runtime.state().listeners.contains_key(descriptor.endpoint.path()));
         drop(guard);
         worker.join().unwrap();
     }

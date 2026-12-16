@@ -11,8 +11,6 @@ use arty::runtime::hook::{HookFn, WorkerRun};
 
 use super::*;
 
-const DRIVER_PROGRESS_TIMEOUT: Duration = Duration::from_millis(500);
-
 fn cycle_failure<M: Marker>(role_plan: RolePlan)
 where
     TestContext<M>: IoContext<ContextOptions = ScenarioOptions>,
@@ -216,11 +214,13 @@ fn secondaries_execute_before_the_primary() {
 #[test]
 fn primary_wait_is_interrupted_by_new_runtime_work() {
     let runtime = runtime(1);
-    let control = crate::support::runtime_control(&runtime);
     let worker = worker_schedulers(&runtime, 1).pop().unwrap();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
     scenario.block_primary.store(true, Ordering::SeqCst);
     scenario.block_primary_until_woken.store(true, Ordering::SeqCst);
+    let primary_wait = scenario.primary_wait_events();
+    let interrupt = scenario.driver_interrupt_events();
+    let release_waiter = scopeguard::guard(scenario.clone(), |scenario| scenario.release_driver_interrupts());
 
     worker
         .spawn({
@@ -231,20 +231,22 @@ fn primary_wait_is_interrupted_by_new_runtime_work() {
         })
         .join()
         .unwrap();
-    wait_until(|| scenario.primary_wait_entries.load(Ordering::SeqCst) > 0);
+    testing::recv_with_watchdog(&primary_wait).unwrap();
+    while interrupt.try_recv().is_ok() {}
+    let wakes_before_submission = scenario.driver_wakes.load(Ordering::SeqCst);
 
     let (completed, completion) = mpsc::channel();
     worker.spawn(async move |_| completed.send(()).unwrap());
-    let result = completion.recv_timeout(DRIVER_PROGRESS_TIMEOUT);
-    if let Err(error) = result {
-        control.shutdown();
-        scenario.wake_driver_interrupts();
-        runtime.stop().unwrap();
-        panic!("new runtime work did not interrupt the primary wait: {error}");
-    }
-    assert!(scenario.driver_wakes.load(Ordering::SeqCst) > 0);
+    assert_eq!(
+        interrupt.try_recv(),
+        Ok(()),
+        "submitting work must synchronously interrupt the driver"
+    );
+    testing::recv_with_watchdog(&completion).unwrap();
+    assert!(scenario.driver_wakes.load(Ordering::SeqCst) > wakes_before_submission);
     assert_eq!(scenario.primary_wait_timeouts.load(Ordering::SeqCst), 0);
     runtime.stop().unwrap();
+    _ = scopeguard::ScopeGuard::into_inner(release_waiter);
 }
 
 #[test]
@@ -255,6 +257,7 @@ fn notification_during_first_driver_construction_prevents_primary_wait() {
     scenario.block_driver_at.store(1, Ordering::SeqCst);
     scenario.block_primary.store(true, Ordering::SeqCst);
     scenario.block_primary_until_woken.store(true, Ordering::SeqCst);
+    let forbidden_wait = scenario.forbid_primary_wait();
     let initialization = worker.spawn({
         let scenario = scenario.clone();
         async move |cx| {
@@ -264,15 +267,17 @@ fn notification_during_first_driver_construction_prevents_primary_wait() {
     });
     scenario.wait_until_driver_blocked();
     let (completed, completion) = mpsc::channel();
-    let queued = worker.spawn(async move |_| completed.send(()).unwrap());
+    let queued = worker.spawn({
+        let scenario = scenario.clone();
+        async move |_| {
+            scenario.forbid_primary_wait.store(false, Ordering::SeqCst);
+            completed.send(()).unwrap();
+        }
+    });
 
     scenario.release_driver();
-    let result = completion.recv_timeout(DRIVER_PROGRESS_TIMEOUT);
-    if result.is_err() {
-        scenario.wake_driver_interrupts();
-    }
-
-    result.unwrap();
+    testing::recv_with_watchdog(&completion).unwrap();
+    assert!(matches!(forbidden_wait.try_recv(), Err(mpsc::TryRecvError::Empty)));
     queued.join().unwrap();
     runtime.stop().unwrap();
     assert!(initialization.join().unwrap_err().is_shutdown());
@@ -308,9 +313,9 @@ fn controlled_timer_fires_while_a_primary_driver_is_initialized() {
         completed.send(()).unwrap();
     });
 
-    registration.recv_timeout(testing::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&registration).unwrap();
     control.advance(Duration::from_secs(1));
-    completion.recv_timeout(testing::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&completion).unwrap();
     task.join().unwrap();
     runtime.stop().unwrap();
 }
@@ -371,10 +376,10 @@ fn task_cancellation_runs_before_driver_shutdown() {
             std::future::pending::<()>().await;
         }
     });
-    started_rx.recv_timeout(testing::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&started_rx).unwrap();
     drop(task);
 
     runtime.stop().unwrap();
-    assert!(dropped_rx.recv_timeout(testing::TEST_TIMEOUT).unwrap());
+    assert!(testing::recv_with_watchdog(&dropped_rx).unwrap());
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
 }

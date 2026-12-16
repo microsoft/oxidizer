@@ -29,6 +29,7 @@ use allocator_api2::alloc::{Allocator, Global};
 use zerocopy::FromZeros;
 
 use crate::AllocError;
+use crate::internal::constants::CHUNK_ALIGN;
 
 /// Zero-cost view over an [`Arena`](crate::Arena) for safe zero-initialized allocation.
 ///
@@ -80,9 +81,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc<T: FromZeros>(&self) -> crate::Alloc<'a, T> {
-        self.arena
-            .try_alloc_with::<T, _>(T::new_zeroed)
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_with::<T, _>(T::new_zeroed)
+        })
     }
 
     /// Fallible variant of [`Self::alloc`].
@@ -105,7 +106,7 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     /// ```
     #[inline]
     pub fn try_alloc<T: FromZeros>(&self) -> Result<crate::Alloc<'a, T>, AllocError> {
-        self.arena.try_alloc_with::<T, _>(T::new_zeroed)
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_with::<T, _>(T::new_zeroed))
     }
 
     /// Allocate a zero-initialized `T` slice in an owning [`Alloc`](crate::Alloc).
@@ -127,9 +128,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_slice<T: FromZeros>(&self, len: usize) -> crate::Alloc<'a, [T]> {
-        self.arena
-            .try_alloc_slice_fill_with(len, |_| T::new_zeroed())
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::chunk_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_slice_fill_with(len, |_| T::new_zeroed())
+        })
     }
 
     /// Fallible variant of [`Self::alloc_slice`].
@@ -152,7 +153,7 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     /// ```
     #[inline]
     pub fn try_alloc_slice<T: FromZeros>(&self, len: usize) -> Result<crate::Alloc<'a, [T]>, AllocError> {
-        self.arena.try_alloc_slice_fill_with(len, |_| T::new_zeroed())
+        crate::Arena::<A>::try_chunk_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_slice_fill_with(len, |_| T::new_zeroed()))
     }
 
     /// Allocate a zero-initialized `T` and return a [`Box<T, A>`](crate::Box).
@@ -174,9 +175,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_box<T: FromZeros>(&self) -> crate::Box<T, A> {
-        self.arena
-            .try_alloc_box_with::<T, _>(T::new_zeroed)
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_box_with::<T, _>(T::new_zeroed)
+        })
     }
 
     /// Fallible variant of [`Self::alloc_box`].
@@ -199,7 +200,7 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     /// ```
     #[inline]
     pub fn try_alloc_box<T: FromZeros>(&self) -> Result<crate::Box<T, A>, AllocError> {
-        self.arena.try_alloc_box_with::<T, _>(T::new_zeroed)
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_box_with::<T, _>(T::new_zeroed))
     }
 
     /// Allocate a zero-initialized `T` and return an [`Arc<T, A>`](crate::Arc).
@@ -224,9 +225,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     where
         A: Send + Sync,
     {
-        self.arena
-            .try_alloc_arc_with::<T, _>(T::new_zeroed)
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_arc_with::<T, _>(T::new_zeroed)
+        })
     }
 
     /// Fallible variant of [`Self::alloc_arc`].
@@ -252,7 +253,7 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     where
         A: Send + Sync,
     {
-        self.arena.try_alloc_arc_with::<T, _>(T::new_zeroed)
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_arc_with::<T, _>(T::new_zeroed))
     }
 
     /// Allocate a zero-initialized slice of `T` and return an [`Arc<[T], A>`](crate::Arc).
@@ -277,9 +278,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     where
         A: Send + Sync,
     {
-        self.arena
-            .try_alloc_slice_fill_with_arc::<T, _>(len, |_| T::new_zeroed())
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_slice_fill_with_arc::<T, _>(len, |_| T::new_zeroed())
+        })
     }
 
     /// Fallible variant of [`Self::alloc_slice_arc`].
@@ -305,7 +306,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     where
         A: Send + Sync,
     {
-        self.arena.try_alloc_slice_fill_with_arc::<T, _>(len, |_| T::new_zeroed())
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
+            self.arena.try_alloc_slice_fill_with_arc::<T, _>(len, |_| T::new_zeroed())
+        })
     }
 
     /// Allocate a zero-initialized `T` and return an [`Rc<T, A>`](crate::Rc).
@@ -327,9 +330,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_rc<T: FromZeros>(&self) -> crate::Rc<T, A> {
-        self.arena
-            .try_alloc_rc_with::<T, _>(T::new_zeroed)
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_rc_with::<T, _>(T::new_zeroed)
+        })
     }
 
     /// Fallible variant of [`Self::alloc_rc`].
@@ -351,7 +354,7 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     /// ```
     #[inline]
     pub fn try_alloc_rc<T: FromZeros>(&self) -> Result<crate::Rc<T, A>, AllocError> {
-        self.arena.try_alloc_rc_with::<T, _>(T::new_zeroed)
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || self.arena.try_alloc_rc_with::<T, _>(T::new_zeroed))
     }
 
     /// Allocate a zero-initialized slice of `T` and return an [`Rc<[T], A>`](crate::Rc).
@@ -373,9 +376,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_slice_rc<T: FromZeros>(&self, len: usize) -> crate::Rc<[T], A> {
-        self.arena
-            .try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
+        })
     }
 
     /// Fallible variant of [`Self::alloc_slice_rc`].
@@ -397,7 +400,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     /// ```
     #[inline]
     pub fn try_alloc_slice_rc<T: FromZeros>(&self, len: usize) -> Result<crate::Rc<[T], A>, AllocError> {
-        self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
+            self.arena.try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::new_zeroed())
+        })
     }
 
     /// Allocate a zero-initialized slice of `T` and return a [`Box<[T], A>`](crate::Box).
@@ -419,9 +424,9 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     #[must_use]
     #[inline]
     pub fn alloc_slice_box<T: FromZeros>(&self, len: usize) -> crate::Box<[T], A> {
-        self.arena
-            .try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
-            .expect("zerocopy: arena allocation failed")
+        crate::Arena::<A>::smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, "zerocopy: arena allocation failed", || {
+            self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
+        })
     }
 
     /// Fallible variant of [`Self::alloc_slice_box`].
@@ -444,91 +449,64 @@ impl<'a, A: Allocator + Clone> ZerocopyView<'a, A> {
     /// ```
     #[inline]
     pub fn try_alloc_slice_box<T: FromZeros>(&self, len: usize) -> Result<crate::Box<[T], A>, AllocError> {
-        self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
+        crate::Arena::<A>::try_smart_ptr_alloc_with_cap::<T, _>(CHUNK_ALIGN, || {
+            self.arena.try_alloc_slice_fill_with_box::<T, _>(len, |_| T::new_zeroed())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_support::{ChunkOverAligned, SmartPtrOverAligned, capped_arena};
+    use allocator_api2::alloc::Global;
+
+    use crate::Arena;
+    use crate::tests_support::{ChunkOverAligned, SmartPtrOverAligned};
 
     #[test]
-    fn try_alloc_box_over_aligned_returns_err() {
-        let arena = capped_arena();
-        arena.zerocopy().try_alloc_box::<SmartPtrOverAligned>().unwrap_err();
-    }
+    fn allocation_entry_points_accept_alignments_below_production_caps() {
+        let arena = Arena::new();
+        assert_eq!(arena.zerocopy().try_alloc_box::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.zerocopy().try_alloc_arc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.zerocopy().try_alloc_slice_box::<SmartPtrOverAligned>(4).unwrap().len(), 4);
+        assert_eq!(arena.zerocopy().try_alloc_slice_arc::<SmartPtrOverAligned>(4).unwrap().len(), 4);
+        assert_eq!(arena.zerocopy().try_alloc::<SmartPtrOverAligned>().unwrap().0, 0);
+        assert_eq!(arena.zerocopy().try_alloc_slice::<ChunkOverAligned>(4).unwrap().len(), 4);
 
-    #[test]
-    fn try_alloc_arc_over_aligned_returns_err() {
-        let arena = capped_arena();
-        arena.zerocopy().try_alloc_arc::<SmartPtrOverAligned>().unwrap_err();
-    }
-
-    #[test]
-    fn try_alloc_slice_box_over_aligned_returns_err() {
-        let arena = capped_arena();
-        arena.zerocopy().try_alloc_slice_box::<SmartPtrOverAligned>(4).unwrap_err();
-    }
-
-    #[test]
-    fn try_alloc_slice_arc_over_aligned_returns_err() {
-        let arena = capped_arena();
-        arena.zerocopy().try_alloc_slice_arc::<SmartPtrOverAligned>(4).unwrap_err();
-    }
-
-    #[test]
-    #[should_panic = "arena allocation failed"]
-    fn alloc_box_panics_on_over_aligned() {
-        let arena = capped_arena();
         let _ = arena.zerocopy().alloc_box::<SmartPtrOverAligned>();
-    }
-
-    #[test]
-    #[should_panic = "arena allocation failed"]
-    fn alloc_arc_panics_on_over_aligned() {
-        let arena = capped_arena();
         let _ = arena.zerocopy().alloc_arc::<SmartPtrOverAligned>();
-    }
-
-    #[test]
-    #[should_panic = "arena allocation failed"]
-    fn alloc_slice_box_panics_on_over_aligned() {
-        let arena = capped_arena();
         let _ = arena.zerocopy().alloc_slice_box::<SmartPtrOverAligned>(4);
-    }
-
-    #[test]
-    #[should_panic = "arena allocation failed"]
-    fn alloc_slice_arc_panics_on_over_aligned() {
-        let arena = capped_arena();
         let _ = arena.zerocopy().alloc_slice_arc::<SmartPtrOverAligned>(4);
-    }
-
-    // The scalar entry points forward to `Arena::try_alloc_with`, which uses
-    // the smart-pointer cap — not the looser chunk cap the slice paths use.
-    #[test]
-    fn try_alloc_ref_over_aligned_returns_err() {
-        let arena = capped_arena();
-        arena.zerocopy().try_alloc::<SmartPtrOverAligned>().unwrap_err();
-    }
-
-    #[test]
-    #[should_panic = "arena allocation failed"]
-    fn alloc_ref_panics_on_over_aligned() {
-        let arena = capped_arena();
         let _ = arena.zerocopy().alloc::<SmartPtrOverAligned>();
-    }
-
-    #[test]
-    fn try_alloc_slice_ref_over_aligned_returns_err() {
-        let arena = capped_arena();
-        arena.zerocopy().try_alloc_slice::<ChunkOverAligned>(4).unwrap_err();
-    }
-
-    #[test]
-    #[should_panic = "arena allocation failed"]
-    fn alloc_slice_ref_panics_on_over_aligned() {
-        let arena = capped_arena();
         let _ = arena.zerocopy().alloc_slice::<ChunkOverAligned>(4);
+    }
+
+    #[test]
+    fn parameterized_zerocopy_path_rejects_before_allocating_and_panics_for_infallible_wrappers() {
+        let arena = Arena::new();
+        let chunk_align_cap = align_of::<ChunkOverAligned>();
+        let mut smart_called = false;
+        let error = Arena::<Global>::try_smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, || {
+            smart_called = true;
+            arena.zerocopy().try_alloc_box::<SmartPtrOverAligned>()
+        })
+        .unwrap_err();
+        assert!(error.is_alignment_too_large());
+        assert!(!smart_called);
+
+        let mut chunk_called = false;
+        let error = Arena::<Global>::try_chunk_alloc_with_cap::<ChunkOverAligned, _>(chunk_align_cap, || {
+            chunk_called = true;
+            arena.zerocopy().try_alloc_slice::<ChunkOverAligned>(1)
+        })
+        .unwrap_err();
+        assert!(error.is_alignment_too_large());
+        assert!(!chunk_called);
+
+        std::panic::catch_unwind(|| {
+            Arena::<Global>::smart_ptr_alloc_with_cap::<SmartPtrOverAligned, _>(chunk_align_cap, "zerocopy allocation failed", || {
+                arena.zerocopy().try_alloc_arc::<SmartPtrOverAligned>()
+            })
+        })
+        .unwrap_err();
     }
 }

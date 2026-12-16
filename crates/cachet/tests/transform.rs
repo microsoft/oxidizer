@@ -331,7 +331,7 @@ fn transform_builder_debug() {
 fn try_map_value_preserves_metadata() {
     use std::time::{Duration, SystemTime};
 
-    let now = SystemTime::now();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(123);
     let ttl = Duration::from_mins(1);
     let entry = CacheEntry::expires_at(42, ttl, now);
     let mapped = entry.try_map_value(|v| Ok(v.to_string())).expect("Returns Ok");

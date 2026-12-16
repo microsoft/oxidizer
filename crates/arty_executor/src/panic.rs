@@ -13,43 +13,25 @@ pub type TaskPanicPayload = Box<dyn Any + Send + 'static>;
 /// destructor is user code and can panic. This function catches each replacement
 /// payload. It aborts the process after a limited number of consecutive destructor
 /// panics. The limit prevents an endless replacement chain during executor cleanup.
-pub fn discard_task_panic_payload(mut panic: TaskPanicPayload) {
-    const MAX_DISPOSAL_ATTEMPTS: usize = 32;
+pub fn discard_task_panic_payload(panic: TaskPanicPayload) {
+    discard_task_panic_payload_with(panic, |panic| {
+        std::mem::forget(panic);
+        std::process::abort()
+    });
+}
+
+/// The largest consecutive panic-payload replacement chain the executor can dispose.
+const MAX_DISPOSAL_ATTEMPTS: usize = 32;
+
+fn discard_task_panic_payload_with(mut panic: TaskPanicPayload, abort: impl FnOnce(TaskPanicPayload)) {
     for _ in 0..MAX_DISPOSAL_ATTEMPTS {
         match catch_unwind(AssertUnwindSafe(|| drop(panic))) {
             Ok(()) => return,
             Err(secondary) => panic = secondary,
         }
     }
-    abort_after_repeated_payload_panic(panic);
-}
-
-#[cfg_attr(coverage_nightly, coverage(off))] // Intentional process termination is covered by child-process contracts.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::needless_pass_by_value,
-        reason = "termination consumes the final panic payload without running its destructor"
-    )
-)]
-fn abort_after_repeated_payload_panic(panic: TaskPanicPayload) -> ! {
-    #[cfg(not(test))]
-    let _ = &panic;
-    #[cfg(test)]
-    if ABORT_PROBE.get() {
-        std::panic::resume_unwind(Box::new(AbortObserved { _payload: panic }));
-    }
-    std::process::abort();
-}
-
-#[cfg(test)]
-thread_local! {
-    static ABORT_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-struct AbortObserved {
-    _payload: TaskPanicPayload,
+    abort(panic);
+    unreachable!("abort dispatch must not return")
 }
 
 #[cfg(test)]
@@ -80,17 +62,22 @@ mod tests {
 
         let attempts = Arc::new(AtomicUsize::new(0));
         let keep_panicking = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        ABORT_PROBE.set(true);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            discard_task_panic_payload(Box::new(Repeats {
-                attempts: Arc::clone(&attempts),
-                keep_panicking: Arc::clone(&keep_panicking),
-            }));
+            discard_task_panic_payload_with(
+                Box::new(Repeats {
+                    attempts: Arc::clone(&attempts),
+                    keep_panicking: Arc::clone(&keep_panicking),
+                }),
+                |panic| {
+                    std::mem::forget(panic);
+                    panic!("abort requested")
+                },
+            );
         }));
-        ABORT_PROBE.set(false);
-        let requested_abort = outcome.as_ref().is_err_and(|panic| panic.is::<AbortObserved>());
+        let requested_abort = outcome
+            .as_ref()
+            .is_err_and(|panic| panic.downcast_ref::<&str>() == Some(&"abort requested"));
         keep_panicking.store(false, Ordering::Relaxed);
-        drop(outcome);
         assert!(requested_abort);
         assert_eq!(attempts.load(Ordering::Relaxed), 32);
     }
