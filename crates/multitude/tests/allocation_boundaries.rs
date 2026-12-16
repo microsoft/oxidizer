@@ -335,6 +335,69 @@ fn allocator_grow_zeroed_reuses_one_byte_allocation() {
 }
 
 #[test]
+fn allocator_grow_reuses_last_allocation_with_weaker_alignment() {
+    use std::alloc::Layout;
+
+    use allocator_api2::alloc::Allocator;
+
+    let tracker = common::TrackingAllocator::new();
+    {
+        // The budget admits the preallocated 512-byte chunk but not a second chunk.
+        let arena = Arena::builder_in(tracker.clone()).byte_budget(1024).with_capacity(512).build();
+        let allocator = &arena;
+        let old_layout = Layout::from_size_align(16, 16).unwrap();
+        let old = allocator.allocate(old_layout).unwrap().cast::<u8>();
+        // SAFETY: The allocation exclusively owns sixteen writable bytes.
+        unsafe { old.as_ptr().write_bytes(0xA5, 16) };
+
+        let new_layout = Layout::from_size_align(32, 4).unwrap();
+        // SAFETY: The initialized allocation has old_layout; the valid new layout grows its size.
+        let grown = unsafe { allocator.grow(old, old_layout, new_layout) }.unwrap();
+
+        assert_eq!(grown.cast::<u8>(), old);
+        // SAFETY: Successful grow preserves the sixteen initialized original bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), grown.len()) };
+        assert_eq!(&bytes[..16], &[0xA5; 16]);
+
+        // SAFETY: The successful grow transferred the allocation to the grown layout.
+        unsafe { allocator.deallocate(grown.cast(), new_layout) };
+    }
+    assert_eq!((tracker.live_chunks(), tracker.live_bytes()), (0, 0));
+}
+
+#[test]
+fn allocator_grow_zeroed_reuses_last_allocation_with_weaker_alignment() {
+    use std::alloc::Layout;
+
+    use allocator_api2::alloc::Allocator;
+
+    let tracker = common::TrackingAllocator::new();
+    {
+        // The budget admits the preallocated 512-byte chunk but not a second chunk.
+        let arena = Arena::builder_in(tracker.clone()).byte_budget(1024).with_capacity(512).build();
+        let allocator = &arena;
+        let old_layout = Layout::from_size_align(16, 16).unwrap();
+        let old = allocator.allocate(old_layout).unwrap().cast::<u8>();
+        // SAFETY: The allocation exclusively owns sixteen writable bytes.
+        unsafe { old.as_ptr().write_bytes(0xA5, 16) };
+
+        let new_layout = Layout::from_size_align(32, 4).unwrap();
+        // SAFETY: The initialized allocation has old_layout; the valid new layout grows its size.
+        let grown = unsafe { allocator.grow_zeroed(old, old_layout, new_layout) }.unwrap();
+
+        assert_eq!(grown.cast::<u8>(), old);
+        // SAFETY: A successful zeroed grow initializes the full allocation.
+        let bytes = unsafe { std::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), grown.len()) };
+        assert_eq!(&bytes[..16], &[0xA5; 16]);
+        assert_eq!(&bytes[16..32], &[0; 16]);
+
+        // SAFETY: The successful grow transferred the allocation to the grown layout.
+        unsafe { allocator.deallocate(grown.cast(), new_layout) };
+    }
+    assert_eq!((tracker.live_chunks(), tracker.live_bytes()), (0, 0));
+}
+
+#[test]
 fn allocator_alignment_changes_relocate_and_zero_shrink_releases_ownership() {
     use std::alloc::Layout;
 

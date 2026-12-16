@@ -415,6 +415,17 @@ fn reserve_exact_panic_reports_budget_denial_reason() {
 }
 
 #[test]
+fn push_panic_reports_budget_denial_reason() {
+    let arena = Arena::builder().byte_budget(0).build();
+    let expected = arena.try_alloc(1_u8).unwrap_err().to_string();
+    let mut values = arena.alloc_vec::<u8>();
+
+    let message = panic_message(|| values.push(1));
+
+    assert!(message.contains(&expected));
+}
+
+#[test]
 fn reserve_exact_panic_reports_capacity_overflow_reason() {
     let arena = Arena::new();
     let mut values = arena.alloc_vec();
