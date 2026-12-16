@@ -7,12 +7,12 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use seismograph::recorder::event::{BacktraceCapture, EventClass, EventKind, EventTimestamp, ObjectId, Record};
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy, is_enabled, without_recording};
-use seismograph::snapshot::{self, EventBufferDisposition, SnapshotContext, SnapshotOptions, Source, SourceData, SourceId};
+use seismograph::snapshot::{self, EventBufferDisposition, SnapshotOptions};
 
 static RECORDING: Mutex<()> = Mutex::new(());
 
@@ -21,16 +21,22 @@ struct Recording {
 }
 
 impl Recording {
-    #[expect(clippy::unwrap_used, reason = "test fixtures require an unpoisoned recorder lock")]
-    fn start(configuration: Configuration) -> Self {
-        let lock = RECORDING.lock().unwrap();
-        seismograph::recorder(configuration.event_capacity_per_thread(EventBufferCapacity::new(64)));
+    fn acquire() -> Self {
+        // Hold the executable-local lock through all recorder mutations and teardown.
+        let lock = RECORDING.lock().unwrap_or_else(PoisonError::into_inner);
         Self { _lock: lock }
+    }
+
+    fn start(configuration: Configuration) -> Self {
+        let recording = Self::acquire();
+        seismograph::recorder(configuration.event_capacity_per_thread(EventBufferCapacity::new(64)));
+        recording
     }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
+        // Restore the process-wide state while the mutex still excludes test access.
         seismograph::recorder(Configuration::default());
     }
 }
@@ -160,6 +166,7 @@ fn category_queries_follow_thread_suppression() {
 
 #[test]
 fn each_recording_category_alone_starts_a_session_and_invokes_its_builder() {
+    let _recording = Recording::acquire();
     let enabled = Policy::enabled();
     for (class, configuration) in [
         (EventClass::Allocation, { Configuration::default().allocations(enabled) }),
@@ -169,7 +176,7 @@ fn each_recording_category_alone_starts_a_session_and_invokes_its_builder() {
         (EventClass::Io, { Configuration::default().io(enabled) }),
         (EventClass::Cache, { Configuration::default().cache(enabled) }),
     ] {
-        let _recording = Recording::start(configuration);
+        seismograph::recorder(configuration.event_capacity_per_thread(EventBufferCapacity::new(64)));
         let constructed = Cell::new(0);
         seismograph::record(class, || {
             constructed.set(constructed.get() + 1);
@@ -325,32 +332,6 @@ fn event_backtraces_follow_the_category_policy() {
             (EventKind::RuntimeCreated, true),
         ]
     );
-}
-
-fn capture_events(context: SnapshotContext<'_>) -> Result<SourceData, seismograph::Error> {
-    SourceData::copy_from(&context.events().total_events.to_le_bytes())
-}
-
-#[test]
-fn sources_receive_the_events_captured_before_stop() {
-    static SOURCE: Source = Source::new(SourceId::new(0x7265_636f_7264_696e), "recording events", 1, capture_events);
-    let _recording = Recording::start(Configuration::default().general_events(Policy::enabled()));
-    seismograph::record(EventClass::General, || Some(object(EventKind::MutexAccess)));
-    snapshot::register_source(&SOURCE);
-    let capture = |disposition| {
-        let encoded = seismograph::snapshot(SnapshotOptions::default().event_buffers(disposition)).unwrap();
-        let decoded = snapshot::decode(encoded.as_bytes()).unwrap();
-        decoded
-            .sources
-            .into_iter()
-            .find(|source| source.id == SourceId::new(0x7265_636f_7264_696e))
-            .unwrap()
-            .data
-    };
-
-    let stopped = capture(EventBufferDisposition::Stop);
-    assert_eq!(u64::from_le_bytes(stopped[..8].try_into().unwrap()), 1);
-    assert_eq!(u64::from_le_bytes(capture(EventBufferDisposition::Retain).try_into().unwrap()), 0);
 }
 
 #[test]

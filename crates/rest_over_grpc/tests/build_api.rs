@@ -12,72 +12,11 @@
     reason = "scratch-directory fixture assertions run only in tests"
 )]
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use http_path_template::{Grammar, PathTemplate};
 #[cfg(feature = "private-test-util")]
 use rest_over_grpc::build::generate_router;
 use rest_over_grpc::build::{Binding, Generator, HttpRule, ResponseBody, ServiceDefinition};
 use routerama::HttpMethod;
-
-static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(label: &str) -> Self {
-        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
-        std::fs::create_dir_all(&target).unwrap();
-        loop {
-            let unique = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let path = target.join(format!("rog_build_api_{label}_{}_{timestamp}_{unique}", std::process::id()));
-            match std::fs::create_dir(&path) {
-                Ok(()) => {
-                    assert!(std::fs::read_dir(&path).unwrap().next().is_none(), "new scratch directory is empty");
-                    return Self(path);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("cannot create scratch directory: {error}"),
-            }
-        }
-    }
-}
-
-impl AsRef<Path> for ScratchDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for ScratchDir {
-    type Target = PathBuf;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[test]
-fn scratch_directories_are_fresh_and_cleaned_up() {
-    let old_path = {
-        let old = ScratchDir::new("owned");
-        std::fs::write(old.join("stale.rest.rs"), "stale").unwrap();
-        let fresh = ScratchDir::new("owned");
-        assert_ne!(old.0, fresh.0);
-        assert!(!fresh.join("stale.rest.rs").exists());
-        old.0.clone()
-    };
-    assert!(!old_path.exists());
-}
 
 fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
     HttpRule::new(
@@ -112,8 +51,8 @@ fn generator_renders_and_inspects_services() {
 
 #[test]
 fn generator_writes_one_file_per_module() {
-    let dir = ScratchDir::new("write");
-    assert!(!dir.join("library.rest.rs").exists());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!dir.path().join("library.rest.rs").exists());
 
     let mut library = ServiceDefinition::new("Library", None);
     library.add_method(
@@ -122,16 +61,16 @@ fn generator_writes_one_file_per_module() {
         "crate::pb::Shelf",
         None,
     );
-    Generator::new().add(library).write(&dir).expect("writes generated code");
+    Generator::new().add(library).write(dir.path()).expect("writes generated code");
 
-    let written = std::fs::read_to_string(dir.join("library.rest.rs")).expect("output file exists");
+    let written = std::fs::read_to_string(dir.path().join("library.rest.rs")).expect("output file exists");
     assert!(written.contains("trait Library"));
 }
 
 #[test]
 fn generator_concatenates_services_sharing_a_module() {
-    let dir = ScratchDir::new("shared");
-    assert!(!dir.join("catalog.rest.rs").exists());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!dir.path().join("catalog.rest.rs").exists());
 
     let mut books = ServiceDefinition::new("Books", None);
     books.set_module_name("catalog").add_method(
@@ -148,9 +87,13 @@ fn generator_concatenates_services_sharing_a_module() {
         None,
     );
 
-    Generator::new().add(books).add(shelves).write(&dir).expect("writes generated code");
+    Generator::new()
+        .add(books)
+        .add(shelves)
+        .write(dir.path())
+        .expect("writes generated code");
 
-    let written = std::fs::read_to_string(dir.join("catalog.rest.rs")).expect("shared module file exists");
+    let written = std::fs::read_to_string(dir.path().join("catalog.rest.rs")).expect("shared module file exists");
     assert!(written.contains("trait Books"));
     assert!(written.contains("trait Shelves"));
 }
@@ -197,11 +140,11 @@ mod descriptor {
     /// an encoded `FileDescriptorSet`, mirroring what a `build.rs` produces.
     fn descriptor_set(source: &str) -> Vec<u8> {
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let scratch = super::ScratchDir::new("descriptor");
-        std::fs::write(scratch.join("api.proto"), source).expect("write proto");
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(scratch.path().join("api.proto"), source).expect("write proto");
 
         let annotations = manifest.join("tests").join("proto");
-        let mut compiler = protox::Compiler::new([scratch.0.as_path(), annotations.as_path()]).expect("compiler");
+        let mut compiler = protox::Compiler::new([scratch.path(), annotations.as_path()]).expect("compiler");
         compiler.include_imports(true);
         compiler.open_file("api.proto").expect("proto compiles");
         compiler.encode_file_descriptor_set()
@@ -234,19 +177,19 @@ mod descriptor {
     #[test]
     fn compile_fds_writes_generated_code() {
         let descriptor = descriptor_set(PROTO);
-        let out = super::ScratchDir::new("compile_fds");
-        assert!(!out.join("api.rest.rs").exists());
+        let out = tempfile::tempdir().unwrap();
+        assert!(!out.path().join("api.rest.rs").exists());
 
-        compile_fds(&descriptor, &out).expect("compiles and writes");
-        let written = std::fs::read_to_string(out.join("api.rest.rs")).expect("output file exists");
+        compile_fds(&descriptor, out.path()).expect("compiles and writes");
+        let written = std::fs::read_to_string(out.path().join("api.rest.rs")).expect("output file exists");
         assert!(written.contains("trait ThingService"));
     }
 
     #[test]
     fn compile_fds_reports_a_write_error() {
         let descriptor = descriptor_set(PROTO);
-        let dir = super::ScratchDir::new("write_error");
-        let bad = dir.join("missing").join("nested");
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("missing").join("nested");
         assert!(!bad.exists());
         let error = compile_fds(&descriptor, &bad).expect_err("write fails");
         assert!(error.to_string().contains("failed to write"));
@@ -259,19 +202,19 @@ mod descriptor {
         use rest_over_grpc::build::OpenApiInfo;
 
         let descriptor = descriptor_set(PROTO);
-        let out = super::ScratchDir::new("openapi_named");
-        assert!(!out.join("api.openapi.json").exists());
+        let out = tempfile::tempdir().unwrap();
+        assert!(!out.path().join("api.openapi.json").exists());
 
         Generator::builder()
             .emit_tonic_bridge(false)
             .emit_openapi_spec(Some(OpenApiInfo::new("Things API", "v1")))
             .build()
             .add_all(ServiceDefinition::from_fds(&descriptor, &DescriptorOptions::new().package(".api")).expect("decode"))
-            .write(&out)
+            .write(out.path())
             .expect("writes");
 
-        assert!(out.join("api.rest.rs").exists(), "code still written");
-        let spec = std::fs::read_to_string(out.join("api.openapi.json")).expect("spec file exists");
+        assert!(out.path().join("api.rest.rs").exists(), "code still written");
+        let spec = std::fs::read_to_string(out.path().join("api.openapi.json")).expect("spec file exists");
         assert!(spec.contains("\"openapi\": \"3.1.0\""), "{spec}");
         assert!(spec.contains("/v1/things/{id}"));
         assert!(spec.contains("Things API"));
@@ -291,18 +234,18 @@ mod descriptor {
             }
         "#;
         let descriptor = descriptor_set(NO_PACKAGE);
-        let out = super::ScratchDir::new("openapi_default");
-        assert!(!out.join("s.openapi.json").exists());
+        let out = tempfile::tempdir().unwrap();
+        assert!(!out.path().join("s.openapi.json").exists());
 
         Generator::builder()
             .emit_tonic_bridge(false)
             .emit_openapi_spec(Some(OpenApiInfo::new("Default", "v1")))
             .build()
             .add_all(ServiceDefinition::from_fds(&descriptor, &DescriptorOptions::new()).expect("decode"))
-            .write(&out)
+            .write(out.path())
             .expect("writes");
 
-        assert!(out.join("s.openapi.json").exists(), "default-package spec written");
+        assert!(out.path().join("s.openapi.json").exists(), "default-package spec written");
     }
 
     #[cfg(feature = "build-openapi")]
@@ -319,18 +262,18 @@ mod descriptor {
             service B { rpc GetB(R) returns (R) { option (google.api.http) = { get: "/v1/b/{id}" }; } }
         "#;
         let descriptor = descriptor_set(TWO_SERVICES);
-        let out = super::ScratchDir::new("openapi_merge");
-        assert!(!out.join("shared.openapi.json").exists());
+        let out = tempfile::tempdir().unwrap();
+        assert!(!out.path().join("shared.openapi.json").exists());
 
         Generator::builder()
             .emit_tonic_bridge(false)
             .emit_openapi_spec(Some(OpenApiInfo::new("Shared", "v1")))
             .build()
             .add_all(ServiceDefinition::from_fds(&descriptor, &DescriptorOptions::new()).expect("decode"))
-            .write(&out)
+            .write(out.path())
             .expect("writes");
 
-        let spec = std::fs::read_to_string(out.join("shared.openapi.json")).expect("merged spec exists");
+        let spec = std::fs::read_to_string(out.path().join("shared.openapi.json")).expect("merged spec exists");
         assert!(spec.contains("/v1/a/{id}"), "service A path present: {spec}");
         assert!(spec.contains("/v1/b/{id}"), "service B path present: {spec}");
     }
@@ -351,19 +294,19 @@ mod descriptor {
         "#;
         let descriptor = descriptor_set(TWO_SERVICES);
         let services = ServiceDefinition::from_fds(&descriptor, &DescriptorOptions::new()).unwrap();
-        let out = super::ScratchDir::new("openapi_verbs");
-        assert!(!out.join("shared.openapi.json").exists());
+        let out = tempfile::tempdir().unwrap();
+        assert!(!out.path().join("shared.openapi.json").exists());
         let mut generator = Generator::builder()
             .emit_tonic_bridge(false)
             .emit_openapi_spec(Some(OpenApiInfo::new("Shared", "v1")))
             .build();
         generator.add_all(services[..2].to_vec());
-        generator.write(&out).unwrap();
-        let spec: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("shared.openapi.json")).unwrap()).unwrap();
+        generator.write(out.path()).unwrap();
+        let spec: serde_json::Value = serde_json::from_slice(&std::fs::read(out.path().join("shared.openapi.json")).unwrap()).unwrap();
         assert_eq!(spec["paths"]["/v1/items/{id}"]["get"]["operationId"], "Get");
         assert_eq!(spec["paths"]["/v1/items/{id}"]["delete"]["operationId"], "Delete");
         generator.add(services[2].clone());
-        let error = generator.write(&out).unwrap_err();
+        let error = generator.write(out.path()).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert!(error.to_string().contains("get /v1/items/{id}"));
     }

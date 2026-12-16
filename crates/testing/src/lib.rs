@@ -275,6 +275,7 @@ mod tests {
     use super::is_mutation_testing_with;
 
     #[test]
+    #[serial_test::serial]
     fn mutation_testing_recognizes_gamma_and_legacy_opt_in() {
         for (legacy, gamma, expected) in [
             (None, None, false),
@@ -308,6 +309,7 @@ where
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod harness_tests {
     #[test]
+    #[serial_test::serial]
     fn public_mode_query_and_abandon_routing_use_the_injected_environment() {
         for mode in [false, true] {
             let count = crate::test_hooks::with_background(|| {
@@ -321,6 +323,7 @@ mod harness_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn public_watchdog_wrapper_signals_and_joins_the_injected_watchdog() {
         let joined = crate::test_hooks::with_watchdog(|| {
             crate::test_hooks::with_mode(false, || {
@@ -331,6 +334,7 @@ mod harness_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn watchdog_completion_selects_native_termination_only_for_failure_with_code_112() {
         super::complete_watchdog(Ok(()));
         for completion in [

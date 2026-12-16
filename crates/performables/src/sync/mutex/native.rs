@@ -119,7 +119,7 @@ mod ownership_telemetry_tests {
 
     #[test]
     fn native_mutex_cold_acquisition_records_the_already_detected_conflict() {
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let mutex = Mutex::new(43);
         let held = mutex.lock();
         assert!(mutex.try_lock().is_none());
@@ -134,7 +134,7 @@ mod ownership_telemetry_tests {
 
     #[test]
     fn native_guard_transfer_records_release_before_handing_off_ownership() {
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let mutex = Mutex::new(41);
         let guard = mutex.lock();
         let before = recorded_test_events(RecordedKind::MutexRelease);

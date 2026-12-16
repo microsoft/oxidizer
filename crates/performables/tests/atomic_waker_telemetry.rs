@@ -6,23 +6,40 @@
 #![cfg(not(miri))]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Wake, Waker};
 
 use performables::sync::waker::AtomicWaker;
 use seismograph::recorder::event::{EventKind, ObjectId};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 
-fn record() {
-    static CONFIGURE: Once = Once::new();
-    // A new configuration restarts the process-wide session, so configure it once.
-    CONFIGURE.call_once(|| {
-        seismograph::recorder(
-            Configuration::default()
-                .general_events(Policy::enabled())
-                .event_capacity_per_thread(EventBufferCapacity::new(1024)),
-        );
-    });
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// `Drop` runs before `_lock` drops, so configuration and assertions complete
+/// before another recorder test can begin.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+fn record() -> RecordingGuard {
+    let guard = RecordingGuard {
+        _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+    };
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
+    );
+    guard
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
 }
 
 // Each test runs on its own thread, so this thread's recorder holds only its events.
@@ -49,7 +66,7 @@ impl Wake for Task {
 
 #[test]
 fn stored_wakers_and_delivered_wakes_record_events() {
-    record();
+    let _recording = record();
     let slot = AtomicWaker::new();
     let (first_task, second_task) = (Arc::new(Task::default()), Arc::new(Task::default()));
     let first = Waker::from(Arc::clone(&first_task));
@@ -95,7 +112,7 @@ impl Wake for RegisterOnWake {
 
 #[test]
 fn a_wake_is_recorded_before_the_events_of_the_woken_task() {
-    record();
+    let _recording = record();
     let slot = Arc::new(AtomicWaker::new());
     slot.register(&Waker::from(Arc::new(RegisterOnWake(Arc::clone(&slot)))));
 

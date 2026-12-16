@@ -168,7 +168,6 @@ required-features = ["seismograph"]
 
 [[test]]
 name = "channel"
-required-features = ["seismograph"]
 
 [[test]]
 name = "channel_futures_sink"
@@ -200,7 +199,15 @@ required-features = ["serde"]
 
 [[test]]
 name = "sync"
-required-features = ["serde", "seismograph"]
+required-features = ["serde"]
+
+[[test]]
+name = "channel_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "sync_telemetry"
+required-features = ["seismograph"]
 
 [[test]]
 name = "semaphore_telemetry"

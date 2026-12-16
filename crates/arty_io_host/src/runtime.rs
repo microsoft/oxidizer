@@ -262,8 +262,10 @@ mod tests {
     fn resolve_context_preserves_prior_registry_failure_without_panicking() {
         let runtime = IoRuntime::new(Sink::noop());
         runtime.fail(&DriverError::from_message("prior registry failure"));
-        let error = runtime.resolve_context::<TestContext>(()).err().unwrap();
+        let context_calls = Arc::new(AtomicUsize::new(0));
+        let error = runtime.resolve_context::<TestContext>(Arc::clone(&context_calls)).err().unwrap();
         assert_eq!(error.to_string(), "prior registry failure");
+        assert_eq!(context_calls.load(Ordering::Relaxed), 0);
     }
 
     use std::any::TypeId;
@@ -276,8 +278,6 @@ mod tests {
 
     use super::IoRuntime;
 
-    static CONTEXT_CALLS: AtomicUsize = AtomicUsize::new(0);
-
     #[derive(Clone)]
     struct TestContext;
 
@@ -286,11 +286,12 @@ mod tests {
     }
 
     impl IoContext for TestContext {
-        type ContextOptions = ();
+        type ContextOptions = Arc<AtomicUsize>;
         type Driver = TestDriver;
 
-        fn new((): Self::ContextOptions) -> Self {
-            CONTEXT_CALLS.fetch_add(1, Ordering::SeqCst);
+        fn new(context_calls: Self::ContextOptions) -> Self {
+            // The counter only records a construction count; no other state depends on this ordering.
+            context_calls.fetch_add(1, Ordering::Relaxed);
             Self
         }
 
@@ -317,7 +318,7 @@ mod tests {
 
     #[test]
     fn concurrent_first_retrieval_initializes_once() {
-        CONTEXT_CALLS.store(0, Ordering::SeqCst);
+        let context_calls = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(3));
         let hook_barrier = Arc::clone(&barrier);
         let mut runtime = IoRuntime::new(Sink::noop());
@@ -327,13 +328,17 @@ mod tests {
         }));
 
         let first_runtime = runtime.clone();
-        let first = std::thread::spawn(move || first_runtime.resolve_context::<TestContext>(()).unwrap());
-        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext>(()).unwrap());
+        let first_context_calls = Arc::clone(&context_calls);
+        let first = std::thread::spawn(move || first_runtime.resolve_context::<TestContext>(first_context_calls).unwrap());
+        let second_context_calls = Arc::clone(&context_calls);
+        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext>(second_context_calls).unwrap());
         barrier.wait();
 
         let _ = first.join().unwrap();
         let _ = second.join().unwrap();
 
-        assert_eq!(CONTEXT_CALLS.load(Ordering::SeqCst), 1);
+        // Thread joins synchronize completion, so a relaxed load is sufficient to
+        // observe the final value of the independently modified counter.
+        assert_eq!(context_calls.load(Ordering::Relaxed), 1);
     }
 }

@@ -4,6 +4,7 @@
 //! Exact event counts for uncontended, contended, and terminal operations.
 
 use std::pin::Pin;
+use std::sync::{Mutex as StdMutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use performables::sync::Async;
@@ -29,17 +30,37 @@ fn count(kind: EventKind) -> usize {
     .count()
 }
 
-fn record() {
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: StdMutex<()> = StdMutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// `Drop` runs before `_lock` drops, after all exact-count assertions finish.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+fn record() -> RecordingGuard {
+    let guard = RecordingGuard {
+        _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+    };
     seismograph::recorder(
         seismograph::recorder::Configuration::default()
             .general_events(seismograph::recorder::Policy::enabled())
             .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(1024)),
     );
+    guard
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+    }
 }
 
 #[test]
 fn async_barrier_records_each_completed_participant_exactly_once() {
-    record();
+    let _recording = record();
     let barrier = Barrier::<Async>::new(2);
     let before = count(EventKind::BarrierAccess);
     let mut first = barrier.wait_async();
@@ -54,7 +75,7 @@ fn async_barrier_records_each_completed_participant_exactly_once() {
 
 #[test]
 fn registered_notification_records_only_one_successful_access() {
-    record();
+    let _recording = record();
     let notify = Notify::default();
     let before = count(EventKind::NotifyAccess);
     let mut wait = notify.wait_async();
@@ -69,7 +90,7 @@ fn registered_notification_records_only_one_successful_access() {
 
 #[test]
 fn uncontended_mutex_paths_do_not_report_contention() {
-    record();
+    let _recording = record();
     let mutex = Mutex::<_, Async>::new(7);
     let before = count(EventKind::MutexContention);
     drop(mutex.lock());
@@ -84,7 +105,7 @@ fn uncontended_mutex_paths_do_not_report_contention() {
 
 #[test]
 fn uncontended_rwlock_paths_do_not_report_contention() {
-    record();
+    let _recording = record();
     let lock = RwLock::<_, Async>::new(11);
     let before_read = count(EventKind::RwLockReadContention);
     let before_write = count(EventKind::RwLockWriteContention);
@@ -108,7 +129,7 @@ fn uncontended_rwlock_paths_do_not_report_contention() {
 
 #[test]
 fn native_try_lock_reports_contention_once() {
-    record();
+    let _recording = record();
     let mutex = Mutex::<_>::new(13);
     let held = mutex.lock();
     let before = count(EventKind::MutexContention);
@@ -119,7 +140,7 @@ fn native_try_lock_reports_contention_once() {
 
 #[test]
 fn try_send_reports_only_full_queue_contention() {
-    record();
+    let _recording = record();
     let (sender, receiver) = bounded(1);
     let before = count(EventKind::ChannelSendContention);
     sender.try_send(17).unwrap();
@@ -133,7 +154,7 @@ fn try_send_reports_only_full_queue_contention() {
 
 #[test]
 fn pending_oneshot_records_contention_once_and_drop_records_close() {
-    record();
+    let _recording = record();
     let (_sender, mut receiver) = oneshot::<u32>();
     let before_contention = count(EventKind::ChannelReceiveContention);
     let before_close = count(EventKind::ChannelClose);
@@ -148,7 +169,7 @@ fn pending_oneshot_records_contention_once_and_drop_records_close() {
 
 #[test]
 fn watch_replace_and_each_borrow_emit_their_own_events() {
-    record();
+    let _recording = record();
     let (sender, receiver) = watch(29);
     let before_send = count(EventKind::ChannelSend);
     let before_receive = count(EventKind::ChannelReceive);
@@ -164,7 +185,7 @@ fn watch_replace_and_each_borrow_emit_their_own_events() {
 fn once_accesses_and_reinitialization_do_not_invent_contention() {
     use performables::sync::once::OnceLock;
 
-    record();
+    let _recording = record();
     let mut cell = OnceLock::<_>::from(37);
     let contention = count(EventKind::OnceContention);
     assert_eq!(*cell.wait(), 37);
@@ -182,7 +203,7 @@ fn once_accesses_and_reinitialization_do_not_invent_contention() {
 fn condition_notification_before_poll_does_not_report_contention() {
     use performables::sync::condition::Condvar;
 
-    record();
+    let _recording = record();
     let mutex = Mutex::<_, Async>::new(43);
     let condition = Condvar::<Async>::new();
     let mut wait = condition.wait_async(mutex.lock());
