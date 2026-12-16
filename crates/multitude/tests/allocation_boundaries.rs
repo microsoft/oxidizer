@@ -49,6 +49,97 @@ fn aligned_zst_tag_refill_accepts_the_exact_normal_allocation_limit() {
 }
 
 #[test]
+fn aligned_zst_box_uses_oversized_chunk_after_tag_exhaustion() {
+    const SEEDED_CHUNK_BYTES: usize = 512;
+
+    #[repr(align(8192))]
+    struct WideZst;
+
+    let arena = Arena::builder().with_capacity(SEEDED_CHUNK_BYTES).max_normal_alloc(8191).build();
+
+    // Install the preallocated minimum-size chunk and consume its first tag.
+    drop(arena.alloc_box(()));
+
+    let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
+    // Leave one byte so the first WideZst reserves its tag in the current
+    // chunk before its aligned payload requires an oversized chunk.
+    drop(arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+    assert_eq!(arena.stats().wasted_tail_bytes, 1);
+    let before = arena.stats();
+
+    let pre_exhaustion = arena.alloc_box(WideZst);
+    let after_pre_exhaustion = arena.stats();
+    assert_eq!(
+        after_pre_exhaustion.oversized_chunks_allocated,
+        before.oversized_chunks_allocated + 1
+    );
+    assert_eq!(after_pre_exhaustion.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after_pre_exhaustion.normal_chunks_reused, before.normal_chunks_reused);
+    assert_eq!(pre_exhaustion.as_ptr().addr() % core::mem::align_of::<WideZst>(), 0);
+    drop(pre_exhaustion);
+    assert_eq!(arena.stats().wasted_tail_bytes, 0);
+
+    // The current chunk has no tag byte now, so both allocations route directly
+    // to oversized chunks without refilling the current chunk.
+    let boxed = arena.alloc_box(WideZst);
+    let fallible_boxed = arena.try_alloc_box(WideZst).unwrap();
+    let after = arena.stats();
+    assert_eq!(
+        after.oversized_chunks_allocated,
+        after_pre_exhaustion.oversized_chunks_allocated + 2
+    );
+    assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated);
+    assert_eq!(after.normal_chunks_reused, before.normal_chunks_reused);
+
+    for pointer in [&raw const *boxed, &raw const *fallible_boxed] {
+        assert_eq!(pointer.addr() % core::mem::align_of::<WideZst>(), 0);
+    }
+}
+
+#[test]
+fn aligned_zst_prefixed_smart_allocations_use_oversized_chunks() {
+    #[repr(align(8192))]
+    struct WideZst;
+
+    let arena = Arena::builder().max_normal_alloc(8191).build();
+    let shared = arena.alloc_rc(WideZst);
+    let atomic = arena.alloc_arc(WideZst);
+    let fallible_shared = arena.try_alloc_rc(WideZst).unwrap();
+    let fallible_atomic = arena.try_alloc_arc(WideZst).unwrap();
+
+    let shared_clone = shared.clone();
+    let atomic_clone = atomic.clone();
+
+    for pointer in [
+        &raw const *shared,
+        &raw const *atomic,
+        &raw const *fallible_shared,
+        &raw const *fallible_atomic,
+    ] {
+        assert_eq!(pointer.addr() % core::mem::align_of::<WideZst>(), 0);
+    }
+    assert!(multitude::Rc::ptr_eq(&shared_clone, &shared));
+    assert!(multitude::Arc::ptr_eq(&atomic_clone, &atomic));
+
+    let stats = arena.stats();
+    assert_eq!(stats.oversized_chunks_allocated, 4);
+    assert_eq!(stats.normal_chunks_allocated, 0);
+}
+
+#[test]
+fn box_nonzero_sized_allocations_fit_without_tag_overhead() {
+    // This budget leaves room for a chunk header and the requested payloads,
+    // but not an extra tag byte for every box.
+    const BYTE_BUDGET: usize = 512;
+    const VALUE_COUNT: usize = 300;
+
+    let arena = Arena::builder().byte_budget(BYTE_BUDGET).with_capacity(BYTE_BUDGET).build();
+    let values = (0..VALUE_COUNT).map(|_| arena.try_alloc_box(0_u8).unwrap()).collect::<Vec<_>>();
+
+    assert_eq!(values.len(), VALUE_COUNT);
+}
+
+#[test]
 fn shrink_distinguishes_the_normal_limit_from_larger_in_place_growth() {
     for capacity in [4096, 4097] {
         let arena = Arena::builder().with_capacity(16 * 1024).max_normal_alloc(4096).build();

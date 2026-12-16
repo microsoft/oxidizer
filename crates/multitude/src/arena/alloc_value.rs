@@ -28,21 +28,17 @@ const fn worst_case_payload<T>() -> usize {
     mem::size_of::<T>().saturating_add(mem::align_of::<T>())
 }
 
-fn tag_refill_hint<T>() -> usize {
-    worst_case_payload::<T>()
+#[test]
+fn zero_sized_worst_case_payload_is_exactly_one_byte() {
+    assert_eq!(worst_case_payload::<()>(), 1);
 }
 
 #[test]
-fn zero_sized_shared_tag_refill_plan_is_exactly_one_byte() {
-    assert_eq!(tag_refill_hint::<()>(), 1);
-}
-
-#[test]
-fn tag_refill_hint_retains_the_alignment_of_zero_sized_values() {
+fn worst_case_payload_retains_the_alignment_of_zero_sized_values() {
     #[repr(align(8192))]
     struct WideZst;
 
-    assert_eq!(tag_refill_hint::<WideZst>(), 8192);
+    assert_eq!(worst_case_payload::<WideZst>(), 8192);
 }
 
 /// Worst-case bytes consumed by a single strong-prefixed value allocation
@@ -922,10 +918,14 @@ impl<A: Allocator + Clone> Arena<A> {
         }
     }
 
-    /// Bump-allocates `T` in the arena's current chunk for a
-    /// [`Box`], takes a +1 refcount on that chunk, and writes the value
-    /// into the reservation. [`Box`] runs `T::drop` eagerly in its own
-    /// `Drop`.
+    /// Normally, bump-allocates `T` in the current chunk for a [`Box`], takes a
+    /// +1 refcount on that chunk, and writes the value into the reservation.
+    /// [`Box`] runs `T::drop` eagerly in its own `Drop`.
+    ///
+    /// When a ZST tag or payload reservation cannot fit in the current chunk,
+    /// and the alignment-derived payload bound exceeds `max_normal_alloc`, the
+    /// helper uses a dedicated oversized chunk without replacing the current
+    /// chunk.
     ///
     /// Rejects alignments at or above [`Arena::smart_ptr_align_cap`]: such
     /// values cannot live inside the first [`CHUNK_ALIGN`] bytes of a
@@ -945,14 +945,8 @@ impl<A: Allocator + Clone> Arena<A> {
             // surplus reconciliation at retire (double-free). Pre-reserve
             // a 1-byte tag so each such handout advances the cursor,
             // bounding per-chunk handouts to the chunk capacity.
-            if const { mem::size_of::<T>() == 0 } && self.current().try_alloc(1, 1).is_none() {
-                self.refill(
-                    // #[gamma::skip(expr.decrement, reason = "For alignment at least two the hint plus chunk header is even, so subtracting one cannot cross a power-of-two size class; alignment one stays below the minimum 512-byte class, and lowering the request preserves the normal-request bound")]
-                    tag_refill_hint::<T>(),
-                )?;
-                continue;
-            }
-            if let Some((uninit, chunk_ptr)) = self.try_reserve_shared::<T>() {
+            let can_reserve_payload = const { mem::size_of::<T>() != 0 } || self.current().try_alloc(1, 1).is_some();
+            if can_reserve_payload && let Some((uninit, chunk_ptr)) = self.try_reserve_shared::<T>() {
                 let chunk_ref = self.acquire_current_chunk_ref(chunk_ptr);
                 return Ok(init_smart_slot::<T, A, F>(uninit, chunk_ref, f));
             }
@@ -1034,6 +1028,56 @@ pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A
 #[cfg(test)]
 mod allocation_tests {
     use super::*;
+
+    #[test]
+    fn box_exact_normal_limit_uses_normal_chunk() {
+        #[repr(align(8192))]
+        struct WideZst;
+
+        let arena = Arena::builder().max_normal_alloc(8192).build();
+        let before = arena.stats();
+        let boxed = arena.try_alloc_box(WideZst).unwrap();
+        let after = arena.stats();
+
+        assert_eq!(after.normal_chunks_allocated, before.normal_chunks_allocated + 1);
+        assert_eq!(after.normal_chunks_reused, before.normal_chunks_reused);
+        assert_eq!(after.oversized_chunks_allocated, before.oversized_chunks_allocated);
+        assert_eq!(boxed.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
+    }
+
+    #[test]
+    fn exhausted_zst_tag_oversized_routing_preserves_current_chunk() {
+        const SEEDED_CHUNK_BYTES: usize = 512;
+
+        #[repr(align(8192))]
+        struct WideZst;
+
+        let arena = Arena::builder().with_capacity(SEEDED_CHUNK_BYTES).max_normal_alloc(8191).build();
+        drop(arena.alloc_box(()));
+
+        let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
+        // Leave one byte so the first WideZst reserves its tag in the current
+        // chunk before its aligned payload requires an oversized chunk.
+        drop(arena.alloc_slice_fill_with(remaining - 1, |_| 0_u8));
+        assert_eq!(arena.stats().wasted_tail_bytes, 1);
+        let before = arena.stats();
+
+        let first = arena.alloc_box(WideZst);
+        let after_first = arena.stats();
+        assert_eq!(after_first.oversized_chunks_allocated, before.oversized_chunks_allocated + 1);
+        assert_eq!(after_first.normal_chunks_allocated, before.normal_chunks_allocated);
+        assert_eq!(after_first.normal_chunks_reused, before.normal_chunks_reused);
+        assert_eq!(first.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
+        drop(first);
+        assert_eq!(arena.stats().wasted_tail_bytes, 0);
+
+        let second = arena.alloc_box(WideZst);
+        let after_second = arena.stats();
+        assert_eq!(after_second.oversized_chunks_allocated, after_first.oversized_chunks_allocated + 1);
+        assert_eq!(after_second.normal_chunks_allocated, before.normal_chunks_allocated);
+        assert_eq!(after_second.normal_chunks_reused, before.normal_chunks_reused);
+        assert_eq!(second.as_ptr().addr() % mem::align_of::<WideZst>(), 0);
+    }
 
     #[test]
     fn box_unit_tag_is_committed_before_first_handout() {
