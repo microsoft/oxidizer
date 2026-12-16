@@ -102,6 +102,7 @@ fn queue<T>(capacity: Option<NonZeroUsize>, values: VecDeque<T>) -> (Sender<T>, 
             send_waiters: SlotList::new(),
             reserved: 0,
             published: 0,
+            sent_since_idle_check: false,
         }),
         status: AtomicUsize::new(0),
         capacity,
@@ -166,6 +167,8 @@ struct QueueState<T> {
     reserved: usize,
     // The flags last stored in the status word, so that unchanged flags cost no store.
     published: usize,
+    // Whether a send queued a value since the last `release_idle_buffer` call.
+    sent_since_idle_check: bool,
 }
 
 impl<T> QueueState<T> {
@@ -303,6 +306,19 @@ impl<T> QueueShared<T> {
         self.status() & STATUS_NONEMPTY == 0
     }
 
+    /// Frees the buffer of an empty queue that no send used since the previous call.
+    fn release_idle_buffer(&self) -> bool {
+        let mut state = self.state();
+        let sent = std::mem::replace(&mut state.sent_since_idle_check, false);
+        // A deque of zero-sized values has no buffer, although its capacity is `usize::MAX`.
+        if sent || !state.values.is_empty() || state.values.capacity() == 0 || size_of::<T>() == 0 {
+            return false;
+        }
+        // The deque is empty, so dropping it runs no value destructor under the lock.
+        state.values = VecDeque::new();
+        true
+    }
+
     fn status(&self) -> usize {
         self.status.load(Ordering::Acquire)
     }
@@ -338,6 +354,7 @@ impl<T> QueueShared<T> {
     fn push(&self, state: &mut QueueState<T>, value: T) -> (Option<Waker>, Option<usize>) {
         self.reserve_one(&mut state.values);
         state.values.push_back(value);
+        state.sent_since_idle_check = true;
         let len = state.values.len();
         let high_watermark = (len > state.high_watermark).then(|| {
             state.high_watermark = len;
@@ -869,6 +886,31 @@ impl<T> Sender<T> {
     pub fn capacity(&self) -> Option<usize> {
         self.shared.capacity.map(NonZeroUsize::get)
     }
+
+    /// Frees the buffer of an empty channel that received no value since the
+    /// previous call.
+    ///
+    /// It works like [`Receiver::release_idle_buffer`], and both endpoints
+    /// share one record of the previous call.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use performables::sync::channel;
+    ///
+    /// let (sender, _receiver) = channel::bounded::<u64>(64);
+    ///
+    /// // No value arrived since the channel was created, so the call frees the
+    /// // room that `bounded` allocated for 64 values.
+    /// assert!(sender.release_idle_buffer());
+    /// ```
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "a caller on a timer usually does not need to know whether a buffer was freed"
+    )]
+    pub fn release_idle_buffer(&self) -> bool {
+        self.shared.release_idle_buffer()
+    }
 }
 
 impl<T> Clone for Sender<T> {
@@ -1154,6 +1196,48 @@ impl<T> Receiver<T> {
     #[must_use]
     pub fn capacity(&self) -> Option<usize> {
         self.shared.capacity.map(NonZeroUsize::get)
+    }
+
+    /// Frees the buffer of an empty channel that received no value since the
+    /// previous call.
+    ///
+    /// The buffer of a channel keeps its largest size. A channel that was busy
+    /// once and is quiet now, for example the mailbox of an idle actor, keeps
+    /// memory that it does not use. Call this method from a slow timer, for
+    /// example once a minute, for each channel that can stay quiet.
+    ///
+    /// The first call counts from the creation of the channel, and the
+    /// endpoints of a channel share one record of the previous call. Values that
+    /// arrive after a release get room as they queue up, as in a channel from
+    /// [`bounded_lazy`]. This is also true for a channel from [`bounded`].
+    ///
+    /// Returns `true` if the call freed a buffer. Returns `false` if the
+    /// channel holds values, received a value since the previous call, or has
+    /// no buffer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use performables::sync::channel;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let (sender, receiver) = channel::bounded_lazy::<u64>(64);
+    /// sender.try_send(1)?;
+    /// assert_eq!(receiver.try_recv()?, 1);
+    ///
+    /// // A value arrived since the channel was created, so the buffer stays.
+    /// assert!(!receiver.release_idle_buffer());
+    /// // No value arrived since the previous call, so this call frees it.
+    /// assert!(receiver.release_idle_buffer());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "a caller on a timer usually does not need to know whether a buffer was freed"
+    )]
+    pub fn release_idle_buffer(&self) -> bool {
+        self.shared.release_idle_buffer()
     }
 }
 
@@ -2405,6 +2489,14 @@ mod tests {
     }
 
     #[test]
+    fn a_released_idle_buffer_frees_its_storage() {
+        let (sender, receiver) = super::bounded::<u32>(8);
+        assert!(sender.shared.state().values.capacity() >= 8);
+        assert!(receiver.release_idle_buffer());
+        assert_eq!(sender.shared.state().values.capacity(), 0);
+    }
+
+    #[test]
     fn closure_makes_a_full_queue_ready_for_sends() {
         let (sender, _receiver) = super::bounded::<u32>(1);
         sender.try_send(1).unwrap();
@@ -3206,6 +3298,7 @@ mod tests {
             send_waiters: SlotList::new(),
             reserved: 0,
             published: 0,
+            sent_since_idle_check: false,
         }
     }
 
