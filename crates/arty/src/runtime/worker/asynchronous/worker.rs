@@ -1009,9 +1009,7 @@ mod tests {
     use ::testing::async_test;
     use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-    #[cfg(not(miri))]
-    use events_once::BoxedSender;
-    use events_once::{Event, IntoValueError};
+    use events_once::{BoxedSender, Event, IntoValueError};
     use nonempty::NonEmpty;
     use thread_aware::{ThreadAware, ThreadBuilder};
     use tick::ClockControl;
@@ -1278,7 +1276,6 @@ mod tests {
         }))
     }
 
-    #[cfg(not(miri))]
     struct GeneratedWorkerScenario {
         commands: CommandSender,
         ready_task: Option<BoxedSender<()>>,
@@ -1297,7 +1294,6 @@ mod tests {
         progress_failure: Option<&'static str>,
     }
 
-    #[cfg(not(miri))]
     impl GeneratedWorkerScenario {
         const MAX_OPERATIONS: usize = 12;
         const MAX_CLEANUP_STEPS: usize = Self::MAX_OPERATIONS + 8;
@@ -1736,7 +1732,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn monitoring_cycles_only_park_when_waiting() {
         use seismograph::recorder::event::EventKind;
@@ -1802,7 +1797,6 @@ mod tests {
         seismograph::recorder(Configuration::default());
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn worker_without_primary_waits_for_timer_or_notification() {
         let (worker_ready, worker_setup) = mpsc::channel();
@@ -1842,7 +1836,6 @@ mod tests {
         worker_thread.join().unwrap();
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn first_cross_thread_timer_interrupts_established_idle_wait() {
         struct TimerWake(mpsc::Sender<()>);
@@ -1885,7 +1878,6 @@ mod tests {
         worker_thread.join().unwrap();
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn timer_callback_direct_submission_notifies_worker() {
         struct SpawnOnWake {
@@ -1933,7 +1925,10 @@ mod tests {
         assert!(invoked.load(Ordering::Acquire));
     }
 
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "Bolero reads generated corpus files blocked by Miri isolation; native campaigns cover generated inputs"
+    )]
     #[test]
     fn generated_command_sequences_preserve_progress_and_close_admission() {
         bolero::check!().for_each(|input: &[u8]| {
@@ -1943,6 +1938,17 @@ mod tests {
             }
             scenario.finish();
         });
+    }
+
+    #[test]
+    fn bounded_command_sequences_preserve_progress_and_close_admission() {
+        for operations in [&[][..], &[0, 1, 2, 3, 4][..], &[4, 3, 2, 1, 0, 0, 2, 3][..]] {
+            let mut scenario = GeneratedWorkerScenario::new();
+            for operation in operations.iter().copied() {
+                scenario.apply(operation);
+            }
+            scenario.finish();
+        }
     }
 
     #[test]
@@ -2087,7 +2093,6 @@ mod tests {
         worker.run();
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn final_timer_panic_occurs_after_executor_drop() {
         struct PanicWake;
@@ -2110,14 +2115,13 @@ mod tests {
         let mut timer = clock.delay(duration);
         let waker = Waker::from(Arc::into_std_arc(Arc::new(PanicWake)));
         assert!(Pin::new(&mut timer).poll(&mut std::task::Context::from_waker(&waker)).is_pending());
-        // Forgetting a timer is legal and avoids a second panic from the poisoned timer lock.
-        std::mem::forget(timer);
         let control = ClockControl::new().auto_advance_timers(false);
         worker.cycle_clock = control.to_simple_clock();
         control.advance(Duration::from_secs(1));
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.finish_shutdown()));
         assert_eq!(*outcome.unwrap_err().downcast::<&str>().unwrap(), "final timer callback");
+        drop(timer);
         drop(commands);
     }
 
@@ -2162,10 +2166,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "native tests cover threaded orchestration; controlled nested-task shutdown retains Miri coverage"
-    )]
     fn smoke_test() {
         async_test(async || {
             // Run worker, execute one remote task which awaits a nested task, then shut down.
@@ -2527,7 +2527,6 @@ mod tests {
         drop(commands);
     }
 
-    #[cfg(not(miri))]
     fn park_observations(runtime_id: seismograph::recorder::runtime::RuntimeId) -> Vec<seismograph::recorder::event::EventKind> {
         use seismograph::recorder::event::EventKind;
 
@@ -2542,7 +2541,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn monitoring_signal_shortcuts_only_park_when_waiting() {
         use seismograph::recorder::event::EventKind;

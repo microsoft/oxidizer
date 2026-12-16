@@ -39,7 +39,10 @@ fn public_types_have_their_threading_and_clone_contracts() {
     static_assertions::assert_impl_all!(Isolated: Send, Sync, Clone, Copy);
 }
 
-#[cfg_attr(miri, ignore)] // Talks to the real OS clock, which Miri cannot do.
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not provide host wall-clock conversion from SystemTime; native and cargo careful cover system-time reads"
+)]
 #[test]
 fn system_clock_reads_current_system_time() {
     let before = SystemTime::now();
@@ -48,7 +51,10 @@ fn system_clock_reads_current_system_time() {
     assert!(clock.system_time() >= before);
 }
 
-#[cfg_attr(miri, ignore)] // Talks to the real OS clock, which Miri cannot do.
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not provide host wall-clock conversion from SystemTime; native and cargo careful cover conversion compatibility"
+)]
 #[test]
 fn simple_clock_system_time_as_converts_successfully() {
     let before = SystemTime::now();
@@ -69,7 +75,10 @@ fn system_clock_instant_uses_the_system_instant_domain() {
     assert!((before..=after).contains(&clock_instant));
 }
 
-#[cfg_attr(miri, ignore)] // Talks to the real OS clock, which Miri cannot do.
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not provide host wall-clock conversion from SystemTime; native and cargo careful cover public conversion"
+)]
 #[test]
 fn system_time_as_converts_to_a_supported_public_type() {
     let (clock, _driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
@@ -79,7 +88,10 @@ fn system_time_as_converts_to_a_supported_public_type() {
     assert!(converted <= SystemTime::now());
 }
 
-#[cfg_attr(miri, ignore)] // Talks to the real OS clock, which Miri cannot do.
+#[cfg_attr(
+    miri,
+    ignore = "Miri's monotonic Instant shim does not validate host wall-clock monotonicity; native and cargo careful cover the system clock"
+)]
 #[test]
 fn simple_system_clock_is_monotonic() {
     let clock = SimpleClock::new_system();

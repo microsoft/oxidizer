@@ -339,7 +339,7 @@ fn context_publishes_scheduler_and_clock_on_every_worker() {
     runtime.stop().unwrap();
 }
 
-#[cfg(all(feature = "macros", not(miri)))]
+#[cfg(feature = "macros")]
 #[arty::test(workers = 2)]
 async fn worker_services_are_ready_before_spawning(cx: Context) {
     let scheduler = cx.scheduler();
