@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Custom transport-handler entry points for [`HttpClient`].
+//! Build an [`HttpClient`] around a custom transport.
 //!
-//! A transport handler is the final request-pipeline handler and performs I/O. The bundled Tokio
-//! and Arty transports and test fakes use the same types as custom transports.
+//! The transport handler performs the I/O for each request after the other pipeline handlers run.
+//! Bundled transports, test fakes, and custom transports use the same integration types.
 //!
 //! [`create_builder`] returns an [`HttpClientBuilder`] for configuring the pipeline before calling
 //! [`HttpClientBuilder::build`].
@@ -36,8 +36,8 @@ pub enum Isolation {
 
 /// Runtime-agnostic dependencies required by a custom-transport [`HttpClient`].
 ///
-/// The caller supplies a [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), such as `Clock::new_tokio()` or a controlled test clock. This
-/// type does not select a runtime.
+/// The caller supplies a [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html), such as
+/// `Clock::new_tokio()` or a controlled test clock. These dependencies do not select a runtime.
 ///
 /// `Extras` defaults to `()`. It passes thread-aware dependencies to
 /// [`CustomContext::extras`], such as a connection pool, credential provider, or runtime handle.
@@ -96,9 +96,8 @@ pub struct CustomContext<Extras = ()> {
 
     /// TLS configuration declared on the client.
     ///
-    /// A custom HTTPS transport can apply the certificate, ALPN, and backend preferences. The
-    /// bundled Tokio and Arty transports use them to build their TLS connectors. An HTTP-only
-    /// transport can ignore them.
+    /// A custom HTTPS transport is responsible for applying these certificate, ALPN, and backend
+    /// preferences. An HTTP-only transport can ignore them.
     pub tls: TlsOptions,
 }
 
@@ -187,11 +186,10 @@ where
 }
 
 impl HttpClient {
-    /// In-crate variant of [`create_builder`] shared by the bundled Tokio and Arty transports.
+    /// Shared implementation used by the bundled Tokio and Arty transports.
     ///
-    /// This accepts a factory that returns an already type-erased [`TransportHandler`] to avoid an
-    /// extra boxing step when a transport can construct multiple handler types. It always
-    /// populates [`CustomContext::tls`], which factories may use or ignore.
+    /// The transport factory receives a complete [`CustomContext`], including TLS options, and
+    /// returns a type-erased [`TransportHandler`].
     pub(crate) fn builder_custom_internal<F, Extras>(
         runtime: impl Into<Cow<'static, str>>,
         transport: impl Into<Cow<'static, str>>,

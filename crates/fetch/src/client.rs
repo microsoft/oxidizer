@@ -21,27 +21,26 @@ use tick::{Clock, FutureExt as TimeoutExt};
 use crate::pipeline::Pipeline;
 use crate::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse, Result};
 
-/// `HttpClient` sends HTTP requests through a configurable transport.
+/// Sends HTTP requests through a configurable transport.
 ///
-/// Bundled transports are available for both Tokio and Arty. The Arty integration runs directly
-/// on Arty without requiring Tokio. The [`custom`](crate::custom) module supports other runtimes
-/// and transports.
+/// Use a bundled Tokio or Arty transport, or provide a custom transport through
+/// [`custom`](crate::custom).
 #[cfg_attr(
     any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
-    doc = "[`HttpClient::new_tokio`](Self::new_tokio) is a convenience constructor for examples and demos. It creates an instance-local memory pool and uses no-op telemetry. Production services should create dependencies with [`TokioDeps::new`](crate::tokio::TokioDeps::new), supplying an application-owned clock, memory provider, and telemetry sink, and pass them to [`HttpClient::builder_tokio`](Self::builder_tokio)."
+    doc = "[`HttpClient::new_tokio`](Self::new_tokio) is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with [`TokioDeps::new`](crate::tokio::TokioDeps::new) and pass them to [`HttpClient::builder_tokio`](Self::builder_tokio)."
 )]
 #[cfg_attr(
     not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
-    doc = "`HttpClient::new_tokio` is a convenience constructor for examples and demos. It creates an instance-local memory pool and uses no-op telemetry. Production services should create dependencies with `TokioDeps::new`, supplying an application-owned clock, memory provider, and telemetry sink, and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+    doc = "`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with `TokioDeps::new` and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
 )]
 ///
 #[cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`](Self::new_arty) is a convenience constructor for examples and demos. When passed an Arty task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html), its `From<&Context>` conversion creates an instance-local memory pool and uses no-op telemetry. Production services should supply application-owned memory and telemetry through [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass those dependencies to [`HttpClient::builder_arty`](Self::builder_arty)."
+    doc = "[`HttpClient::new_arty`](Self::new_arty) and `From<&Context>` are for examples and demos. They create an instance-local memory pool and disable telemetry. Production services should create application-owned dependencies with [`ArtyDeps::from_context`](crate::arty::ArtyDeps::from_context) and pass them to [`HttpClient::builder_arty`](Self::builder_arty)."
 )]
 #[cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` is a convenience constructor for examples and demos. When passed an Arty task `&Context`, its `From<&Context>` conversion creates an instance-local memory pool and uses no-op telemetry. Production services should supply application-owned memory and telemetry through `ArtyDeps::from_context` and pass those dependencies to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
+    doc = "`HttpClient::new_arty` and `From<&Context>` are for examples and demos. They create an instance-local memory pool and disable telemetry. Production services should create application-owned dependencies with `ArtyDeps::from_context` and pass them to `HttpClient::builder_arty`. Enable `arty` and `rustls` or `native-tls` to use these APIs; `tls` aliases `rustls`."
 )]
 ///
 /// > **Note**: Clones share configuration. Connection-pool sharing depends on the transport

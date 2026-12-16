@@ -25,13 +25,13 @@ use crate::{BaseUri, RequestHandler};
 ///
 /// Each configuration method returns `self` for method chaining.
 ///
-/// The default standard pipeline includes resilience, logging, and metrics. Use
+/// The standard pipeline includes resilience, logging, and metrics. Use
 /// [`minimal_pipeline`](Self::minimal_pipeline) or [`custom_pipeline`](Self::custom_pipeline) to
 /// replace it.
 ///
 /// # Construction
 ///
-/// An `HttpClientBuilder` can be created in the following ways:
+/// Create a builder in one of these ways:
 #[cfg_attr(
     any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
     doc = "- **Bundled Tokio transport:** Use [`HttpClient::builder_tokio`](crate::HttpClient::builder_tokio)."
@@ -87,10 +87,8 @@ impl HttpClientBuilder {
 
     /// Allows unencrypted (plaintext) HTTP connections.
     ///
-    /// By default, the client permits only HTTPS. Calling this method disables the HTTPS-only
-    /// scheme filter so both HTTP and HTTPS requests are permitted. Bundled Tokio and Arty
-    /// transports still reject any URI scheme other than HTTP and HTTPS. A custom transport must
-    /// reject every URI scheme it does not support.
+    /// The client permits only HTTPS by default. This method also permits HTTP. Bundled transports
+    /// reject other URI schemes. A custom transport must reject schemes it does not support.
     ///
     /// # Security
     ///
@@ -102,9 +100,8 @@ impl HttpClientBuilder {
 
     /// Sets the connection timeout.
     ///
-    /// This method passes the timeout to the transport. Bundled transports apply it to name
-    /// resolution and connection attempts. A custom transport must enforce the timeout. The
-    /// default timeout is 30 seconds.
+    /// Bundled transports apply this timeout to name resolution and connection attempts. A custom
+    /// transport must enforce it. The default timeout is 30 seconds.
     pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.options.transport.connect_timeout = timeout;
         self
@@ -447,10 +444,8 @@ impl HttpClientBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if the transport factory fails to construct its request pipeline.
-    ///
-    /// Panics if a bundled transport fails to initialize its runtime context, network I/O, or TLS
-    /// configuration, such as verifier or backend setup.
+    /// Panics if the transport factory cannot construct its request pipeline, or if a bundled
+    /// transport cannot initialize its runtime, network I/O, or TLS configuration.
     #[must_use]
     pub fn build(self) -> crate::HttpClient {
         let clock = self.transport.clock().clone();
