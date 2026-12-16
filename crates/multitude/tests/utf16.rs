@@ -500,6 +500,19 @@ mod utf16_format {
         let s = format_utf16!(in &arena, "{f}");
         assert_eq!(s.as_utf16_str(), utf16str!("hello, 💖 bye"));
     }
+
+    #[test]
+    fn write_str_returns_error_without_changing_text_when_growth_fails() {
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let prefix = "A".repeat(64);
+        text.push_from_str(&prefix);
+
+        let result = fmt::Write::write_str(&mut text, &"💖".repeat(33));
+
+        assert_eq!(result, Err(fmt::Error));
+        assert_eq!(text.to_string(), prefix);
+    }
 }
 
 mod utf16_serde {
