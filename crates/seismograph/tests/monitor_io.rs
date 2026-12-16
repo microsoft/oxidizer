@@ -110,25 +110,23 @@ fn injected_monitor_publishes_captures_and_removes_its_own_descriptor() {
 #[test]
 fn dropping_an_injected_monitor_cancels_a_partial_frame_without_advancing_time() {
     use std::io::Write as _;
-    use std::time::Instant;
-
     let (io, control) = MonitorIo::new_mocked();
     let initial = io.instant();
     let monitor = Monitor::builder().io(io.clone()).name("worker").start().unwrap();
     assert!(monitor.client_connections().unwrap().is_empty());
     let mut connection = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(1)).unwrap();
     connection.write_all(b"SGMP").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while control
-        .operations()
-        .iter()
-        .filter(|operation| **operation == IoOperation::Read)
-        .count()
-        < 2
-    {
-        assert!(Instant::now() < deadline, "server did not start the second partial-header read");
-        std::thread::yield_now();
-    }
+    testing::execute_or_terminate_process(|| {
+        while control
+            .operations()
+            .iter()
+            .filter(|operation| **operation == IoOperation::Read)
+            .count()
+            < 2
+        {
+            std::thread::yield_now();
+        }
+    });
     let server = monitor.client_connections().unwrap().pop().unwrap();
     assert_eq!(seismograph_protocol::testing::bytes_read(&server), 4);
     assert_eq!(seismograph_protocol::testing::close_calls(&server), 0);

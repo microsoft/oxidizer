@@ -167,6 +167,19 @@ impl Filters {
             }
         }
     }
+
+    #[cfg(test)]
+    fn wait(&mut self) -> Option<Result<FilterCompletion, String>> {
+        let receiver = self.receiver.as_ref()?;
+        let result = if testing::is_mutation_testing() {
+            receiver.recv()
+        } else {
+            receiver.recv_timeout(testing::TEST_TIMEOUT)
+        };
+        self.receiver = None;
+        self.started_at = None;
+        Some(result.map_err(|_error| "Filter worker stopped unexpectedly; press F to retry.".into()))
+    }
 }
 
 impl App {
@@ -243,6 +256,22 @@ impl App {
         let Some(result) = self.filters.poll() else {
             return false;
         };
+        self.finish_filter_result(result)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_filter(&mut self) -> bool {
+        let mut completed = false;
+        while self.filters.receiver.is_some() {
+            let Some(result) = self.filters.wait() else {
+                break;
+            };
+            completed |= self.finish_filter_result(result);
+        }
+        completed
+    }
+
+    fn finish_filter_result(&mut self, result: Result<FilterCompletion, String>) -> bool {
         let pending = self.filters.pending.take();
         let queued = std::mem::take(&mut self.filters.queued);
         match result {
@@ -548,14 +577,7 @@ mod tests {
     }
 
     fn wait_for_filter(app: &mut App) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut completion_reported = false;
-        while app.filters.receiver.is_some() {
-            assert!(Instant::now() < deadline, "filter worker did not complete");
-            completion_reported |= app.poll_filter();
-            thread::yield_now();
-        }
-        assert!(completion_reported);
+        assert!(app.wait_for_filter());
     }
 
     fn include_app() -> FilterSpec {

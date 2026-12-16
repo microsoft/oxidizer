@@ -280,7 +280,7 @@ impl Spawner {
     #[track_caller]
     fn spawn_inner<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
         #[cfg(not(any(test, feature = "arty", feature = "tokio")))]
-        let _ = work;
+        drop(work);
 
         match self.kind {
             #[cfg(any(test, feature = "arty"))]

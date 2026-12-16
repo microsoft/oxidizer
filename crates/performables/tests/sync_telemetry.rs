@@ -5,18 +5,17 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc as StdArc, Mutex as StdMutex, MutexGuard, mpsc};
-use std::task::{Context, Wake, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use performables::arc::{Arc, PerThread};
 use performables::sync::once::OnceLock;
-use performables::sync::{barrier, condition, lock, mutex};
+use performables::sync::{Async, barrier, condition, lock, mutex};
 use seismograph::recorder::Configuration;
 use seismograph::recorder::event::{self as recorder, EventKind};
-use testing::is_mutation_testing;
 use thread_aware::Relocator;
 
 type Mutex<T> = mutex::Mutex<T, performables::sync::Async>;
@@ -27,7 +26,6 @@ type Condvar = condition::Condvar<performables::sync::Async>;
 // This last-chance watchdog is deliberately generous so only a genuinely stuck scenario
 // aborts. Mutation testing disables it so a mutation that hangs is measured as a timeout.
 const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// Serializes recorder use within this integration-test executable.
 static RECORDING: StdMutex<()> = StdMutex::new(());
 
@@ -231,15 +229,26 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let once = OnceLock::<_>::new();
     let once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&once).cast::<()>());
     assert_eq!(once.get_or_init(|| 17), &17);
-    let waiting_once = Arc::new(OnceLock::<_>::new());
-    let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*waiting_once).cast::<()>());
-    let setter_once = Arc::clone(&waiting_once);
-    let mut once_setter = WorkerGuard::new(std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        setter_once.set(19).unwrap();
-    }));
-    assert_eq!(waiting_once.wait(), &19);
-    once_setter.join();
+    let waiting_once = OnceLock::<_, Async>::new();
+    let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&waiting_once).cast::<()>());
+    let ready = StdArc::new(AtomicBool::new(false));
+    let mut initialize = {
+        let ready = StdArc::clone(&ready);
+        pin!(waiting_once.get_or_init_async(move || std::future::poll_fn(move |_| {
+            if ready.load(Ordering::Acquire) {
+                Poll::Ready(19)
+            } else {
+                Poll::Pending
+            }
+        })))
+    };
+    let mut wait = pin!(waiting_once.get_or_init_async(|| async { 23 }));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(initialize.as_mut().poll(&mut context).is_pending());
+    assert!(wait.as_mut().poll(&mut context).is_pending());
+    ready.store(true, Ordering::Release);
+    assert_eq!(initialize.as_mut().poll(&mut context), Poll::Ready(&19));
+    assert_eq!(wait.as_mut().poll(&mut context), Poll::Ready(&19));
 
     let (channel_sender, channel_receiver) = performables::sync::channel::unbounded::<usize>();
     assert!(channel_receiver.try_recv().unwrap_err().is_empty());

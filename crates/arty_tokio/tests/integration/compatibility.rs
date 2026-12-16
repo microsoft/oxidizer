@@ -8,7 +8,6 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
-use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
 use arty::runtime::thread::Registry;
@@ -250,7 +249,7 @@ fn run_until_its_task_stops_the_runtime(registry: &Registry) -> tokio::runtime::
         cx.control().shutdown();
     }));
     worker.run();
-    id.recv_timeout(Duration::from_secs(5)).unwrap()
+    testing::recv_with_watchdog(&id).unwrap()
 }
 
 #[test]
@@ -319,10 +318,10 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
             inside.send(Handle::try_current().is_ok()).unwrap();
         }));
         attached.send(()).unwrap();
-        run_worker.recv_timeout(crate::support::TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&run_worker).unwrap();
         worker.run();
     });
-    worker_attached.recv_timeout(crate::support::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&worker_attached).unwrap();
 
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
     let (pool_inside, pool_observation) = mpsc::sync_channel(1);
@@ -330,7 +329,7 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
         _ = probe_tokio().await;
         pool_inside.0.send(()).unwrap();
     }));
-    pool_observation.recv_timeout(crate::support::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&pool_observation).unwrap();
 
     let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
     let task_waker = Waker::from(Arc::clone(&wake_count));
@@ -341,7 +340,7 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
     assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
 
     run.send(()).unwrap();
-    assert!(observation.recv_timeout(crate::support::TEST_TIMEOUT).unwrap());
+    assert!(testing::recv_with_watchdog(&observation).unwrap());
     assert_eq!(wake_count.0.load(Ordering::Relaxed), 2);
     tokio.block_on(support.as_mut());
 
@@ -363,10 +362,10 @@ fn runtime_control_support_stops_waiting_for_a_worker_that_detaches_before_runni
     let worker_thread = std::thread::spawn(move || {
         let worker = registry.attach_worker().unwrap();
         attached.send(()).unwrap();
-        detach_worker.recv_timeout(crate::support::TEST_TIMEOUT).unwrap();
+        testing::recv_with_watchdog(&detach_worker).unwrap();
         drop(worker);
     });
-    worker_attached.recv_timeout(crate::support::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&worker_attached).unwrap();
 
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
     let (pool_inside, pool_observation) = mpsc::sync_channel(1);
@@ -374,7 +373,7 @@ fn runtime_control_support_stops_waiting_for_a_worker_that_detaches_before_runni
         _ = probe_tokio().await;
         pool_inside.0.send(()).unwrap();
     }));
-    pool_observation.recv_timeout(crate::support::TEST_TIMEOUT).unwrap();
+    testing::recv_with_watchdog(&pool_observation).unwrap();
 
     let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
     let task_waker = Waker::from(Arc::clone(&wake_count));
@@ -414,7 +413,7 @@ fn a_worker_attached_after_runtime_control_support_enters_tokio_before_its_first
         worker.run();
     });
 
-    assert!(observation.recv_timeout(crate::support::TEST_TIMEOUT).unwrap());
+    assert!(testing::recv_with_watchdog(&observation).unwrap());
     assert_eq!(wake_count.0.load(Ordering::Relaxed), 0);
     worker_thread.join().unwrap();
     stop_bounded(runtime);

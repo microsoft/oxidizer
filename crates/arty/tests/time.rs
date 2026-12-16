@@ -4,6 +4,7 @@
 //! Worker clocks advance timers and remain usable after relocation.
 
 #![cfg(all(feature = "rt", feature = "macros"))]
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
@@ -12,58 +13,79 @@ use std::thread;
 use std::time::Duration;
 
 use arty::runtime::{Runtime, ThreadPool};
-use arty::task::Context;
-use tick::{ClockControl, FutureExt};
+use thread_aware::Unaware;
+use tick::ClockControl;
 
 const TIMER_COUNT: usize = 8;
 const CONTROLLED_TIMER_STEP: Duration = Duration::from_secs(1);
 
-#[arty::test]
-async fn many_timers_with_relocation_ensure_advanced(context: Context) {
-    let scheduler = context.scheduler();
-    // Make sure that each relocated task keeps access to the runtime clock.
-    let handles: Vec<_> = (0..TIMER_COUNT)
-        .map(|_| {
-            scheduler.spawn_anywhere(context.clone(), move |context| async move {
-                println!("delay(pending) - clock: {:?}, thread: {:?}", context.clock(), context.thread());
-
-                let watch = context.clock().stopwatch();
-                context.clock().delay(Duration::from_millis(50)).await;
-
-                println!("delay(done) - clock: {:?}, thread: {:?}", context.clock(), context.thread());
-
-                assert!(watch.elapsed().as_millis() >= 50);
-            })
-        })
-        .collect();
-
-    for handle in handles {
-        handle.timeout(context.clock(), Duration::from_secs(10)).await.unwrap().unwrap();
-    }
+#[test]
+fn many_timers_with_relocation_ensure_advanced() {
+    controlled_timers(true, TIMER_COUNT);
 }
 
-#[arty::test]
-async fn many_timers_ensure_advanced(context: Context) {
-    let handles: Vec<_> = (0..TIMER_COUNT)
-        .map(|_| {
-            context
-                .scheduler()
-                .spawn_anywhere(context.clone(), |context| context.clock().delay(Duration::from_millis(1)))
-        })
-        .collect();
-
-    for handle in handles {
-        handle.await.unwrap();
-    }
+#[test]
+fn many_timers_ensure_advanced() {
+    controlled_timers(false, TIMER_COUNT);
 }
 
-#[arty::test]
-async fn timer_with_relocated_context(context: Context) {
-    context
-        .scheduler()
-        .spawn_anywhere(context.clone(), |context| context.clock().delay(Duration::from_millis(10)))
-        .await
+#[test]
+fn timer_with_relocated_context() {
+    controlled_timers(true, 1);
+}
+
+fn controlled_timers(relocate: bool, count: usize) {
+    let control = ClockControl::new();
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(2))
+        .clock(control.clone())
+        .build()
         .unwrap();
+    let context = runtime.scheduler().block_on(async |cx| cx).unwrap();
+    let (registered, registration) = mpsc::channel();
+    let handles: Vec<_> = (0..count)
+        .map(|_| {
+            let registered = registered.clone();
+            if relocate {
+                context.scheduler().spawn_anywhere(
+                    (context.clone(), Unaware(registered)),
+                    |(context, Unaware(registered))| async move {
+                        let mut delay = Box::pin(context.clock().delay(CONTROLLED_TIMER_STEP));
+                        std::future::poll_fn(move |cx| {
+                            let poll = delay.as_mut().poll(cx);
+                            if poll.is_pending() {
+                                registered.send(()).unwrap();
+                            }
+                            poll
+                        })
+                        .await;
+                    },
+                )
+            } else {
+                context.scheduler().spawn(move |context| async move {
+                    let mut delay = Box::pin(context.clock().delay(CONTROLLED_TIMER_STEP));
+                    std::future::poll_fn(move |cx| {
+                        let poll = delay.as_mut().poll(cx);
+                        if poll.is_pending() {
+                            registered.send(()).unwrap();
+                        }
+                        poll
+                    })
+                    .await;
+                })
+            }
+        })
+        .collect();
+    drop(registered);
+    for _ in 0..count {
+        testing::recv_with_watchdog(&registration).unwrap();
+    }
+
+    control.advance(CONTROLLED_TIMER_STEP);
+    for handle in handles {
+        futures::executor::block_on(handle).unwrap();
+    }
+    runtime.stop().unwrap();
 }
 
 #[test]
@@ -124,12 +146,12 @@ fn controlled_timer_callback_submission_wakes_bound_worker() {
         })),
         registration: Some(timer_registered),
     });
-    let worker_thread = registration.recv_timeout(testing::TEST_TIMEOUT).unwrap();
+    let worker_thread = testing::recv_with_watchdog(&registration).unwrap();
     let control_thread = thread::current().id();
 
     control.advance(CONTROLLED_TIMER_STEP);
 
-    let observed_threads = completion.recv_timeout(testing::TEST_TIMEOUT);
+    let observed_threads = testing::recv_with_watchdog(&completion);
     runtime.stop().unwrap();
 
     assert_eq!(

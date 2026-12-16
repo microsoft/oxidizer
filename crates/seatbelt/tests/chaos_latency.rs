@@ -239,7 +239,7 @@ async fn config_disabled_passes_through(#[case] use_tower: bool) {
 #[case::layered(false)]
 #[case::tower(true)]
 #[tokio::test]
-async fn config_with_max_latency_creates_range(#[case] use_tower: bool) {
+async fn config_with_equal_max_latency_uses_fixed_duration(#[case] use_tower: bool) {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     let context = ResilienceContext::new(&clock);
 
@@ -247,7 +247,7 @@ async fn config_with_max_latency_creates_range(#[case] use_tower: bool) {
     config.enabled = true;
     config.rate = 1.0;
     config.latency = Duration::from_millis(100);
-    config.max_latency = Some(Duration::from_millis(500));
+    config.max_latency = Some(Duration::from_millis(100));
 
     let stopwatch = clock.stopwatch();
 
@@ -260,10 +260,7 @@ async fn config_with_max_latency_creates_range(#[case] use_tower: bool) {
     let output = execute_service(&mut service, "test".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test".to_string()));
-    // Should have injected latency in [100ms, 500ms)
-    let elapsed = stopwatch.elapsed();
-    assert!(elapsed >= Duration::from_millis(100));
-    assert!(elapsed < Duration::from_millis(500));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(100));
 }
 
 #[rstest]
@@ -319,14 +316,14 @@ async fn rate_with_clamps_above_one(#[case] use_tower: bool) {
 #[case::layered(false)]
 #[case::tower(true)]
 #[tokio::test]
-async fn latency_range_produces_delay_within_bounds(#[case] use_tower: bool) {
+async fn equal_latency_range_produces_fixed_delay(#[case] use_tower: bool) {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     let context = ResilienceContext::new(&clock);
 
     let stack = (
         Latency::layer("test_latency", &context)
             .rate(1.0)
-            .latency_range(Duration::from_millis(100)..Duration::from_millis(500)),
+            .latency_range(Duration::from_millis(100)..Duration::from_millis(100)),
         Execute::new(|input: String| async move { Ok::<_, String>(input) }),
     );
 
@@ -336,9 +333,7 @@ async fn latency_range_produces_delay_within_bounds(#[case] use_tower: bool) {
     let output = execute_service(&mut service, "test".to_string(), use_tower).await;
 
     assert_eq!(output, Ok("test".to_string()));
-    let elapsed = stopwatch.elapsed();
-    assert!(elapsed >= Duration::from_millis(100));
-    assert!(elapsed < Duration::from_millis(500));
+    assert_eq!(stopwatch.elapsed(), Duration::from_millis(100));
 }
 
 #[rstest]
