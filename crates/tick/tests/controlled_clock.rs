@@ -696,7 +696,6 @@ fn controlled_driver_has_no_system_parking_deadline() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn public_debug_output_reports_clock_kind_liveness_and_timer_count() {
     let control = ClockControl::new();
     let controlled = control.to_clock();
@@ -716,7 +715,6 @@ fn public_debug_output_reports_clock_kind_liveness_and_timer_count() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn public_debug_output_reports_clock_control_offset_and_timer_count() {
     let control = ClockControl::new_at(SystemTime::UNIX_EPOCH + Duration::from_secs(123));
     let clock = control.to_clock();
