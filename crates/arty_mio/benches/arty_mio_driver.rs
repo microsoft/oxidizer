@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
-use criterion::{Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput};
 use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
@@ -67,6 +67,11 @@ const LOW_PAYLOAD: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 /// per-round-trip overhead with larger multi-chunk transfers. Keep the numeric
 /// metabench case labels synchronized if this value changes.
 const HIGH_PAYLOAD: NonZeroUsize = NonZeroUsize::new(65_536).unwrap();
+/// Limits untimed retries when loopback readiness lags the first driver cycle.
+///
+/// The retry path handles transient operating-system completion delays without
+/// allowing a driver regression to make a Criterion iteration run forever.
+const UDP_READY_RETRIES: usize = 1_024;
 
 /// Provides a no-op Mio source that populates the registration table without
 /// allocating operating-system socket handles.
@@ -462,9 +467,15 @@ fn time_udp_ready(state: &mut UdpReadyState, iterations: u64) -> Duration {
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
         state.prepare();
-        let start = Instant::now();
-        let result = state.execute();
-        elapsed += start.elapsed();
+        let mut result = Poll::Pending;
+        for _ in 0..=UDP_READY_RETRIES {
+            let start = Instant::now();
+            result = state.execute();
+            if result.is_ready() {
+                elapsed += start.elapsed();
+                break;
+            }
+        }
         assert!(matches!(black_box(result), Poll::Ready(Ok(()))));
         state.consume();
     }
@@ -598,7 +609,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let mut waker = criterion.benchmark_group(group_name);
         for (identity, time_operation) in cases {
             let mut state = DriverState::new(role, 0);
-            waker.bench_function(identity.benchmark_name(), |bencher| {
+            waker.bench_function(BenchmarkId::new(identity.benchmark_name(), "state"), |bencher| {
                 bencher.iter_custom(|iterations| time_operation(black_box(&mut state), iterations));
             });
             drop(state);
@@ -624,7 +635,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let mut wakeup = criterion.benchmark_group(group_name);
         for (count, identity) in cases {
             let mut state = DriverState::new(role, count.get());
-            wakeup.bench_function(identity.benchmark_name(), |bencher| {
+            wakeup.bench_function(BenchmarkId::new(identity.benchmark_name(), "state"), |bencher| {
                 bencher.iter_custom(|iterations| time_wakeup(black_box(&mut state), iterations));
             });
             drop(state);
@@ -647,7 +658,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let mut udp = criterion.benchmark_group(group_name);
         for (count, identity) in cases {
             let mut state = UdpReadyState::new(role, count);
-            udp.bench_function(identity.benchmark_name(), |bencher| {
+            udp.bench_function(BenchmarkId::new(identity.benchmark_name(), "state"), |bencher| {
                 bencher.iter_custom(|iterations| time_udp_ready(black_box(&mut state), iterations));
             });
             drop(state);
@@ -659,7 +670,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     for (size, identity) in [(LOW_PAYLOAD, TCP_ROUNDTRIP_LOW), (HIGH_PAYLOAD, TCP_ROUNDTRIP_HIGH)] {
         tcp.throughput(Throughput::Bytes(size.get() as u64));
         let mut state = TcpRoundtripState::new(size);
-        tcp.bench_function(identity.benchmark_name(), |bencher| {
+        tcp.bench_function(BenchmarkId::new(identity.benchmark_name(), "state"), |bencher| {
             bencher.iter(|| black_box(state.roundtrip()));
         });
         state.finish().unwrap();

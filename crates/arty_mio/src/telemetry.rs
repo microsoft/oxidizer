@@ -37,7 +37,7 @@ struct OutcomeLabel(&'static str);
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
 /// Carries a bounded error category.
-struct ErrorKindLabel(Cow<'static, str>);
+struct ErrorTypeLabel(Cow<'static, str>);
 
 #[classified(IO_DRIVER_ERROR_MESSAGE)]
 #[derive(Clone)]
@@ -130,7 +130,7 @@ pub(crate) fn report_driver_failed(sink: &Sink, role: DriverRole, worker_id: Thr
             role,
             worker_id: worker_id_label(worker_id),
             operation: operation.label(),
-            error_kind: driver_error_kind(error),
+            error_type: driver_error_type(error),
             error: ErrorMessage::new(error),
         }
     );
@@ -154,7 +154,7 @@ pub(crate) fn report_source_operation_failed(sink: &Sink, operation: SourceOpera
         sink,
         SourceOperationFailed {
             operation: operation.label(),
-            error_kind: error_kind(error),
+            error_type: error_type(error),
             error: ErrorMessage::new(error),
         }
     );
@@ -165,7 +165,7 @@ pub(crate) fn report_context_attachment_failed(sink: &Sink, error: &(dyn Error +
     emit!(
         sink,
         ContextAttachmentFailed {
-            error_kind: error_kind(error),
+            error_type: error_type(error),
             error: ErrorMessage::new(error),
         }
     );
@@ -177,30 +177,30 @@ fn worker_id_label(worker_id: ThreadId) -> WorkerId {
 }
 
 /// Converts an I/O error into a bounded category.
-fn io_error_kind(error: &io::Error) -> ErrorKindLabel {
-    ErrorKindLabel(Cow::Owned(format!("{:?}", error.kind())))
+fn io_error_type(error: &io::Error) -> ErrorTypeLabel {
+    ErrorTypeLabel(Cow::Owned(format!("{:?}", error.kind())))
 }
 
 /// Classifies a driver error by its retained cause.
-fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
-    error_kind(error)
+fn driver_error_type(error: &DriverError) -> ErrorTypeLabel {
+    error_type(error)
 }
 
 /// Derives a bounded category from an error chain.
-fn error_kind(error: &(dyn Error + 'static)) -> ErrorKindLabel {
+fn error_type(error: &(dyn Error + 'static)) -> ErrorTypeLabel {
     if let Some(error) = error.downcast_ref::<io::Error>() {
-        return io_error_kind(error);
+        return io_error_type(error);
     }
     if error.is::<ContextNotAttached>() {
-        return ErrorKindLabel(Cow::Borrowed("NotConnected"));
+        return ErrorTypeLabel(Cow::Borrowed("NotConnected"));
     }
     if error.is::<TokenSpaceExhausted>() {
-        return ErrorKindLabel(Cow::Borrowed("TokenSpaceExhausted"));
+        return ErrorTypeLabel(Cow::Borrowed("TokenSpaceExhausted"));
     }
     if error.is::<DriverClosed>() || error.is::<DriverClosedDuringRegistration>() {
-        return ErrorKindLabel(Cow::Borrowed("DriverClosed"));
+        return ErrorTypeLabel(Cow::Borrowed("DriverClosed"));
     }
-    error.source().map_or_else(|| ErrorKindLabel(Cow::Borrowed("Driver")), error_kind)
+    error.source().map_or_else(|| ErrorTypeLabel(Cow::Borrowed("Driver")), error_type)
 }
 
 #[event("arty.mio.driver.started")]
@@ -229,12 +229,12 @@ struct DriverFailed {
     #[dimension(log = "worker.id")]
     /// Identifies the worker thread.
     worker_id: WorkerId,
-    #[dimension(log = "operation", metric = "operation")]
+    #[dimension(log = "io.driver.operation", metric = "io.driver.operation")]
     /// Identifies the lifecycle phase.
     operation: OperationLabel,
-    #[dimension(log = "error.kind", metric = "error.kind")]
+    #[dimension(log = "error.type", metric = "error.type")]
     /// Classifies the retained error cause.
-    error_kind: ErrorKindLabel,
+    error_type: ErrorTypeLabel,
     #[dimension(log = "error.message")]
     /// Carries classified error text.
     error: ErrorMessage,
@@ -252,7 +252,7 @@ struct DriverStopped {
     #[dimension(log = "worker.id")]
     /// Identifies the worker thread.
     worker_id: WorkerId,
-    #[dimension(log = "outcome", metric = "outcome")]
+    #[dimension(log = "io.driver.outcome", metric = "io.driver.outcome")]
     /// Identifies the shutdown result.
     outcome: OutcomeLabel,
 }
@@ -262,12 +262,12 @@ struct DriverStopped {
 #[counter(name = "arty.mio.source.operation_failed")]
 /// Describes a native source operation failure.
 struct SourceOperationFailed {
-    #[dimension(log = "operation", metric = "operation")]
+    #[dimension(log = "io.driver.operation", metric = "io.driver.operation")]
     /// Identifies the source operation.
     operation: OperationLabel,
-    #[dimension(log = "error.kind", metric = "error.kind")]
+    #[dimension(log = "error.type", metric = "error.type")]
     /// Classifies the source error.
-    error_kind: ErrorKindLabel,
+    error_type: ErrorTypeLabel,
     #[dimension(log = "error.message")]
     /// Carries classified source error text.
     error: ErrorMessage,
@@ -278,9 +278,9 @@ struct SourceOperationFailed {
 #[counter(name = "arty.mio.context.attachment_failed")]
 /// Describes registration without a driver attachment.
 struct ContextAttachmentFailed {
-    #[dimension(log = "error.kind", metric = "error.kind")]
+    #[dimension(log = "error.type", metric = "error.type")]
     /// Classifies the attachment error.
-    error_kind: ErrorKindLabel,
+    error_type: ErrorTypeLabel,
     #[dimension(log = "error.message")]
     /// Carries classified attachment error text.
     error: ErrorMessage,
@@ -290,18 +290,18 @@ struct ContextAttachmentFailed {
 mod tests {
     use std::io;
 
-    use super::{DriverOperation, DriverOutcome, SourceOperation, error_kind};
+    use super::{DriverOperation, DriverOutcome, SourceOperation, error_type};
     use crate::error::{DriverClosed, DriverClosedDuringRegistration, TokenSpaceExhausted};
 
     #[test]
     fn error_classification_follows_the_error_chain() {
-        assert_eq!(error_kind(&io::Error::from(io::ErrorKind::PermissionDenied)).0, "PermissionDenied");
-        assert_eq!(error_kind(&io::Error::other("source")).0, "Other");
-        assert_eq!(error_kind(&TokenSpaceExhausted::new()).0, "TokenSpaceExhausted");
-        assert_eq!(error_kind(&DriverClosed::new()).0, "DriverClosed");
-        assert_eq!(error_kind(&DriverClosedDuringRegistration::new()).0, "DriverClosed");
-        assert_eq!(error_kind(&Nested::new(io::ErrorKind::Interrupted)).0, "Interrupted");
-        assert_eq!(error_kind(&GenericError).0, "Driver");
+        assert_eq!(error_type(&io::Error::from(io::ErrorKind::PermissionDenied)).0, "PermissionDenied");
+        assert_eq!(error_type(&io::Error::other("source")).0, "Other");
+        assert_eq!(error_type(&TokenSpaceExhausted::new()).0, "TokenSpaceExhausted");
+        assert_eq!(error_type(&DriverClosed::new()).0, "DriverClosed");
+        assert_eq!(error_type(&DriverClosedDuringRegistration::new()).0, "DriverClosed");
+        assert_eq!(error_type(&Nested::new(io::ErrorKind::Interrupted)).0, "Interrupted");
+        assert_eq!(error_type(&GenericError).0, "Driver");
     }
 
     #[test]

@@ -12,9 +12,6 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-testing_aids::init_tracing!();
-
-use std::future::poll_fn;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpStream as StdTcpStream, UdpSocket as StdUdpSocket};
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -242,24 +239,22 @@ async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8])
     }
 }
 
-/// Adapts `Registered::poll_read_ready` to an asynchronous readiness wait.
-async fn wait_read_ready<S>(registration: &Registered<S>) -> io::Result<()>
+/// Waits for read readiness through `Registered::read_ready`.
+fn wait_read_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
-    S: Source + Send + Sync + 'static,
+    S: Source + Send + 'static,
 {
-    poll_fn(|context| registration.poll_read_ready(context))
-        .await
-        .map_err(registration_closed)
+    let ready = registration.read_ready();
+    async move { ready.await.map_err(registration_closed) }
 }
 
-/// Adapts `Registered::poll_write_ready` to an asynchronous readiness wait.
-async fn wait_write_ready<S>(registration: &Registered<S>) -> io::Result<()>
+/// Waits for write readiness through `Registered::write_ready`.
+fn wait_write_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
-    S: Source + Send + Sync + 'static,
+    S: Source + Send + 'static,
 {
-    poll_fn(|context| registration.poll_write_ready(context))
-        .await
-        .map_err(registration_closed)
+    let ready = registration.write_ready();
+    async move { ready.await.map_err(registration_closed) }
 }
 
 /// Maps `RegistrationClosed` to `io::ErrorKind::BrokenPipe`.

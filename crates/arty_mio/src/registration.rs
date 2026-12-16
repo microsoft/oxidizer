@@ -51,18 +51,23 @@ const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | 
 /// a wait does not unregister the source.
 ///
 /// [`Self::token`] identifies the registration within its driver.
-/// [`Self::poll_read_ready`] and [`Self::poll_write_ready`] deliver independent
-/// progress hints.
+/// [`Self::read_ready`] and [`Self::write_ready`] deliver independent progress
+/// hints. [`Self::poll_read_ready`] and [`Self::poll_write_ready`] provide the
+/// corresponding polling APIs.
 ///
 /// Custom [`Source::register`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.register) and [`Source::deregister`](https://docs.rs/mio/latest/mio/event/trait.Source.html#tymethod.deregister) implementations must
 /// complete without waiting for progress from the associated worker. This
 /// requirement includes registration rollback and deregistration during drop.
 ///
+/// Errors that occur while creating a registration are non-fatal. Native
+/// registration I/O errors and token exhaustion return `RegisterError` without
+/// failing the driver. Fatal post-registration failures affect driver
+/// bookkeeping. They record a driver failure and terminate the Arty runtime.
+/// A native source deregistration failure during drop is one example.
+///
 /// # Examples
 ///
 /// ```no_run
-/// use std::future::poll_fn;
-///
 /// use arty_mio::Registered;
 /// use mio::net::UdpSocket;
 ///
@@ -76,7 +81,8 @@ const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | 
 ///         {
 ///             Ok((_length, _)) => return Ok(()),
 ///             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-///                 poll_fn(|context| registration.poll_read_ready(context))
+///                 registration
+///                     .read_ready()
 ///                     .await
 ///                     .map_err(std::io::Error::other)?;
 ///             }
@@ -177,6 +183,44 @@ where
         } else {
             Ok(&mut self.source)
         }
+    }
+
+    /// Waits for a read readiness hint.
+    ///
+    /// Call this after a read returns
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). The registration must
+    /// include [`Interest::READABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.READABLE).
+    ///
+    /// Readiness is only a progress hint. A retry can still return
+    /// `WouldBlock`. Canceling the wait does not unregister the source.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistrationClosed`] after the registration reports closure.
+    #[inline]
+    pub fn read_ready(&self) -> impl Future<Output = Result<(), RegistrationClosed>> + Send + use<'_, S> {
+        let entry = &self.entry;
+        std::future::poll_fn(move |context| entry.poll_read(context.waker()))
+    }
+
+    /// Waits for a write readiness hint.
+    ///
+    /// Call this after a write returns
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock), or while a nonblocking
+    /// connection is pending. The registration must include
+    /// [`Interest::WRITABLE`](https://docs.rs/mio/latest/mio/struct.Interest.html#associatedconstant.WRITABLE).
+    ///
+    /// Readiness is only a progress hint. A retry can still return
+    /// `WouldBlock`. Canceling the wait does not unregister the source. A
+    /// writable socket can still contain a pending or failed connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistrationClosed`] after the registration reports closure.
+    #[inline]
+    pub fn write_ready(&self) -> impl Future<Output = Result<(), RegistrationClosed>> + Send + use<'_, S> {
+        let entry = &self.entry;
+        std::future::poll_fn(move |context| entry.poll_write(context.waker()))
     }
 
     /// Polls for a read readiness hint.
@@ -392,17 +436,11 @@ fn event_signals(event: &mio::event::Event) -> u8 {
     readiness_signals(
         event.is_readable(),
         event.is_writable(),
-        // #[gamma::skip(bool_expr.negate, reason = "Mio error readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_error(),
-        // #[gamma::skip(bool_expr.negate, reason = "Mio read-closed readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_read_closed(),
-        // #[gamma::skip(bool_expr.negate, reason = "Mio write-closed readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_write_closed(),
-        // #[gamma::skip(bool_expr.negate, reason = "Mio priority readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_priority(),
-        // #[gamma::skip(bool_expr.negate, reason = "Mio AIO readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_aio(),
-        // #[gamma::skip(bool_expr.negate, reason = "Mio LIO readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_lio(),
     )
 }
@@ -692,13 +730,16 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::marker::PhantomData;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc as StdArc, Mutex as StdMutex, mpsc};
     use std::task::{Poll as StdPoll, RawWaker, RawWakerVTable, Wake, Waker};
+    use std::time::Duration;
 
     use mio::event::Source;
-    use mio::{Interest, Poll, Registry, Token};
+    use mio::{Events, Interest, Poll, Registry, Token};
     use observed_testing::{MockProcessor, TEST_ID, test_emitter};
     use performables::arc::Arc;
 
@@ -742,6 +783,34 @@ mod tests {
                 assert!(state.poll_write(Waker::noop()).is_pending());
             }
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn readable_mio_event_does_not_wake_a_write_waiter() {
+        let mut poll = Poll::new().unwrap();
+        let waker = mio::Waker::new(poll.registry(), Token(0)).unwrap();
+        let mut events = Events::with_capacity(1);
+        waker.wake().unwrap();
+        poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+        let event = events.iter().next().unwrap();
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_read_closed());
+        assert!(!event.is_write_closed());
+        assert!(!event.is_priority());
+        assert!(!event.is_aio());
+        assert!(!event.is_lio());
+
+        let state = RegistrationEntry::default();
+        let write_wake = StdArc::new(WakeCount::default());
+        assert!(state.poll_write(&Waker::from(StdArc::clone(&write_wake))).is_pending());
+
+        state.notify(event);
+
+        assert_eq!(write_wake.count(), 0);
+        assert!(state.poll_write(Waker::noop()).is_pending());
     }
 
     #[test]
@@ -806,16 +875,14 @@ mod tests {
     }
 
     #[test]
-    fn writable_signal_does_not_wake_a_read_waiter() {
+    fn writable_mio_event_does_not_wake_a_read_waiter() {
         let state = RegistrationEntry::default();
         let read = StdArc::new(WakeCount::default());
-        let write = StdArc::new(WakeCount::default());
         assert!(state.poll_read(&Waker::from(StdArc::clone(&read))).is_pending());
-        assert!(state.poll_write(&Waker::from(StdArc::clone(&write))).is_pending());
 
         state.notify_signals(WRITABLE);
 
-        assert_eq!((read.count(), write.count()), (0, 1));
+        assert_eq!(read.count(), 0);
         assert!(state.poll_read(Waker::noop()).is_pending());
     }
 
@@ -1167,6 +1234,29 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn readiness_futures_are_send_without_a_sync_source() {
+        fn assert_send(_: impl Send) {}
+
+        let poll = Poll::new().unwrap();
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            observed::Sink::noop(),
+        ));
+        let token = worker.allocate_token().unwrap();
+        let entry = Arc::new(RegistrationEntry::default());
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(worker.finish_registration(token, &entry, true));
+        worker.commit_registration();
+        let registration = super::Registered::new(NotSyncSource::default(), worker, token, entry);
+
+        assert_send(registration.read_ready());
+        assert_send(registration.write_ready());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registration_closed_race_preserves_deregistration_failure() {
         let (sink, processor) = test_emitter(TEST_ID);
         let (entered_tx, entered_rx) = mpsc::channel();
@@ -1228,7 +1318,7 @@ mod tests {
                 .filter(|event| event
                     .dimensions()
                     .into_iter()
-                    .any(|(name, value)| { name == "operation" && value == observed::Value::from(operation.to_owned()) }))
+                    .any(|(name, value)| { name == "io.driver.operation" && value == observed::Value::from(operation.to_owned()) }))
                 .count(),
             1
         );
@@ -1248,6 +1338,27 @@ mod tests {
 
     /// Panics during native deregistration to exercise panic-safe closure.
     struct PanickingDeregisterSource;
+
+    /// Models a source that can move between threads but cannot be shared.
+    #[derive(Default)]
+    struct NotSyncSource {
+        /// Prevents `Sync` through the source's owned state.
+        _not_sync: PhantomData<Cell<()>>,
+    }
+
+    impl Source for NotSyncSource {
+        fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn deregister(&mut self, _registry: &Registry) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     /// Holds drop-time deregistration open to exercise shutdown coordination.
     struct BlockingDeregisterSource {

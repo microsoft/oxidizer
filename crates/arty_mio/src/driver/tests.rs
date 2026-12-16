@@ -36,11 +36,20 @@ fn secondary_background_failure_becomes_driver_error() {
     let (mut driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
     let worker = Arc::new(WorkerState::new(current().id(), registry, Waker::noop().clone(), Sink::noop()));
     driver.attach(Arc::clone(&worker));
+    {
+        let mut state = driver.shared.state();
+        state.events.push_back(wake_event());
+        state.paused = true;
+    }
     driver.shared.fail(Error::other("scripted first poll failure"));
     driver.shared.fail(Error::other("scripted later poll failure"));
 
     let error = driver.execute_cycle(&worker).unwrap_err();
     assert_error_chain_contains(&error, "could not poll for native events", "scripted first poll failure");
+    let state = driver.shared.state();
+    assert_eq!(state.events.len(), 1);
+    assert!(state.paused);
+    drop(state);
 
     worker.close_registrations();
     driver.shutdown(&poll_waker, &worker).unwrap();
@@ -501,6 +510,19 @@ fn secondary_full_capacity_batch_resumes_after_the_last_budget() {
     assert_eq!(events.len(), remaining);
     assert!(!has_events);
     assert!(resume);
+    assert!(!shared.state().paused);
+}
+
+/// Verifies an idle drain does not resume a helper that is not paused.
+#[test]
+fn secondary_idle_drain_does_not_request_resume() {
+    let shared = SecondaryShared::default();
+    let mut events = Vec::new();
+
+    let (resume, has_events) = drain_secondary_events(&shared, &mut events);
+
+    assert!(!resume);
+    assert!(!has_events);
     assert!(!shared.state().paused);
 }
 

@@ -117,23 +117,21 @@ async fn read_exact(registration: &mut Registered<TcpStream>, mut destination: &
 }
 
 /// Waits for read readiness.
-async fn wait_read_ready<S>(registration: &Registered<S>) -> io::Result<()>
+fn wait_read_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
-    S: Source + Send + Sync + 'static,
+    S: Source + Send + 'static,
 {
-    std::future::poll_fn(|context| registration.poll_read_ready(context))
-        .await
-        .map_err(registration_closed)
+    let ready = registration.read_ready();
+    async move { ready.await.map_err(registration_closed) }
 }
 
 /// Waits for write readiness.
-async fn wait_write_ready<S>(registration: &Registered<S>) -> io::Result<()>
+fn wait_write_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
-    S: Source + Send + Sync + 'static,
+    S: Source + Send + 'static,
 {
-    std::future::poll_fn(|context| registration.poll_write_ready(context))
-        .await
-        .map_err(registration_closed)
+    let ready = registration.write_ready();
+    async move { ready.await.map_err(registration_closed) }
 }
 
 /// Waits for a nonblocking TCP connect and checks the final socket state.

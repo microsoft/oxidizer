@@ -362,7 +362,6 @@ dependencies = [
  "arty",
  "arty_io_core",
  "criterion",
- "ctor",
  "data_privacy",
  "libc",
  "metabench",
@@ -372,7 +371,6 @@ dependencies = [
  "ohno 0.5.4",
  "performables",
  "static_assertions",
- "testing_aids",
  "thread_aware",
  "thread_aware_core",
 ]

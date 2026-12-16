@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioOptions, Registered};
-use criterion::Criterion;
+use criterion::{BenchmarkId, Criterion};
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
@@ -302,7 +302,7 @@ fn enabled_telemetry_state() -> Box<RegistrationState> {
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut udp = criterion.benchmark_group(REGISTER_UDP_GROUP);
     let mut state = UdpRegistrationState::new();
-    udp.bench_function(REGISTER_UDP.benchmark_name(), |bencher| {
+    udp.bench_function(BenchmarkId::new(REGISTER_UDP.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| {
             let mut elapsed = Duration::ZERO;
             for _ in 0..iterations {
@@ -345,7 +345,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let mut register = criterion.benchmark_group(group_name);
         for (count, identity) in cases {
             let state = RegistrationState::registering(role, count, None);
-            register.bench_function(identity.benchmark_name(), |bencher| {
+            register.bench_function(BenchmarkId::new(identity.benchmark_name(), "state"), |bencher| {
                 bencher.iter_custom(|iterations| time_register(black_box(&state), iterations));
             });
             drop(state);
@@ -374,7 +374,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         let mut deregister = criterion.benchmark_group(group_name);
         for (count, identity) in cases {
             let mut state = RegistrationState::deregistering(role, count);
-            deregister.bench_function(identity.benchmark_name(), |bencher| {
+            deregister.bench_function(BenchmarkId::new(identity.benchmark_name(), "state"), |bencher| {
                 bencher.iter_custom(|iterations| time_deregister(black_box(&mut state), iterations));
             });
             drop(state);
@@ -385,10 +385,10 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     let disabled = RegistrationState::registering(DriverRole::Primary, LOW_REGISTRATIONS, None);
     let enabled = enabled_telemetry_state();
     let mut telemetry = criterion.benchmark_group(TELEMETRY_GROUP);
-    telemetry.bench_function(REGISTER_TELEMETRY_DISABLED.benchmark_name(), |bencher| {
+    telemetry.bench_function(BenchmarkId::new(REGISTER_TELEMETRY_DISABLED.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| time_register(black_box(&disabled), iterations));
     });
-    telemetry.bench_function(REGISTER_TELEMETRY_ENABLED.benchmark_name(), |bencher| {
+    telemetry.bench_function(BenchmarkId::new(REGISTER_TELEMETRY_ENABLED.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| time_register(black_box(&enabled), iterations));
     });
     telemetry.finish();

@@ -67,9 +67,7 @@
 //!                 return Ok(());
 //!             }
 //!             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-//!                 std::future::poll_fn(|context| registration.poll_read_ready(context))
-//!                     .await
-//!                     .map_err(io::Error::other)?;
+//!                 registration.read_ready().await.map_err(io::Error::other)?;
 //!             }
 //!             Err(error) => return Err(error),
 //!         }

@@ -10,8 +10,6 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-testing_aids::init_tracing!();
-
 use std::error::Error as StdError;
 use std::io;
 use std::net::UdpSocket as StdUdpSocket;
@@ -31,7 +29,8 @@ use thread_aware_core::ThreadAware;
 type MioDriver = <MioContext as IoContext>::Driver;
 
 /// Verifies that `arty.mio.driver.started` and `arty.mio.driver.stopped` emit
-/// once per role with `io.driver.role` and `outcome = "succeeded"`.
+/// once per role with `io.driver.role` and
+/// `io.driver.outcome = "succeeded"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn lifecycle_events_emit_once_per_driver() {
@@ -46,12 +45,12 @@ fn lifecycle_events_emit_once_per_driver() {
         assert_eq!(event_names(&processor), ["arty.mio.driver.started", "arty.mio.driver.stopped"]);
         let events = processor.events();
         assert_dimension(&events[0], "io.driver.role", role_label);
-        assert_dimension(&events[1], "outcome", "succeeded");
+        assert_dimension(&events[1], "io.driver.outcome", "succeeded");
     }
 }
 
 /// Verifies that duplicate-driver and foreign-thread creation failures emit
-/// `arty.mio.driver.failed` with `operation = "creation"`.
+/// `arty.mio.driver.failed` with `io.driver.operation = "creation"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
@@ -80,17 +79,16 @@ fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
         event
             .dimensions()
             .into_iter()
-            .any(|(field, value)| field == "operation" && value == Value::from("creation".to_owned()))
+            .any(|(field, value)| field == "io.driver.operation" && value == Value::from("creation".to_owned()))
     }));
     driver.shutdown().unwrap();
 }
 
-/// Verifies that repeated native failures emit one
-/// `arty.mio.source.operation_failed` event with registration, error-kind, and
-/// error-message dimensions.
+/// Verifies that every repeated native registration failure emits an
+/// `arty.mio.source.operation_failed` event with classification dimensions.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn registration_failure_is_classified_and_reported_once() {
+fn registration_failures_are_classified_and_reported_each_time() {
     let (sink, processor) = test_emitter(TEST_ID);
     let (io, driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
 
@@ -100,16 +98,17 @@ fn registration_failure_is_classified_and_reported_once() {
     }
 
     let failures = events_named(&processor, "arty.mio.source.operation_failed");
-    assert_eq!(failures.len(), 1);
-    assert_dimension(&failures[0], "operation", "registration");
-    assert_dimension(&failures[0], "error.kind", "Other");
+    assert_eq!(failures.len(), 2);
+    assert_dimension(&failures[0], "io.driver.operation", "registration");
+    assert_dimension(&failures[0], "error.type", "Other");
     assert_dimension(&failures[0], "error.message", "scripted registration failure");
 
     driver.shutdown().unwrap();
 }
 
 /// Verifies that registration on a shut-down driver emits
-/// `arty.mio.source.operation_failed` with `operation = "registration"`.
+/// `arty.mio.source.operation_failed` with
+/// `io.driver.operation = "registration"`.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn closed_driver_registration_failure_is_reported() {
@@ -121,7 +120,7 @@ fn closed_driver_registration_failure_is_reported() {
     assert!(error.to_string().starts_with("the Arty Mio driver is closed"));
     let failures = events_named(&processor, "arty.mio.source.operation_failed");
     assert_eq!(failures.len(), 1);
-    assert_dimension(&failures[0], "operation", "registration");
+    assert_dimension(&failures[0], "io.driver.operation", "registration");
 }
 
 /// Verifies that deregistration failure emits both
@@ -140,19 +139,20 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
 
     let source_failure = events_named(&processor, "arty.mio.source.operation_failed");
     assert_eq!(source_failure.len(), 1);
-    assert_dimension(&source_failure[0], "operation", "deregistration");
-    assert_dimension(&source_failure[0], "error.kind", "Other");
+    assert_dimension(&source_failure[0], "io.driver.operation", "deregistration");
+    assert_dimension(&source_failure[0], "error.type", "Other");
 
     let driver_failure = events_named(&processor, "arty.mio.driver.failed");
     assert_eq!(driver_failure.len(), 1);
-    assert_dimension(&driver_failure[0], "operation", "cycle");
-    assert_dimension(&driver_failure[0], "error.kind", "Other");
+    assert_dimension(&driver_failure[0], "io.driver.operation", "cycle");
+    assert_dimension(&driver_failure[0], "error.type", "Other");
 
     let registration = io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
     drop(registration);
     let error = driver.shutdown().err().unwrap();
     assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     assert_eq!(events_named(&processor, "arty.mio.driver.failed").len(), 1);
+    assert_eq!(events_named(&processor, "arty.mio.source.operation_failed").len(), 1);
 }
 
 /// Verifies that shutdown reports an unobserved failure through
@@ -170,16 +170,16 @@ fn shutdown_reports_an_unreported_driver_failure() {
     assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
     let failures = events_named(&processor, "arty.mio.driver.failed");
     assert_eq!(failures.len(), 1);
-    assert_dimension(&failures[0], "operation", "shutdown");
+    assert_dimension(&failures[0], "io.driver.operation", "shutdown");
     let stopped = events_named(&processor, "arty.mio.driver.stopped");
-    assert_dimension(&stopped[0], "outcome", "failed");
+    assert_dimension(&stopped[0], "io.driver.outcome", "failed");
 }
 
-/// Verifies that repeated unattached registration emits one
+/// Verifies that every unattached registration emits an
 /// `arty.mio.context.attachment_failed` event with
-/// `error.kind = "NotConnected"`.
+/// `error.type = "NotConnected"`.
 #[test]
-fn unattached_context_failure_is_reported_once() {
+fn unattached_context_failures_are_reported_each_time() {
     let (sink, processor) = test_emitter(TEST_ID);
     let io = MioContext::new(MioOptions::default().sink(sink));
 
@@ -190,12 +190,11 @@ fn unattached_context_failure_is_reported_once() {
                 .to_string()
                 .starts_with("the Arty Mio context is not attached to a worker driver")
         );
-        assert_eq!(events_named(&processor, "arty.mio.context.attachment_failed").len(), 1);
     }
 
     let failures = events_named(&processor, "arty.mio.context.attachment_failed");
-    assert_eq!(failures.len(), 1);
-    assert_dimension(&failures[0], "error.kind", "NotConnected");
+    assert_eq!(failures.len(), 2);
+    assert_dimension(&failures[0], "error.type", "NotConnected");
 }
 
 /// Verifies that successful registration, readiness delivery, polling, and

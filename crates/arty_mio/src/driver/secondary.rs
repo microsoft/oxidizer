@@ -93,11 +93,16 @@ impl SecondaryDriver {
 
     /// Drains and dispatches one bounded event batch.
     pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
-        let (_, has_events) = drain_secondary_events(&self.shared, &mut self.events);
-        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a paused helper cannot resume after the worker drains the event dispatch batch.")]
-        self.shared.ready.notify_one();
         if let Some(error) = worker.take_failure() {
             return Err(error);
+        }
+        // #[gamma::skip(call_result.default, tag = "timeout", reason = "Leaving the shared queue unprocessed keeps a paused helper waiting indefinitely.")]
+        let (resume, has_events) = drain_secondary_events(&self.shared, &mut self.events);
+        // #[gamma::skip(cond.always_true, reason = "An extra condition-variable notification is permitted and cannot change queue state.")]
+        // #[gamma::skip(cond.always_false, cond.negate, tag = "timeout", reason = "A missing resume notification leaves a drained paused helper waiting indefinitely.")]
+        if resume {
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a paused helper cannot resume after the worker drains the event dispatch batch.")]
+            self.shared.ready.notify_one();
         }
         worker.dispatch_batch(&self.events, &mut self.resolved);
         // #[gamma::skip(cond.always_true, reason = "An extra owner wake is permitted because readiness wake requests may be spurious.")]
@@ -286,10 +291,11 @@ pub(super) fn receive_started_and_join(
 pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<Event>) -> (bool, bool) {
     events.clear();
     let mut state = shared.state();
+    let was_paused = state.paused;
     let count = EVENT_DISPATCH_BUDGET.min(state.events.len());
     events.extend(state.events.drain(..count));
     let has_events = !state.events.is_empty();
-    let resume = !has_events;
+    let resume = was_paused && !has_events;
     // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Omitting backpressure state update in drain leaves the waiting helper blocked indefinitely.")]
     state.paused = has_events;
     (resume, has_events)

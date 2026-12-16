@@ -17,7 +17,7 @@ use std::task::Waker;
 
 use arty_io_core::{DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioOptions, Registered};
-use criterion::Criterion;
+use criterion::{BenchmarkId, Criterion};
 use mio::event::Source;
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
@@ -151,21 +151,21 @@ fn write_vectored_direct<S: std::borrow::BorrowMut<SourceAccessState>>(mut owned
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut read = criterion.benchmark_group(READ_GROUP);
     let mut direct = source_access_state();
-    read.bench_function(READ_DIRECT.benchmark_name(), |bencher| {
+    read.bench_function(BenchmarkId::new(READ_DIRECT.benchmark_name(), "source"), |bencher| {
         bencher.iter(|| black_box(read_direct(black_box(&mut direct)).0));
     });
     read.finish();
 
     let mut write = criterion.benchmark_group(WRITE_GROUP);
     let mut direct = source_access_state();
-    write.bench_function(WRITE_DIRECT.benchmark_name(), |bencher| {
+    write.bench_function(BenchmarkId::new(WRITE_DIRECT.benchmark_name(), "source"), |bencher| {
         bencher.iter(|| black_box(write_direct(black_box(&mut direct)).0));
     });
     write.finish();
 
     let mut vectored = criterion.benchmark_group(VECTORED_WRITE_GROUP);
     let mut direct = source_access_state();
-    vectored.bench_function(VECTORED_WRITE_DIRECT.benchmark_name(), |bencher| {
+    vectored.bench_function(BenchmarkId::new(VECTORED_WRITE_DIRECT.benchmark_name(), "source"), |bencher| {
         bencher.iter(|| black_box(write_vectored_direct(black_box(&mut direct)).0));
     });
     vectored.finish();

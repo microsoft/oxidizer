@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
-use criterion::Criterion;
+use criterion::{BenchmarkId, Criterion};
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
@@ -134,44 +134,6 @@ impl UdpReadinessState {
         self.drive_until_notified(&read, "readable readiness setup timed out");
     }
 
-    /// Installs read and write waiters, sends one datagram, and waits until
-    /// both readiness directions arrive.
-    fn deliver_independent(&mut self) {
-        let read = Arc::new(ReadinessWake::default());
-        let write = Arc::new(ReadinessWake::default());
-        assert!(
-            poll_read(&self.registration, &Waker::from(Arc::clone(&read))).is_pending(),
-            "read readiness must not be present before independent setup"
-        );
-        assert!(
-            poll_write(&self.registration, &Waker::from(Arc::clone(&write))).is_pending(),
-            "write readiness must not be present before independent setup"
-        );
-        self.sender.send(&[1]).unwrap();
-        // This is a last-chance setup guard; a local loopback event should be ready
-        // much sooner, while a driver regression must not leave setup unbounded.
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !read.notified() || !write.notified() {
-            self.driver
-                .as_mut()
-                .unwrap()
-                .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
-                .unwrap();
-            assert!(Instant::now() < deadline, "independent readiness setup timed out");
-        }
-    }
-
-    /// Installs a write waiter and waits for writable readiness before
-    /// measurement.
-    fn deliver_writable(&mut self) {
-        let write = Arc::new(ReadinessWake::default());
-        assert!(
-            poll_write(&self.registration, &Waker::from(Arc::clone(&write))).is_pending(),
-            "write readiness must not be present before writable setup"
-        );
-        self.drive_until_notified(&write, "writable readiness setup timed out");
-    }
-
     /// Runs bounded setup cycles until `wake` fires or the guard reports
     /// `timeout`.
     fn drive_until_notified(&mut self, wake: &ReadinessWake, timeout: &str) {
@@ -211,6 +173,149 @@ impl UdpReadinessState {
 
 impl Drop for UdpReadinessState {
     fn drop(&mut self) {
+        self.driver.take().unwrap().shutdown().unwrap();
+    }
+}
+
+/// Reuses one primary driver while preparing fresh writable UDP registrations
+/// outside the measured window.
+struct WriteReadyState {
+    /// Registers fresh loopback receivers for each measured poll.
+    io: MioContext,
+    /// Holds the current writable registration between setup and measurement.
+    registration: Option<Registered<UdpSocket>>,
+    /// Keeps the primary driver alive and moves into `shutdown()` during
+    /// teardown.
+    driver: Option<MioDriver>,
+}
+
+impl WriteReadyState {
+    /// Starts the primary driver used to stage writable readiness.
+    fn new() -> Self {
+        let (io, driver) = context();
+        Self {
+            io,
+            registration: None,
+            driver: Some(driver),
+        }
+    }
+
+    /// Registers a fresh loopback receiver and waits for writable readiness
+    /// before timing starts.
+    fn prepare_fresh(&mut self) {
+        self.registration.take();
+        let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        self.registration = Some(self.io.register(receiver, Interest::WRITABLE).unwrap());
+
+        let write = Arc::new(ReadinessWake::default());
+        assert!(
+            poll_write(self.registration.as_ref().unwrap(), &Waker::from(Arc::clone(&write))).is_pending(),
+            "write readiness must not be present before writable setup"
+        );
+        // This is a last-chance setup guard; loopback readiness should arrive
+        // sooner, while a driver regression must not leave setup unbounded.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !write.notified() {
+            self.driver
+                .as_mut()
+                .unwrap()
+                .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
+                .unwrap();
+            assert!(Instant::now() < deadline, "writable readiness setup timed out");
+        }
+    }
+}
+
+impl Drop for WriteReadyState {
+    fn drop(&mut self) {
+        self.registration.take();
+        self.driver.take().unwrap().shutdown().unwrap();
+    }
+}
+
+/// Reuses one primary driver and sender while preparing fresh loopback
+/// registrations for independent read and write readiness.
+struct IndependentReadyState {
+    /// Registers fresh loopback receivers for each measured poll pair.
+    io: MioContext,
+    /// Holds the current independently ready registration.
+    registration: Option<Registered<UdpSocket>>,
+    /// Sends setup datagrams to each fresh receiver.
+    sender: StdUdpSocket,
+    /// Keeps the primary driver alive and moves into `shutdown()` during
+    /// teardown.
+    driver: Option<MioDriver>,
+}
+
+impl IndependentReadyState {
+    /// Starts the primary driver and reusable loopback sender.
+    fn new() -> Self {
+        let (io, driver) = context();
+        Self {
+            io,
+            registration: None,
+            sender: StdUdpSocket::bind("127.0.0.1:0").unwrap(),
+            driver: Some(driver),
+        }
+    }
+
+    /// Registers a fresh receiver and delivers read and write readiness before
+    /// timing starts.
+    fn prepare_fresh(&mut self) {
+        self.registration.take();
+        let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        self.sender.connect(receiver.local_addr().unwrap()).unwrap();
+        self.registration = Some(self.io.register(receiver, Interest::READABLE | Interest::WRITABLE).unwrap());
+
+        let read = Arc::new(ReadinessWake::default());
+        let write = Arc::new(ReadinessWake::default());
+        assert!(
+            poll_read(self.registration.as_ref().unwrap(), &Waker::from(Arc::clone(&read)),).is_pending(),
+            "read readiness must not be present before independent setup"
+        );
+        assert!(
+            poll_write(self.registration.as_ref().unwrap(), &Waker::from(Arc::clone(&write)),).is_pending(),
+            "write readiness must not be present before independent setup"
+        );
+        self.sender.send(&[1]).unwrap();
+        // This is a last-chance setup guard; a local loopback event should be
+        // ready sooner, while a driver regression must not leave setup
+        // unbounded.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !read.notified() || !write.notified() {
+            self.driver
+                .as_mut()
+                .unwrap()
+                .execute_cycle(&mut Cycle::new(Duration::from_millis(1)))
+                .unwrap();
+            assert!(Instant::now() < deadline, "independent readiness setup timed out");
+        }
+    }
+
+    /// Drains the setup datagram after a measured poll pair.
+    fn consume(&mut self) {
+        let mut buffer = [0; 1];
+        let mut received = false;
+        loop {
+            match self.registration.as_mut().unwrap().source_mut().unwrap().recv(&mut buffer) {
+                Ok(length) => {
+                    assert_eq!(length, 1);
+                    received = true;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(received, "the benchmark must receive its readiness datagram");
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("UDP readiness fixture failed to receive: {error}"),
+            }
+        }
+    }
+}
+
+impl Drop for IndependentReadyState {
+    fn drop(&mut self) {
+        self.registration.take();
         self.driver.take().unwrap().shutdown().unwrap();
     }
 }
@@ -373,6 +478,40 @@ fn time_repoll_different_waker(state: &RepollState, iterations: u64) -> Duration
     start.elapsed()
 }
 
+/// Times only ready `poll_write_ready` calls, keeping fresh registration and
+/// readiness setup outside the measured window.
+fn time_write_fast_path(state: &mut WriteReadyState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        state.prepare_fresh();
+        let start = Instant::now();
+        let result = poll_write(state.registration.as_ref().unwrap(), Waker::noop());
+        elapsed += start.elapsed();
+        assert!(matches!(black_box(result), Poll::Ready(Ok(()))));
+        state.registration.take();
+    }
+    elapsed
+}
+
+/// Times only ready read and write polls, keeping fresh registration and
+/// readiness setup outside the measured window.
+fn time_independent_read_write(state: &mut IndependentReadyState, iterations: u64) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..iterations {
+        state.prepare_fresh();
+        let registration = state.registration.as_ref().unwrap();
+        let start = Instant::now();
+        let read = poll_read(registration, Waker::noop());
+        let write = poll_write(registration, Waker::noop());
+        elapsed += start.elapsed();
+        assert!(matches!(black_box(read), Poll::Ready(Ok(()))));
+        assert!(matches!(black_box(write), Poll::Ready(Ok(()))));
+        state.consume();
+        state.registration.take();
+    }
+    elapsed
+}
+
 #[metabench::benchmark(READ_READY_FAST_PATH, READ_GROUP, "ready_fast_path")]
 #[bench::state(read_fast_path_state())]
 fn read_ready_fast_path<S: Borrow<UdpReadinessState>>(state: S) -> (ReadinessPoll, S) {
@@ -406,17 +545,18 @@ fn read_repoll_different_waker<S: Borrow<RepollState>>(state: S) -> (ReadinessPo
 
 #[metabench::benchmark(WRITE_READY_FAST_PATH, WRITE_GROUP, "ready_fast_path")]
 #[bench::state(write_fast_path_state())]
-fn write_ready_fast_path<S: Borrow<UdpReadinessState>>(state: S) -> (ReadinessPoll, S) {
-    let result = poll_write(&state.borrow().registration, Waker::noop());
+fn write_ready_fast_path<S: Borrow<WriteReadyState>>(state: S) -> (ReadinessPoll, S) {
+    let result = poll_write(state.borrow().registration.as_ref().unwrap(), Waker::noop());
     (result, state)
 }
 
 #[metabench::benchmark(INDEPENDENT_READ_WRITE, INDEPENDENT_GROUP, "poll_both")]
 #[bench::state(independent_state())]
-fn independent_read_write<S: Borrow<UdpReadinessState>>(state: S) -> (ReadinessPoll, ReadinessPoll, S) {
+fn independent_read_write<S: Borrow<IndependentReadyState>>(state: S) -> (ReadinessPoll, ReadinessPoll, S) {
     let state_ref = state.borrow();
-    let read = poll_read(&state_ref.registration, Waker::noop());
-    let write = poll_write(&state_ref.registration, Waker::noop());
+    let registration = state_ref.registration.as_ref().unwrap();
+    let read = poll_read(registration, Waker::noop());
+    let write = poll_write(registration, Waker::noop());
     (read, write, state)
 }
 
@@ -427,10 +567,10 @@ fn read_fast_path_state() -> Box<UdpReadinessState> {
     state
 }
 
-/// Builds metabench or batched Criterion state with write readiness delivered.
-fn write_fast_path_state() -> Box<UdpReadinessState> {
-    let mut state = Box::new(UdpReadinessState::new(Interest::WRITABLE));
-    state.deliver_writable();
+/// Builds metabench state with write readiness delivered.
+fn write_fast_path_state() -> Box<WriteReadyState> {
+    let mut state = Box::new(WriteReadyState::new());
+    state.prepare_fresh();
     state
 }
 
@@ -449,11 +589,10 @@ fn different_waker_state() -> RepollState {
     state
 }
 
-/// Builds metabench or batched Criterion state with independent read and write
-/// readiness delivered.
-fn independent_state() -> Box<UdpReadinessState> {
-    let mut state = Box::new(UdpReadinessState::new(Interest::READABLE | Interest::WRITABLE));
-    state.deliver_independent();
+/// Builds metabench state with independent read and write readiness delivered.
+fn independent_state() -> Box<IndependentReadyState> {
+    let mut state = Box::new(IndependentReadyState::new());
+    state.prepare_fresh();
     state
 }
 
@@ -461,56 +600,44 @@ fn independent_state() -> Box<UdpReadinessState> {
 fn criterion_benchmarks(criterion: &mut Criterion) {
     let mut read = criterion.benchmark_group(READ_GROUP);
     let mut ready = UdpReadinessState::new(Interest::READABLE);
-    read.bench_function(READ_READY_FAST_PATH.benchmark_name(), |bencher| {
+    read.bench_function(BenchmarkId::new(READ_READY_FAST_PATH.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| time_read_fast_path(black_box(&mut ready), iterations));
     });
     drop(ready);
 
     let mut pending = PendingState::new();
-    read.bench_function(READ_PENDING_INSTALL_WAKER.benchmark_name(), |bencher| {
+    read.bench_function(BenchmarkId::new(READ_PENDING_INSTALL_WAKER.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| time_pending_install_waker(black_box(&mut pending), iterations));
     });
     drop(pending);
 
     let same = RepollState::new();
-    read.bench_function(READ_REPOLL_SAME_WAKER.benchmark_name(), |bencher| {
+    read.bench_function(BenchmarkId::new(READ_REPOLL_SAME_WAKER.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| time_repoll_same_waker(black_box(&same), iterations));
     });
     drop(same);
 
     let different = RepollState::new();
-    read.bench_function(READ_REPOLL_DIFFERENT_WAKER.benchmark_name(), |bencher| {
+    read.bench_function(BenchmarkId::new(READ_REPOLL_DIFFERENT_WAKER.benchmark_name(), "state"), |bencher| {
         bencher.iter_custom(|iterations| time_repoll_different_waker(black_box(&different), iterations));
     });
     drop(different);
     read.finish();
 
     let mut write = criterion.benchmark_group(WRITE_GROUP);
-    write.bench_function(WRITE_READY_FAST_PATH.benchmark_name(), |bencher| {
-        bencher.iter_batched_ref(
-            write_fast_path_state,
-            |state| {
-                let result = poll_write(&state.registration, Waker::noop());
-                assert!(matches!(black_box(result), Poll::Ready(Ok(()))));
-            },
-            criterion::BatchSize::PerIteration,
-        );
+    let mut write_ready = WriteReadyState::new();
+    write.bench_function(BenchmarkId::new(WRITE_READY_FAST_PATH.benchmark_name(), "state"), |bencher| {
+        bencher.iter_custom(|iterations| time_write_fast_path(black_box(&mut write_ready), iterations));
     });
+    drop(write_ready);
     write.finish();
 
     let mut independent = criterion.benchmark_group(INDEPENDENT_GROUP);
-    independent.bench_function(INDEPENDENT_READ_WRITE.benchmark_name(), |bencher| {
-        bencher.iter_batched_ref(
-            independent_state,
-            |state| {
-                let read = poll_read(&state.registration, Waker::noop());
-                let write = poll_write(&state.registration, Waker::noop());
-                assert!(matches!(black_box(read), Poll::Ready(Ok(()))));
-                assert!(matches!(black_box(write), Poll::Ready(Ok(()))));
-            },
-            criterion::BatchSize::PerIteration,
-        );
+    let mut independent_ready = IndependentReadyState::new();
+    independent.bench_function(BenchmarkId::new(INDEPENDENT_READ_WRITE.benchmark_name(), "state"), |bencher| {
+        bencher.iter_custom(|iterations| time_independent_read_write(black_box(&mut independent_ready), iterations));
     });
+    drop(independent_ready);
     independent.finish();
 }
 

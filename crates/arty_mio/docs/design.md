@@ -32,15 +32,19 @@ Every Arty worker gets its own driver. One driver services registrations of one 
 
 ## Context and Arty workers
 
-`MioContext` is a cloneable, `ThreadAware` handle that is associated with a single driver.
-Any new registrations created through a context are bound to the associated driver.
+`MioContext` is a cloneable, `ThreadAware` handle with shared worker-driver
+lookup and a retained driver fallback. Registration checks the calling thread's
+active driver first. It uses the retained driver only when the calling thread
+has no initialized driver.
 
-The driver association is updated whenever the context is relocated to a new thread,
-always referencing the driver instance local to the new thread.
+Relocation uses a nonblocking lookup for the destination worker's driver. The
+context keeps its prior retained driver if the destination has no initialized
+driver or if the lookup is contended.
 
-If the new thread does not have an associated driver, the `MioContext` keeps its old
-association. This is an unlikely edge case but may happen if the new thread is from a
-different instance of the Arty runtime that has not registered `arty_mio`.
+Arty initializes each worker driver lazily when that worker first requests
+`Io::context::<MioContext>`. A `MioContext` relocated to another worker in the
+same runtime can therefore use its retained fallback until that destination
+worker requests `MioContext`.
 
 ## Source ownership
 
@@ -49,6 +53,12 @@ a `Registered<S>` that wraps the source with its registration metadata.
 
 The owner of the registration can borrow the source to perform I/O operations on it.
 The source and any associated I/O resources are released when the owner drops the registration.
+
+Errors that occur while creating a registration are non-fatal. Native
+registration I/O errors and token exhaustion return `RegisterError` without
+failing the driver. Fatal post-registration driver or bookkeeping failures
+record a driver failure and terminate the Arty runtime. These failures include
+native source deregistration errors when the owner drops a `Registered<S>`.
 
 ## Readiness contract
 

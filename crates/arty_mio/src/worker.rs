@@ -31,8 +31,6 @@ pub(crate) struct ContextState {
     workers: Mutex<HashMap<ThreadId, Arc<WorkerState>>>,
     /// Receives context and driver lifecycle events.
     sink: Sink,
-    /// Elects one emitter for an unattached-context failure.
-    attachment_failure_reported: AtomicBool,
 }
 
 impl ContextState {
@@ -41,7 +39,6 @@ impl ContextState {
         Self {
             workers: Mutex::new(HashMap::new()),
             sink,
-            attachment_failure_reported: AtomicBool::new(false),
         }
     }
 
@@ -50,19 +47,9 @@ impl ContextState {
         &self.sink
     }
 
-    /// Reports the first unattached-context failure.
+    /// Reports an unattached-context failure.
     pub(crate) fn report_attachment_failure(&self, error: &crate::RegisterError) {
-        // This flag only elects an emitter. The winner uses its own error and the
-        // existing sink, while losers neither await nor observe winner-owned
-        // data. Relaxed ordering is sufficient, and `true` does not mean that
-        // telemetry emission has completed.
-        if self
-            .attachment_failure_reported
-            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            telemetry::report_context_attachment_failed(&self.sink, error);
-        }
+        telemetry::report_context_attachment_failed(&self.sink, error);
     }
 
     /// Finds the active driver for a worker thread.
@@ -121,8 +108,6 @@ pub(crate) struct WorkerState {
     failure: Mutex<Option<WorkerFailure>>,
     /// Receives source-operation failure events.
     sink: Sink,
-    /// Elects one registration-failure event.
-    registration_failure_reported: AtomicBool,
     /// Elects one deregistration-failure event.
     deregistration_failure_reported: AtomicBool,
 }
@@ -139,7 +124,6 @@ impl WorkerState {
             registrations_idle: Condvar::new(),
             failure: Mutex::new(None),
             sink,
-            registration_failure_reported: AtomicBool::new(false),
             deregistration_failure_reported: AtomicBool::new(false),
         }
     }
@@ -373,16 +357,23 @@ impl WorkerState {
         self.failure.lock().take()
     }
 
-    /// Reports the first source failure for one operation.
+    /// Reports a native source operation failure.
     pub(crate) fn report_source_failure(&self, operation: SourceOperation, error: &(dyn std::error::Error + 'static)) {
-        let reported = match operation {
-            SourceOperation::Registration => &self.registration_failure_reported,
-            SourceOperation::Deregistration => &self.deregistration_failure_reported,
-        };
-        // This gate has the election-only semantics documented in
-        // `report_attachment_failure`; a successful update does not publish
-        // telemetry completion.
-        if reported.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        match operation {
+            SourceOperation::Registration => {
+                telemetry::report_source_operation_failed(&self.sink, operation, error);
+                return;
+            }
+            SourceOperation::Deregistration => {}
+        }
+
+        // This gate only elects one emitter. A successful update does not
+        // publish telemetry completion, so relaxed ordering is sufficient.
+        if self
+            .deregistration_failure_reported
+            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
             telemetry::report_source_operation_failed(&self.sink, operation, error);
         }
     }

@@ -173,7 +173,7 @@ pending waiters. Readiness polling consumes an existing signal before it checks
 closure. A task can therefore observe one signal recorded before shutdown, but
 later polls return `RegistrationClosed`.
 
-## First-cause failure retention and telemetry deduplication
+## First-cause failure retention and telemetry
 
 Failures that cannot return directly to a caller go into one first-cause slot
 on worker state. This includes deregistration failures and secondary poll
@@ -181,12 +181,12 @@ failures. The first writer wins. A worker cycle or shutdown removes and returns
 the retained cause, and the code wakes the Arty worker when a failure first
 enters the slot.
 
-Attachment, registration, and deregistration diagnostics use one-shot atomic
-gates to limit repeated telemetry. These gates elect an emitter; they do not
-publish telemetry completion. Relaxed ordering is sufficient because each
-winner emits from its own error and the shared sink. Driver lifecycle state
-also records when a failure was reported so one failure does not appear during
-both a cycle and shutdown.
+Registration and attachment diagnostics emit for every failed attempt.
+Deregistration diagnostics use a one-shot atomic gate to limit repeated
+telemetry. The gate elects an emitter; it does not publish telemetry completion.
+Relaxed ordering is sufficient because the winner emits from its own error and
+the shared sink. Driver lifecycle state also records when a failure was
+reported so one failure does not appear during both a cycle and shutdown.
 
 ## Secondary startup and shutdown choreography
 
