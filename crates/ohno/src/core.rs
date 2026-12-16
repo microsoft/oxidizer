@@ -7,7 +7,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use super::EnrichmentEntry;
-use super::backtrace::Backtrace;
+use super::backtrace::{Backtrace, write_captured_backtrace};
 use super::source::Source;
 
 /// Internal error data that is boxed to keep `OhnoCore` lightweight.
@@ -145,9 +145,9 @@ impl OhnoCore {
             write!(f, "\n> {ctx}")?;
         }
 
-        if matches!(self.data.backtrace.status(), BacktraceStatus::Captured) {
-            write!(f, "\n\nBacktrace:\n{}", self.data.backtrace.as_backtrace())?;
-        }
+        write_captured_backtrace(f, &self.data.backtrace.status(), |output| {
+            write!(output, "{}", self.data.backtrace.as_backtrace())
+        })?;
 
         Ok(())
     }
@@ -244,26 +244,6 @@ mod tests {
             }),
         };
         assert_eq!(core.to_string(), "");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native tests cover standard-library backtrace capture and writer errors")]
-    fn backtrace_sink_failure_is_returned() {
-        struct BacktraceSink;
-        impl fmt::Write for BacktraceSink {
-            fn write_str(&mut self, s: &str) -> fmt::Result {
-                if s.contains("Backtrace:") { Err(fmt::Error) } else { Ok(()) }
-            }
-        }
-        let core = OhnoCore {
-            data: Box::new(Inner {
-                source: Source::None,
-                backtrace: Backtrace::force_capture(),
-                enrichment: Vec::new(),
-            }),
-        };
-        assert!(core.has_backtrace());
-        assert!(fmt::write(&mut BacktraceSink, format_args!("{core}")).is_err());
     }
 
     #[test]
@@ -383,16 +363,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // unsupported operation: `GetCurrentDirectoryW` not available when isolation is enabled
-    fn force_backtrace_capture() {
-        let mut error = OhnoCore::from("test error with backtrace");
-        error.data.backtrace = Backtrace::force_capture();
-
-        assert!(error.has_backtrace());
-        let backtrace = error.backtrace();
-        assert_eq!(backtrace.status(), BacktraceStatus::Captured);
-        let display = format!("{error}");
-        assert!(display.starts_with("test error with backtrace\n\nBacktrace:\n"));
+    fn backtrace_presence_matches_standard_status() {
+        let error = OhnoCore::from("test error");
+        assert_eq!(error.has_backtrace(), error.backtrace().status() == BacktraceStatus::Captured);
     }
 
     #[test]

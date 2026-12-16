@@ -49,6 +49,8 @@ mod response_body;
 mod route;
 mod service_definition;
 mod service_method;
+#[cfg(test)]
+mod test_proto;
 
 #[doc(inline)]
 pub use binding::Binding;

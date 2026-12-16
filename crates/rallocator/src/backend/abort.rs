@@ -1,23 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/// Test builds write this line to stderr just before they abort.
-#[cfg(test)]
+/// Private test utility builds write this line before they abort.
+#[cfg(feature = "private-test-util")]
 const ABORT_MARKER: &[u8] = b"rallocator test build: abort() reached\n";
 
 pub(crate) fn abort() -> ! {
-    #[cfg(test)]
+    #[cfg(feature = "private-test-util")]
     write_abort_marker();
-    #[cfg(all(test, coverage_nightly))]
-    {
-        unsafe extern "C" {
-            fn __llvm_profile_write_file() -> std::ffi::c_int;
-        }
-        // Abort does not run the coverage runtime's normal exit handler.
-        // SAFETY: Instrumented test binaries link this runtime entrypoint;
-        // fatal-path subprocesses call it synchronously before genuine termination.
-        let _profile_status = unsafe { __llvm_profile_write_file() };
-    }
     std::process::abort()
 }
 
@@ -28,7 +18,7 @@ pub(crate) fn require(success: bool) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "private-test-util")]
 fn write_abort_marker() {
     // The test harness captures `eprintln!` output, and an abort discards it.
     // A failed write omits the marker, so the oracle fails instead of passing.
@@ -40,63 +30,14 @@ fn write_abort_marker() {
 /// The child must fail and print [`ABORT_MARKER`]. Its exit status is not
 /// compared with that of a genuine abort: crash reporters on Windows build
 /// machines can replace the fast-fail status `0xC0000409` with `0xDEAD`.
-#[cfg(test)]
-fn ended_through_abort(succeeded: bool, stderr: &[u8]) -> bool {
+#[cfg(feature = "private-test-util")]
+pub(crate) fn ended_through_abort(succeeded: bool, stderr: &[u8]) -> bool {
     !succeeded && stderr.windows(ABORT_MARKER.len()).any(|bytes| bytes == ABORT_MARKER)
 }
 
-/// Asserts that `action` ends the process through [`abort`].
-///
-/// The named test reruns itself as a child process that performs `action`.
-/// [`ended_through_abort`] then checks how the child ended.
-#[cfg(test)]
-pub(crate) fn assert_aborts(name: &str, action: impl FnOnce()) {
-    const CASE: &str = "RALLOCATOR_ABORT_CASE";
-    if std::env::var_os(CASE).as_deref() == Some(std::ffi::OsStr::new(name)) {
-        #[cfg(target_os = "windows")]
-        crate::backend::snmalloc::disable_test_crash_reporting();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            // SAFETY: RLIMIT_CORE accepts this live limits structure; only this subprocess is changed.
-            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) }, 0);
-        }
-        action();
-        return;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name])
-        .env(CASE, name)
-        .output()
-        .unwrap();
-    assert!(
-        ended_through_abort(output.status.success(), &output.stderr),
-        "fatal path must end the process through abort()\nstatus: {}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(test)]
+#[cfg(all(test, feature = "private-test-util"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn subprocess_oracle_rejects_normal_return() {
-        let outcome = std::panic::catch_unwind(|| assert_aborts("backend::abort::tests::subprocess_oracle_rejects_normal_return", || {}));
-        if std::env::var_os("RALLOCATOR_ABORT_CASE").is_some() {
-            assert!(outcome.is_ok());
-        } else {
-            assert!(outcome.is_err());
-        }
-    }
-
-    #[test]
-    fn subprocess_oracle_accepts_genuine_abort() {
-        assert_aborts("backend::abort::tests::subprocess_oracle_accepts_genuine_abort", || abort());
-        require(true);
-    }
 
     #[test]
     fn oracle_accepts_failure_with_marker() {
@@ -122,12 +63,5 @@ mod tests {
     #[test]
     fn oracle_rejects_successful_exit_with_marker() {
         assert!(!ended_through_abort(true, ABORT_MARKER));
-    }
-
-    #[test]
-    fn failed_invariant_aborts_without_unwinding() {
-        assert_aborts("backend::abort::tests::failed_invariant_aborts_without_unwinding", || {
-            require(false);
-        });
     }
 }

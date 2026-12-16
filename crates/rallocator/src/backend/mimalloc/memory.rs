@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn empty_arena_search_has_no_rotation_division() {
-        assert_eq!(arena_order(0, usize::MAX).collect::<Vec<_>>(), []);
+        assert!(arena_order(0, usize::MAX).next().is_none());
     }
 
     #[test]

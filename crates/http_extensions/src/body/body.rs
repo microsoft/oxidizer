@@ -151,15 +151,15 @@ impl Body for StreamingBody {
 ///
 /// async fn download_to_file(
 ///     body: HttpBody,
-///     output_file: &mut std::fs::File,
+///     output: &mut impl std::io::Write,
 /// ) -> Result<(), HttpError> {
 ///     // Convert the response into a stream.
 ///     let mut stream = body.into_data_stream();
 ///
 ///     // Process each chunk when it arrives.
 ///     while let Some(mut data) = stream.try_next().await? {
-///         // Write the chunk to the output file. BytesView implements Read.
-///         std::io::copy(&mut data, output_file)?;
+///         // Write the chunk to the output. This can also be a `std::fs::File`.
+///         std::io::copy(&mut data, output)?;
 ///     }
 ///
 ///     Ok(())
@@ -168,10 +168,9 @@ impl Body for StreamingBody {
 /// # #[cfg(feature = "test-util")]
 /// # #[tokio::main]
 /// # async fn main() {
-/// #     let path = std::env::temp_dir().join("http_extensions_doctest");
-/// #     let mut file = std::fs::File::create(&path).unwrap();
-/// #     download_to_file(HttpBodyBuilder::new_fake().text("test"), &mut file).await.unwrap();
-/// #     std::fs::remove_file(path).ok();
+/// #     let mut output = Vec::new();
+/// #     download_to_file(HttpBodyBuilder::new_fake().text("test"), &mut output).await.unwrap();
+/// #     assert_eq!(output, b"test");
 /// # }
 /// ```
 ///
