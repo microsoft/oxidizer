@@ -12,7 +12,17 @@ This guide is the repository's test policy. Within its scope it takes precedence
 
 Code that performs I/O or system calls, reads clocks, or uses randomness must support controlled test doubles through an abstraction ([M-MOCKABLE-SYSCALLS](https://microsoft.github.io/rust-guidelines/guidelines/libs/resilience/#M-MOCKABLE-SYSCALLS)). When no existing abstraction controls a dependency, recommend adding one.
 
-Expose test-only public APIs only when they provide customer-useful fakes behind a non-default `test-util` feature. Keep internal mocks private. Use `#[cfg(test)]` for unit tests, `private-test-util` in a private implementation crate, or an unpublished testing crate for a public package. Do not expand the public API for internal testing needs alone.
+A private crate is always private API. A crate is private when it has `publish = false`, or when its documentation defines its API as internal-only. This remains true when the crate is published so that a public facade crate can re-export parts of it.
+
+Use these rules to expose test support:
+
+- A public API crate exposes a non-default `test-util` feature only for customer-facing fakes that help users test their own code. The crate must not expand its API only to support its own integration tests.
+- A separate `publish = false` crate such as `foo_testing` hosts shared internal integration-test helpers that do not depend on the public crate under test. Add that crate only as a dev-dependency. Its whole API is private test-only API, so it does not need a feature gate.
+- A private implementation crate hosts shared internal fixtures that depend on the public crate under test. Gate those fixtures behind `private-test-util` to avoid a dependency cycle.
+- A private API crate can expose shared internal helpers as `pub` items behind a non-default `private-test-util` feature. A dedicated `publish = false` testing-only crate can expose those helpers directly.
+- Unit-test mocks stay in `#[cfg(test)]` in every crate.
+
+Do not expand a public crate's API only for its own tests. These crate boundaries keep public customer support separate from private test support.
 
 Conditionally compiled test-only code must not change what unconditionally compiled production code does.
 
@@ -200,16 +210,20 @@ Do not require a full pipeline to test a utility; call the utility directly with
 
 ### Test helpers
 
-Expose a public customer-facing fake behind a non-default `test-util` feature only when customers benefit from it. Keep internal mocks private:
+A private crate is always private API. A crate is private when it has `publish = false`, or when its documentation defines its API as internal-only. This remains true when the crate is published so that a public facade crate can re-export parts of it. A published crate that users are meant to use directly is a public API crate.
 
-- Use `#[cfg(test)]` for internal unit-test mocks.
-- Host shared internal fixtures that depend on the crate under test in the implementation package behind `private-test-util`. This avoids a dependency cycle.
-- For shared internal fixtures that do not depend on the crate under test, use a separate `publish = false` testing package for a public package.
-- For shared internal fixtures that do not depend on the crate under test, use `private-test-util` for a private package.
+Apply these rules:
 
-Do not expand a public package's API only to support its integration tests. Do not compile a shared helper module under `tests/` into multiple integration test binaries.
+- A public API crate exposes a non-default `test-util` feature only for customer-facing fakes. These fakes help users test their own code. Do not expand this crate's public API only to support its own integration tests.
+- A separate `publish = false` crate such as `foo_testing` hosts shared internal integration-test helpers that do not depend on the public crate under test. Add that crate only as a dev-dependency. Its whole API is private test-only API, so it does not need a feature gate.
+- A private implementation crate hosts shared internal fixtures that depend on the public crate under test. Expose those fixtures as `pub` items behind a non-default `private-test-util` feature. This avoids a dependency cycle.
+- A private API crate can expose shared internal test helpers as `pub` items behind a non-default `private-test-util` feature. Its `pub` items are still private API.
+- A dedicated `publish = false` testing-only crate such as `foo_testing` can expose its test helpers directly without a feature gate.
+- Unit-test mocks stay in `#[cfg(test)]` in every crate.
 
-Markers: test-only `pub` items outside `#[cfg(test)]`, `default =` in `[features]`.
+Do not compile a shared helper module under `tests/` into multiple integration test binaries. Use a shared support crate instead.
+
+Markers: Expected: customer-facing fakes behind a non-default `test-util` feature on a public API crate, `pub` test helpers in a `publish = false` testing-only crate, or `pub` helpers behind `private-test-util` on a private API crate. Violations: other test-only `pub` items on a public API crate outside `#[cfg(test)]`, or test features enabled by `default =` in `[features]`.
 
 ### Runtime
 
