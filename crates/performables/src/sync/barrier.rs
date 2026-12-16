@@ -371,6 +371,39 @@ mod tests {
                 .is_pending()
         );
     }
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        for leader in [false, true] {
+            let barrier = super::Barrier::<Sync>::new(2);
+            if leader {
+                barrier.raw.phase.lock().unwrap().arrived = 1;
+            }
+            let accesses = capture.count(RecordedKind::BarrierAccess);
+            let releases = capture.count(RecordedKind::BarrierRelease);
+            let contentions = capture.count(RecordedKind::BarrierContention);
+            let mut waits = 0;
+            let outcome = barrier.wait_with(|mut phase| {
+                waits += 1;
+                phase.arrived = 0;
+                phase.generation = phase.generation.wrapping_add(1);
+                phase
+            });
+            assert_eq!(outcome.is_leader(), leader);
+            assert_eq!(waits, usize::from(!leader));
+            let phase = barrier.raw.phase.lock().unwrap();
+            assert_eq!(phase.arrived, 0);
+            assert_eq!(phase.generation, 1);
+            drop(phase);
+            assert_eq!(capture.count(RecordedKind::BarrierAccess), accesses + 1);
+            assert_eq!(capture.count(RecordedKind::BarrierRelease), releases + usize::from(leader));
+            assert_eq!(capture.count(RecordedKind::BarrierContention), contentions + usize::from(!leader));
+        }
+    }
+
     use std::pin::pin;
     use std::task::Waker;
     use std::time::Duration;

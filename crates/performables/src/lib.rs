@@ -51,5 +51,7 @@ pub mod sync;
 
 mod error;
 mod telemetry;
+#[cfg(test)]
+mod telemetry_test_util;
 
 pub use error::Error;

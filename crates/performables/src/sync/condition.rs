@@ -378,6 +378,27 @@ impl WaitTimeoutOutcome {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn native_timeout_result_controls_access_telemetry_without_parking() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        let capture = crate::telemetry_test_util::EventCapture::new();
+        let condition = super::Condvar::default();
+        let mutex = super::mutex::Mutex::new(47);
+        for timed_out in [false, true] {
+            let guard = mutex.lock();
+            let before_wait = capture.count(RecordedKind::CondvarContention);
+            let before_access = capture.count(RecordedKind::CondvarAccess);
+            let (guard, outcome) = condition.wait_timeout_with(guard, |raw| (raw, timed_out));
+            assert_eq!(*guard, 47);
+            assert_eq!(outcome.timed_out(), timed_out);
+            drop(guard);
+            assert_eq!(capture.count(RecordedKind::CondvarContention), before_wait + 1);
+            assert_eq!(capture.count(RecordedKind::CondvarAccess), before_access + usize::from(!timed_out));
+        }
+    }
+
+    #[test]
     fn notified_wait_does_not_reregister_after_a_generation_wrap() {
         let mutex = super::super::mutex::Mutex::<_, super::Async>::new(47);
         let condition = super::Condvar::<super::Async>::new();
