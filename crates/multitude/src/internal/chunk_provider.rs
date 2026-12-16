@@ -446,12 +446,9 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
             }
         }
         // Bypass the cache for one-shot, non-class, and below-floor chunks.
-        // The acquisition routes make one-shot and non-cacheable-size checks
-        // equivalent in reachable states: oversized chunks are always
-        // one-shot, while normal chunks always have a cacheable class size.
-        // #[gamma::skip(logical.or_remove_left, reason = "all reachable non-cacheable chunks are one-shot, making the alternate guard checks redundant")]
-        // #[gamma::skip(logical.or_remove_right, reason = "all reachable one-shot chunks are non-cacheable, making the alternate guard checks redundant")]
-        // #[gamma::skip(logical.or_to_and, reason = "one-shot and non-cacheable identify the same reachable chunk set, so disjunction and conjunction route identically")]
+        // One-shot acquisition can round to a cacheable footprint, so its
+        // acquisition category must remain distinct from its physical size.
+        // #[gamma::skip(logical.or_remove_right, reason = "Every reachable non-one-shot chunk comes from a cacheable size class, so the removed size check cannot alter its release route")]
         if chunk_ref.is_one_shot() || !is_cacheable_size(total) || total < SizeClass::new(self.cache_class.load(Ordering::Acquire)).bytes()
         {
             self.destroy_and_release(chunk, total);
@@ -927,6 +924,39 @@ mod tests {
         let zero_budget = ChunkProvider::new(Global, ChunkProviderConfig::new(0, 4096));
         expect_error(zero_budget.acquire_oversized(1));
         assert_eq!(zero_budget.bytes_outstanding.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn provider_releases_class_sized_one_shot_without_caching() {
+        let allocator = TrackingBackingAllocator::default();
+        let provider = ChunkProvider::new(allocator.clone(), ChunkProviderConfig::default());
+        let header = Chunk::<TrackingBackingAllocator>::header_size();
+        let word = mem::align_of::<usize>();
+        let payload = (MIN_CHUNK_BYTES - header) / word * word;
+        let minimum = payload - oversized_payload_align_slack();
+
+        assert_eq!(provider.cache_class.load(Ordering::Relaxed), 0);
+        let chunk = provider.acquire_oversized(minimum).unwrap();
+        // SAFETY: acquire_oversized returned a live initialized chunk.
+        let chunk_ref = unsafe { chunk.as_ref() };
+        let total = Chunk::<TrackingBackingAllocator>::footprint(chunk_ref.capacity()).unwrap();
+        assert!(chunk_ref.is_one_shot());
+        assert_eq!(total, SizeClass::ZERO.bytes());
+        assert!(is_cacheable_size(total));
+        assert_eq!(allocator.live.get(), 1);
+        assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), total);
+
+        // SAFETY: this test owns the freshly acquired chunk's sole reference.
+        assert!(unsafe { Chunk::dec_ref(chunk) });
+        // SAFETY: the chunk is uniquely owned by this test and belongs to this provider.
+        unsafe { provider.release(chunk) };
+
+        assert_eq!(allocator.live.get(), 0);
+        assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.bytes_allocated(), 0);
+        assert_eq!(provider.cached_chunks(), 0);
+        assert_eq!(provider.cached_bytes(), 0);
+        assert!(provider.cache.load(Ordering::Relaxed).is_null());
     }
 
     #[cfg(any(test, feature = "stats"))]

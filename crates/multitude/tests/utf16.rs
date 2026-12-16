@@ -105,6 +105,48 @@ mod utf16_string_builder {
     }
 
     #[test]
+    fn try_push_from_str_uses_exact_utf16_spare_capacity() {
+        // One normal chunk is exactly exhausted, so unnecessary UTF-8-sized
+        // growth cannot fit within the byte budget.
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let capacity = text.capacity();
+
+        text.try_push_from_str("💖".repeat(64)).unwrap();
+
+        assert_eq!(text.len(), 128);
+        assert_eq!(text.to_string(), "💖".repeat(64));
+        assert_eq!(text.capacity(), capacity);
+    }
+
+    #[test]
+    fn try_push_from_str_accepts_utf8_length_equal_to_spare_capacity() {
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let capacity = text.capacity();
+
+        text.try_push_from_str("💖".repeat(32)).unwrap();
+
+        assert_eq!(text.len(), 64);
+        assert_eq!(text.capacity(), capacity);
+    }
+
+    #[test]
+    fn try_push_from_str_growth_failure_leaves_text_unchanged() {
+        let arena = Arena::builder().byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(128);
+        let prefix = "A".repeat(64);
+        text.try_push_from_str(&prefix).unwrap();
+        let capacity = text.capacity();
+
+        assert!(text.try_push_from_str("💖".repeat(33)).is_err());
+
+        assert_eq!(text.len(), 64);
+        assert_eq!(text.to_string(), prefix);
+        assert_eq!(text.capacity(), capacity);
+    }
+
+    #[test]
     fn truncate_and_clear() {
         let arena = Arena::new();
         let mut s = arena.alloc_utf16_string();

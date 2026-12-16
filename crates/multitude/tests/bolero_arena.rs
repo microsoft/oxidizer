@@ -796,47 +796,37 @@ mod bolero_allocator_resize {
                         )
                         .unwrap();
                         let zeroed = matches!(*op, ResizeOp::GrowZeroed { .. });
-                        let result = if zeroed {
+                        let grown = if zeroed {
                             // SAFETY: block owns its current layout and new is
                             // larger.
-                            unsafe { Allocator::grow_zeroed(&allocator, block.pointer, block.layout, new) }
+                            unsafe { Allocator::grow_zeroed(&allocator, block.pointer, block.layout, new) }.unwrap()
                         } else {
                             // SAFETY: block owns its current layout and new is
                             // larger.
-                            unsafe { Allocator::grow(&allocator, block.pointer, block.layout, new) }
+                            unsafe { Allocator::grow(&allocator, block.pointer, block.layout, new) }.unwrap()
                         };
-                        match result {
-                            Ok(grown) => {
-                                let old_bytes = block.bytes.clone();
-                                let old_size = old_bytes.len();
-                                block.pointer = grown.cast();
-                                block.layout = new;
-                                block.bytes.resize(new.size(), 0);
-                                let inspected_size = if zeroed { new.size() } else { old_size };
-                                // SAFETY: `grow` preserves the old initialized prefix.
-                                // `grow_zeroed` additionally initializes the extension.
-                                let actual = unsafe { core::slice::from_raw_parts(grown.as_ptr().cast::<u8>(), inspected_size) };
-                                assert_eq!(&actual[..old_size], old_bytes);
-                                if zeroed {
-                                    assert!(actual[old_size..].iter().all(|&byte| byte == 0));
-                                } else {
-                                    // The allocator does not promise values in a
-                                    // nonzeroed extension. Initialize that part
-                                    // before the model observes it again.
-                                    // SAFETY: grown contains a writable extension
-                                    // after old_size.
-                                    unsafe {
-                                        grown.cast::<u8>().as_ptr().add(old_size).write_bytes(0xA5, new.size() - old_size);
-                                    }
-                                    block.bytes[old_size..].fill(0xA5);
-                                }
+                        let old_bytes = block.bytes.clone();
+                        let old_size = old_bytes.len();
+                        block.pointer = grown.cast();
+                        block.layout = new;
+                        block.bytes.resize(new.size(), 0);
+                        let inspected_size = if zeroed { new.size() } else { old_size };
+                        // SAFETY: `grow` preserves the old initialized prefix.
+                        // `grow_zeroed` additionally initializes the extension.
+                        let actual = unsafe { core::slice::from_raw_parts(grown.as_ptr().cast::<u8>(), inspected_size) };
+                        assert_eq!(&actual[..old_size], old_bytes);
+                        if zeroed {
+                            assert!(actual[old_size..].iter().all(|&byte| byte == 0));
+                        } else {
+                            // The allocator does not promise values in a
+                            // nonzeroed extension. Initialize that part
+                            // before the model observes it again.
+                            // SAFETY: grown contains a writable extension
+                            // after old_size.
+                            unsafe {
+                                grown.cast::<u8>().as_ptr().add(old_size).write_bytes(0xA5, new.size() - old_size);
                             }
-                            Err(_) => {
-                                // SAFETY: a failed allocator resize retains the
-                                // original allocation and layout.
-                                let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), block.layout.size()) };
-                                assert_eq!(actual, block.bytes);
-                            }
+                            block.bytes[old_size..].fill(0xA5);
                         }
                     }
                     ResizeOp::Shrink { index, amount } => {
@@ -849,24 +839,14 @@ mod bolero_allocator_resize {
                         let new = Layout::from_size_align(new_size, block.layout.align()).unwrap();
                         // SAFETY: block owns the old layout and new is not
                         // larger.
-                        let shrunk = unsafe { Allocator::shrink(&allocator, block.pointer, block.layout, new) };
-                        match shrunk {
-                            Ok(shrunk) => {
-                                block.pointer = shrunk.cast();
-                                block.layout = new;
-                                block.bytes.truncate(new.size());
-                                // SAFETY: shrink returns at least new.size()
-                                // preserved bytes.
-                                let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), new.size()) };
-                                assert_eq!(actual, block.bytes);
-                            }
-                            Err(_) => {
-                                // SAFETY: a failed shrink retains the original
-                                // allocation and initialized bytes.
-                                let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), block.layout.size()) };
-                                assert_eq!(actual, block.bytes);
-                            }
-                        }
+                        let shrunk = unsafe { Allocator::shrink(&allocator, block.pointer, block.layout, new) }.unwrap();
+                        block.pointer = shrunk.cast();
+                        block.layout = new;
+                        block.bytes.truncate(new.size());
+                        // SAFETY: shrink returns at least new.size()
+                        // preserved bytes.
+                        let actual = unsafe { core::slice::from_raw_parts(block.pointer.as_ptr(), new.size()) };
+                        assert_eq!(actual, block.bytes);
                     }
                     ResizeOp::Drop { index } => {
                         if !blocks.is_empty() {
@@ -885,6 +865,42 @@ mod bolero_allocator_resize {
                 unsafe { allocator.deallocate(block.pointer, block.layout) };
             }
         });
+    }
+
+    /// Verifies that controlled resize failures retain the caller's original
+    /// allocation and initialized bytes.
+    #[test]
+    fn failed_resizes_preserve_original_allocation() {
+        let arena = Arena::builder().byte_budget(512).with_capacity(512).build();
+        let allocator = &arena;
+        let old = Layout::from_size_align(16, 1).unwrap();
+        let pointer = allocator.allocate(old).unwrap().cast::<u8>();
+        let expected = [0x71; 16];
+        // SAFETY: `pointer` identifies writable storage for `old.size()` bytes.
+        unsafe { pointer.as_ptr().copy_from_nonoverlapping(expected.as_ptr(), expected.len()) };
+
+        let grown = Layout::from_size_align(9000, 1).unwrap();
+        // SAFETY: `pointer` was allocated from `allocator` with `old`. The byte
+        // budget makes the replacement allocation fail without consuming it.
+        _ = unsafe { Allocator::grow(&allocator, pointer, old, grown) }.unwrap_err();
+        // SAFETY: a failed grow retains `pointer` and all initialized bytes.
+        assert_eq!(unsafe { core::slice::from_raw_parts(pointer.as_ptr(), old.size()) }, expected);
+
+        // SAFETY: `pointer` was retained by the failed grow with `old`. The byte
+        // budget makes the replacement zeroed allocation fail without consuming it.
+        _ = unsafe { Allocator::grow_zeroed(&allocator, pointer, old, grown) }.unwrap_err();
+        // SAFETY: a failed grow retains `pointer` and all initialized bytes.
+        assert_eq!(unsafe { core::slice::from_raw_parts(pointer.as_ptr(), old.size()) }, expected);
+
+        let realigned = Layout::from_size_align(8, 32 * 1024).unwrap();
+        // SAFETY: `pointer` still has layout `old`. The stricter unsupported
+        // alignment forces reallocation, which must fail and retain `pointer`.
+        _ = unsafe { Allocator::shrink(&allocator, pointer, old, realigned) }.unwrap_err();
+        // SAFETY: the failed shrink retains `pointer` and all original bytes.
+        assert_eq!(unsafe { core::slice::from_raw_parts(pointer.as_ptr(), old.size()) }, expected);
+
+        // SAFETY: all failed resize attempts retained `pointer` with layout `old`.
+        unsafe { allocator.deallocate(pointer, old) };
     }
 }
 

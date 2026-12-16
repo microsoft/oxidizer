@@ -397,15 +397,14 @@ impl<'a, A: Allocator + Clone> Utf16String<'a, A> {
     /// ```
     pub fn try_push_from_str(&mut self, s: impl AsRef<str>) -> Result<(), AllocError> {
         let s = s.as_ref();
-        // #[gamma::skip(arith.sub_to_add, reason = "Changing the spare-capacity estimate only changes where the subsequent extension performs its equivalent growth")]
         let spare = self.capacity() - self.len();
-        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.le_to_ge, relational.le_to_lt, reason = "UTF-8 byte length is an upper bound on UTF-16 code units, so either estimate is sufficient and mutations only change reserve timing")]
+        // #[gamma::skip(cond.always_false, relational.le_to_lt, reason = "A valid UTF-16 encoding never needs more units than UTF-8 bytes, so computing exact units instead of the byte bound at or below spare still reaches the same no-growth path")]
         let additional = if s.len() <= spare {
             s.len()
         } else {
             s.chars().map(char::len_utf16).sum()
         };
-        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.gt_to_ge, relational.gt_to_lt, reason = "The following per-character extensions reserve on demand, so this pre-reservation only changes allocation timing")]
+        // #[gamma::skip(cond.always_true, relational.gt_to_ge, reason = "try_reserve is a no-op when its additional count already fits in spare capacity")]
         if additional > spare {
             self.inner.try_reserve(additional)?;
         }
@@ -1656,9 +1655,11 @@ mod tests {
     fn transcodes_supplementary_characters_with_exact_spare_capacity() {
         let arena = Arena::new();
         let mut text = arena.alloc_utf16_string_with_capacity(3);
+        let capacity = text.capacity();
         text.push_from_str("A😀");
 
         assert_eq!(text.to_string(), "A😀");
         assert_eq!(text.len(), 3);
+        assert_eq!(text.capacity(), capacity);
     }
 }
