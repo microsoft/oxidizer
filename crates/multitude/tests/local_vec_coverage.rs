@@ -84,9 +84,9 @@ fn fallible_growth_preserves_values_and_reports_allocation_failure() {
     let arena = LocalArena::new_in(FailingAllocator::new(0));
     let mut values = arena.alloc_vec::<u8>();
 
-    assert!(values.try_push(1).is_err());
-    assert!(values.try_reserve_exact(4).is_err());
-    assert!(values.try_extend_from_slice([1, 2]).is_err());
+    assert!(values.try_push(1).unwrap_err().is_allocator_failure());
+    assert!(values.try_reserve_exact(4).unwrap_err().is_allocator_failure());
+    assert!(values.try_extend_from_slice([1, 2]).unwrap_err().is_allocator_failure());
     assert!(values.is_empty());
 
     let push_message = panic_message(|| values.push(1));
