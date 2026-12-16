@@ -45,64 +45,72 @@ mod ext {
         }
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_get_returns_value() {
-        let svc = CorrectService;
-        let result = CacheServiceExt::get(&svc, &"key".to_string()).await.unwrap();
-        assert_eq!(*result.unwrap().value(), 42);
+    #[test]
+    fn ext_get_returns_value() {
+        futures::executor::block_on(async {
+            let svc = CorrectService;
+            let result = CacheServiceExt::get(&svc, &"key".to_string()).await.unwrap();
+            assert_eq!(*result.unwrap().value(), 42);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_insert_returns_outcome() {
-        let svc = CorrectService;
-        let outcome = CacheServiceExt::insert(&svc, "key".to_string(), CacheEntry::new(42)).await.unwrap();
+    #[test]
+    fn ext_insert_returns_outcome() {
+        futures::executor::block_on(async {
+            let svc = CorrectService;
+            let outcome = CacheServiceExt::insert(&svc, "key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-        assert_eq!(outcome, InsertOutcome::Accepted);
+            assert_eq!(outcome, InsertOutcome::Accepted);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_invalidate_returns_ok() {
-        let svc = CorrectService;
-        CacheServiceExt::invalidate(&svc, &"key".to_string()).await.unwrap();
+    #[test]
+    fn ext_invalidate_returns_ok() {
+        futures::executor::block_on(async {
+            let svc = CorrectService;
+            CacheServiceExt::invalidate(&svc, &"key".to_string()).await.unwrap();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_clear_returns_ok() {
-        let svc = CorrectService;
-        CacheServiceExt::clear(&svc).await.unwrap();
+    #[test]
+    fn ext_clear_returns_ok() {
+        futures::executor::block_on(async {
+            let svc = CorrectService;
+            CacheServiceExt::clear(&svc).await.unwrap();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_get_wrong_response_returns_error() {
-        let svc = WrongResponseService;
-        CacheServiceExt::get(&svc, &"key".to_string()).await.unwrap_err();
+    #[test]
+    fn ext_get_wrong_response_returns_error() {
+        futures::executor::block_on(async {
+            let svc = WrongResponseService;
+            CacheServiceExt::get(&svc, &"key".to_string()).await.unwrap_err();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_insert_wrong_response_returns_error() {
-        let svc = WrongResponseService;
-        CacheServiceExt::insert(&svc, "key".to_string(), CacheEntry::new(42))
-            .await
-            .unwrap_err();
+    #[test]
+    fn ext_insert_wrong_response_returns_error() {
+        futures::executor::block_on(async {
+            let svc = WrongResponseService;
+            CacheServiceExt::insert(&svc, "key".to_string(), CacheEntry::new(42))
+                .await
+                .unwrap_err();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_invalidate_wrong_response_returns_error() {
-        let svc = WrongResponseService;
-        CacheServiceExt::invalidate(&svc, &"key".to_string()).await.unwrap_err();
+    #[test]
+    fn ext_invalidate_wrong_response_returns_error() {
+        futures::executor::block_on(async {
+            let svc = WrongResponseService;
+            CacheServiceExt::invalidate(&svc, &"key".to_string()).await.unwrap_err();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ext_clear_wrong_response_returns_error() {
-        let svc = WrongResponseService;
-        CacheServiceExt::clear(&svc).await.unwrap_err();
+    #[test]
+    fn ext_clear_wrong_response_returns_error() {
+        futures::executor::block_on(async {
+            let svc = WrongResponseService;
+            CacheServiceExt::clear(&svc).await.unwrap_err();
+        });
     }
 }

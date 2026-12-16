@@ -148,18 +148,19 @@ mod tests {
         assert!(debug.contains("TransformAdapter"));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn len_delegates_to_inner() {
-        use crate::infallible;
+    #[test]
+    fn len_delegates_to_inner() {
+        futures::executor::block_on(async {
+            use crate::infallible;
 
-        let data = vec![(1, CacheEntry::new(10)), (2, CacheEntry::new(20))];
-        let inner = MockCache::with_data(data.into_iter().collect());
-        let adapter = TransformAdapter::from_boxed(
-            inner,
-            Box::new(TransformEncoder::new(|k: &String| k.parse::<i32>())),
-            Box::new(TransformCodec::new(infallible(|v: &i32| *v), infallible_owned(|v: i32| v))),
-        );
-        assert_eq!(adapter.len().await.expect("MockCache::len returns Ok"), 2);
+            let data = vec![(1, CacheEntry::new(10)), (2, CacheEntry::new(20))];
+            let inner = MockCache::with_data(data.into_iter().collect());
+            let adapter = TransformAdapter::from_boxed(
+                inner,
+                Box::new(TransformEncoder::new(|k: &String| k.parse::<i32>())),
+                Box::new(TransformCodec::new(infallible(|v: &i32| *v), infallible_owned(|v: i32| v))),
+            );
+            assert_eq!(adapter.len().await.expect("MockCache::len returns Ok"), 2);
+        });
     }
 }

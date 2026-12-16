@@ -46,125 +46,129 @@ mod fallback {
     }
 
     /// Tests that promotion from fallback to primary works correctly.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_cachet_promotes_from_fallback_to_primary() {
-        let clock = Clock::new_frozen();
+    #[test]
+    fn fallback_cachet_promotes_from_fallback_to_primary() {
+        futures::executor::block_on(async {
+            let clock = Clock::new_frozen();
 
-        let primary_storage = MockCache::<String, i32>::new();
-        let primary_check = primary_storage.clone();
-        let fallback_storage = MockCache::<String, i32>::new();
+            let primary_storage = MockCache::<String, i32>::new();
+            let primary_check = primary_storage.clone();
+            let fallback_storage = MockCache::<String, i32>::new();
 
-        fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+            let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-        let cache = Cache::builder::<String, i32>(clock)
-            .storage(primary_storage)
-            .insert_policy(InsertPolicy::always())
-            .fallback(fallback)
-            .build();
+            let cache = Cache::builder::<String, i32>(clock)
+                .storage(primary_storage)
+                .insert_policy(InsertPolicy::always())
+                .fallback(fallback)
+                .build();
 
-        // Primary should be empty initially
-        let primary_result = primary_check.get(&"key".to_string()).await.unwrap();
-        assert!(primary_result.is_none());
+            // Primary should be empty initially
+            let primary_result = primary_check.get(&"key".to_string()).await.unwrap();
+            assert!(primary_result.is_none());
 
-        // Get should find in fallback and promote to primary
-        let result = cache.get(&"key".to_string()).await.unwrap();
-        assert!(result.is_some());
-        assert_eq!(*result.unwrap().value(), 42);
+            // Get should find in fallback and promote to primary
+            let result = cache.get(&"key".to_string()).await.unwrap();
+            assert!(result.is_some());
+            assert_eq!(*result.unwrap().value(), 42);
 
-        // Now primary should have the value (promoted from fallback)
-        let primary_result = primary_check.get(&"key".to_string()).await.unwrap();
-        assert!(primary_result.is_some());
+            // Now primary should have the value (promoted from fallback)
+            let primary_result = primary_check.get(&"key".to_string()).await.unwrap();
+            assert!(primary_result.is_some());
+        });
     }
 
     /// Tests that Never promotion policy prevents promotion to primary.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_cachet_never_policy_does_not_promote() {
-        let clock = Clock::new_frozen();
+    #[test]
+    fn fallback_cachet_never_policy_does_not_promote() {
+        futures::executor::block_on(async {
+            let clock = Clock::new_frozen();
 
-        let primary_storage = MockCache::<String, i32>::new();
-        let primary_check = primary_storage.clone();
-        let fallback_storage = MockCache::<String, i32>::new();
+            let primary_storage = MockCache::<String, i32>::new();
+            let primary_check = primary_storage.clone();
+            let fallback_storage = MockCache::<String, i32>::new();
 
-        fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            fallback_storage.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
 
-        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+            let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-        let cache = Cache::builder::<String, i32>(clock)
-            .storage(primary_storage)
-            .insert_policy(InsertPolicy::never())
-            .fallback(fallback)
-            .build();
+            let cache = Cache::builder::<String, i32>(clock)
+                .storage(primary_storage)
+                .insert_policy(InsertPolicy::never())
+                .fallback(fallback)
+                .build();
 
-        // Get should find in fallback but NOT promote
-        let result = cache.get(&"key".to_string()).await.unwrap();
-        assert!(result.is_some());
-        assert_eq!(*result.unwrap().value(), 42);
+            // Get should find in fallback but NOT promote
+            let result = cache.get(&"key".to_string()).await.unwrap();
+            assert!(result.is_some());
+            assert_eq!(*result.unwrap().value(), 42);
 
-        // Primary should still be empty (no promotion)
-        let primary_result = primary_check.get(&"key".to_string()).await.unwrap();
-        assert!(primary_result.is_none());
+            // Primary should still be empty (no promotion)
+            let primary_result = primary_check.get(&"key".to_string()).await.unwrap();
+            assert!(primary_result.is_none());
+        });
     }
 
     /// Tests that conditional promotion policy only promotes matching entries.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_cachet_when_policy_conditional_promotion() {
-        fn is_positive(entry: &CacheEntry<i32>) -> bool {
-            *entry.value() > 0
-        }
+    #[test]
+    fn fallback_cachet_when_policy_conditional_promotion() {
+        futures::executor::block_on(async {
+            fn is_positive(entry: &CacheEntry<i32>) -> bool {
+                *entry.value() > 0
+            }
 
-        let clock = Clock::new_frozen();
+            let clock = Clock::new_frozen();
 
-        let primary_storage = MockCache::<String, i32>::new();
-        let primary_check = primary_storage.clone();
-        let fallback_storage = MockCache::<String, i32>::new();
+            let primary_storage = MockCache::<String, i32>::new();
+            let primary_check = primary_storage.clone();
+            let fallback_storage = MockCache::<String, i32>::new();
 
-        fallback_storage.insert("positive".to_string(), CacheEntry::new(42)).await.unwrap();
-        fallback_storage.insert("negative".to_string(), CacheEntry::new(-10)).await.unwrap();
+            fallback_storage.insert("positive".to_string(), CacheEntry::new(42)).await.unwrap();
+            fallback_storage.insert("negative".to_string(), CacheEntry::new(-10)).await.unwrap();
 
-        let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
+            let fallback = Cache::builder::<String, i32>(clock.clone()).storage(fallback_storage);
 
-        let cache = Cache::builder::<String, i32>(clock)
-            .storage(primary_storage)
-            .insert_policy(InsertPolicy::when(is_positive))
-            .fallback(fallback)
-            .build();
+            let cache = Cache::builder::<String, i32>(clock)
+                .storage(primary_storage)
+                .insert_policy(InsertPolicy::when(is_positive))
+                .fallback(fallback)
+                .build();
 
-        // Get positive value - should be promoted
-        let result = cache.get(&"positive".to_string()).await.unwrap();
-        assert!(result.is_some());
-        assert_eq!(*result.unwrap().value(), 42);
+            // Get positive value - should be promoted
+            let result = cache.get(&"positive".to_string()).await.unwrap();
+            assert!(result.is_some());
+            assert_eq!(*result.unwrap().value(), 42);
 
-        // Get negative value - should NOT be promoted
-        let result = cache.get(&"negative".to_string()).await.unwrap();
-        assert!(result.is_some());
-        assert_eq!(*result.unwrap().value(), -10);
+            // Get negative value - should NOT be promoted
+            let result = cache.get(&"negative".to_string()).await.unwrap();
+            assert!(result.is_some());
+            assert_eq!(*result.unwrap().value(), -10);
 
-        // Check primary has positive but not negative
-        let positive = primary_check.get(&"positive".to_string()).await.unwrap();
-        assert!(positive.is_some());
-        let negative = primary_check.get(&"negative".to_string()).await.unwrap();
-        assert!(negative.is_none());
+            // Check primary has positive but not negative
+            let positive = primary_check.get(&"positive".to_string()).await.unwrap();
+            assert!(positive.is_some());
+            let negative = primary_check.get(&"negative".to_string()).await.unwrap();
+            assert!(negative.is_none());
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn policy_type_debug_formatting() {
-        let always = InsertPolicy::<i32>::always();
-        let never = InsertPolicy::<i32>::never();
-        let when = InsertPolicy::<i32>::when(|_| true);
+    #[test]
+    fn policy_type_debug_formatting() {
+        futures::executor::block_on(async {
+            let always = InsertPolicy::<i32>::always();
+            let never = InsertPolicy::<i32>::never();
+            let when = InsertPolicy::<i32>::when(|_| true);
 
-        let always_str = format!("{always:?}");
-        let never_str = format!("{never:?}");
-        let when_str = format!("{when:?}");
+            let always_str = format!("{always:?}");
+            let never_str = format!("{never:?}");
+            let when_str = format!("{when:?}");
 
-        assert!(always_str.contains("Always"), "got: {always_str}");
-        assert!(never_str.contains("Never"), "got: {never_str}");
-        assert!(when_str.contains("WhenBoxed"), "got: {when_str}");
+            assert!(always_str.contains("Always"), "got: {always_str}");
+            assert!(never_str.contains("Never"), "got: {never_str}");
+            assert!(when_str.contains("WhenBoxed"), "got: {when_str}");
+        });
     }
 
     #[test]
@@ -206,54 +210,62 @@ mod fallback {
         assert_eq!(cache.name(), "fallback");
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_get_miss_both() {
-        let cache = make_fallback_cache();
-        let result = cache.get(&"key".to_string()).await.unwrap();
-        assert!(result.is_none());
+    #[test]
+    fn fallback_get_miss_both() {
+        futures::executor::block_on(async {
+            let cache = make_fallback_cache();
+            let result = cache.get(&"key".to_string()).await.unwrap();
+            assert!(result.is_none());
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_insert_writes_both() {
-        let cache = make_fallback_cache();
-        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-        // Both tiers should have the value
-        let entry = cache.get(&"key".to_string()).await.unwrap().unwrap();
-        assert_eq!(*entry.value(), 42);
+    #[test]
+    fn fallback_insert_writes_both() {
+        futures::executor::block_on(async {
+            let cache = make_fallback_cache();
+            cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            // Both tiers should have the value
+            let entry = cache.get(&"key".to_string()).await.unwrap().unwrap();
+            assert_eq!(*entry.value(), 42);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_invalidate() {
-        let cache = make_fallback_cache();
-        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-        cache.invalidate(&"key".to_string()).await.unwrap();
-        assert!(cache.get(&"key".to_string()).await.unwrap().is_none());
+    #[test]
+    fn fallback_invalidate() {
+        futures::executor::block_on(async {
+            let cache = make_fallback_cache();
+            cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            cache.invalidate(&"key".to_string()).await.unwrap();
+            assert!(cache.get(&"key".to_string()).await.unwrap().is_none());
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_clear() {
-        let cache = make_fallback_cache();
-        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-        cache.clear().await.unwrap();
-        assert!(cache.get(&"key".to_string()).await.unwrap().is_none());
+    #[test]
+    fn fallback_clear() {
+        futures::executor::block_on(async {
+            let cache = make_fallback_cache();
+            cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            cache.clear().await.unwrap();
+            assert!(cache.get(&"key".to_string()).await.unwrap().is_none());
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_len() {
-        let cache = make_fallback_cache();
-        assert_eq!(cache.len().await.unwrap(), 0);
-        cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
-        assert_eq!(cache.len().await.unwrap(), 1);
+    #[test]
+    fn fallback_len() {
+        futures::executor::block_on(async {
+            let cache = make_fallback_cache();
+            assert_eq!(cache.len().await.unwrap(), 0);
+            cache.insert("key".to_string(), CacheEntry::new(42)).await.unwrap();
+            assert_eq!(cache.len().await.unwrap(), 1);
+        });
     }
 
     /// Exercises the background-refresh-on-get path: when a primary hit has a
     /// stale `cached_at`, `FallbackCache::get` should trigger `do_refresh`.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        all(miri, windows),
+        ignore = "Tokio runtime initialization opens Windows IOCP; native and cargo careful runs cover spawned background refresh"
+    )]
     #[tokio::test]
     async fn fallback_get_triggers_background_refresh() {
         let clock = Clock::new_frozen();
