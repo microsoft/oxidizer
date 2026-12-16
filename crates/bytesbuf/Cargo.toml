@@ -59,7 +59,6 @@ thread_aware = { workspace = true, default-features = false, features = ["derive
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
-bytesbuf_testing = { path = "../bytesbuf_testing" }
 bytes = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
 new_zealand = { workspace = true }

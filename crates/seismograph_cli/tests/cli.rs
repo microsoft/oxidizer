@@ -49,12 +49,9 @@ fn command_list_matches_enabled_features() {
 )]
 fn monitor_and_view_exit_with_code_two_when_the_terminal_or_snapshot_is_unusable() {
     use std::fs;
-    use std::path::PathBuf;
 
-    let directory =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("target/seismograph-test-{}-offline errors", std::process::id()));
-    fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("missing capture.seismograph");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("missing capture.seismograph");
 
     // The operating system words the cause of a missing file, so only the stable prefix is exact.
     let missing = seismograph().arg("view").arg(&path).output().unwrap();
@@ -75,7 +72,5 @@ fn monitor_and_view_exit_with_code_two_when_the_terminal_or_snapshot_is_unusable
             &seismograph().arg("view").arg(&path).output().unwrap(),
         ),
     ];
-    fs::remove_dir_all(directory).unwrap();
-
     insta::assert_snapshot!("redirected_commands", transcripts.join("\n"));
 }

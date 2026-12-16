@@ -4,6 +4,7 @@
 //! A lightweight, clonable wrapper around [`Backtrace`].
 
 use std::backtrace::{Backtrace as StdBacktrace, BacktraceStatus};
+use std::fmt;
 use std::sync::Arc;
 
 /// A lightweight, clonable wrapper around [`Backtrace`].
@@ -42,13 +43,6 @@ impl Backtrace {
         Self::from_backtrace(bt)
     }
 
-    /// Force capture a new backtrace.
-    #[cfg(test)]
-    pub(crate) fn force_capture() -> Self {
-        let bt = StdBacktrace::force_capture();
-        Self::from_backtrace(bt)
-    }
-
     /// Create a disabled backtrace.
     pub(crate) fn disabled() -> Self {
         Self::Disabled
@@ -73,10 +67,64 @@ impl Backtrace {
     }
 }
 
+/// Writes the captured-backtrace heading and payload only when capture succeeded.
+pub(crate) fn write_captured_backtrace<W: fmt::Write>(
+    output: &mut W,
+    status: &BacktraceStatus,
+    payload: impl FnOnce(&mut W) -> fmt::Result,
+) -> fmt::Result {
+    if *status != BacktraceStatus::Captured {
+        return Ok(());
+    }
+
+    output.write_str("\n\nBacktrace:\n")?;
+    payload(output)
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::fmt::Write as _;
+
     use super::*;
+
+    #[test]
+    fn captured_backtrace_writes_heading_before_forwarding_payload() {
+        let forwarded = Cell::new(false);
+        let mut output = String::new();
+        write_captured_backtrace(&mut output, &BacktraceStatus::Captured, |output| {
+            forwarded.set(true);
+            output.write_str("payload")
+        })
+        .unwrap();
+
+        assert!(forwarded.get());
+        assert_eq!(output, "\n\nBacktrace:\npayload");
+    }
+
+    #[test]
+    fn unavailable_backtraces_omit_heading_and_payload() {
+        for status in [BacktraceStatus::Disabled, BacktraceStatus::Unsupported] {
+            let mut output = String::new();
+            write_captured_backtrace(&mut output, &status, |_| panic!("unavailable backtraces must not format a payload")).unwrap();
+            assert!(output.is_empty());
+        }
+    }
+
+    #[test]
+    fn captured_backtrace_propagates_sink_failures() {
+        struct FailingSink;
+
+        impl fmt::Write for FailingSink {
+            fn write_str(&mut self, _: &str) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+
+        let result = write_captured_backtrace(&mut FailingSink, &BacktraceStatus::Captured, |_| Ok(()));
+        assert_eq!(result, Err(fmt::Error));
+    }
 
     #[test]
     fn status_conversion_keeps_unsupported_distinct_and_captures_only_on_demand() {

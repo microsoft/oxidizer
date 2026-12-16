@@ -251,20 +251,48 @@ fn tonic_bridge_rejects_unauthenticated_unary_and_stream_before_invocation() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
-#[cfg_attr(miri, ignore)] // Miri isolation does not permit the test's TCP listener.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one end-to-end authorization parity scenario across both transports"
 )]
 async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks() {
+    use std::future::Ready;
+    use std::io;
     use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
 
     use futures::stream::{self, Stream};
+    use hyper_util::rt::TokioIo;
     use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
-    use tokio_stream::wrappers::TcpListenerStream;
+    use tokio::io::DuplexStream;
+    use tokio::sync::mpsc;
+
+    #[derive(Clone)]
+    struct DuplexConnector {
+        peers: mpsc::UnboundedSender<DuplexStream>,
+    }
+
+    impl tower_service::Service<http::Uri> for DuplexConnector {
+        type Response = TokioIo<DuplexStream>;
+        type Error = io::Error;
+        type Future = Ready<Result<Self::Response, Self::Error>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _req: http::Uri) -> Self::Future {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            let sent = self.peers.send(server);
+            std::future::ready(
+                sent.map(|()| TokioIo::new(client))
+                    .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error)),
+            )
+        }
+    }
 
     const READER: &str = "Bearer reader-1";
     const GUEST: &str = "Bearer guest-1";
@@ -308,8 +336,10 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
     let calls = Arc::new(AtomicUsize::new(0));
     let service = ProtectedGreeter(Arc::clone(&calls));
     let transcoder = Transcoder::new(GreeterRestBridge::with_guard(service.clone(), greeting_policy));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let (peer_tx, peer_rx) = mpsc::unbounded_channel();
+    let incoming = futures::stream::unfold(peer_rx, |mut receiver| async move {
+        receiver.recv().await.map(|stream| (Ok::<_, io::Error>(stream), receiver))
+    });
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         tonic::transport::Server::builder()
@@ -320,14 +350,13 @@ async fn protected_bridge_matches_tonic_transport_identity_and_permission_checks
                     Ok(request)
                 },
             ))
-            .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+            .serve_with_incoming_shutdown(incoming, async {
                 let _ = shutdown_rx.await;
             })
             .await
     });
-    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
-        .unwrap()
-        .connect()
+    let channel = tonic::transport::Endpoint::from_static("http://bridge.test")
+        .connect_with_connector(DuplexConnector { peers: peer_tx })
         .await
         .unwrap();
     let mut grpc = tonic::client::Grpc::new(channel);

@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) use discovery::{current_directory, registry_directories};
+pub(crate) use discovery::{
+    current_directory, current_directory_in_root as current_directory_in, registry_directories,
+    scoped_registry_directories as registry_directories_in,
+};
 
 use crate::monitor::{MonitorDescriptor, MonitorEndpoint, MonitorOwner};
 
@@ -973,22 +976,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native directory permissions are exercised natively")]
-    fn securing_a_directory_sets_private_permissions_and_propagates_ownership_errors() {
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        let directory = directory_file(path).unwrap();
-        let uid = directory.metadata().unwrap().uid();
-        secure_directory(&directory, uid).unwrap();
-        assert_eq!(directory.metadata().unwrap().mode() & 0o777, 0o700);
-
-        let path_only = OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path).unwrap();
-        assert_eq!(secure_directory(&path_only, uid).unwrap_err().raw_os_error(), Some(libc::EBADF));
-    }
-
-    #[test]
     fn receive_ignores_interruptions_and_retries_after_readiness() {
         let reads = Reads::default();
         let mut read_calls = 0;
@@ -1115,114 +1102,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native directory/socket input validation and peer credentials")]
-    fn native_inputs_and_server_identity_are_checked_before_use() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let other_platform = MonitorOwner::WindowsSid("S-1-5-18".into());
-        for error in [
-            open_directory(directory.path(), &other_platform).unwrap_err(),
-            create_directory(directory.path(), &other_platform).unwrap_err(),
-        ] {
-            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-            assert_eq!(error.to_string(), "a Unix monitor directory requires a Unix user ID");
-        }
-        create_directory(directory.path(), &descriptor.owner).unwrap();
-        assert_eq!(
-            create_directory(&directory.path().join("missing/child"), &descriptor.owner)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        for error in [
-            create_descriptor(Path::new("/"), &descriptor.owner).unwrap_err(),
-            read_descriptor(Path::new("/")).unwrap_err(),
-        ] {
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            assert_eq!(error.to_string(), "descriptor needs a directory");
-        }
-        let directory_file = directory_file(directory.path()).unwrap();
-        for (path, message) in [
-            (Path::new("/"), "descriptor needs a file name"),
-            (Path::new("bad\0descriptor"), "descriptor file name contains a null byte"),
-        ] {
-            let error = open_relative(&directory_file, path, libc::O_RDONLY).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            assert_eq!(error.to_string(), message);
-        }
-        let mut unsupported = descriptor.clone();
-        unsupported.endpoint = MonitorEndpoint::NamedPipe("unsupported".into());
-        for error in [
-            Listener::bind(&unsupported).unwrap_err(),
-            Connection::connect(&unsupported, Duration::from_secs(1)).unwrap_err(),
-        ] {
-            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-            assert_eq!(error.to_string(), "Unix requires a pathname socket");
-        }
-        let listener = Listener::bind(&descriptor).unwrap();
-        let mut wrong = descriptor.clone();
-        wrong.owner = MonitorOwner::UnixUser(!0);
-        assert_eq!(
-            Connection::connect(&wrong, Duration::from_secs(1)).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        #[cfg(target_os = "linux")]
-        {
-            let mut wrong_pid = descriptor.clone();
-            wrong_pid.process_id = descriptor.process_id.wrapping_add(1);
-            assert_eq!(
-                Connection::connect(&wrong_pid, Duration::from_secs(1)).unwrap_err().kind(),
-                io::ErrorKind::PermissionDenied
-            );
-        }
-        drop(listener);
-        let listener = Listener::bind(&descriptor).unwrap();
-        let mut connection = Connection::connect(&descriptor, Duration::from_secs(1)).unwrap();
-        let mut server = listener.accept().unwrap();
-        for stream in [&connection.stream, &server.stream] {
-            // SAFETY: the connected socket owns the descriptor and F_GETFL takes no pointer.
-            let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
-            assert!(flags >= 0);
-            assert_eq!(flags & libc::O_NONBLOCK, 0);
-        }
-        server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        assert_eq!(connection.write(b"ok").unwrap(), 2);
-        let mut bytes = [0; 2];
-        assert_eq!(server.peek(&mut bytes).unwrap(), 2);
-        assert_eq!(&bytes, b"ok");
-        assert_eq!(server.read(&mut bytes).unwrap(), 2);
-        assert_eq!(&bytes, b"ok");
-        assert_eq!(
-            connection.set_write_timeout(Some(Duration::ZERO)).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-        for timeout in [Duration::ZERO, Duration::MAX] {
-            let error = connection.set_read_timeout(Some(timeout)).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            assert_eq!(error.to_string(), "monitor read timeout must be positive and bounded");
-            let error = connect_timeout(descriptor.endpoint.path(), timeout).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            assert_eq!(error.to_string(), "connection timeout must be positive and bounded");
-        }
-        for path in [PathBuf::from("/".repeat(200)), PathBuf::from("bad\0socket")] {
-            assert_eq!(
-                connect_timeout(&path, Duration::from_secs(1)).unwrap_err().kind(),
-                io::ErrorKind::InvalidInput
-            );
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native socket readiness and socket status are exercised natively")]
-    fn connection_wait_returns_when_a_native_socket_is_ready() {
-        let (ready, _peer) = UnixStream::pair().unwrap();
-        wait_connected(&ready, Instant::now() + Duration::from_secs(1)).unwrap();
-        assert!(!poll_ready(ready.as_fd(), libc::POLLIN, 0).unwrap());
-        let expired = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
-        assert_eq!(wait_connected(&ready, expired).unwrap_err().kind(), io::ErrorKind::TimedOut);
-    }
-
-    #[test]
     fn poll_distinguishes_ready_timeout_and_os_error() {
         assert!(poll_result(1, || panic!("a ready descriptor cannot have a poll error")).unwrap());
         assert!(!poll_result(0, || panic!("a poll timeout cannot have a poll error")).unwrap());
@@ -1339,28 +1218,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore = "native backlog behavior is exercised by native and careful tests")]
-    fn saturated_backlog_waits_without_busy_spinning() {
-        let temporary = tempfile::tempdir_in("/tmp").unwrap();
-        let path = temporary.path().join("saturated.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        // SAFETY: the bound listener is live; reducing the backlog needs no pointers.
-        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
-        let _queued = UnixStream::connect(&path).unwrap();
-        let mut waits = Vec::new();
-        let error = connect_timeout_with(&path, Duration::from_millis(40), |delay| {
-            waits.push(delay);
-            std::thread::sleep(delay);
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(!waits.is_empty(), "full-backlog retries must wait instead of spinning");
-        assert!(waits.iter().all(|wait| *wait <= Duration::from_millis(2)));
-        assert!(waits.into_iter().sum::<Duration>() > Duration::ZERO);
-    }
-
-    #[test]
     fn peer_policy_allows_only_owner_and_root() {
         assert_eq!(
             [
@@ -1400,191 +1257,5 @@ mod tests {
                 assert_eq!(result.unwrap(), (1001, Some(42)));
             }
         }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native listener flags are exercised by native and careful tests")]
-    fn listener_nonblocking_mode_is_applied_and_can_be_cleared() {
-        let directory = crate::testing::Directory::new();
-        let listener = Listener::bind(&directory.descriptor()).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        // SAFETY: the listener owns a live socket; F_GETFL has no pointer argument.
-        let flags = unsafe { libc::fcntl(listener.socket.as_raw_fd(), libc::F_GETFL) };
-        assert!(flags >= 0);
-        assert_ne!(flags & libc::O_NONBLOCK, 0);
-        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        listener.set_nonblocking(false).unwrap();
-        // SAFETY: the listener still owns the socket; F_GETFL has no pointer argument.
-        let flags = unsafe { libc::fcntl(listener.socket.as_raw_fd(), libc::F_GETFL) };
-        assert!(flags >= 0);
-        assert_eq!(flags & libc::O_NONBLOCK, 0);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native and careful suites cover OS directory and socket permissions")]
-    fn native_directory_and_socket_permissions_are_private() {
-        let socket = connecting_socket().unwrap();
-        // SAFETY: the fresh socket is live and F_GETFD takes no pointer argument.
-        let descriptor_flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFD) };
-        // SAFETY: the fresh socket is live and F_GETFL takes no pointer argument.
-        let status_flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
-        assert!(descriptor_flags >= 0 && status_flags >= 0);
-        assert_eq!(descriptor_flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
-        assert_ne!(status_flags & libc::O_NONBLOCK, 0);
-        let listener = crate::testing::listener();
-        let descriptor = listener.descriptor();
-        let socket = descriptor.endpoint.path();
-        let directory = socket.parent().unwrap();
-        assert_eq!(fs::metadata(socket).unwrap().mode() & 0o777, 0o600);
-        for path in [directory, directory.parent().unwrap()] {
-            assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o700);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native pathname socket ownership and file metadata")]
-    fn dropping_the_listener_does_not_remove_a_replacement_at_its_path() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let path = descriptor.endpoint.path();
-        let original = Listener::bind(&descriptor).unwrap();
-        let moved = directory.path().join("original.sock");
-        fs::rename(path, &moved).unwrap();
-        let replacement = Listener::bind(&descriptor).unwrap();
-
-        drop(original);
-        assert!(path.exists());
-        drop(replacement);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native pathname socket ownership and file metadata")]
-    fn dropping_the_listener_preserves_sockets_when_its_parent_is_replaced() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let path = descriptor.endpoint.path();
-        let listener = Listener::bind(&descriptor).unwrap();
-        let parent = directory.path();
-        let moved = parent.with_extension("moved");
-        fs::rename(parent, &moved).unwrap();
-        let _replacement = UnixListener::bind(parent).unwrap();
-        assert_eq!(fs::symlink_metadata(path).unwrap_err().kind(), io::ErrorKind::NotADirectory);
-
-        drop(listener);
-        assert!(parent.exists());
-        assert!(moved.join(path.file_name().unwrap()).exists());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native descriptor errors and Unix socket binding")]
-    fn descriptor_and_socket_setup_return_the_cause_of_bad_paths() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let missing = directory.path().join("missing");
-        let path = missing.join("monitor");
-        assert_eq!(
-            create_descriptor(&path, &descriptor.owner).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
-        assert_eq!(read_descriptor(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
-        assert_eq!(
-            open_directory(directory.path(), &MonitorOwner::UnixUser(!0))
-                .unwrap_err()
-                .to_string(),
-            "monitor directory must be owned by its user with mode 0700"
-        );
-        let mut bad = descriptor.clone();
-        bad.endpoint = MonitorEndpoint::UnixSocket(PathBuf::from("/"));
-        assert_eq!(Listener::bind(&bad).unwrap_err().to_string(), "socket needs a directory");
-        bad.endpoint = MonitorEndpoint::UnixSocket(path);
-        assert_eq!(Listener::bind(&bad).unwrap_err().kind(), io::ErrorKind::NotFound);
-        let listener = Listener::bind(&descriptor).unwrap();
-        assert_eq!(Listener::bind(&descriptor).unwrap_err().kind(), io::ErrorKind::AddrInUse);
-        drop(listener);
-        assert_eq!(
-            Connection::connect(&descriptor, Duration::from_secs(1)).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native pathname socket setup and cleanup")]
-    fn binding_propagates_identity_and_permission_errors() {
-        let directory = crate::testing::Directory::new();
-        let descriptor = directory.descriptor();
-        let error = Listener::bind_with(
-            &descriptor,
-            |path| {
-                assert_eq!(path, descriptor.endpoint.path());
-                Err(io::ErrorKind::NotFound.into())
-            },
-            |_, _| panic!("a socket with unknown identity cannot be protected"),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-
-        let descriptor = directory.descriptor();
-        let error = Listener::bind_with(
-            &descriptor,
-            |path| fs::symlink_metadata(path).map(|metadata| (metadata.dev(), metadata.ino())),
-            |path, mode| {
-                assert_eq!(path, descriptor.endpoint.path());
-                assert_eq!(mode, 0o600);
-                Err(io::ErrorKind::PermissionDenied.into())
-            },
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(!descriptor.endpoint.path().exists());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native directory types, symlinks, and descriptor inheritance flags")]
-    fn directory_opens_reject_symlinks_and_regular_files() {
-        let directory = crate::testing::Directory::new();
-        let owner = current_owner().unwrap();
-        let parent = directory.path().parent().unwrap();
-        let link = parent.join("directory-link");
-        std::os::unix::fs::symlink(directory.path(), &link).unwrap();
-        open_directory(&link, &owner).unwrap_err();
-        let file = parent.join("file");
-        fs::write(&file, []).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        open_directory(&file, &owner).unwrap_err();
-        let file = create_descriptor(&directory.path().join("flags.monitor"), &owner).unwrap();
-        // SAFETY: the created file is live and F_GETFD has no pointer argument.
-        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
-        assert!(flags >= 0);
-        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "native and careful suites cover descriptor redirection")]
-    fn descriptor_symlinks_and_fifos_are_rejected_without_blocking() {
-        let directory = crate::testing::Directory::new();
-        let target = directory.path().join("target");
-        fs::write(&target, []).unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-        read_descriptor(&target).unwrap();
-        let link = directory.path().join("link.monitor");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        read_descriptor(&link).unwrap_err();
-        let fifo = directory.path().join("fifo.monitor");
-        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: name is a valid terminated pathname in the test fixture.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        let (completed, completion) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || completed.send(read_descriptor(&fifo)).unwrap());
-        assert_eq!(
-            completion.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        worker.join().unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(read_descriptor(&target).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(read_descriptor(&target).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 }

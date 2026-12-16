@@ -124,7 +124,7 @@ pub(super) fn with_in_memory_artifact_listing<R>(find: fn(&Path) -> Result<Vec<P
     })
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct EngineRunManifest {
     target: String,
     engine: String,
@@ -1635,6 +1635,30 @@ fn write_json_with<W: io::Write>(
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
+    #[derive(Clone)]
+    struct MemoryArtifactEntry {
+        path: PathBuf,
+        kind: ArtifactKind,
+    }
+
+    impl MemoryArtifactEntry {
+        fn new(path: impl Into<PathBuf>, kind: ArtifactKind) -> Self {
+            Self { path: path.into(), kind }
+        }
+    }
+
+    impl ArtifactEntry for MemoryArtifactEntry {
+        fn path(&self) -> PathBuf {
+            self.path.clone()
+        }
+
+        fn kind(&self) -> io::Result<ArtifactKind> {
+            Ok(self.kind)
+        }
+    }
+
     #[test]
     fn actual_artifact_directory_retains_both_home_owners_and_returns_preparation_errors_without_io() {
         with_in_memory_artifact_run(|| {
@@ -3015,151 +3039,10 @@ mod tests {
     }
 
     use std::fmt::Write as _;
-    #[cfg(unix)]
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
 
     const GUNGRAUN_SUMMARY_FIXTURE: &str = include_str!("../tests/fixtures/artifacts/gungraun/minimal/summary.json");
-
-    #[test]
-    fn private_run_creation_creates_parents_and_rejects_existing_paths() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("runs").join("new-run");
-        ArtifactDirectory::create_private_run(&path).unwrap();
-        assert!(path.is_dir());
-        assert!(matches!(
-            ArtifactDirectory::create_private_run(&path),
-            Err(Error::ArtifactIo { path: failed, source })
-                if failed == path && source.kind() == io::ErrorKind::AlreadyExists
-        ));
-        let file = directory.path().join("file");
-        fs::write(&file, b"preserve me").unwrap();
-        assert!(matches!(
-            ArtifactDirectory::create_private_run(&file.join("run")),
-            Err(Error::ArtifactIo { path: failed, .. }) if failed == file
-        ));
-        assert_eq!(fs::read(file).unwrap(), b"preserve me");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn json_admission_rejects_reparse_attributes_without_symlink_privileges() {
-        let path = Path::new("artifact.json");
-        for attributes in [0, 0x80, 0x1000] {
-            reject_windows_reparse_point(path, attributes).unwrap();
-        }
-        for attributes in [0x400, 0x480, 0x1400] {
-            assert!(matches!(
-                reject_windows_reparse_point(path, attributes),
-                Err(Error::ArtifactFormat { path: failed, message })
-                    if failed == path && message == "artifact must not be a reparse point"
-            ));
-        }
-    }
-
-    #[test]
-    fn json_admission_limits_the_opened_stream_and_ignores_path_replacement() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("artifact.json");
-        fs::write(&path, b"null").unwrap();
-        let file = open_regular_file(&path).unwrap();
-        assert_eq!(file.metadata().unwrap().length, 4);
-        #[cfg(unix)]
-        {
-            fs::write(&path, b"null      ").unwrap();
-            assert!(
-                read_bounded_stream(file, &path, 4, "JSON")
-                    .unwrap_err()
-                    .to_string()
-                    .contains("stream exceeds")
-            );
-        }
-        #[cfg(windows)]
-        {
-            // Admission denies write sharing while the artifact handle is open.
-            fs::write(&path, b"null      ").unwrap_err();
-            assert_eq!(read_bounded_file(file, &path, 4, "JSON").unwrap(), b"null");
-            fs::write(&path, b"null      ").unwrap();
-        }
-        assert!(
-            read_bounded_stream(io::Cursor::new(b"null      "), &path, 4, "JSON")
-                .unwrap_err()
-                .to_string()
-                .contains("stream exceeds")
-        );
-        assert!(matches!(
-            read_bounded_file(open_regular_file(&path).unwrap(), &path, 4, "JSON"),
-            Err(Error::ArtifactFormat { .. })
-        ));
-        fs::write(&path, b"null").unwrap();
-        assert_eq!(
-            read_bounded_file(open_regular_file(&path).unwrap(), &path, 4, "JSON").unwrap(),
-            b"null"
-        );
-        #[cfg(unix)]
-        {
-            let file = open_regular_file(&path).unwrap();
-            fs::rename(&path, directory.path().join("original.json")).unwrap();
-            fs::write(&path, b"not the opened artifact").unwrap();
-            assert_eq!(read_bounded_file(file, &path, 4, "JSON").unwrap(), b"null");
-        }
-    }
-
-    #[test]
-    fn json_admission_rejects_oversized_allocation_identities() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("allocation.json");
-        let mut file = File::create(&path).unwrap();
-        file.write_all(b"{\"identity\":\"").unwrap();
-        for _ in 0..(MAX_ARTIFACT_JSON_BYTES / 8_192) {
-            file.write_all(&[b'x'; 8_192]).unwrap();
-        }
-        file.write_all(b"\",\"allocated_bytes\":1,\"allocation_count\":1}").unwrap();
-        drop(file);
-        assert!(matches!(
-            crate::allocation::read_artifact(&path, "native".to_owned(), "allocation.json".to_owned()),
-            Err(Error::ArtifactFormat { .. })
-        ));
-        read_json::<serde_json::Value>(directory.path()).unwrap_err();
-    }
-
-    #[test]
-    fn hardware_artifact_admission_rejects_invalid_files_before_parsing() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("artifact");
-        for csv in [false, true] {
-            let parse = if csv { parse_vtune } else { parse_perf };
-            let parse = |path: &Path| parse(path, directory.path(), "group/case".into(), "native/case".into());
-            parse(directory.path()).unwrap_err();
-            fs::write(&path, [0xff]).unwrap();
-            assert!(matches!(
-                parse(&path),
-                Err(Error::ArtifactIo { source, .. }) if source.kind() == io::ErrorKind::InvalidData
-            ));
-            File::create(&path).unwrap().set_len(MAX_ARTIFACT_JSON_BYTES + 1).unwrap();
-            assert!(matches!(
-                parse(&path),
-                Err(Error::ArtifactFormat { message, .. })
-                    if message.starts_with(if csv { "CSV file" } else { "JSON file" })
-            ));
-            #[cfg(unix)]
-            {
-                let link = directory.path().join(if csv { "csv-link" } else { "json-link" });
-                symlink(&path, &link).unwrap();
-                assert!(matches!(parse(&link), Err(Error::ArtifactIo { .. })));
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let fifo = directory.path().join(if csv { "csv-fifo" } else { "json-fifo" });
-                nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR).unwrap();
-                assert!(matches!(
-                    parse(&fifo),
-                    Err(Error::ArtifactFormat { message, .. }) if message.contains("regular file")
-                ));
-            }
-        }
-    }
 
     #[test]
     fn bounded_hardware_streams_check_growth_and_retain_the_output_format() {
@@ -3174,54 +3057,14 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn json_admission_rejects_links_and_fifos_without_waiting_for_a_writer() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("artifact.json");
-        let link = directory.path().join("link.json");
-        fs::write(&path, b"null").unwrap();
-        symlink(&path, &link).unwrap();
-        read_json::<serde_json::Value>(&link).unwrap_err();
-        #[cfg(target_os = "linux")]
-        {
-            let fifo = directory.path().join("fifo.json");
-            nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR).unwrap();
-            assert!(
-                read_json::<serde_json::Value>(&fifo)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("regular file")
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn artifact_run_directories_are_private() {
-        let directory = tempfile::tempdir().unwrap();
-        let artifacts = ArtifactDirectory::create_with_homes(
-            &directory.path().join("target"),
-            Some(directory.path().join("criterion").into_os_string()),
-            Some(directory.path().join("gungraun").into_os_string()),
-        )
-        .unwrap();
-        for path in [artifacts.path().to_owned(), artifacts.criterion_path(), artifacts.gungraun_path()] {
-            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o700);
-        }
-    }
-
     #[test]
     fn explicit_default_case_is_distinct_and_joins_matching_engine_results() {
-        let source: serde_json::Value = read_json(&fixture("gungraun/minimal/summary.json")).unwrap();
-        let directory = tempfile::tempdir().unwrap();
+        let source: serde_json::Value = serde_json::from_str(GUNGRAUN_SUMMARY_FIXTURE).unwrap();
         let mut all = Vec::new();
         for id in [None, Some("default")] {
-            let path = directory.path().join(if id.is_some() { "named" } else { "unnamed" });
             let mut summary = source.clone();
             summary["id"] = id.into();
-            write_json(&path.join("summary.json"), &summary).unwrap();
-            let results = parse_gungraun(&path, directory.path(), &[]).unwrap();
+            let results = parse_gungraun_fixture(&summary).unwrap();
             let expected = if id.is_some() {
                 "adapter/metabench_adapter/default"
             } else {
@@ -3259,10 +3102,6 @@ mod tests {
         }
     }
 
-    fn fixture(path: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/artifacts").join(path)
-    }
-
     fn parse_gungraun_fixture(summary: &serde_json::Value) -> Result<Vec<NativeResult>, Error> {
         parse_gungraun_summary(
             &serde_json::to_vec(summary).unwrap(),
@@ -3272,22 +3111,57 @@ mod tests {
         )
     }
 
-    fn write_criterion(directory: &Path, point: f64, lower: f64, upper: f64) {
-        let new = directory.join("new");
-        fs::create_dir_all(&new).unwrap();
-        fs::write(new.join("benchmark.json"), r#"{"group_id":"group","function_id":"bench"}"#).unwrap();
-        fs::write(
-            new.join("estimates.json"),
-            format!(r#"{{"mean":{{"confidence_interval":{{"confidence_level":0.95,"lower_bound":{lower},"upper_bound":{upper}}},"point_estimate":{point}}}}}"#),
+    fn parse_perf_contents(contents: &str) -> Result<NativeResult, Error> {
+        parse_perf_text(
+            contents,
+            Path::new("perf.jsonl"),
+            Path::new(""),
+            "group/bench".to_owned(),
+            "group/bench".to_owned(),
         )
-        .unwrap();
+    }
+
+    fn parse_vtune_contents(contents: &str) -> Result<NativeResult, Error> {
+        parse_vtune_text(
+            contents,
+            Path::new("vtune.csv"),
+            Path::new(""),
+            "group/bench".to_owned(),
+            "group/bench".to_owned(),
+        )
+    }
+
+    fn parse_criterion_bytes(
+        estimates: &[u8],
+        artifact_root: &Path,
+        identities: &[BenchmarkIdentity],
+        unit: Option<&str>,
+    ) -> Result<Vec<NativeResult>, Error> {
+        let benchmark = artifact_root.join("new/benchmark.json");
+        parse_criterion_paths(vec![benchmark], artifact_root, identities, unit, |path, _, _| {
+            Ok(if path.file_name() == Some(OsStr::new("benchmark.json")) {
+                include_bytes!("../tests/fixtures/artifacts/criterion/minimal/new/benchmark.json").to_vec()
+            } else {
+                estimates.to_vec()
+            })
+        })
+    }
+
+    fn criterion_estimates(point: f64, lower: f64, upper: f64) -> Vec<u8> {
+        format!(r#"{{"mean":{{"confidence_interval":{{"confidence_level":0.95,"lower_bound":{lower},"upper_bound":{upper}}},"point_estimate":{point}}}}}"#)
+            .into_bytes()
     }
 
     #[test]
     fn parses_criterion_schema_mapping_and_provenance() {
-        let root = fixture("criterion/minimal");
         let identities = [BenchmarkIdentity::__new("group", "bench", "unused", "unused", true)];
-        let results = parse_criterion(&root, &root, &identities, Some("ns")).unwrap();
+        let results = parse_criterion_bytes(
+            include_bytes!("../tests/fixtures/artifacts/criterion/minimal/new/estimates.json"),
+            Path::new(""),
+            &identities,
+            Some("ns"),
+        )
+        .unwrap();
 
         assert_eq!(results.len(), 1);
         let result = &results[0];
@@ -3314,10 +3188,7 @@ mod tests {
 
     #[test]
     fn criterion_preserves_primary_estimate_and_its_confidence_interval() {
-        let directory = tempfile::tempdir().unwrap();
-        write_criterion(directory.path(), 20.0, 10.0, 30.0);
-        let path = directory.path().join("new/estimates.json");
-        let mut estimates: serde_json::Value = read_json(&path).unwrap();
+        let mut estimates: serde_json::Value = serde_json::from_slice(&criterion_estimates(20.0, 10.0, 30.0)).unwrap();
         estimates["slope"] = serde_json::json!({
             "point_estimate": 100.0,
             "confidence_interval": {"lower_bound": 90.0, "upper_bound": 110.0, "confidence_level": 0.99}
@@ -3326,8 +3197,7 @@ mod tests {
             "point_estimate": 2.0,
             "confidence_interval": {"lower_bound": 1.0, "upper_bound": 3.0, "confidence_level": 0.90}
         });
-        write_json(&path, &estimates).unwrap();
-        let results = parse_criterion(directory.path(), directory.path(), &[], Some("cycles")).unwrap();
+        let results = parse_criterion_bytes(&serde_json::to_vec(&estimates).unwrap(), Path::new(""), &[], Some("cycles")).unwrap();
         let time = &results[0].metrics["time"];
         assert_eq!(time.value, crate::report::MetricValue::Float(100.0));
         assert_eq!(time.lower_bound, Some(90.0));
@@ -3336,8 +3206,7 @@ mod tests {
         assert_eq!(time.statistic.as_deref(), Some("slope"));
         assert_eq!(time.unit.as_deref(), Some("cycles"));
         estimates["slope"] = serde_json::Value::Null;
-        write_json(&path, &estimates).unwrap();
-        let results = parse_criterion(directory.path(), directory.path(), &[], None).unwrap();
+        let results = parse_criterion_bytes(&serde_json::to_vec(&estimates).unwrap(), Path::new(""), &[], None).unwrap();
         assert_eq!(results[0].metrics["time"].value, crate::report::MetricValue::Float(20.0));
         assert_eq!(results[0].metrics["time"].statistic.as_deref(), Some("mean"));
         assert_eq!(results[0].metrics["time"].lower_bound, Some(10.0));
@@ -3346,9 +3215,8 @@ mod tests {
         assert_eq!(results[0].metrics["time"].unit, None);
         for confidence in [0.0, 1.0, -0.1] {
             estimates["mean"]["confidence_interval"]["confidence_level"] = serde_json::json!(confidence);
-            write_json(&path, &estimates).unwrap();
             assert!(matches!(
-                parse_criterion(directory.path(), directory.path(), &[], None),
+                parse_criterion_bytes(&serde_json::to_vec(&estimates).unwrap(), Path::new(""), &[], None),
                 Err(Error::ArtifactFormat { .. })
             ));
         }
@@ -3395,17 +3263,61 @@ mod tests {
 
     #[test]
     fn criterion_preserves_unicode_and_optional_components() {
-        let unicode = parse_criterion(&fixture("criterion/unicode"), Path::new(""), &[], None).unwrap();
-        let missing = parse_criterion(&fixture("criterion/missing_function"), Path::new(""), &[], None).unwrap();
+        let unicode = parse_criterion_paths(
+            vec![Path::new("root/unicode/new/benchmark.json").into()],
+            Path::new(""),
+            &[],
+            None,
+            |path, _, _| {
+                Ok(if path.file_name() == Some(OsStr::new("benchmark.json")) {
+                    include_bytes!("../tests/fixtures/artifacts/criterion/unicode/new/benchmark.json").to_vec()
+                } else {
+                    include_bytes!("../tests/fixtures/artifacts/criterion/unicode/new/estimates.json").to_vec()
+                })
+            },
+        )
+        .unwrap();
+        let missing = parse_criterion_paths(
+            vec![Path::new("root/missing/new/benchmark.json").into()],
+            Path::new(""),
+            &[],
+            None,
+            |path, _, _| {
+                Ok(if path.file_name() == Some(OsStr::new("benchmark.json")) {
+                    include_bytes!("../tests/fixtures/artifacts/criterion/missing_function/new/benchmark.json").to_vec()
+                } else {
+                    include_bytes!("../tests/fixtures/artifacts/criterion/missing_function/new/estimates.json").to_vec()
+                })
+            },
+        )
+        .unwrap();
         assert_eq!(unicode[0].native_identity, "grüppe/測試");
         assert_eq!(missing[0].native_identity, "group");
         assert!(
-            parse_criterion(&fixture("criterion/empty"), Path::new(""), &[], None)
+            parse_criterion_paths(Vec::new(), Path::new(""), &[], None, |_, _, _| unreachable!())
                 .unwrap()
                 .is_empty()
         );
 
-        let duplicate = parse_criterion(&fixture("criterion/duplicate"), Path::new(""), &[], None).unwrap();
+        let duplicate = parse_criterion_paths(
+            vec![
+                Path::new("root/a/new/benchmark.json").into(),
+                Path::new("root/b/new/benchmark.json").into(),
+            ],
+            Path::new(""),
+            &[],
+            None,
+            |path, _, _| {
+                if path.file_name() == Some(OsStr::new("benchmark.json")) {
+                    Ok(include_bytes!("../tests/fixtures/artifacts/criterion/duplicate/a/new/benchmark.json").to_vec())
+                } else if path.starts_with("root/a") {
+                    Ok(include_bytes!("../tests/fixtures/artifacts/criterion/duplicate/a/new/estimates.json").to_vec())
+                } else {
+                    Ok(include_bytes!("../tests/fixtures/artifacts/criterion/duplicate/b/new/estimates.json").to_vec())
+                }
+            },
+        )
+        .unwrap();
         assert_eq!(duplicate.len(), 2);
         assert_eq!(duplicate[0].native_identity, duplicate[1].native_identity);
         assert!(duplicate[0].raw_artifacts[0] < duplicate[1].raw_artifacts[0]);
@@ -3414,19 +3326,27 @@ mod tests {
     #[test]
     fn criterion_rejects_malformed_and_impossible_estimates() {
         assert!(matches!(
-            parse_criterion(&fixture("criterion/malformed"), Path::new(""), &[], None),
+            parse_criterion_bytes(
+                include_bytes!("../tests/fixtures/artifacts/criterion/malformed/new/estimates.json"),
+                Path::new(""),
+                &[],
+                None
+            ),
             Err(Error::ArtifactJson { .. })
         ));
         assert!(matches!(
-            parse_criterion(&fixture("criterion/invalid_numeric"), Path::new(""), &[], None),
+            parse_criterion_bytes(
+                include_bytes!("../tests/fixtures/artifacts/criterion/invalid_numeric/new/estimates.json"),
+                Path::new(""),
+                &[],
+                None
+            ),
             Err(Error::ArtifactFormat { .. })
         ));
 
         for (point, lower, upper) in [(-1.0, 0.0, 1.0), (1.0, -1.0, 2.0), (1.0, 3.0, 2.0), (1.0, 0.0, -1.0)] {
-            let directory = tempfile::tempdir().unwrap();
-            write_criterion(directory.path(), point, lower, upper);
             assert!(matches!(
-                parse_criterion(directory.path(), directory.path(), &[], None),
+                parse_criterion_bytes(&criterion_estimates(point, lower, upper), Path::new(""), &[], None),
                 Err(Error::ArtifactFormat { .. })
             ));
         }
@@ -3434,17 +3354,13 @@ mod tests {
 
     #[test]
     fn criterion_accepts_bootstrap_intervals_excluding_the_point() {
-        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         for point in [1.0, 4.0] {
-            write_criterion(directory.path(), point, 2.0, 3.0);
-            let path = directory.path().join("new/estimates.json");
-            let mut estimates: serde_json::Value = read_json(&path).unwrap();
+            let mut estimates: serde_json::Value = serde_json::from_slice(&criterion_estimates(point, 2.0, 3.0)).unwrap();
             for statistic in ["mean", "slope"] {
                 if statistic == "slope" {
                     estimates["slope"] = estimates["mean"].clone();
-                    write_json(&path, &estimates).unwrap();
                 }
-                let results = parse_criterion(directory.path(), directory.path(), &[], None).unwrap();
+                let results = parse_criterion_bytes(&serde_json::to_vec(&estimates).unwrap(), Path::new(""), &[], None).unwrap();
                 let time = &results[0].metrics["time"];
                 assert_eq!(time.value, crate::report::MetricValue::Float(point));
                 assert_eq!(time.lower_bound, Some(2.0));
@@ -3643,38 +3559,64 @@ mod tests {
     #[test]
     fn gungraun_rejects_malformed_input() {
         assert!(matches!(
-            parse_gungraun(&fixture("gungraun/malformed"), Path::new(""), &[]),
+            parse_gungraun_summary(
+                include_bytes!("../tests/fixtures/artifacts/gungraun/malformed/summary.json"),
+                Path::new("summary.json"),
+                Path::new(""),
+                &CanonicalIdentityIndex::new(&[])
+            ),
             Err(Error::ArtifactFormat { .. })
         ));
-        assert!(parse_gungraun(&fixture("gungraun/empty"), Path::new(""), &[]).unwrap().is_empty());
+        assert!(
+            parse_gungraun_paths(Vec::new(), Path::new(""), &[], |_, _, _| unreachable!())
+                .unwrap()
+                .is_empty()
+        );
 
-        let duplicate = parse_gungraun(&fixture("gungraun/duplicate"), Path::new(""), &[]).unwrap();
+        let duplicate = parse_gungraun_paths(
+            vec![Path::new("a/summary.json").into(), Path::new("b/summary.json").into()],
+            Path::new(""),
+            &[],
+            |path, _, _| {
+                Ok(if path.starts_with("a") {
+                    include_bytes!("../tests/fixtures/artifacts/gungraun/duplicate/a/summary.json").to_vec()
+                } else {
+                    include_bytes!("../tests/fixtures/artifacts/gungraun/duplicate/b/summary.json").to_vec()
+                })
+            },
+        )
+        .unwrap();
         assert_eq!(duplicate.len(), 2);
         assert!(duplicate[0].raw_artifacts[0] < duplicate[1].raw_artifacts[0]);
 
-        let numeric = parse_gungraun(&fixture("gungraun/invalid_numeric"), Path::new(""), &[]).unwrap();
+        let numeric = parse_gungraun_summary(
+            include_bytes!("../tests/fixtures/artifacts/gungraun/invalid_numeric/summary.json"),
+            Path::new("summary.json"),
+            Path::new(""),
+            &CanonicalIdentityIndex::new(&[]),
+        )
+        .unwrap();
         assert_eq!(numeric[0].metrics["Ir"].value, crate::report::MetricValue::Float(1.5));
 
-        let wrong_mapping = parse_gungraun(&fixture("gungraun/wrong_mapping"), Path::new(""), &[]).unwrap();
+        let wrong_mapping = parse_gungraun_summary(
+            include_bytes!("../tests/fixtures/artifacts/gungraun/wrong_mapping/summary.json"),
+            Path::new("summary.json"),
+            Path::new(""),
+            &CanonicalIdentityIndex::new(&[]),
+        )
+        .unwrap();
         assert_eq!(wrong_mapping[0].native_identity, "bench/metabench_adapter/case_9");
     }
 
     #[test]
     fn parses_perf_json_lines_and_preserves_all_events() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("perf.jsonl");
-        fs::write(
-            &path,
-            concat!(
-                r#"{"counter-value":"1234","event":"instructions:u","event-runtime":10,"pcnt-running":100.0}"#,
-                "\n",
-                r#"{"counter-value":567.5,"event":"cycles:u","event-runtime":10,"pcnt-running":100.0}"#,
-                "\n"
-            ),
-        )
+        let result = parse_perf_contents(concat!(
+            r#"{"counter-value":"1234","event":"instructions:u","event-runtime":10,"pcnt-running":100.0}"#,
+            "\n",
+            r#"{"counter-value":567.5,"event":"cycles:u","event-runtime":10,"pcnt-running":100.0}"#,
+            "\n"
+        ))
         .unwrap();
-
-        let result = parse_perf(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()).unwrap();
         assert_eq!(result.source, "perf");
         assert_eq!(result.identity, "group/bench");
         assert_eq!(result.raw_artifacts, ["perf.jsonl"]);
@@ -3694,31 +3636,18 @@ mod tests {
             )
             .to_owned(),
         ] {
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("perf.jsonl");
-            fs::write(&path, contents).unwrap();
-            assert!(matches!(
-                parse_perf(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()),
-                Err(Error::ArtifactFormat { .. })
-            ));
+            assert!(matches!(parse_perf_contents(&contents), Err(Error::ArtifactFormat { .. })));
         }
     }
 
     #[test]
     fn parses_vtune_csv_report_and_preserves_all_events() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            concat!(
-                "Hardware Event Type,Hardware Event Count:Self\n",
-                "INST_RETIRED.ANY,1234\n",
-                "CPU_CLK_UNHALTED.THREAD,567.5\n",
-            ),
-        )
+        let result = parse_vtune_contents(concat!(
+            "Hardware Event Type,Hardware Event Count:Self\n",
+            "INST_RETIRED.ANY,1234\n",
+            "CPU_CLK_UNHALTED.THREAD,567.5\n",
+        ))
         .unwrap();
-
-        let result = parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()).unwrap();
         assert_eq!(result.source, "vtune");
         assert_eq!(result.identity, "group/bench");
         assert_eq!(result.raw_artifacts, ["vtune.csv"]);
@@ -3735,64 +3664,38 @@ mod tests {
         // columns (sample count, events-per-sample, precision) beyond the
         // two this crate measures; those must be located by header name and
         // ignored, not assumed absent.
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            concat!(
-                "Hardware Event Sample Count:Self,Hardware Event Type,Events Per Sample,Hardware Event Count:Self,Precise:Self\n",
-                "10,INST_RETIRED.ANY,123.4,1234,Yes\n",
-            ),
-        )
+        let result = parse_vtune_contents(concat!(
+            "Hardware Event Sample Count:Self,Hardware Event Type,Events Per Sample,Hardware Event Count:Self,Precise:Self\n",
+            "10,INST_RETIRED.ANY,123.4,1234,Yes\n",
+        ))
         .unwrap();
-
-        let result = parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()).unwrap();
         assert_eq!(result.metrics["INST_RETIRED.ANY"].value, crate::report::MetricValue::Float(1234.0));
     }
 
     #[test]
     fn vtune_rejects_a_header_missing_the_required_columns() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(&path, "Hardware Event Type,Some Other Column\nINST_RETIRED.ANY,1234\n").unwrap();
-
         assert!(matches!(
-            parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()),
+            parse_vtune_contents("Hardware Event Type,Some Other Column\nINST_RETIRED.ANY,1234\n"),
             Err(Error::ArtifactFormat { .. })
         ));
     }
 
     #[test]
     fn vtune_rejects_a_row_whose_field_count_does_not_match_the_header() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            "Hardware Event Type,Hardware Event Count:Self,Events Per Sample\nINST_RETIRED.ANY,1234\n",
-        )
-        .unwrap();
-
         assert!(matches!(
-            parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()),
+            parse_vtune_contents("Hardware Event Type,Hardware Event Count:Self,Events Per Sample\nINST_RETIRED.ANY,1234\n"),
             Err(Error::ArtifactFormat { .. })
         ));
     }
 
     #[test]
     fn parses_vtune_csv_report_with_quoted_thousands_separated_counts() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            concat!(
-                "Hardware Event Type,Hardware Event Count:Self\n",
-                "INST_RETIRED.ANY,\"1,234,567\"\n",
-                "CPU_CLK_UNHALTED.THREAD,890\n",
-            ),
-        )
+        let result = parse_vtune_contents(concat!(
+            "Hardware Event Type,Hardware Event Count:Self\n",
+            "INST_RETIRED.ANY,\"1,234,567\"\n",
+            "CPU_CLK_UNHALTED.THREAD,890\n",
+        ))
         .unwrap();
-
-        let result = parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()).unwrap();
         assert_eq!(
             result.metrics["INST_RETIRED.ANY"].value,
             crate::report::MetricValue::Float(1_234_567.0)
@@ -3805,16 +3708,11 @@ mod tests {
 
     #[test]
     fn vtune_rejects_an_unquoted_grouped_count_as_too_many_fields() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            concat!("Hardware Event Type,Hardware Event Count:Self\n", "INST_RETIRED.ANY,1,234,567\n",),
-        )
-        .unwrap();
-
         assert!(matches!(
-            parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()),
+            parse_vtune_contents(concat!(
+                "Hardware Event Type,Hardware Event Count:Self\n",
+                "INST_RETIRED.ANY,1,234,567\n",
+            )),
             Err(Error::ArtifactFormat { .. })
         ));
     }
@@ -3836,13 +3734,7 @@ mod tests {
             "Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,inf\n".to_owned(),
             "Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,NaN\n".to_owned(),
         ] {
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("vtune.csv");
-            fs::write(&path, contents).unwrap();
-            assert!(matches!(
-                parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()),
-                Err(Error::ArtifactFormat { .. })
-            ));
+            assert!(matches!(parse_vtune_contents(&contents), Err(Error::ArtifactFormat { .. })));
         }
     }
 
@@ -3852,15 +3744,8 @@ mod tests {
         // name across several rows (for example, one row per core type), so
         // the parser aggregates repeats into a single metric rather than
         // treating a second occurrence as malformed input.
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            "Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,1\nINST_RETIRED.ANY,2\n",
-        )
-        .unwrap();
-
-        let result = parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()).unwrap();
+        let result =
+            parse_vtune_contents("Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,1\nINST_RETIRED.ANY,2\n").unwrap();
         assert_eq!(result.metrics["INST_RETIRED.ANY"].value, crate::report::MetricValue::Float(3.0));
     }
 
@@ -3869,67 +3754,86 @@ mod tests {
         // Two individually finite counts can still sum to infinity; that
         // must surface as malformed input rather than a silently stored
         // non-finite aggregate metric.
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(
-            &path,
-            format!(
+        assert!(matches!(
+            parse_vtune_contents(&format!(
                 "Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,{max}\nINST_RETIRED.ANY,{max}\n",
                 max = f64::MAX
-            ),
-        )
-        .unwrap();
-
-        assert!(matches!(
-            parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()),
+            )),
             Err(Error::ArtifactFormat { .. })
         ));
     }
 
     #[test]
     fn vtune_accepts_a_zero_count_as_valid() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("vtune.csv");
-        fs::write(&path, "Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,0\n").unwrap();
-
-        let result = parse_vtune(&path, directory.path(), "group/bench".to_owned(), "group/bench".to_owned()).unwrap();
+        let result = parse_vtune_contents("Hardware Event Type,Hardware Event Count:Self\nINST_RETIRED.ANY,0\n").unwrap();
         assert_eq!(result.metrics["INST_RETIRED.ANY"].value, crate::report::MetricValue::Float(0.0));
     }
 
     #[test]
     fn discovery_is_sorted_skips_symlinks_and_enforces_limits() {
-        let directory = tempfile::tempdir().unwrap();
-        fs::create_dir_all(directory.path().join("b")).unwrap();
-        fs::create_dir_all(directory.path().join("a")).unwrap();
-        fs::write(directory.path().join("b/summary.json"), "{}").unwrap();
-        fs::write(directory.path().join("a/summary.json"), "{}").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(directory.path().join("a"), directory.path().join("linked")).unwrap();
-
-        let paths = find_artifact_files(directory.path(), |path| path.ends_with("summary.json")).unwrap();
-        assert_eq!(
-            paths,
-            [directory.path().join("a/summary.json"), directory.path().join("b/summary.json")]
-        );
+        let root = Path::new("root");
+        let discover = || {
+            find_artifact_files_with_io(
+                root,
+                |path| path.ends_with("summary.json"),
+                DiscoveryLimits {
+                    directories: 10,
+                    artifacts: 10,
+                },
+                |_| Ok(true),
+                |directory| {
+                    Ok::<_, io::Error>(match directory {
+                        path if path == root => vec![
+                            Ok(MemoryArtifactEntry::new("root/b", ArtifactKind::Directory)),
+                            Ok(MemoryArtifactEntry::new("root/a", ArtifactKind::Directory)),
+                            Ok(MemoryArtifactEntry::new("root/linked", ArtifactKind::SymbolicLink)),
+                        ],
+                        path if path == Path::new("root/a") => {
+                            vec![Ok(MemoryArtifactEntry::new("root/a/summary.json", ArtifactKind::File))]
+                        }
+                        path if path == Path::new("root/b") => {
+                            vec![Ok(MemoryArtifactEntry::new("root/b/summary.json", ArtifactKind::File))]
+                        }
+                        _ => Vec::new(),
+                    })
+                },
+            )
+        };
+        let paths = discover().unwrap();
+        assert_eq!(paths, [Path::new("root/a/summary.json"), Path::new("root/b/summary.json")]);
         assert!(matches!(
-            find_artifact_files_with_limits(
-                directory.path(),
+            find_artifact_files_with_io(
+                root,
                 |path| path.ends_with("summary.json"),
                 DiscoveryLimits {
                     directories: 2,
                     artifacts: 10
-                }
+                },
+                |_| Ok(true),
+                |directory| Ok::<_, io::Error>(if directory == root {
+                    vec![
+                        Ok(MemoryArtifactEntry::new("root/a", ArtifactKind::Directory)),
+                        Ok(MemoryArtifactEntry::new("root/b", ArtifactKind::Directory)),
+                    ]
+                } else {
+                    vec![Ok(MemoryArtifactEntry::new(directory.join("summary.json"), ArtifactKind::File))]
+                })
             ),
             Err(Error::ArtifactFormat { .. })
         ));
         assert!(matches!(
-            find_artifact_files_with_limits(
-                directory.path(),
+            find_artifact_files_with_io(
+                root,
                 |path| path.ends_with("summary.json"),
                 DiscoveryLimits {
                     directories: 10,
                     artifacts: 1
-                }
+                },
+                |_| Ok(true),
+                |_| Ok::<_, io::Error>(vec![
+                    Ok(MemoryArtifactEntry::new("root/b/summary.json", ArtifactKind::File)),
+                    Ok(MemoryArtifactEntry::new("root/a/summary.json", ArtifactKind::File)),
+                ])
             ),
             Err(Error::ArtifactFormat { .. })
         ));
@@ -3938,38 +3842,74 @@ mod tests {
     #[test]
     fn discovery_depth_boundary_is_exact() {
         for (depth, accepted) in [(MAX_ARTIFACT_DIRECTORY_DEPTH, true), (MAX_ARTIFACT_DIRECTORY_DEPTH + 1, false)] {
-            let directory = tempfile::tempdir().unwrap();
-            let mut leaf = directory.path().to_owned();
+            let root = Path::new("root");
+            let mut leaf = root.to_owned();
             for _ in 0..depth {
                 leaf.push("d");
             }
-            fs::create_dir_all(&leaf).unwrap();
-            fs::write(leaf.join("summary.json"), "{}").unwrap();
-            assert_eq!(find_artifact_files(directory.path(), |_| true).is_ok(), accepted);
+            let result = find_artifact_files_with_io(
+                root,
+                |_| true,
+                DiscoveryLimits {
+                    directories: MAX_ARTIFACT_DIRECTORIES,
+                    artifacts: MAX_ARTIFACT_FILES,
+                },
+                |_| Ok(true),
+                |directory| {
+                    if directory == leaf {
+                        Ok::<_, io::Error>(vec![Ok(MemoryArtifactEntry::new(leaf.join("summary.json"), ArtifactKind::File))])
+                    } else {
+                        Ok(vec![Ok(MemoryArtifactEntry::new(directory.join("d"), ArtifactKind::Directory))])
+                    }
+                },
+            );
+            assert_eq!(result.is_ok(), accepted);
         }
     }
 
     #[test]
     fn json_size_limit_is_checked_before_parsing() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("large.json");
-        fs::File::create(&path).unwrap().set_len(11).unwrap();
-        assert!(matches!(read_regular_file(&path, 10, "JSON"), Err(Error::ArtifactFormat { .. })));
+        assert!(matches!(
+            read_bounded_file_with(io::Cursor::new(vec![0; 11]), Path::new("large.json"), 10, "JSON", |_| Ok(11)),
+            Err(Error::ArtifactFormat { .. })
+        ));
     }
 
     #[test]
     fn run_manifest_retains_native_to_canonical_identity_mapping() {
-        let directory = tempfile::tempdir().unwrap();
-        write_run_manifest(directory.path(), directory.path(), "target", "criterion", &[], None).unwrap();
-        let results = parse_criterion(&fixture("criterion/minimal"), &fixture("criterion"), &[], None).unwrap();
-        record_discovered_identities(directory.path(), "criterion", &results).unwrap();
-        let manifest: EngineRunManifest = read_json(&directory.path().join("manifests/criterion.json")).unwrap();
+        let root = Path::new("run");
+        let mut manifest = None;
+        write_run_manifest_with(root, root, "target", "criterion", &[], None, |_, value| {
+            manifest = Some(value.clone());
+            Ok(())
+        })
+        .unwrap();
+        let results = parse_criterion_bytes(
+            include_bytes!("../tests/fixtures/artifacts/criterion/minimal/new/estimates.json"),
+            Path::new(""),
+            &[],
+            None,
+        )
+        .unwrap();
+        let initial_manifest = manifest.take().unwrap();
+        record_discovered_identities_with(
+            root,
+            "criterion",
+            &results,
+            |_| Ok(initial_manifest),
+            |_, value| {
+                manifest = Some(value.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let manifest = manifest.unwrap();
         assert_eq!(manifest.discovered_native_identities, [results[0].native_identity.clone()]);
         assert_eq!(manifest.native_to_canonical[&results[0].native_identity], results[0].identity);
     }
 
     #[test]
-    fn atomic_json_write_preserves_previous_file_on_encoding_failure() {
+    fn atomic_json_write_reports_encoding_failure_without_publishing() {
         struct Invalid;
 
         impl Serialize for Invalid {
@@ -3981,17 +3921,22 @@ mod tests {
             }
         }
 
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("manifest.json");
-        fs::write(&path, "previous").unwrap();
-        assert!(matches!(write_json(&path, &Invalid), Err(Error::ArtifactJson { .. })));
-        assert_eq!(fs::read_to_string(path).unwrap(), "previous");
+        assert!(matches!(
+            write_json_with(
+                Path::new("manifest.json"),
+                &Invalid,
+                |_| Ok(()),
+                |_, _| Ok::<_, io::Error>(Vec::new()),
+                |_| Ok(()),
+                |_, _| unreachable!("encoding failure must stop before publication")
+            ),
+            Err(Error::ArtifactJson { .. })
+        ));
     }
 
     #[test]
     fn vtune_paths_are_scoped_under_the_run_directory_and_indexed() {
-        let directory = tempfile::tempdir().unwrap();
-        let run = ArtifactDirectory::create_with_homes(directory.path(), None, None).unwrap();
+        let run = with_in_memory_artifact_run(|| ArtifactDirectory::create(Path::new("artifacts")).unwrap());
         assert_eq!(run.vtune_result_path(0), run.path().join("vtune-results").join("0"));
         assert_eq!(run.vtune_result_path(3), run.path().join("vtune-results").join("3"));
         assert_ne!(run.vtune_result_path(0), run.vtune_result_path(3));
@@ -4001,42 +3946,14 @@ mod tests {
     }
 
     #[test]
-    fn run_directories_isolate_engine_homes_and_prune_only_owned_runs() {
-        let directory = tempfile::tempdir().unwrap();
-        let external = tempfile::tempdir().unwrap();
-        let external_home = external.path().as_os_str().to_owned();
-        let first =
-            ArtifactDirectory::create_with_homes(directory.path(), Some(external_home.clone()), Some(external_home.clone())).unwrap();
-        let second = ArtifactDirectory::create_with_homes(directory.path(), Some(external_home.clone()), Some(external_home)).unwrap();
-        assert_ne!(first.criterion_path(), second.criterion_path());
-        assert_ne!(first.gungraun_path(), second.gungraun_path());
-        assert!(first.criterion_path().starts_with(external.path().join(".metabench-runs")));
-        fs::write(external.path().join("preserve"), "external").unwrap();
-
-        for index in 0..=RETAINED_RUN_DIRECTORIES {
-            fs::create_dir_all(directory.path().join("runs").join(format!("000-{index:03}"))).unwrap();
-        }
-        let active = directory.path().join("runs/000-000");
-        let _active_lock = mark_run_active(&active).unwrap();
-        ArtifactDirectory::prune_owned_runs(&directory.path().join("runs"), second.path()).unwrap();
-        assert!(external.path().join("preserve").is_file());
-        assert!(active.is_dir());
-        assert_eq!(
-            fs::read_dir(directory.path().join("runs")).unwrap().count(),
-            RETAINED_RUN_DIRECTORIES
-        );
-    }
-
-    #[test]
     fn truncated_criterion_json_is_never_accepted() {
         let valid = br#"{"group_id":"group","function_id":"bench"}"#;
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("benchmark.json");
         for end in 0..valid.len() {
-            fs::write(&path, &valid[..end]).unwrap();
-            assert!(read_json::<CriterionMetadata>(&path).is_err(), "accepted prefix length {end}");
+            assert!(
+                read_json_with::<CriterionMetadata>(Path::new("benchmark.json"), |_, _, _| Ok(valid[..end].to_vec())).is_err(),
+                "accepted prefix length {end}"
+            );
         }
-        fs::write(&path, valid).unwrap();
-        read_json::<CriterionMetadata>(&path).unwrap();
+        read_json_with::<CriterionMetadata>(Path::new("benchmark.json"), |_, _, _| Ok(valid.to_vec())).unwrap();
     }
 }

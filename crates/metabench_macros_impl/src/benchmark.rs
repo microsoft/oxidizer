@@ -521,6 +521,7 @@ mod tests {
                 assert_eq!(result.err().unwrap().to_string(), expected, "{input}");
             }
         }
+
         for input in ["identity = ID, group_name =", "ID,", "ID, \"g\", 1", "ID, \"g\", \"b\", x"] {
             assert!(syn::parse_str::<BenchmarkArguments>(input).is_err(), "{input}");
         }
@@ -530,6 +531,129 @@ mod tests {
             super::native_argument(invalid).err().unwrap().to_string(),
             "unsupported benchmark option"
         );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the diagnostic table must preserve every removed consumer UI failure in one contract matrix"
+    )]
+    fn former_ui_failures_report_contractual_diagnostics() {
+        // These direct expansion assertions intentionally preserve the diagnostics
+        // that the removed consumer-side Cargo harness checked.
+        let cases = [
+            (
+                quote!(IDENTITY, "group", "async"),
+                quote!(
+                    async fn workload() {}
+                ),
+                "async benchmark functions are unsupported because Gungraun does not await returned futures",
+            ),
+            (
+                quote!(identity = FIRST, identity = SECOND, group_name = "group", benchmark_name = "name"),
+                quote!(
+                    fn workload() {}
+                ),
+                "`identity` may only be specified once",
+            ),
+            (
+                quote!(
+                    identity = IDENTITY,
+                    group_name = "first",
+                    group_name = "second",
+                    benchmark_name = "name"
+                ),
+                quote!(
+                    fn workload() {}
+                ),
+                "`group_name` may only be specified once",
+            ),
+            (
+                quote!(
+                    identity = IDENTITY,
+                    group_name = "group",
+                    benchmark_name = "name",
+                    gungraun_config = first(),
+                    gungraun_config = second()
+                ),
+                quote!(
+                    fn workload() {}
+                ),
+                "`gungraun_config` may only be specified once",
+            ),
+            (
+                quote!(identity = module::IDENTITY, group_name = "group", benchmark_name = "name"),
+                quote!(
+                    fn workload() {}
+                ),
+                "`identity` must be a single Rust identifier",
+            ),
+            (
+                quote!(identity = IDENTITY, group_name = "group", benchmark_name = 42),
+                quote!(
+                    fn workload() {}
+                ),
+                "`benchmark_name` must be a string literal",
+            ),
+            (
+                quote!(identity = IDENTITY, group_name = "group"),
+                quote!(
+                    fn workload() {}
+                ),
+                "missing `benchmark_name`",
+            ),
+            (
+                quote!(IDENTITY, group_name = "group", benchmark_name = "name"),
+                quote!(
+                    fn workload() {}
+                ),
+                "positional and named benchmark arguments cannot be mixed",
+            ),
+            (
+                quote!(identity = IDENTITY, group_name = "group", benchmark_name = "name", unknown = true),
+                quote!(
+                    fn workload() {}
+                ),
+                "unsupported benchmark option",
+            ),
+            (
+                quote!(CONST_GENERIC, "group", "const-generic"),
+                quote!(
+                    fn workload<const N: usize>(value: [u8; N]) -> usize {
+                        value.len()
+                    }
+                ),
+                "const-generic benchmark functions are unsupported because Gungraun cannot forward the adapter const parameter",
+            ),
+            (
+                quote!(IDENTITY, "group", "receiver"),
+                quote!(
+                    fn workload(&self) {}
+                ),
+                "benchmark functions cannot have a receiver",
+            ),
+            (
+                quote!(IDENTITY, "group", "unsafe"),
+                quote!(
+                    unsafe fn workload(value: u64) -> u64 {
+                        value
+                    }
+                ),
+                "unsafe benchmark functions are unsupported because the generated adapter cannot uphold their safety contract",
+            ),
+            (
+                quote!(IDENTITY, "group", "variadic"),
+                quote!(
+                    unsafe extern "C" fn workload(first: u64, ...) {}
+                ),
+                "variadic benchmark functions are unsupported because their arguments cannot be forwarded",
+            ),
+        ];
+
+        for (arguments, function, expected) in cases {
+            let error = expand(arguments, function).unwrap_err().to_string();
+            assert!(error.contains(expected), "expected diagnostic fragment {expected:?}, got {error:?}");
+        }
     }
 
     #[test]

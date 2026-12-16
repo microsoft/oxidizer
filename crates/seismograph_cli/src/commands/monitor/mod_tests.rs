@@ -525,19 +525,19 @@ fn terminal_construction_preserves_size_and_clear_errors() {
 
 #[test]
 fn offline_loader_adapter_returns_the_worker_result() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("monitor-loader-{}.seismograph", std::process::id()));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"invalid snapshot").unwrap();
-    let mut loader = super::offline::Loader::start(path.clone(), std::fs::File::open(&path).unwrap()).unwrap();
+    let path = PathBuf::from("monitor-loader.seismograph");
+    let bytes = b"invalid snapshot".to_vec();
+    let mut loader = super::offline::Loader::start_reader(
+        path.clone(),
+        std::io::Cursor::new(bytes.clone()),
+        u64::try_from(bytes.len()).unwrap(),
+    )
+    .unwrap();
     let mut result = None;
     poll_until_complete(|| {
         result = <super::offline::Loader as SnapshotLoader>::poll(&mut loader);
         result.is_some()
     });
-    std::fs::remove_file(&path).unwrap();
-
     let error = match result.unwrap() {
         Ok(_) => panic!("invalid snapshot unexpectedly loaded"),
         Err(error) => error.to_string(),

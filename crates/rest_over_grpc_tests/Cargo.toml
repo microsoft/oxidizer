@@ -66,11 +66,12 @@ criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor"] }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
+hyper-util = { workspace = true, features = ["tokio"] }
 matchit = { workspace = true }
 metabench = { path = "../metabench" }
 protox = { workspace = true }
 rest_over_grpc = { path = "../rest_over_grpc", features = ["build-openapi"] }
-tokio = { workspace = true, features = ["rt", "macros", "net", "sync"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tower-service = { workspace = true }

@@ -898,7 +898,6 @@ dependencies = [
  "alloc_tracker",
  "benchmarking",
  "bytes",
- "bytesbuf_testing",
  "criterion",
  "gungraun",
  "libc",
@@ -1494,7 +1493,6 @@ dependencies = [
  "data_privacy_core",
  "data_privacy_macros",
  "derive_more",
- "insta",
  "once_cell",
  "rapidhash",
  "rustc-hash",
@@ -1507,7 +1505,6 @@ dependencies = [
 name = "data_privacy_core"
 version = "0.1.5"
 dependencies = [
- "insta",
  "serde_core",
  "serde_json",
 ]
@@ -3417,8 +3414,8 @@ dependencies = [
 name = "metabench_macros"
 version = "0.3.2"
 dependencies = [
+ "metabench",
  "metabench_macros_impl",
- "tempfile",
 ]
 
 [[package]]
@@ -4009,7 +4006,6 @@ name = "ohno"
 version = "0.5.6"
 dependencies = [
  "futures",
- "insta",
  "ohno_macros 0.5.6",
  "regex",
  "testing",
@@ -4974,7 +4970,6 @@ dependencies = [
 name = "recoverable"
 version = "0.3.2"
 dependencies = [
- "insta",
  "ohno 0.5.4",
  "static_assertions",
  "testing",
@@ -5104,6 +5099,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "http_path_template",
+ "hyper-util",
  "matchit 0.9.2",
  "metabench",
  "pbjson",
@@ -5481,6 +5477,7 @@ dependencies = [
  "seismograph_rallocator",
  "seismograph_runtime",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -5944,7 +5941,6 @@ version = "0.8.0"
 dependencies = [
  "chumsky",
  "darling",
- "insta",
  "ohno 0.5.4",
  "prettyplease 0.3.0",
  "proc-macro2",

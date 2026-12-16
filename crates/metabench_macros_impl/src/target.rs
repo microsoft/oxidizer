@@ -287,8 +287,13 @@ fn expand_target(target: Target, metabench: &TokenStream2) -> TokenStream2 {
             }
         }
 
-        fn main() {
+        pub(crate) fn main() {
             #target_module::run();
+        }
+
+        #[doc(hidden)]
+        pub(crate) fn __metabench_run_probe_with(arguments: &[::std::string::String]) -> ::std::result::Result<(), ::std::string::String> {
+            #target_module::__metabench_run_probe_with(arguments)
         }
     }
 }
@@ -475,6 +480,95 @@ mod tests {
             "criterion = c, benchmarks = [ID], allocator =",
         ] {
             assert!(syn::parse_str::<Target>(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn former_ui_failures_report_contractual_diagnostics() {
+        // These direct parser assertions intentionally preserve the diagnostics
+        // that the removed consumer-side Cargo harness checked.
+        for (input, expected) in [
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    groups = {
+                        FIRST { benchmarks = [IDENTITY] },
+                        SECOND { benchmarks = [IDENTITY] },
+                    },
+                ),
+                "a benchmark identity may only belong to one group",
+            ),
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    groups = {
+                        GROUP { benchmarks = [FIRST] },
+                        GROUP { benchmarks = [SECOND] },
+                    },
+                ),
+                "a group may only be declared once",
+            ),
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    groups = {
+                        GROUP {
+                            benchmarks = [IDENTITY],
+                            gungraun_setup = first,
+                            gungraun_setup = second,
+                        },
+                    },
+                ),
+                "group option may only be specified once",
+            ),
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    groups = {
+                        GROUP {
+                            benchmarks = [IDENTITY],
+                            gungraun_compare_by_id = expression(),
+                        },
+                    },
+                ),
+                "`gungraun_compare_by_id` must be a boolean literal",
+            ),
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    groups = {
+                        GROUP {
+                            gungraun_setup = setup,
+                        },
+                    },
+                ),
+                "missing `benchmarks`",
+            ),
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    benchmarks = [IDENTITY],
+                    groups = {
+                        GROUP { benchmarks = [IDENTITY] },
+                    },
+                ),
+                "expected `allocator`",
+            ),
+            (
+                quote!(
+                    criterion = criterion_benchmarks,
+                    groups = {
+                        GROUP {
+                            benchmarks = [IDENTITY],
+                            unsupported = true,
+                        },
+                    },
+                ),
+                "unsupported group option",
+            ),
+        ] {
+            let error = syn::parse2::<Target>(input).err().unwrap().to_string();
+            assert!(error.contains(expected), "expected diagnostic fragment {expected:?}, got {error:?}");
         }
     }
 

@@ -12,8 +12,6 @@
 //! uses local application data. Existing unsafe permissions are rejected.
 
 use std::collections::HashMap;
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1149,7 +1147,7 @@ mod tests {
         let (mut client, server) = connected_pair();
         let descriptor = test_descriptor();
 
-        let worker = thread::spawn(move || handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(false)));
+        let worker = thread::spawn(move || handle_client(&MonitorIo::new_mocked().0, server, &descriptor, &AtomicBool::new(false)));
         seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
         assert!(matches!(
             seismograph_protocol::read_response(&mut client).unwrap(),
@@ -1285,23 +1283,17 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn expired_frame_deadline_does_not_consume_a_buffered_request() {
-        let (mut client, mut server) = connected_pair();
+        let (io, _control, mut client, mut server) = controlled_connected_pair();
         seismograph_protocol::write_request(&mut client, 1, &Request::ReadRecorderStatistics).unwrap();
         let error = DeadlineReader {
-            io: MonitorIo::new_native(),
+            io: io.clone(),
             stream: &mut server,
-            deadline: Instant::now(),
+            deadline: io.instant(),
         }
         .read(&mut [0; 1])
         .unwrap_err();
-        let request = read_request_with_timeout(
-            &MonitorIo::new_native(),
-            &mut server,
-            &AtomicBool::new(false),
-            Duration::from_secs(1),
-            ReadTimeout::Idle,
-        )
-        .unwrap();
+        let request =
+            read_request_with_timeout(&io, &mut server, &AtomicBool::new(false), Duration::from_secs(1), ReadTimeout::Idle).unwrap();
         assert_eq!(
             (error.kind(), request),
             (io::ErrorKind::TimedOut, (1, Request::ReadRecorderStatistics))
@@ -1330,7 +1322,7 @@ mod tests {
         let registration = clients.register(&stream).unwrap().unwrap();
         let last_error = Arc::new(Mutex::new(None));
         spawn_client_thread_with(
-            MonitorIo::new_native(),
+            MonitorIo::new_mocked().0,
             stream,
             test_descriptor(),
             Arc::new(AtomicBool::new(false)),
@@ -1349,7 +1341,23 @@ mod tests {
     }
 
     fn connected_pair() -> (Connection, Connection) {
-        seismograph_protocol::testing::connected_pair()
+        let (_, _, client, server) = controlled_connected_pair();
+        (client, server)
+    }
+
+    fn controlled_connected_pair() -> (MonitorIo, seismograph_protocol::io::MonitorIoControl, Connection, Connection) {
+        let (io, control) = MonitorIo::new_mocked();
+        let (client, server) = control.connected_pair();
+        (io, control, client, server)
+    }
+
+    fn advance_after_wait(control: &seismograph_protocol::io::MonitorIoControl, duration: Duration) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !control.operations().contains(&seismograph_protocol::io::IoOperation::Wait) {
+            assert!(Instant::now() < deadline, "mocked I/O did not enter its expected wait");
+            thread::yield_now();
+        }
+        control.advance_time(duration);
     }
 
     #[cfg_attr(miri, ignore = "requires native local IPC")]
@@ -1359,7 +1367,7 @@ mod tests {
         let (mut client, server) = connected_pair();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let worker_descriptor = descriptor.clone();
-        let worker = thread::spawn(move || handle_client(&MonitorIo::new_native(), server, &worker_descriptor, &AtomicBool::new(false)));
+        let worker = thread::spawn(move || handle_client(&MonitorIo::new_mocked().0, server, &worker_descriptor, &AtomicBool::new(false)));
         seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
         assert!(matches!(
             seismograph_protocol::read_response(&mut client).unwrap(),
@@ -1426,8 +1434,12 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn connection_check_does_not_mistake_pending_data_or_would_block_for_disconnect() {
-        let (mut client, mut server) = connected_pair();
+        let (_io, control, mut client, mut server) = controlled_connected_pair();
         server.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        control.fail_next(
+            seismograph_protocol::io::IoOperation::Read,
+            io::Error::from(io::ErrorKind::WouldBlock),
+        );
         let idle_is_closed = connection_is_closed(&mut server);
         client.write_all(&[1]).unwrap();
 
@@ -1455,16 +1467,17 @@ mod tests {
     )]
     fn monitor_configures_recording_and_returns_snapshot() {
         let test_lock = crate::recorder::TEST_LOCK.lock().unwrap();
-        let monitor = Monitor::builder().isolated().name("monitor-test").instance("one").start().unwrap();
+        let (io, control) = MonitorIo::new_mocked();
+        let monitor = Monitor::builder()
+            .io(io.clone())
+            .name("monitor-test")
+            .instance("one")
+            .start()
+            .unwrap();
         let descriptor = monitor.descriptor().clone();
-        assert!(monitor.descriptor_path.exists());
+        assert!(control.file_bytes(&monitor.descriptor_path).is_some());
 
-        let mut stream = Connection::connect(
-            &seismograph_protocol::io::MonitorIo::new_native(),
-            &descriptor,
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let mut stream = Connection::connect(&io, &descriptor, Duration::from_secs(2)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         seismograph_protocol::write_request(&mut stream, 1, &Request::Hello).unwrap();
@@ -1556,8 +1569,7 @@ mod tests {
         crate::recorder(crate::recorder::Configuration::default());
         let path = monitor.descriptor_path.clone();
         drop(monitor);
-        assert!(!path.exists());
-        let _ = fs::remove_file(path);
+        assert!(control.file_bytes(&path).is_none());
         drop(test_lock);
         assert_eq!(actual_cache_configuration, expected_cache_configuration);
     }
@@ -1573,30 +1585,23 @@ mod tests {
         assert_eq!((new.io.is_none(), default.io.is_none()), (true, true));
 
         for builder in [
-            Monitor::builder().isolated().name(""),
-            Monitor::builder().isolated().name("valid").instance(""),
+            Monitor::builder().io(MonitorIo::new_mocked().0).name(""),
+            Monitor::builder().io(MonitorIo::new_mocked().0).name("valid").instance(""),
         ] {
             let error: crate::Error = builder.start().unwrap_err();
             assert_eq!(error.to_string(), "monitor application and instance names must not be empty");
             assert!(std::error::Error::source(&error).is_none());
         }
-        assert_eq!(
-            default_application_name(&MonitorIo::new_native()).unwrap(),
-            std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned()
-        );
+        assert_eq!(default_application_name(&MonitorIo::new_mocked().0).unwrap(), "worker");
 
-        let monitor = Monitor::builder().isolated().name("monitor-debug").start().unwrap();
+        let io = MonitorIo::new_mocked().0;
+        let monitor = Monitor::builder().io(io.clone()).name("monitor-debug").start().unwrap();
         assert_eq!(monitor.last_error(), None);
         let debug = format!("{monitor:?}");
         assert!(debug.contains("Monitor"));
         assert!(debug.contains("descriptor_path"));
 
-        let mut stream = Connection::connect(
-            &seismograph_protocol::io::MonitorIo::new_native(),
-            monitor.descriptor(),
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let mut stream = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(2)).unwrap();
         seismograph_protocol::write_request(&mut stream, 1, &Request::ReadRecorderStatistics).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -1620,7 +1625,7 @@ mod tests {
         let (mut client, server) = connected_pair();
         seismograph_protocol::write_request(&mut client, 1, &Request::ReadRecorderStatistics).unwrap();
         assert!(matches!(
-            handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(false)),
+            handle_client(&MonitorIo::new_mocked().0, server, &descriptor, &AtomicBool::new(false)),
             Err(ClientError::HandshakeRequired)
         ));
 
@@ -1634,7 +1639,7 @@ mod tests {
                     .event_sampling(EventSampling::one_in(7).unwrap()))
                 .event_capacity_per_thread(EventBufferCapacity::new(128)),
         );
-        let result = handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(true));
+        let result = handle_client(&MonitorIo::new_mocked().0, server, &descriptor, &AtomicBool::new(true));
         crate::recorder::configure(previous);
         result.unwrap();
         assert_eq!(
@@ -1731,7 +1736,7 @@ mod tests {
             seismograph_protocol::write_request(&mut client, 1, &request).unwrap();
             let descriptor = test_descriptor();
             assert!(matches!(
-                handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(false)),
+                handle_client(&MonitorIo::new_mocked().0, server, &descriptor, &AtomicBool::new(false)),
                 Err(ClientError::HandshakeRequired)
             ));
         }
@@ -1768,28 +1773,26 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn stopped_client_and_protocol_failures_are_reported() {
-        let (mut client, mut server) = connected_pair();
-        assert!(matches!(
-            read_request_with_timeout(
-                &MonitorIo::new_native(),
-                &mut server,
-                &AtomicBool::new(true),
-                Duration::from_millis(1),
-                ReadTimeout::Idle
-            ),
-            Err(ClientError::Stopped)
-        ));
+        let (io, control, mut client, mut server) = controlled_connected_pair();
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                read_request_with_timeout(
+                    &io,
+                    &mut server,
+                    &AtomicBool::new(true),
+                    Duration::from_millis(1),
+                    ReadTimeout::Idle,
+                )
+            });
+            advance_after_wait(&control, Duration::from_millis(1));
+            worker.join().unwrap()
+        });
+        assert!(matches!(result, Err(ClientError::Stopped)));
 
         client.write_all(b"not a protocol frame").unwrap();
         client.close().unwrap();
         assert!(matches!(
-            read_request_with_timeout(
-                &MonitorIo::new_native(),
-                &mut server,
-                &AtomicBool::new(false),
-                Duration::from_secs(1),
-                ReadTimeout::Idle
-            ),
+            read_request_with_timeout(&io, &mut server, &AtomicBool::new(false), Duration::from_secs(1), ReadTimeout::Idle),
             Err(ClientError::Protocol(_))
         ));
     }
@@ -1797,11 +1800,11 @@ mod tests {
     #[cfg_attr(miri, ignore = "requires native local IPC; native and careful suites cover response deadlines")]
     #[test]
     fn response_write_deadline_is_absolute() {
-        let (_client, mut server) = connected_pair();
+        let (io, _control, _client, mut server) = controlled_connected_pair();
         let writer = DeadlineWriter {
-            io: MonitorIo::new_native(),
+            io: io.clone(),
             stream: &mut server,
-            deadline: Instant::now(),
+            deadline: io.instant(),
         };
 
         assert_eq!(writer.apply_remaining_timeout().unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -1810,7 +1813,7 @@ mod tests {
         drop(client);
         assert!(matches!(
             read_request_with_timeout(
-                &MonitorIo::new_native(),
+                &MonitorIo::new_mocked().0,
                 &mut server,
                 &AtomicBool::new(false),
                 Duration::from_secs(1),
@@ -1819,24 +1822,28 @@ mod tests {
             Err(ClientError::Disconnected)
         ));
 
-        let (_client, mut server) = connected_pair();
-        assert!(matches!(
-            read_request_with_timeout(
-                &MonitorIo::new_native(),
-                &mut server,
-                &AtomicBool::new(false),
-                Duration::from_millis(1),
-                ReadTimeout::Idle
-            ),
-            Err(ClientError::IdleTimedOut)
-        ));
+        let (io, control, _client, mut server) = controlled_connected_pair();
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                read_request_with_timeout(
+                    &io,
+                    &mut server,
+                    &AtomicBool::new(false),
+                    Duration::from_millis(1),
+                    ReadTimeout::Idle,
+                )
+            });
+            advance_after_wait(&control, Duration::from_millis(1));
+            worker.join().unwrap()
+        });
+        assert!(matches!(result, Err(ClientError::IdleTimedOut)));
 
         let (client, mut server) = connected_pair();
         server.close().unwrap();
         drop(client);
         assert!(matches!(
             read_request_with_timeout(
-                &MonitorIo::new_native(),
+                &MonitorIo::new_mocked().0,
                 &mut server,
                 &AtomicBool::new(true),
                 Duration::from_secs(1),
@@ -1849,10 +1856,10 @@ mod tests {
     #[cfg_attr(miri, ignore = "requires native local IPC; native and careful suites cover response deadlines")]
     #[test]
     fn response_flush_respects_the_absolute_deadline() {
-        let (_client, mut server) = connected_pair();
-        let mut writer = DeadlineWriter::new(&MonitorIo::new_native(), &mut server, Duration::from_secs(1));
+        let (io, _control, _client, mut server) = controlled_connected_pair();
+        let mut writer = DeadlineWriter::new(&io, &mut server, Duration::from_secs(1));
         writer.flush().unwrap();
-        writer.deadline = Instant::now();
+        writer.deadline = io.instant();
 
         assert_eq!(writer.flush().unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
@@ -1861,10 +1868,10 @@ mod tests {
     #[test]
     fn partial_handshake_frame_timeout_closes_connection() {
         let descriptor = test_descriptor();
-        let (mut client, server) = connected_pair();
+        let (io, control, mut client, server) = controlled_connected_pair();
         let worker = thread::spawn(move || {
             handle_client_with_timeouts(
-                &MonitorIo::new_native(),
+                &io,
                 server,
                 &descriptor,
                 &AtomicBool::new(false),
@@ -1874,6 +1881,7 @@ mod tests {
         });
 
         client.write_all(b"SGMP").unwrap();
+        advance_after_wait(&control, Duration::from_millis(50));
         let result = worker.join().unwrap();
         assert_eq!(
             (
@@ -1889,10 +1897,10 @@ mod tests {
     fn connected_idle_timeout_closes_connection() {
         let descriptor = test_descriptor();
 
-        let (mut client, server) = connected_pair();
+        let (io, control, mut client, server) = controlled_connected_pair();
         let worker = thread::spawn(move || {
             handle_client_with_timeouts(
-                &MonitorIo::new_native(),
+                &io,
                 server,
                 &descriptor,
                 &AtomicBool::new(false),
@@ -1903,6 +1911,7 @@ mod tests {
 
         seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
         let hello = seismograph_protocol::read_response(&mut client).unwrap();
+        advance_after_wait(&control, Duration::from_millis(50));
         let result = worker.join().unwrap();
         assert_eq!(
             (
@@ -1917,23 +1926,18 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn blocked_client_does_not_block_another_client() {
-        let monitor = Monitor::builder().isolated().name("monitor-concurrent-clients").start().unwrap();
+        let io = MonitorIo::new_mocked().0;
+        let monitor = Monitor::builder()
+            .io(io.clone())
+            .name("monitor-concurrent-clients")
+            .start()
+            .unwrap();
         let descriptor = monitor.descriptor().clone();
-        let mut blocked = Connection::connect(
-            &seismograph_protocol::io::MonitorIo::new_native(),
-            &descriptor,
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let mut blocked = Connection::connect(&io, &descriptor, Duration::from_secs(2)).unwrap();
         blocked.write_all(b"SGMP").unwrap();
         wait_for_active_clients(&monitor, 1);
 
-        let mut responsive = Connection::connect(
-            &seismograph_protocol::io::MonitorIo::new_native(),
-            &descriptor,
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let mut responsive = Connection::connect(&io, &descriptor, Duration::from_secs(2)).unwrap();
         responsive.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         responsive.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
         seismograph_protocol::write_request(&mut responsive, 1, &Request::Hello).unwrap();
@@ -2175,7 +2179,7 @@ mod tests {
 
         let (mut client, server) = connected_pair();
         seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();
-        handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(true)).unwrap();
+        handle_client(&MonitorIo::new_mocked().0, server, &descriptor, &AtomicBool::new(true)).unwrap();
         assert!(matches!(
             seismograph_protocol::read_response(&mut client).unwrap(),
             (1, Response::Hello { .. })
@@ -2184,7 +2188,7 @@ mod tests {
         let (mut client, server) = connected_pair();
         let server_descriptor = descriptor;
         let server_thread =
-            thread::spawn(move || handle_client(&MonitorIo::new_native(), server, &server_descriptor, &AtomicBool::new(false)));
+            thread::spawn(move || handle_client(&MonitorIo::new_mocked().0, server, &server_descriptor, &AtomicBool::new(false)));
         seismograph_protocol::write_request(&mut client, 2, &Request::Hello).unwrap();
         let _hello = seismograph_protocol::read_response(&mut client).unwrap();
         client.write_all(&[0; 20]).unwrap();
