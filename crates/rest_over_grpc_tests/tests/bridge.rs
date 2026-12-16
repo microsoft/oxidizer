@@ -658,3 +658,45 @@ fn tonic_bridge_forwards_http_extensions_through_serve_http_and_rest_service() {
     let missing_resp = block_on(service.call(make_request("/v1/greet/NoExt", None))).unwrap();
     assert_eq!(missing_resp.status(), http::StatusCode::UNAUTHORIZED);
 }
+
+#[test]
+fn externally_authenticated_transcoder_constructs_rest_service_generically() {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use http_body_util::{BodyExt as _, Full};
+    use rest_over_grpc::serving::RestService;
+    use rest_over_grpc::transcoding::ExternallyAuthenticatedTranscoder;
+    use tower_service::Service as _;
+
+    fn mount_rest<T, H>(handler: H) -> RestService<T>
+    where
+        T: ExternallyAuthenticatedTranscoder<H>,
+    {
+        RestService::new(T::from_externally_authenticated(handler))
+    }
+
+    let request = || {
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri("/v1/greet/Generic")
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    };
+
+    // Direct Transcoder<_> inferred without naming GreeterRestBridge.
+    let mut direct_service = mount_rest::<Transcoder<_>, _>(GreeterService);
+    let direct_resp = block_on(direct_service.call(request())).unwrap();
+    assert_eq!(direct_resp.status(), http::StatusCode::OK);
+    let direct_bytes = block_on(direct_resp.into_body().collect()).unwrap().to_bytes();
+    let direct_json: serde_json::Value = serde_json::from_slice(&direct_bytes).unwrap();
+    assert_eq!(direct_json["message"], "Hello, Generic!");
+
+    // Arc<Transcoder<_>> also works through the blanket Arc impl.
+    let mut arc_service = mount_rest::<Arc<Transcoder<_>>, _>(GreeterService);
+    let arc_resp = block_on(arc_service.call(request())).unwrap();
+    assert_eq!(arc_resp.status(), http::StatusCode::OK);
+    let arc_bytes = block_on(arc_resp.into_body().collect()).unwrap().to_bytes();
+    let arc_json: serde_json::Value = serde_json::from_slice(&arc_bytes).unwrap();
+    assert_eq!(arc_json["message"], "Hello, Generic!");
+}

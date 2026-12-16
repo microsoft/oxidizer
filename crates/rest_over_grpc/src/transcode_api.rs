@@ -114,6 +114,35 @@ impl<D: Transcode + Send> Transcode for std::sync::Arc<D> {
     }
 }
 
+/// Constructs a [`Transcode`] transcoder whose handlers acknowledge that
+/// authorization is enforced externally before requests reach the transcoder.
+///
+/// Generated `Transcoder` types implement this trait when `tonic` bridge
+/// emission is enabled (the default). Auth-enforcing serving wrappers can bound
+/// on `T: ExternallyAuthenticatedTranscoder<H>` and call
+/// `RestService::new(T::from_externally_authenticated(handler))` without naming
+/// the generated `{Service}RestBridge` type directly.
+///
+/// For a single-service transcoder, `H` is the `tonic` service implementation.
+/// For a multi-service transcoder, `H` is the tuple of service implementations
+/// `(H0, H1, ...)`.
+pub trait ExternallyAuthenticatedTranscoder<H>: Transcode + Sized {
+    /// Wraps `handlers` in externally-authenticated bridges and returns the
+    /// resulting transcoder.
+    ///
+    /// Tonic transport interceptors do not run on REST calls. Only call this
+    /// when an upstream layer enforces equivalent authentication and
+    /// authorization before requests reach the transcoder.
+    #[must_use]
+    fn from_externally_authenticated(handlers: H) -> Self;
+}
+
+impl<H, D: ExternallyAuthenticatedTranscoder<H> + Send> ExternallyAuthenticatedTranscoder<H> for std::sync::Arc<D> {
+    fn from_externally_authenticated(handlers: H) -> Self {
+        Self::new(D::from_externally_authenticated(handlers))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
