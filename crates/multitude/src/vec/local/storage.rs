@@ -198,3 +198,20 @@ impl<T, A: Allocator + Clone> Drop for LocalVec<'_, T, A> {
         let _ = self.reclaim_capacity_tail(0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LocalVec;
+    use crate::LocalArena;
+
+    #[test]
+    fn zero_sized_growth_does_not_require_backing_storage() {
+        let arena = LocalArena::new();
+        let mut values: LocalVec<()> = LocalVec::from_empty(&arena);
+
+        values.try_grow_to(1).unwrap();
+
+        assert_eq!(values.capacity(), usize::MAX);
+        assert_eq!(arena.stats().total_bytes_allocated, 0);
+    }
+}

@@ -36,7 +36,9 @@ mod tagged_enum;
 #[path = "generator_tests.rs"]
 mod generator_tests;
 
-use attrs::{ContainerAttrs, DefaultValue, EnumRepresentation, FieldAttrs, RenameRule, parse_container, parse_field, parse_variant};
+use attrs::{
+    BufferedEnumRepresentation, ContainerAttrs, DefaultValue, FieldAttrs, RenameRule, parse_container, parse_field, parse_variant,
+};
 
 /// Generates an implementation of `DeserializeIn` using `root_path`.
 #[must_use]
@@ -189,20 +191,23 @@ fn expand_for(input: &DeriveInput, default_root: &Path, target: DeriveTarget) ->
         ));
     }
     let container = parse_container(&input.attrs)?;
-    if container.enum_representation != EnumRepresentation::External {
-        if !matches!(&input.data, Data::Enum(_)) {
+    let buffered_enum = if let Some(representation) = container.buffered_representation() {
+        let Data::Enum(data) = &input.data else {
             return Err(Error::new_spanned(
                 input,
                 "Serde `tag`, `content`, and `untagged` attributes are only supported on enums",
             ));
-        }
+        };
         if matches!(target, DeriveTarget::Arena) {
             return Err(Error::new_spanned(
                 input,
                 "tagged and untagged serde enums cannot replay buffered Value payloads because `&Value<A>` ties the Deserializer lifetime to its temporary borrow",
             ));
         }
-    }
+        Some((data, representation))
+    } else {
+        None
+    };
     let names = internal_names(input);
     let custom_root = container.multitude_crate.as_ref().map(|multitude_crate| {
         let mut root = multitude_crate.clone();
@@ -264,9 +269,11 @@ fn expand_for(input: &DeriveInput, default_root: &Path, target: DeriveTarget) ->
     let helper_base = helper_generics(&input.generics, &arena, root, &names);
     let name = &input.ident;
     let visitor = format_ident!("__MultitudeVisitorFor{name}");
-    let body = if container.has_buffered_representation() {
+    let body = if let Some((data, representation)) = buffered_enum {
         tagged_enum::local_tagged_enum_tokens(
             input,
+            data,
+            representation,
             root,
             target,
             &de,

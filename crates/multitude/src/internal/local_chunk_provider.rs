@@ -502,6 +502,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn reserve_bytes_rejects_checked_add_overflow() {
+        let provider = LocalChunkProvider::new(Global, ChunkProviderConfig::default());
+        provider.reserve_bytes(usize::MAX).unwrap();
+
+        assert!(provider.reserve_bytes(1).is_err());
+        provider.release_reservation(usize::MAX);
+    }
+
     #[derive(Clone)]
     struct ReentrantAllocator {
         state: Rc<RefCell<ReentrantState>>,

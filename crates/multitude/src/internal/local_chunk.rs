@@ -58,11 +58,8 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     }
 
     const fn struct_align() -> usize {
-        if CHUNK_ALIGN >= Self::value_align() {
-            CHUNK_ALIGN
-        } else {
-            Self::value_align()
-        }
+        let base = Self::value_align();
+        if base >= CHUNK_ALIGN { base } else { CHUNK_ALIGN }
     }
 
     /// Allocates and initializes a chunk with its mutator reference.
@@ -165,15 +162,15 @@ impl<A: Allocator + Clone> LocalChunk<A> {
 
     /// Adds one chunk reference, aborting rather than wrapping on overflow.
     pub(crate) fn inc_ref(&self) {
+        /// Computes the next reference count while preserving the fatal
+        /// overflow invariant for this chunk family.
         #[cfg_attr(coverage_nightly, coverage(off))]
         #[inline(never)]
         #[cold]
-        fn overflow() -> ! {
-            refcount_overflow_abort()
+        fn checked_inc_ref(current: usize) -> usize {
+            current.checked_add(1).unwrap_or_else(|| refcount_overflow_abort())
         }
-        let Some(next) = self.ref_count.get().checked_add(1) else {
-            overflow();
-        };
+        let next = checked_inc_ref(self.ref_count.get());
         self.ref_count.set(next);
     }
 
@@ -336,4 +333,32 @@ unsafe impl<A: Allocator + Clone> ChunkOps<A> for LocalChunk<A> {
 /// Maximum payload for a normal-size local chunk.
 pub(crate) const fn max_bump_extent<A: Allocator + Clone>() -> usize {
     MAX_CHUNK_BYTES - LocalChunk::<A>::header_size()
+}
+
+#[cfg(test)]
+mod tests {
+    use allocator_api2::alloc::Global;
+
+    use super::*;
+    use crate::internal::chunk_provider::ChunkProviderConfig;
+    use crate::internal::constants::SizeClass;
+
+    #[test]
+    fn record_retire_preserves_waste_after_provider_drops() {
+        let provider = LocalChunkProvider::new(Global, ChunkProviderConfig::default());
+        let chunk = provider.acquire(16, SizeClass::ZERO).unwrap();
+
+        drop(provider);
+        // SAFETY: The test owns the acquired reference, and the chunk remains
+        // live through its allocator handle after the provider drops.
+        unsafe { LocalChunk::record_retire(chunk, 12) };
+        // SAFETY: The recorded chunk remains live until the test releases it.
+        assert_eq!(unsafe { chunk.as_ref() }.wasted_at_retire(), 12);
+        // SAFETY: The acquired reference is released once, making the chunk
+        // uniquely owned at refcount zero before teardown destroys it.
+        unsafe {
+            assert!(LocalChunk::dec_ref(chunk));
+            LocalChunk::teardown_and_release(chunk);
+        }
+    }
 }

@@ -5,10 +5,10 @@
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
-use syn::{Data, DeriveInput, Fields, Generics, Ident, Lifetime, Path};
+use syn::{DataEnum, DeriveInput, Fields, Generics, Ident, Lifetime, Path};
 
 use crate::{
-    ContainerAttrs, DeriveTarget, InternalNames, VariantInfo, construct_custom_variant, custom_seed_definition,
+    BufferedEnumRepresentation, ContainerAttrs, DeriveTarget, InternalNames, VariantInfo, construct_custom_variant, custom_seed_definition,
     custom_variant_seed_definition, default_expr, field_seed, fields_info, named_visitor, target_impl, tuple_visitor, unit_visitor,
     variant_enum, variants_info,
 };
@@ -231,6 +231,8 @@ fn tagged_variant_decode(
 /// Generates local internally tagged, adjacently tagged, and untagged enum decoding.
 pub(super) fn local_tagged_enum_tokens(
     input: &DeriveInput,
+    data: &DataEnum,
+    representation: BufferedEnumRepresentation<'_>,
     root: &Path,
     target: DeriveTarget,
     de: &Lifetime,
@@ -241,18 +243,15 @@ pub(super) fn local_tagged_enum_tokens(
     container: &ContainerAttrs,
     names: &InternalNames,
 ) -> syn::Result<TokenStream2> {
-    let Data::Enum(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            &input.ident,
-            "Serde buffered representations are supported only for enums",
-        ));
-    };
     let serde = &names.serde;
     let enum_name = &input.ident;
     let deserialization_name = container.rename.clone().unwrap_or_else(|| enum_name.to_string());
     let infos = variants_info(data, container.rename_all)?;
-    let internally_tagged = matches!(&container.enum_representation, super::EnumRepresentation::Internal { .. });
-    let untagged = container.is_untagged();
+    let (internally_tagged, adjacent_content, untagged) = match representation {
+        BufferedEnumRepresentation::Internal { .. } => (true, None, false),
+        BufferedEnumRepresentation::Adjacent { content, .. } => (false, Some(content), false),
+        BufferedEnumRepresentation::Untagged => (false, None, true),
+    };
     let active: Vec<_> = infos.iter().enumerate().filter(|(_, info)| !info.attrs.skip).collect();
     let mut payload_definitions = TokenStream2::new();
     let mut representation_tokens = Vec::new();
@@ -273,7 +272,7 @@ pub(super) fn local_tagged_enum_tokens(
             &visitor,
             names,
             internally_tagged,
-            container.content(),
+            adjacent_content,
             untagged,
         )?;
         payload_definitions.extend(definitions);
@@ -302,39 +301,41 @@ pub(super) fn local_tagged_enum_tokens(
         }
     }
 
-    let (variant_definition, deserialize) = if untagged {
-        let expectation = container.expecting.as_deref().unwrap_or("data did not match any enum variant");
-        (
-            TokenStream2::new(),
-            quote! {
-                let __captured = #root::LocalTaggedContent::deserialize(deserializer)?;
-                #(#representation_tokens)*
-                ::core::result::Result::Err(<__D::Error as #serde::de::Error>::custom(#expectation))
-            },
-        )
-    } else {
-        let variant_definition = variant_enum(&variant_key, &infos, names)?;
-        let tag = container
-            .tag()
-            .expect("untagged generation returned above and content without a tag is rejected before dispatch");
-        let deserialize = if let Some(content) = container.content() {
+    let (variant_definition, deserialize) = match representation {
+        BufferedEnumRepresentation::Untagged => {
+            let expectation = container.expecting.as_deref().unwrap_or("data did not match any enum variant");
+            (
+                TokenStream2::new(),
+                quote! {
+                    let __captured = #root::LocalTaggedContent::deserialize(deserializer)?;
+                    #(#representation_tokens)*
+                    ::core::result::Result::Err(<__D::Error as #serde::de::Error>::custom(#expectation))
+                },
+            )
+        }
+        BufferedEnumRepresentation::Adjacent { tag, content } => {
             let deny_unknown = container.deny_unknown_fields;
-            quote! {
-                let __captured = #root::LocalTaggedContent::deserialize_struct(
-                    deserializer,
-                    #deserialization_name,
-                    &[#tag, #content],
-                )?;
-                let (__tag, __payload) =
-                    __captured.into_adjacently_tagged::<__D::Error>(#tag, #content, #deny_unknown)?;
-                let __variant = <#variant_key as #serde::Deserialize<#de>>::deserialize(
-                    __tag.into_deserializer::<__D::Error>(),
-                )?;
-                match __variant {
-                    #(#representation_tokens,)*
-                }
-            }
-        } else {
+            (
+                variant_enum(&variant_key, &infos, names)?,
+                quote! {
+                    let __captured = #root::LocalTaggedContent::deserialize_struct(
+                        deserializer,
+                        #deserialization_name,
+                        &[#tag, #content],
+                    )?;
+                    let (__tag, __payload) =
+                        __captured.into_adjacently_tagged::<__D::Error>(#tag, #content, #deny_unknown)?;
+                    let __variant = <#variant_key as #serde::Deserialize<#de>>::deserialize(
+                        __tag.into_deserializer::<__D::Error>(),
+                    )?;
+                    match __variant {
+                        #(#representation_tokens,)*
+                    }
+                },
+            )
+        }
+        BufferedEnumRepresentation::Internal { tag } => (
+            variant_enum(&variant_key, &infos, names)?,
             quote! {
                 let __captured = #root::LocalTaggedContent::deserialize_struct(
                     deserializer,
@@ -348,9 +349,8 @@ pub(super) fn local_tagged_enum_tokens(
                 match __variant {
                     #(#representation_tokens,)*
                 }
-            }
-        };
-        (variant_definition, deserialize)
+            },
+        ),
     };
     let implementation = target_impl(input, root, target, de, bounded, deserialize, names);
     Ok(quote! {

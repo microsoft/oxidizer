@@ -5,8 +5,8 @@
 //!
 //! [`String`] and [`Utf16String`] are arena-backed builders for UTF-8 and
 //! UTF-16 text. [`String`] mirrors the common mutation operations of
-//! [`std::string::String`]. The [`local`](local) module provides the parallel
-//! [`LocalString`] and [`LocalUtf16String`] builders for `LocalArena`.
+//! [`std::string::String`]. [`LocalString`] and [`LocalUtf16String`] provide
+//! the parallel builders for [`LocalArena`](crate::LocalArena).
 //! Create a UTF-8 builder through
 //! [`Arena::alloc_string`](crate::Arena::alloc_string),
 //! [`Arena::alloc_string_with_capacity`](crate::Arena::alloc_string_with_capacity),

@@ -161,3 +161,16 @@ pub(crate) unsafe trait ChunkOps<A: Allocator + Clone> {
     #[cfg(any(test, feature = "stats"))]
     unsafe fn record_retire(chunk: NonNull<Self>, wasted: u32);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ChunkLink;
+
+    #[test]
+    #[expect(clippy::clone_on_copy, reason = "the test explicitly covers Clone rather than Copy")]
+    fn explicit_clone_preserves_a_null_chunk_link() {
+        let cloned = ChunkLink::<()>::null().clone();
+
+        assert!(cloned.as_ptr().is_null());
+    }
+}

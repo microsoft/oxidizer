@@ -121,30 +121,14 @@ pub(crate) struct ContainerAttrs {
 }
 
 impl ContainerAttrs {
-    /// Reports whether generation must buffer and replay enum input.
-    pub(crate) fn has_buffered_representation(&self) -> bool {
-        !matches!(&self.enum_representation, EnumRepresentation::External)
-    }
-
-    /// Returns the discriminator field for tagged enum representations.
-    pub(crate) fn tag(&self) -> Option<&str> {
+    /// Returns the representation configuration when enum input must be buffered.
+    pub(crate) fn buffered_representation(&self) -> Option<BufferedEnumRepresentation<'_>> {
         match &self.enum_representation {
-            EnumRepresentation::Internal { tag } | EnumRepresentation::Adjacent { tag, .. } => Some(tag),
-            EnumRepresentation::External | EnumRepresentation::Untagged => None,
+            EnumRepresentation::External => None,
+            EnumRepresentation::Internal { tag } => Some(BufferedEnumRepresentation::Internal { tag }),
+            EnumRepresentation::Adjacent { tag, content } => Some(BufferedEnumRepresentation::Adjacent { tag, content }),
+            EnumRepresentation::Untagged => Some(BufferedEnumRepresentation::Untagged),
         }
-    }
-
-    /// Returns the payload field for adjacently tagged enum representations.
-    pub(crate) fn content(&self) -> Option<&str> {
-        match &self.enum_representation {
-            EnumRepresentation::Adjacent { content, .. } => Some(content),
-            EnumRepresentation::External | EnumRepresentation::Internal { .. } | EnumRepresentation::Untagged => None,
-        }
-    }
-
-    /// Reports whether the container selects an untagged enum representation.
-    pub(crate) fn is_untagged(&self) -> bool {
-        matches!(&self.enum_representation, EnumRepresentation::Untagged)
     }
 }
 
@@ -160,6 +144,14 @@ pub(crate) enum EnumRepresentation {
         tag: String,
         content: String,
     },
+    Untagged,
+}
+
+/// Describes an enum representation that replays buffered Serde input.
+#[derive(Clone, Copy)]
+pub(crate) enum BufferedEnumRepresentation<'a> {
+    Internal { tag: &'a str },
+    Adjacent { tag: &'a str, content: &'a str },
     Untagged,
 }
 

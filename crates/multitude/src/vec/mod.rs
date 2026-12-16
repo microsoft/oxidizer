@@ -3,8 +3,8 @@
 
 //! Arena-backed growable vectors and the [`vec!`](macro@vec) macro.
 //!
-//! [`Vec`] stores elements through an [`Arena`]. [`LocalVec`] is the vector
-//! entry point for a single-threaded [`LocalArena`].
+//! [`Vec`] stores elements through an [`Arena`](crate::Arena). [`LocalVec`] is
+//! the vector entry point for a single-threaded [`LocalArena`](crate::LocalArena).
 //
 // Keep both vector families aligned with the parity checklist in
 // `docs/IMPLEMENTATION.md`.

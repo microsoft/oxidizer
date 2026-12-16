@@ -1,0 +1,728 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Public behavior tests for the local arena slow and fallback paths.
+
+#![allow(
+    clippy::allow_attributes,
+    clippy::assertions_on_result_states,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_ptr_alignment,
+    clippy::items_after_statements,
+    clippy::manual_assert,
+    clippy::manual_assert_eq,
+    clippy::multiple_unsafe_ops_per_block,
+    clippy::ref_as_ptr,
+    clippy::undocumented_unsafe_blocks,
+    clippy::unwrap_used,
+    reason = "focused integration-test fixtures use compact checked setup"
+)]
+
+mod common;
+
+use core::alloc::Layout;
+use core::cell::Cell;
+use core::ops::Deref;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+use allocator_api2::alloc::{Allocator, Global};
+use multitude::LocalArena;
+
+use crate::common::FailingAllocator;
+
+#[test]
+fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
+    use multitude::__private::MacroArena;
+
+    let shared = multitude::Arena::new();
+    let shared_values = MacroArena::alloc_vec_from_elem(&shared, 3_u32, 4);
+    assert_eq!(&*shared_values, &[3, 3, 3, 3]);
+
+    let local = LocalArena::new();
+    let local_values = MacroArena::alloc_vec_from_elem(&local, 5_u32, 3);
+    assert_eq!(&*local_values, &[5, 5, 5]);
+
+    struct ArenaRef<'a>(&'a LocalArena);
+
+    impl Deref for ArenaRef<'_> {
+        type Target = LocalArena;
+
+        fn deref(&self) -> &Self::Target {
+            self.0
+        }
+    }
+
+    let wrapped = ArenaRef(&local);
+    let wrapped_values = MacroArena::alloc_vec_from_elem(&wrapped, 7_u32, 2);
+    assert_eq!(&*wrapped_values, &[7, 7]);
+}
+
+#[test]
+fn constructors_builder_and_debug_accept_all_public_options() {
+    let arena = LocalArena::new();
+    let fallible = LocalArena::try_new().unwrap();
+    let custom = LocalArena::try_new_in(Global).unwrap();
+    let default: LocalArena = LocalArena::default();
+    assert_eq!(
+        (*arena.alloc(1_u8), *fallible.alloc(2_u8), *custom.alloc(3_u8), *default.alloc(4_u8)),
+        (1, 2, 3, 4)
+    );
+    let _: &Global = arena.allocator();
+
+    let builder = LocalArena::builder()
+        .max_normal_alloc(8192)
+        .byte_budget(64 * 1024)
+        .with_capacity(512)
+        .allocator_in(Global);
+    assert!(!format!("{builder:?}").is_empty());
+    let built = builder.build();
+    assert!(!format!("{built:?}").is_empty());
+    assert_eq!(*built.alloc(11_u32), 11);
+
+    let preallocated = LocalArena::builder_in(FailingAllocator::new(0))
+        .with_capacity(512)
+        .try_build()
+        .unwrap_err();
+    assert!(!preallocated.to_string().is_empty());
+
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            _ = LocalArena::builder_in(FailingAllocator::new(0)).with_capacity(512).build();
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn fallible_scalar_and_owner_allocations_report_backing_failure() {
+    let arena = LocalArena::new_in(FailingAllocator::new(0));
+    let called = Cell::new(false);
+    assert!(arena.try_alloc(1_u32).is_err());
+    assert!(
+        arena
+            .try_alloc_with(|| {
+                called.set(true);
+                2_u32
+            })
+            .is_err()
+    );
+    assert!(!called.get());
+    assert!(arena.try_alloc_box(3_u32).is_err());
+    assert!(arena.try_alloc_box_with(|| 4_u32).is_err());
+    assert!(arena.try_alloc_rc(5_u32).is_err());
+    assert!(arena.try_alloc_rc_with(|| 6_u32).is_err());
+    assert!(arena.try_alloc_box_pin(7_u32).is_err());
+    assert!(arena.try_alloc_box_pin_with(|| 8_u32).is_err());
+    assert!(arena.try_alloc_rc_pin(9_u32).is_err());
+    assert!(arena.try_alloc_rc_pin_with(|| 10_u32).is_err());
+}
+
+#[test]
+fn pinned_scalar_constructors_preserve_values() {
+    let arena = LocalArena::new();
+    assert_eq!(*arena.alloc_box_pin(1_u32), 1);
+    assert_eq!(*arena.alloc_box_pin_with(|| 2_u32), 2);
+    assert_eq!(*arena.alloc_rc_pin(3_u32), 3);
+    assert_eq!(*arena.alloc_rc_pin_with(|| 4_u32), 4);
+    assert_eq!(*arena.try_alloc_rc_pin(5_u32).unwrap(), 5);
+    assert_eq!(*arena.try_alloc_rc_pin_with(|| 6_u32).unwrap(), 6);
+}
+
+#[test]
+fn oversized_aligned_and_zero_sized_values_use_owned_chunks() {
+    #[repr(align(64))]
+    struct Aligned(u64);
+
+    #[repr(align(8192))]
+    struct WideZst;
+
+    #[repr(align(32768))]
+    struct Rejected;
+
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let aligned = arena.alloc(Aligned(17));
+    assert_eq!(aligned.0, 17);
+    assert_eq!(aligned.as_ref() as *const Aligned as usize % 64, 0);
+
+    let large = arena.alloc([9_u8; 8192]);
+    assert_eq!(large[8191], 9);
+    let box_large = arena.alloc_box([8_u8; 8192]);
+    assert_eq!(box_large[4096], 8);
+    let rc_large = arena.alloc_rc([7_u8; 8192]);
+    assert_eq!(rc_large[1], 7);
+
+    assert_eq!(arena.alloc_box(WideZst).as_ptr().addr() % 8192, 0);
+    assert_eq!(arena.alloc_rc(WideZst).as_ptr().addr() % 8192, 0);
+    assert!(arena.try_alloc(Rejected).is_err());
+    assert!(arena.try_alloc_box(Rejected).is_err());
+    assert!(arena.try_alloc_rc(Rejected).is_err());
+}
+
+#[test]
+fn detached_owners_keep_their_chunks_after_the_arena_drops() {
+    let (boxed, shared) = {
+        let arena = LocalArena::new();
+        (arena.alloc_box(41_u32), arena.alloc_rc(43_u32))
+    };
+
+    assert_eq!((*boxed, *shared), (41, 43));
+    drop(boxed);
+    drop(shared);
+}
+
+#[test]
+fn string_owners_cover_empty_normal_oversized_and_failure_paths() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    assert!(arena.try_alloc_str("").unwrap().is_empty());
+    assert!(arena.try_alloc_str("borrowed").unwrap().as_ref() == "borrowed");
+
+    assert_eq!(&*arena.alloc_str_rc("rc"), "rc");
+    assert_eq!(&*arena.try_alloc_str_rc("try rc").unwrap(), "try rc");
+    assert_eq!(&*arena.try_alloc_str_box("box").unwrap(), "box");
+    assert_eq!(&*arena.alloc_str_box("empty?"), "empty?");
+
+    let large = "x".repeat(8192);
+    assert_eq!(arena.try_alloc_str(&large).unwrap().len(), large.len());
+    assert_eq!(arena.try_alloc_str_rc(&large).unwrap().len(), large.len());
+    assert_eq!(arena.try_alloc_str_box(&large).unwrap().len(), large.len());
+
+    let failing = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(failing.try_alloc_str("x").is_err());
+    assert!(failing.try_alloc_str_rc("x").is_err());
+    assert!(failing.try_alloc_str_box("x").is_err());
+}
+
+#[test]
+fn owned_slices_cover_empty_zst_clone_fill_and_owner_families() {
+    #[derive(Clone, Copy)]
+    struct Zst;
+
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    assert!(arena.alloc_slice_copy::<u32>(&[]).is_empty());
+    assert!(arena.alloc_slice_clone::<String>(&[]).is_empty());
+    assert!(arena.alloc_slice_fill_with::<u8, _>(0, |_| unreachable!()).is_empty());
+    assert!(arena.alloc_slice_fill_iter::<u8, _>(core::iter::empty()).is_empty());
+    assert_eq!(arena.alloc_slice_copy([Zst, Zst]).len(), 2);
+
+    let cloned = [String::from("a"), String::from("b")];
+    assert_eq!(&*arena.try_alloc_slice_clone_box(&cloned).unwrap(), &cloned);
+    assert_eq!(&*arena.alloc_slice_clone_rc(&cloned), &cloned);
+    assert_eq!(&*arena.try_alloc_slice_fill_iter_box(4_u32..8).unwrap(), &[4, 5, 6, 7]);
+    assert_eq!(&*arena.try_alloc_slice_fill_with_box(3, |index| index + 1).unwrap(), &[1, 2, 3]);
+    assert_eq!(&*arena.alloc_slice_fill_with_rc(3, |index| index + 4), &[4, 5, 6]);
+    assert_eq!(&*arena.try_alloc_slice_fill_iter_rc(8_u32..10).unwrap(), &[8, 9]);
+    assert_eq!(&*arena.alloc_slice_fill_with_box_pin(2, |index| index), &[0, 1]);
+    assert_eq!(&*arena.try_alloc_slice_fill_with_box_pin(2, |index| index + 2).unwrap(), &[2, 3]);
+    assert_eq!(&*arena.alloc_slice_fill_with_rc_pin(2, |index| index + 5), &[5, 6]);
+    assert_eq!(&*arena.try_alloc_slice_fill_with_rc_pin(2, |index| index + 7).unwrap(), &[7, 8]);
+}
+
+#[test]
+fn oversized_slices_cover_copy_clone_closure_and_iterator_refills() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).with_capacity(4096).build();
+    let source: Vec<_> = (0_u32..5000).collect();
+    assert_eq!(arena.try_alloc_slice_copy(&source).unwrap().len(), source.len());
+    assert_eq!(arena.try_alloc_slice_clone(&source).unwrap().len(), source.len());
+    assert_eq!(arena.try_alloc_slice_copy_rc(&source).unwrap().len(), source.len());
+    assert_eq!(arena.try_alloc_slice_fill_with(5000, |index| index as u32).unwrap()[4999], 4999);
+    assert_eq!(arena.try_alloc_slice_fill_iter(0_u32..5000).unwrap()[4999], 4999);
+
+    assert_eq!(arena.alloc_slice_copy_box(&source).len(), source.len());
+    assert_eq!(arena.alloc_slice_clone_box(&source).len(), source.len());
+    assert_eq!(arena.alloc_slice_fill_with_box(5000, |index| index as u32).len(), 5000);
+    assert_eq!(arena.alloc_slice_fill_iter_box(0_u32..5000).len(), 5000);
+
+    assert_eq!(arena.alloc_slice_copy_rc(&source).len(), source.len());
+    assert_eq!(arena.alloc_slice_clone_rc(&source).len(), source.len());
+    assert_eq!(arena.alloc_slice_fill_with_rc(5000, |index| index as u32).len(), 5000);
+    assert_eq!(arena.alloc_slice_fill_iter_rc(0_u32..5000).len(), 5000);
+}
+
+#[test]
+fn oversized_owned_copy_and_noncopy_slices_preserve_contents() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct NonCopy(u64);
+
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let copied: Vec<_> = (0_u64..2048).map(|value| value * 3).collect();
+    let boxed = arena.try_alloc_slice_copy_box(&copied).unwrap();
+    assert_eq!(&*boxed, copied);
+
+    let cloned: Vec<_> = (0_u64..2048).map(NonCopy).collect();
+    let slice = arena.alloc_slice_clone(&cloned);
+    assert_eq!(&*slice, cloned);
+}
+
+#[test]
+fn failing_slice_allocations_report_errors_without_initializing() {
+    let arena = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(arena.try_alloc_slice_copy::<u32>(&[1, 2]).is_err());
+    assert!(arena.try_alloc_slice_clone(&[String::from("a")]).is_err());
+    assert!(arena.try_alloc_slice_fill_with::<u32, _>(2, |index| index as u32).is_err());
+    assert!(arena.try_alloc_slice_fill_iter(1_u32..3).is_err());
+    assert!(arena.try_alloc_slice_copy_box::<u32>(&[1]).is_err());
+    assert!(arena.try_alloc_slice_clone_box(&[String::from("a")]).is_err());
+    assert!(arena.try_alloc_slice_fill_with_box::<u32, _>(1, |_| 1).is_err());
+    assert!(arena.try_alloc_slice_fill_iter_box(1_u32..2).is_err());
+    assert!(arena.try_alloc_slice_copy_rc::<u32>(&[1]).is_err());
+    assert!(arena.try_alloc_slice_clone_rc(&[String::from("a")]).is_err());
+    assert!(arena.try_alloc_slice_fill_with_rc::<u32, _>(1, |_| 1).is_err());
+    assert!(arena.try_alloc_slice_fill_iter_rc(1_u32..2).is_err());
+}
+
+#[test]
+fn slice_panic_paths_drop_initialized_values() {
+    struct Tracked(Rc<Cell<usize>>);
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    struct ShortIterator;
+
+    impl Iterator for ShortIterator {
+        type Item = u32;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            None
+        }
+    }
+
+    impl ExactSizeIterator for ShortIterator {
+        fn len(&self) -> usize {
+            2
+        }
+    }
+
+    let arena = LocalArena::new();
+    assert!(catch_unwind(AssertUnwindSafe(|| arena.alloc_slice_fill_iter(ShortIterator))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| arena.alloc_slice_fill_iter_box(ShortIterator))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| arena.alloc_slice_fill_iter_rc(ShortIterator))).is_err());
+
+    let dropped = Rc::new(Cell::new(0));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        _ = arena.alloc_slice_fill_with_box(3, |index| {
+            if index == 2 {
+                panic!("planned initializer failure");
+            }
+            Tracked(Rc::clone(&dropped))
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(dropped.get(), 2);
+}
+
+#[test]
+fn uninitialized_and_zeroed_allocations_preserve_size_and_zero_values() {
+    let arena = LocalArena::new();
+    let mut value = arena.try_alloc_uninit::<u32>().unwrap();
+    value.write(11);
+    assert_eq!(unsafe { value.assume_init_read() }, 11);
+    assert_eq!(unsafe { arena.alloc_zeroed::<u32>().assume_init_read() }, 0);
+    assert_eq!(unsafe { arena.try_alloc_zeroed::<u32>().unwrap().assume_init_read() }, 0);
+
+    assert_eq!(arena.alloc_uninit_slice::<u32>(2).len(), 2);
+    assert_eq!(arena.try_alloc_uninit_slice::<u32>(2).unwrap().len(), 2);
+    assert!(unsafe { arena.alloc_zeroed_slice::<u32>(2)[0].assume_init_read() } == 0);
+    assert!(unsafe { arena.try_alloc_zeroed_slice::<u32>(2).unwrap()[0].assume_init_read() } == 0);
+
+    let mut boxed = arena.alloc_uninit_box::<u32>();
+    boxed.write(12);
+    assert_eq!(*unsafe { boxed.assume_init() }, 12);
+    assert_eq!(unsafe { arena.alloc_zeroed_box::<u32>().assume_init() }.as_ref(), &0);
+    assert_eq!(unsafe { arena.try_alloc_zeroed_box::<u32>().unwrap().assume_init() }.as_ref(), &0);
+
+    let rc = arena.alloc_uninit_rc::<u32>();
+    assert_eq!(core::mem::size_of_val(&*rc), size_of::<u32>());
+    assert_eq!(unsafe { arena.alloc_zeroed_rc::<u32>().assume_init() }.as_ref(), &0);
+    assert_eq!(unsafe { arena.try_alloc_zeroed_rc::<u32>().unwrap().assume_init() }.as_ref(), &0);
+
+    assert_eq!(arena.alloc_uninit_slice_rc::<u32>(2).len(), 2);
+    assert_eq!(arena.try_alloc_uninit_slice_rc::<u32>(2).unwrap().len(), 2);
+    assert_eq!(unsafe { arena.alloc_zeroed_slice_rc::<u32>(2)[0].assume_init_read() }, 0);
+    assert_eq!(
+        unsafe { arena.try_alloc_zeroed_slice_rc::<u32>(2).unwrap()[0].assume_init_read() },
+        0
+    );
+
+    assert_eq!(arena.alloc_uninit_slice_box::<u32>(2).len(), 2);
+    assert_eq!(arena.try_alloc_uninit_slice_box::<u32>(2).unwrap().len(), 2);
+    assert_eq!(unsafe { arena.alloc_zeroed_slice_box::<u32>(2)[0].assume_init_read() }, 0);
+    assert_eq!(
+        unsafe { arena.try_alloc_zeroed_slice_box::<u32>(2).unwrap()[0].assume_init_read() },
+        0
+    );
+
+    assert_eq!(
+        size_of_val(arena.alloc_uninit_box_pin::<u32>().as_ref().get_ref()),
+        size_of::<u32>()
+    );
+    assert_eq!(
+        size_of_val(arena.try_alloc_uninit_box_pin::<u32>().unwrap().as_ref().get_ref()),
+        size_of::<u32>()
+    );
+    assert_eq!(
+        unsafe { arena.alloc_zeroed_box_pin::<u32>().as_ref().get_ref().assume_init_read() },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            arena
+                .try_alloc_zeroed_box_pin::<u32>()
+                .unwrap()
+                .as_ref()
+                .get_ref()
+                .assume_init_read()
+        },
+        0
+    );
+}
+
+#[test]
+fn fallible_uninitialized_allocations_report_errors() {
+    let arena = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(arena.try_alloc_uninit::<u32>().is_err());
+    assert!(arena.try_alloc_zeroed::<u32>().is_err());
+    assert!(arena.try_alloc_uninit_slice::<u32>(2).is_err());
+    assert!(arena.try_alloc_zeroed_slice::<u32>(2).is_err());
+    assert!(arena.try_alloc_uninit_box::<u32>().is_err());
+    assert!(arena.try_alloc_zeroed_box::<u32>().is_err());
+    assert!(arena.try_alloc_uninit_rc::<u32>().is_err());
+    assert!(arena.try_alloc_zeroed_rc::<u32>().is_err());
+    assert!(arena.try_alloc_uninit_slice_rc::<u32>(2).is_err());
+    assert!(arena.try_alloc_zeroed_slice_rc::<u32>(2).is_err());
+    assert!(arena.try_alloc_uninit_slice_box::<u32>(2).is_err());
+    assert!(arena.try_alloc_zeroed_slice_box::<u32>(2).is_err());
+    assert!(arena.try_alloc_uninit_box_pin::<u32>().is_err());
+    assert!(arena.try_alloc_zeroed_box_pin::<u32>().is_err());
+}
+
+#[test]
+fn growable_utf8_conversions_handle_valid_lossy_and_invalid_inputs() {
+    let arena = LocalArena::new();
+    assert_eq!(&*arena.try_alloc_string_with_capacity(8).unwrap(), "");
+    assert_eq!(&*arena.alloc_string_from_utf8(b"valid").unwrap(), "valid");
+    assert!(arena.alloc_string_from_utf8([0xff]).is_err());
+    assert_eq!(&*arena.alloc_string_from_utf8_lossy(b"a\xffb"), "a\u{fffd}b");
+    assert_eq!(&*arena.try_alloc_string_from_utf8_lossy(b"\xff").unwrap(), "\u{fffd}");
+    // SAFETY: the bytes are valid UTF-8.
+    assert_eq!(&*unsafe { arena.alloc_string_from_utf8_unchecked(b"plain") }, "plain");
+    // SAFETY: the bytes are valid UTF-8.
+    assert_eq!(&*unsafe { arena.try_alloc_string_from_utf8_unchecked(b"try") }.unwrap(), "try");
+
+    assert_eq!(&*arena.alloc_string_from_utf16([b'A' as u16, 0x03a9]).unwrap(), "AΩ");
+    assert!(arena.alloc_string_from_utf16([0xd800]).is_err());
+    assert_eq!(&*arena.alloc_string_from_utf16_lossy([0x0041, 0xd800]), "A\u{fffd}");
+    assert_eq!(&*arena.try_alloc_string_from_utf16_lossy([0x0042, 0xd800]).unwrap(), "B\u{fffd}");
+
+    assert_eq!(&*arena.alloc_string_from_utf16le([b'A', 0, b'B', 0]).unwrap(), "AB");
+    assert_eq!(&*arena.alloc_string_from_utf16be([0, b'A', 0, b'B']).unwrap(), "AB");
+    assert!(arena.alloc_string_from_utf16le([0]).is_err());
+    assert!(arena.alloc_string_from_utf16be([0xd8, 0]).is_err());
+    assert_eq!(&*arena.alloc_string_from_utf16le_lossy([b'A', 0, 0]), "A\u{fffd}");
+    assert_eq!(&*arena.try_alloc_string_from_utf16le_lossy([]).unwrap(), "");
+    assert_eq!(&*arena.alloc_string_from_utf16be_lossy([0, b'A', 0]), "A\u{fffd}");
+    assert_eq!(&*arena.try_alloc_string_from_utf16be_lossy([0xd8, 0]).unwrap(), "\u{fffd}");
+
+    let failing = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(failing.try_alloc_string_with_capacity(1).is_err());
+    assert!(failing.try_alloc_string_from_utf8_lossy([0xff]).is_err());
+    assert!(failing.try_alloc_string_from_utf16_lossy([0xd800]).is_err());
+    assert!(failing.try_alloc_string_from_utf16le_lossy([0]).is_err());
+    assert!(failing.try_alloc_string_from_utf16be_lossy([0]).is_err());
+}
+
+#[test]
+fn allocator_trait_supports_zeroed_grow_shrink_and_deallocate_paths() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let arena_ref = &arena;
+    let zero_layout = Layout::from_size_align(0, 64).unwrap();
+    let zero = <&LocalArena as Allocator>::allocate(&arena_ref, zero_layout).unwrap();
+    // SAFETY: `zero` is the zero-sized block returned for `zero_layout`.
+    unsafe { <&LocalArena as Allocator>::deallocate(&arena_ref, zero.cast(), zero_layout) };
+
+    let old_layout = Layout::from_size_align(8, 1).unwrap();
+    let old = <&LocalArena as Allocator>::allocate(&arena_ref, old_layout).unwrap();
+    for byte in 0..old_layout.size() {
+        // SAFETY: the loop stays inside the allocated block.
+        unsafe { old.as_ptr().cast::<u8>().add(byte).write(byte as u8 + 1) };
+    }
+    let _barrier = <&LocalArena as Allocator>::allocate(&arena_ref, Layout::from_size_align(16, 8).unwrap()).unwrap();
+    let grown_layout = Layout::from_size_align(24, 8).unwrap();
+    let grown = unsafe { <&LocalArena as Allocator>::grow(&arena_ref, old.cast(), old_layout, grown_layout) }.unwrap();
+    assert_eq!(unsafe { grown.as_ptr().cast::<u8>().read() }, 1);
+
+    let zeroed =
+        unsafe { <&LocalArena as Allocator>::grow_zeroed(&arena_ref, grown.cast(), grown_layout, Layout::new::<[u8; 40]>()) }.unwrap();
+    assert_eq!(unsafe { zeroed.as_ptr().cast::<u8>().add(24).read() }, 0);
+
+    let shrunk_layout = Layout::new::<[u8; 4]>();
+    let shrunk =
+        unsafe { <&LocalArena as Allocator>::shrink(&arena_ref, zeroed.cast(), Layout::new::<[u8; 40]>(), shrunk_layout) }.unwrap();
+    // SAFETY: `shrunk` is live for `shrunk_layout`.
+    unsafe { <&LocalArena as Allocator>::deallocate(&arena_ref, shrunk.cast(), shrunk_layout) };
+
+    let relocate_old_layout = Layout::from_size_align(8, 1).unwrap();
+    let relocate_new_layout = Layout::from_size_align(4, 4).unwrap();
+    let relocate_old = <&LocalArena as Allocator>::allocate(&arena_ref, relocate_old_layout).unwrap();
+    for byte in 0..relocate_old_layout.size() {
+        // SAFETY: the loop writes within `relocate_old_layout`.
+        unsafe { relocate_old.as_ptr().cast::<u8>().add(byte).write(byte as u8 + 1) };
+    }
+    let relocated =
+        unsafe { <&LocalArena as Allocator>::shrink(&arena_ref, relocate_old.cast(), relocate_old_layout, relocate_new_layout) }.unwrap();
+    assert_eq!(
+        // SAFETY: `relocated` contains the copied prefix from `relocate_old`.
+        unsafe { core::slice::from_raw_parts(relocated.as_ptr().cast::<u8>(), relocate_new_layout.size()) },
+        &[1, 2, 3, 4]
+    );
+    // SAFETY: `relocated` is live for `relocate_new_layout`.
+    unsafe { <&LocalArena as Allocator>::deallocate(&arena_ref, relocated.cast(), relocate_new_layout) };
+
+    let oversized_layout = Layout::from_size_align(8192, 64).unwrap();
+    let oversized = <&LocalArena as Allocator>::allocate(&arena_ref, oversized_layout).unwrap();
+    // SAFETY: `oversized` came from this arena with the same layout.
+    unsafe { <&LocalArena as Allocator>::deallocate(&arena_ref, oversized.cast(), oversized_layout) };
+
+    let directly_zeroed = <&LocalArena as Allocator>::allocate_zeroed(&arena_ref, Layout::new::<[u32; 4]>()).unwrap();
+    assert_eq!(unsafe { directly_zeroed.as_ptr().cast::<u32>().read() }, 0);
+    // SAFETY: `directly_zeroed` came from this arena with the same layout.
+    unsafe { <&LocalArena as Allocator>::deallocate(&arena_ref, directly_zeroed.cast(), Layout::new::<[u32; 4]>()) };
+}
+
+#[test]
+fn reset_and_byte_budget_cover_live_relocation_and_error_paths() {
+    let mut arena = LocalArena::builder()
+        .max_normal_alloc(4096)
+        .byte_budget(4096)
+        .with_capacity(512)
+        .build();
+    let retained = arena.alloc_rc(1_u32);
+    let mut values = arena.alloc_vec_with_capacity::<u8>(1);
+    values.extend((0_u8..128).cycle().take(1024));
+    assert_eq!(values.len(), 1024);
+    drop(values);
+    arena.reset();
+    assert_eq!(*retained, 1);
+
+    let budgeted = LocalArena::builder().byte_budget(512).build();
+    assert!(budgeted.try_alloc_slice_fill_with(700, |_| 0_u8).is_err());
+}
+
+#[test]
+fn alloc_slice_clone_refills_normal_chunk_and_retries() {
+    let arena = LocalArena::builder().with_capacity(4096).max_normal_alloc(4096).build();
+    _ = arena.alloc([0_u8; 3000]);
+    let source = [7_u32; 500];
+    let cloned = arena.alloc_slice_clone(&source);
+    assert_eq!(&*cloned, &source);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn statistics_report_resets_allocations_and_retired_tail() {
+    let mut arena = LocalArena::builder().max_normal_alloc(4096).with_capacity(512).build();
+    _ = arena.alloc_box([0_u8; 2048]);
+    let before = arena.stats();
+    assert!(before.normal_chunks_allocated >= 1);
+    arena.reset();
+    let after = arena.stats();
+    assert_eq!(after.resets, 1);
+    _ = after.wasted_tail_bytes;
+    _ = format!("{after:?}");
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn retiring_and_releasing_a_wasted_chunk_updates_live_statistics() {
+    let mut arena = LocalArena::builder().max_normal_alloc(4096).with_capacity(512).build();
+    {
+        _ = arena.alloc(1_u8);
+        _ = arena.alloc([0_u8; 2048]);
+        assert!(arena.stats().wasted_tail_bytes > 0);
+    }
+
+    arena.reset();
+
+    let stats = arena.stats();
+    assert_eq!(stats.wasted_tail_bytes, 0);
+}
+
+#[cfg(feature = "hashbrown")]
+#[test]
+fn hashbrown_constructors_accept_capacity_and_store_local_entries() {
+    let arena = LocalArena::new();
+    let mut map = arena.alloc_hash_map_with_capacity::<u32, u32>(16);
+    map.insert(1, 10);
+    assert_eq!(map.get(&1), Some(&10));
+    let mut empty_map = arena.alloc_hash_map::<u32, u32>();
+    empty_map.insert(2, 20);
+    assert_eq!(empty_map.get(&2), Some(&20));
+
+    let mut set = arena.alloc_set_with_capacity::<u32>(16);
+    set.insert(3);
+    assert!(set.contains(&3));
+    let mut empty_set = arena.alloc_set::<u32>();
+    empty_set.insert(4);
+    assert!(empty_set.contains(&4));
+}
+
+#[cfg(feature = "utf16")]
+#[test]
+fn utf16_owners_and_growable_strings_cover_normal_and_oversized_paths() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    assert_eq!(arena.alloc_utf16_str_rc(widestring::utf16str!("rc")).to_string(), "rc");
+    assert_eq!(
+        arena.try_alloc_utf16_str_rc(widestring::utf16str!("try")).unwrap().to_string(),
+        "try"
+    );
+    assert_eq!(arena.alloc_utf16_str_box(widestring::utf16str!("box")).to_string(), "box");
+    assert_eq!(
+        arena.try_alloc_utf16_str_box(widestring::utf16str!("try box")).unwrap().to_string(),
+        "try box"
+    );
+    assert_eq!(arena.alloc_utf16_str_rc_from_str("AΩ").to_string(), "AΩ");
+    assert_eq!(arena.try_alloc_utf16_str_rc_from_str("BΩ").unwrap().to_string(), "BΩ");
+    assert_eq!(arena.alloc_utf16_str_box_from_str("CΩ").to_string(), "CΩ");
+    assert_eq!(arena.try_alloc_utf16_str_box_from_str("DΩ").unwrap().to_string(), "DΩ");
+
+    let source = "x".repeat(8192);
+    assert_eq!(arena.alloc_utf16_str_box_from_str(&source).to_string().len(), source.len());
+    assert_eq!(arena.alloc_utf16_str_rc_from_str(&source).to_string().len(), source.len());
+    let wide = widestring::Utf16String::from_str(&"z".repeat(4096));
+    assert_eq!(arena.alloc_utf16_str_box(&wide).to_string(), wide.to_string());
+
+    let mut value = arena.alloc_utf16_string_with_capacity(4);
+    value.push('A');
+    assert_eq!(value.to_string(), "A");
+    let mut fallible = arena.try_alloc_utf16_string_with_capacity(8).unwrap();
+    fallible.push('B');
+    assert_eq!(fallible.to_string(), "B");
+
+    let failing = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(failing.try_alloc_utf16_str_rc(widestring::utf16str!("x")).is_err());
+    assert!(failing.try_alloc_utf16_str_box(widestring::utf16str!("x")).is_err());
+    assert!(failing.try_alloc_utf16_str_rc_from_str("x").is_err());
+    assert!(failing.try_alloc_utf16_str_box_from_str("x").is_err());
+    assert!(failing.try_alloc_utf16_string_with_capacity(1).is_err());
+}
+
+#[cfg(feature = "dst")]
+#[test]
+fn unsized_owners_cover_direct_dst_pinning_coercion_and_failures() {
+    use core::fmt::Display;
+
+    use multitude::{LocalBox, LocalRc};
+
+    #[multitude::dst::pointee]
+    trait Label: Display {}
+
+    impl<T: Display> Label for T {}
+
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let sized_layout = Layout::new::<u32>();
+    // SAFETY: Each layout and initializer constructs a valid sized `u32`.
+    let (boxed, shared) = unsafe {
+        (
+            arena.alloc_dst_box::<u32>(sized_layout, (), |pointer| pointer.write(11)),
+            arena.alloc_dst_rc::<u32>(sized_layout, (), |pointer| pointer.write(13)),
+        )
+    };
+    assert_eq!(*boxed, 11);
+    assert_eq!(*shared, 13);
+
+    let boxed: LocalBox<dyn Label> = LocalBox::unsize(arena.alloc_box(31_u32), multitude::coerce!(dyn Label));
+    let shared: LocalRc<dyn Label> = LocalRc::unsize(arena.alloc_rc(37_u32), multitude::coerce!(dyn Label));
+    assert_eq!(boxed.to_string(), "31");
+    assert_eq!(shared.to_string(), "37");
+
+    let source = [4_u32, 5, 6];
+    let layout = Layout::array::<u32>(source.len()).unwrap();
+    let boxed: LocalBox<[u32]> = unsafe {
+        arena.alloc_dst_box(layout, source.len(), |pointer: *mut [u32]| {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), pointer.cast(), source.len());
+        })
+    };
+    assert_eq!(&*boxed, &source);
+
+    let shared: LocalRc<[u32]> = unsafe {
+        arena.try_alloc_dst_rc(layout, source.len(), |pointer: *mut [u32]| {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), pointer.cast(), source.len());
+        })
+    }
+    .unwrap();
+    assert_eq!(&*shared, &source);
+
+    let pinned_rc = unsafe {
+        arena.try_alloc_dst_rc_pin(layout, source.len(), |pointer: *mut [u32]| {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), pointer.cast(), source.len());
+        })
+    }
+    .unwrap();
+    let pinned_box = unsafe {
+        arena.try_alloc_dst_box_pin(layout, source.len(), |pointer: *mut [u32]| {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), pointer.cast(), source.len());
+        })
+    }
+    .unwrap();
+    assert_eq!(&*pinned_rc, &source);
+    assert_eq!(&*pinned_box, &source);
+
+    let large_len = 8192;
+    let large_layout = Layout::array::<u8>(large_len).unwrap();
+    let large_box: LocalBox<[u8]> = unsafe {
+        arena.alloc_dst_box(large_layout, large_len, |pointer: *mut [u8]| {
+            pointer.cast::<u8>().write_bytes(6, large_len);
+        })
+    };
+    let large_rc: LocalRc<[u8]> = unsafe {
+        arena.alloc_dst_rc(large_layout, large_len, |pointer: *mut [u8]| {
+            pointer.cast::<u8>().write_bytes(8, large_len);
+        })
+    };
+    assert_eq!(large_box[large_len - 1], 6);
+    assert_eq!(large_rc[large_len - 1], 8);
+
+    #[repr(align(32768))]
+    struct Rejected;
+
+    let rejected_layout = Layout::new::<Rejected>();
+    assert!(
+        unsafe {
+            arena.try_alloc_dst_box(rejected_layout, (), |_: *mut Rejected| {
+                panic!("rejected layout must not initialize");
+            })
+        }
+        .is_err()
+    );
+    assert!(
+        unsafe {
+            arena.try_alloc_dst_rc(rejected_layout, (), |_: *mut Rejected| {
+                panic!("rejected layout must not initialize");
+            })
+        }
+        .is_err()
+    );
+
+    let failing = LocalArena::new_in(FailingAllocator::new(0));
+    assert!(
+        unsafe {
+            failing.try_alloc_dst_box(layout, source.len(), |pointer: *mut [u32]| {
+                core::ptr::copy_nonoverlapping(source.as_ptr(), pointer.cast(), source.len());
+            })
+        }
+        .is_err()
+    );
+    assert!(
+        unsafe {
+            failing.try_alloc_dst_rc(layout, source.len(), |pointer: *mut [u32]| {
+                core::ptr::copy_nonoverlapping(source.as_ptr(), pointer.cast(), source.len());
+            })
+        }
+        .is_err()
+    );
+}
