@@ -9,7 +9,11 @@
 
 //! Mio readiness integration for the Arty asynchronous runtime.
 //!
-//! `arty_mio` lets Arty tasks use a Mio [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) without
+//! `arty_mio` is a low-level building block intended to sit behind higher-level
+//! I/O endpoints rather than be called directly by application tasks. It
+//! intentionally exposes [`MioContext`] and [`MioOptions`] directly so I/O
+//! library authors can retrieve the runtime context and register a Mio
+//! [`Source`](https://docs.rs/mio/latest/mio/event/trait.Source.html) without
 //! wrapping its I/O methods. The caller owns the source, attempts each I/O
 //! operation, and waits for readiness before a retry. The crate handles source
 //! registration and readiness delivery.

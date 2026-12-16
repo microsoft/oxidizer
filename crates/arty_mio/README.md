@@ -15,25 +15,29 @@
 
 Mio readiness integration for the Arty asynchronous runtime.
 
-`arty_mio` lets Arty tasks use a Mio [`Source`][__link0] without
+`arty_mio` is a low-level building block intended to sit behind higher-level
+I/O endpoints rather than be called directly by application tasks. It
+intentionally exposes [`MioContext`][__link0] and [`MioOptions`][__link1] directly so I/O
+library authors can retrieve the runtime context and register a Mio
+[`Source`][__link2] without
 wrapping its I/O methods. The caller owns the source, attempts each I/O
 operation, and waits for readiness before a retry. The crate handles source
 registration and readiness delivery.
 
 ## Core types
 
-* [`MioContext`][__link1] creates and locates a worker driver, then registers sources
+* [`MioContext`][__link3] creates and locates a worker driver, then registers sources
   with that driver.
-* [`MioOptions`][__link2] configures the context, including its telemetry
-  [`Sink`][__link3].
-* [`Registered`][__link4] owns a registered source and lets a task wait for read or
+* [`MioOptions`][__link4] configures the context, including its telemetry
+  [`Sink`][__link5].
+* [`Registered`][__link6] owns a registered source and lets a task wait for read or
   write readiness.
-* [`RegisterError`][__link5] reports registration failures.
-  [`RegistrationClosed`][__link6] reports driver shutdown.
+* [`RegisterError`][__link7] reports registration failures.
+  [`RegistrationClosed`][__link8] reports driver shutdown.
 
 Register the source with the required
-[`Interest`][__link7], attempt the I/O operation, and wait for the matching
-readiness after [`std::io::ErrorKind::WouldBlock`][__link8]. Readiness is only a
+[`Interest`][__link9], attempt the I/O operation, and wait for the matching
+readiness after [`std::io::ErrorKind::WouldBlock`][__link10]. Readiness is only a
 progress hint. A retry can also return `WouldBlock`. Read and write each allow
 at most one pending waiter.
 
@@ -87,13 +91,15 @@ async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-XmC8XZZMBkbgCcuTEynsq0b9AzAn_As61AblPwmxGJ58xNhZIGCaGFydHlfbWlvZTAuMS4w
- [__link0]: https://docs.rs/mio/latest/mio/event/trait.Source.html
- [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
- [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
- [__link3]: https://docs.rs/observed/latest/observed/struct.Sink.html
- [__link4]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
- [__link5]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegisterError
- [__link6]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegistrationClosed
- [__link7]: https://docs.rs/mio/latest/mio/struct.Interest.html
- [__link8]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb7Q0dMFFU1L8bHfFG2ks1zmUbnEtsThaBctsbozZL3PdIA6BhZIGCaGFydHlfbWlvZTAuMS4w
+ [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
+ [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
+ [__link10]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
+ [__link2]: https://docs.rs/mio/latest/mio/event/trait.Source.html
+ [__link3]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
+ [__link4]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
+ [__link5]: https://docs.rs/observed/latest/observed/struct.Sink.html
+ [__link6]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
+ [__link7]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegisterError
+ [__link8]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegistrationClosed
+ [__link9]: https://docs.rs/mio/latest/mio/struct.Interest.html
