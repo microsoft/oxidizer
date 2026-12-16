@@ -11,14 +11,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::error::Error as StdError;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::task::{Poll, Waker};
 use std::{io, thread};
 
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn, WorkerRun};
 use arty::runtime::policy::MonitorPolicy;
 use arty::runtime::thread::{BlockingTask, Error, Pool, Registry, RemoteRequest, RemoteTask, Worker};
-use arty::runtime::{Runtime, ThreadPool};
+use arty::runtime::{Runtime, RuntimeControl, ShutdownCause, ThreadPool};
 use testing_aids::TEST_TIMEOUT;
 use thread_aware::{Thread, ThreadAware, Unaware};
 
@@ -229,6 +229,53 @@ fn a_task_that_waits_in_the_pool_ends_when_shutdown_reaches_its_worker() {
     runtime.stop().unwrap();
 }
 
+#[test]
+fn shutdown_during_a_pool_request_cancels_the_task_before_poll() {
+    struct ShutdownOnRequest {
+        job: Mutex<Option<RemoteTask>>,
+        control: Arc<OnceLock<RuntimeControl>>,
+    }
+
+    impl Pool for ShutdownOnRequest {
+        fn start(&self, _registry: &Registry) -> StartResult {
+            Ok(())
+        }
+
+        fn submit_remote(&self, task: RemoteTask) {
+            assert!(self.job.lock().unwrap().replace(task).is_none());
+        }
+
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
+            let job = self.job.lock().unwrap().take()?;
+            self.control.get().unwrap().shutdown();
+            Some(job)
+        }
+
+        fn execute_blocking(&self, _task: BlockingTask) {}
+    }
+
+    let control = Arc::new(OnceLock::new());
+    let (runtime, registry) = build_attachable(
+        Runtime::builder(),
+        ShutdownOnRequest {
+            job: Mutex::default(),
+            control: Arc::clone(&control),
+        },
+    );
+    control.set(runtime.control().clone()).unwrap();
+
+    let polled = Arc::new(AtomicBool::new(false));
+    let task = runtime
+        .scheduler()
+        .spawn_anywhere(Unaware(Arc::clone(&polled)), |_, Unaware(polled)| async move {
+            polled.store(true, Ordering::Release);
+        });
+    registry.attach_worker().unwrap().run();
+    assert_eq!(task.join().unwrap_err().shutdown_cause(), Some(ShutdownCause::Requested));
+    assert!(!polled.load(Ordering::Acquire));
+    runtime.stop().unwrap();
+}
+
 /// Attaches one member worker, and then fails to start.
 struct FailingStart(Arc<Mutex<Option<thread::JoinHandle<()>>>>);
 
@@ -379,13 +426,38 @@ fn dropping_a_worker_that_never_ran_cancels_its_tasks_and_the_runtime_keeps_runn
 
 #[test]
 fn a_submission_that_a_detaching_worker_discards_stays_cancelled_after_the_runtime_stops() {
+    struct OnCancel {
+        capture: std::sync::Weak<()>,
+        saw_capture_drop: AtomicBool,
+    }
+
+    impl std::task::Wake for OnCancel {
+        fn wake(self: Arc<Self>) {
+            self.saw_capture_drop.store(self.capture.upgrade().is_none(), Ordering::Relaxed);
+        }
+    }
+
     let (runtime, registry) = attachable_runtime();
     let worker = registry.attach_worker().unwrap();
     let scheduler = worker.context().scheduler().clone();
+    let capture = Arc::new(());
+    let on_cancel = Arc::new(OnCancel {
+        capture: Arc::downgrade(&capture),
+        saw_capture_drop: AtomicBool::new(false),
+    });
     // A submission from another thread waits for this thread to drive the worker.
-    let queued = thread::spawn(move || scheduler.spawn(async |_| ())).join().unwrap();
+    let mut queued = thread::spawn(move || scheduler.spawn(move |_| async move { drop(capture) }))
+        .join()
+        .unwrap();
+    let waker = Waker::from(Arc::clone(&on_cancel));
+    assert!(
+        std::pin::Pin::new(&mut queued)
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
 
     drop(worker);
+    assert!(on_cancel.saw_capture_drop.load(Ordering::Relaxed));
     runtime.stop().unwrap();
 
     let error = queued.join().unwrap_err();

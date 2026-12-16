@@ -95,7 +95,7 @@ pub(crate) trait TaskBuilderExt<R> {
 
 impl<F, I> TaskBuilderExt<F::Output> for TaskBuilder<'_, F, I>
 where
-    F: IntoFuture + 'static,
+    F: Future + 'static,
     F::Output: 'static,
     I: TaskObserver,
 {

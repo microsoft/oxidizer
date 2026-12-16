@@ -123,26 +123,24 @@ fn concurrent_schedulers_share_selection_without_losing_submissions() {
 #[test]
 fn worker_local_result_channels_remain_sendable_after_worker_shutdown() {
     let runtime = runtime(2);
-    let (completed, completions) = mpsc::channel();
     let children = (0..2)
         .map(|_| {
-            runtime
-                .scheduler()
-                .spawn_anywhere(Unaware(completed.clone()), |cx, Unaware(completed)| async move {
-                    let child = cx.scheduler().spawn(async |_| 42);
-                    let value = child.await.unwrap();
-                    let child = cx.scheduler().spawn(move |_| {
-                        completed.send(()).unwrap();
-                        std::future::ready(value)
-                    });
-                    (child,)
-                })
+            runtime.scheduler().spawn_anywhere((), |cx, ()| async move {
+                let child = cx.scheduler().spawn(async |_| 42);
+                let value = child.await.unwrap();
+                let (polled_tx, polled_rx) = events_once::Event::boxed();
+                let child = cx.scheduler().spawn(move |_| async move {
+                    polled_tx.send(());
+                    value
+                });
+                // Waiting on the same worker guarantees `child` finished publishing `value`
+                // to its worker-local result channel before the caller stops the runtime.
+                polled_rx.await.unwrap();
+                (child,)
+            })
         })
         .map(|parent| parent.join().unwrap().0)
         .collect::<Vec<_>>();
-    for _ in &children {
-        completions.recv_timeout(TEST_TIMEOUT).unwrap();
-    }
     runtime.stop().unwrap();
     for child in children {
         assert_eq!(thread::spawn(move || child.join().unwrap()).join().unwrap(), 42);

@@ -6,7 +6,7 @@ use crate::{ExecutorShared, TaskCompletion, TaskIdentity, TaskObserver};
 /// Configures a task before registering it with an executor.
 ///
 /// Create this builder with [`TaskSet::task`](crate::TaskSet::task). Configuration
-/// does not convert or register the future. Dropping the builder drops its inputs
+/// does not register the future. Dropping the builder drops its inputs
 /// without registering a task.
 #[derive(derive_more::Debug)]
 #[must_use = "call register to submit the task"]
@@ -56,7 +56,7 @@ impl<'a, F, I> TaskBuilder<'a, F, I> {
 
 impl<F, I> TaskBuilder<'_, F, I>
 where
-    F: IntoFuture + 'static,
+    F: Future + 'static,
     F::Output: 'static,
     I: TaskObserver,
 {
@@ -64,10 +64,14 @@ where
     ///
     /// The executor polls the future until it completes. Shutdown can cancel and
     /// drop the future before completion. If shutdown already started, registration
-    /// reports cancellation without converting the future.
+    /// reports cancellation without registering the future.
     ///
     /// Registration does not wake the executor owner. The caller must arrange an
     /// [`execute_cycle`](crate::Executor::execute_cycle) after registration.
+    ///
+    /// # Panics
+    ///
+    /// If shutdown rejects the task, a panic while dropping the future propagates to the caller.
     pub fn register(self, completion: impl TaskCompletion<F::Output>) {
         self.shared
             .add_task(self.identity, self.future, self.observer, self.monitoring, completion);

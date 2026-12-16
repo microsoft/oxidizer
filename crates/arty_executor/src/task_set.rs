@@ -56,14 +56,14 @@ impl TaskSet {
     ///
     /// ```
     /// # fn submit<F>(tasks: &arty_executor::TaskSet, future: F, completion: impl arty_executor::TaskCompletion<F::Output>)
-    /// # where F: IntoFuture + 'static, F::Output: 'static {
+    /// # where F: Future + 'static, F::Output: 'static {
     /// let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
     /// tasks.task(identity, future).register(completion);
     /// # }
     /// ```
     pub fn task<F>(&self, identity: TaskIdentity, future: F) -> TaskBuilder<'_, F>
     where
-        F: IntoFuture + 'static,
+        F: Future + 'static,
         F::Output: 'static,
     {
         TaskBuilder::new(&self.shared, identity, future)

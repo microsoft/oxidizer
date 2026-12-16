@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::error::Error as _;
 use std::fmt;
-use std::future::{Ready, pending, poll_fn, ready};
+use std::future::{pending, poll_fn};
 use std::marker::PhantomPinned;
 use std::panic::panic_any;
 use std::pin::Pin;
@@ -804,49 +804,49 @@ fn disconnected_task_set_returns_shutdown_error() {
     assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Cancelled(_))));
 }
 
-struct IntoFutureProbe(Arc<AtomicBool>);
+struct PollProbe(Arc<AtomicBool>);
 
-impl IntoFuture for IntoFutureProbe {
+impl Future for PollProbe {
     type Output = ();
-    type IntoFuture = Ready<()>;
 
-    fn into_future(self) -> Self::IntoFuture {
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.0.store(true, Ordering::Release);
-        ready(())
+        Poll::Ready(())
     }
 }
 
 #[test]
-fn task_builder_defers_conversion_and_registration() {
+fn task_builder_defers_registration() {
     let mut executor = Executor::builder().build();
     let tasks = executor.tasks();
-    let converted = Arc::new(AtomicBool::new(false));
+    let polled = Arc::new(AtomicBool::new(false));
     assert_eq!(tasks.len(), 0);
     assert!(tasks.is_empty());
     assert_eq!(tasks.queue_len(), 0);
     let builder = tasks.task(
         TaskIdentity::from_location(std::panic::Location::caller()),
-        IntoFutureProbe(Arc::clone(&converted)),
+        PollProbe(Arc::clone(&polled)),
     );
 
-    assert!(!converted.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
     assert!(!executor.has_tasks());
     drop(builder);
-    assert!(!converted.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
     assert!(!executor.has_tasks());
 
     let builder = tasks.task(
         TaskIdentity::from_location(std::panic::Location::caller()),
-        IntoFutureProbe(Arc::clone(&converted)),
+        PollProbe(Arc::clone(&polled)),
     );
     let mut handle = builder.register_test();
 
-    assert!(converted.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
     assert!(executor.has_tasks());
     assert_eq!(tasks.len(), 1);
     assert!(!tasks.is_empty());
     assert_eq!(tasks.queue_len(), 1);
     assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(polled.load(Ordering::Acquire));
     assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Completed(()))));
     assert_eq!(tasks.len(), 0);
     assert!(tasks.is_empty());
@@ -854,20 +854,20 @@ fn task_builder_defers_conversion_and_registration() {
 }
 
 #[test]
-fn rejected_submission_does_not_convert_the_future() {
+fn rejected_submission_does_not_poll_the_future() {
     let executor = Executor::builder().build();
     let tasks = executor.tasks();
     executor.shutdown().trigger(ShutdownCause::default());
-    let converted = Arc::new(AtomicBool::new(false));
+    let polled = Arc::new(AtomicBool::new(false));
 
     let mut handle = tasks
         .task(
             TaskIdentity::from_location(std::panic::Location::caller()),
-            IntoFutureProbe(Arc::clone(&converted)),
+            PollProbe(Arc::clone(&polled)),
         )
         .register_test();
 
-    assert!(!converted.load(Ordering::Acquire));
+    assert!(!polled.load(Ordering::Acquire));
     assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Cancelled(_))));
 }
 
@@ -992,127 +992,6 @@ fn dropping_a_secondary_panic_payload_preserves_the_task_panic() {
     };
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"primary task panic"));
     assert_eq!(drops.load(Ordering::Relaxed), 1);
-}
-
-struct ReentrantIntoFuture {
-    tasks: TaskSet,
-    nested_completed: Rc<Cell<bool>>,
-}
-
-impl IntoFuture for ReentrantIntoFuture {
-    type Output = usize;
-    type IntoFuture = std::future::Ready<usize>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        self.tasks
-            .task(TaskIdentity::from_location(std::panic::Location::caller()), {
-                let nested_completed = Rc::clone(&self.nested_completed);
-                async move {
-                    nested_completed.set(true);
-                }
-            })
-            .register_test();
-        std::future::ready(42)
-    }
-}
-
-#[test]
-fn into_future_conversion_may_submit_a_nested_task() {
-    let mut executor = Executor::builder().build();
-    let tasks = executor.tasks();
-    let nested_completed = Rc::new(Cell::new(false));
-    let mut handle = tasks
-        .task(
-            TaskIdentity::from_location(std::panic::Location::caller()),
-            ReentrantIntoFuture {
-                tasks: tasks.clone(),
-                nested_completed: Rc::clone(&nested_completed),
-            },
-        )
-        .register_test();
-
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
-    assert_eq!(poll_completed(&mut handle), 42);
-    assert!(nested_completed.get());
-}
-
-struct DropOwnerDuringIntoFuture {
-    owner: Rc<RefCell<Option<Executor>>>,
-    tasks: TaskSet,
-    nested: Rc<RefCell<Option<CompletionHandle<usize>>>>,
-}
-
-impl IntoFuture for DropOwnerDuringIntoFuture {
-    type Output = usize;
-    type IntoFuture = Ready<usize>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        drop(self.owner.borrow_mut().take());
-        let nested = self
-            .tasks
-            .task(TaskIdentity::from_location(std::panic::Location::caller()), async { 42 })
-            .register_test();
-        assert!(self.nested.replace(Some(nested)).is_none());
-        ready(7)
-    }
-}
-
-#[test]
-fn owner_drop_during_conversion_cancels_tasks_and_rejects_nested_submission() {
-    let owner = Rc::new(RefCell::new(Some(Executor::builder().build())));
-    let tasks = owner.borrow().as_ref().unwrap().tasks();
-    let mut existing = tasks
-        .task(TaskIdentity::from_location(std::panic::Location::caller()), pending::<()>())
-        .register_test();
-    let nested = Rc::new(RefCell::new(None));
-
-    let mut outer = tasks
-        .task(
-            TaskIdentity::from_location(std::panic::Location::caller()),
-            DropOwnerDuringIntoFuture {
-                owner: Rc::clone(&owner),
-                tasks: tasks.clone(),
-                nested: Rc::clone(&nested),
-            },
-        )
-        .register_test();
-
-    assert!(owner.borrow().is_none());
-    assert!(matches!(poll_once(&mut existing), Poll::Ready(TaskOutcome::Cancelled(_))));
-    assert!(matches!(poll_once(&mut outer), Poll::Ready(TaskOutcome::Cancelled(_))));
-    let mut nested = nested.borrow_mut().take().unwrap();
-    assert!(matches!(poll_once(&mut nested), Poll::Ready(TaskOutcome::Cancelled(_))));
-}
-
-struct ShutdownDuringIntoFuture {
-    shutdown: Shutdown,
-}
-
-impl IntoFuture for ShutdownDuringIntoFuture {
-    type Output = usize;
-    type IntoFuture = std::future::Ready<usize>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        self.shutdown.trigger(ShutdownCause::default());
-        std::future::ready(42)
-    }
-}
-
-#[test]
-fn shutdown_during_into_future_conversion_rejects_the_outer_task() {
-    let mut executor = Executor::builder().build();
-    let tasks = executor.tasks();
-    let mut handle = tasks
-        .task(
-            TaskIdentity::from_location(std::panic::Location::caller()),
-            ShutdownDuringIntoFuture {
-                shutdown: executor.shutdown(),
-            },
-        )
-        .register_test();
-
-    assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Cancelled(_))));
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
 }
 
 struct SubmitOnDrop {
