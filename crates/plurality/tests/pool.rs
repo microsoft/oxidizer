@@ -395,15 +395,18 @@ fn capacity_overflow_panics() {
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap();
 
-    assert!(panic.contains("requested chunk_size 3"));
-    assert!(panic.contains("rounded chunk_size 4"));
-    assert!(panic.contains(&format!("max_chunks {max_chunks}")));
-    assert!(panic.contains(&format!("effective product {}", 4_u64 * u64::from(max_chunks))));
     #[cfg(target_pointer_width = "64")]
     let slot_ceiling = u64::from(u32::MAX);
     #[cfg(not(target_pointer_width = "64"))]
     let slot_ceiling = usize::MAX as u64 - 1;
-    assert!(panic.contains(&format!("slot ceiling {slot_ceiling}")));
+
+    assert_eq!(
+        panic,
+        format!(
+            "chunk_size * max_chunks exceeds the addressable slot/refcount ceiling: requested chunk_size 3, rounded chunk_size 4, max_chunks {max_chunks}, effective product {}, slot ceiling {slot_ceiling}",
+            4_u64 * u64::from(max_chunks)
+        )
+    );
 }
 
 #[test]
@@ -420,12 +423,14 @@ fn layout_overflow_panic_names_type_and_effective_geometry() {
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap();
 
-    assert!(panic.contains(core::any::type_name::<LargePayload>()));
-    assert!(panic.contains(&format!(
-        "effective slot stride {} bytes",
-        std::mem::size_of::<LargePayload>() + 2 * size_of::<u32>()
-    )));
-    assert!(panic.contains("effective chunk size 2147483648 slots"));
+    assert_eq!(
+        panic,
+        format!(
+            "chunk layout overflow for payload type {}: effective slot stride {} bytes, effective chunk size 2147483648 slots",
+            core::any::type_name::<LargePayload>(),
+            std::mem::size_of::<LargePayload>() + 2 * size_of::<u32>()
+        )
+    );
 }
 
 #[test]
@@ -446,18 +451,18 @@ fn builder_debug_needs_no_debug_bounds_and_omits_allocator_state() {
         }
     }
 
-    let rendered = format!(
-        "{:?}",
-        Pool::<Payload>::builder()
-            .chunk_size(7)
-            .max_chunks(9)
-            .allocator(AllocatorState(123_456_789))
-    );
+    let builder = Pool::<Payload>::builder()
+        .chunk_size(7)
+        .max_chunks(9)
+        .allocator(AllocatorState(123_456_789));
 
-    assert!(rendered.contains("chunk_size: 7"));
-    assert!(rendered.contains("max_chunks: Some(9)"));
-    assert!(!rendered.contains("PhantomData"));
-    assert!(!rendered.contains("123456789"));
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ chunk_size: 7, max_chunks: Some(9), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
 }
 
 // ── custom allocators ────────────────────────────────────────────────────

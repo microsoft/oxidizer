@@ -147,19 +147,19 @@ fn builder_debug_needs_no_allocator_debug_bound_and_omits_allocator_state() {
         }
     }
 
-    let rendered = format!(
-        "{:?}",
-        MultiPool::builder()
-            .chunk_size(7)
-            .max_chunks(9)
-            .max_layouts(11)
-            .allocator(AllocatorState(123_456_789))
-    );
+    let builder = MultiPool::builder()
+        .chunk_size(7)
+        .max_chunks(9)
+        .max_layouts(11)
+        .allocator(AllocatorState(123_456_789));
 
-    assert!(rendered.contains("sizing: Slots(7)"));
-    assert!(rendered.contains("max_chunks: Some(9)"));
-    assert!(rendered.contains("max_layouts: Some(11)"));
-    assert!(!rendered.contains("123456789"));
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ sizing: Slots(7), max_chunks: Some(9), max_layouts: Some(11), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
 }
 
 #[test]
