@@ -289,9 +289,9 @@ mod tests {
         type ContextOptions = Arc<AtomicUsize>;
         type Driver = TestDriver;
 
-        fn new(context_calls: Self::ContextOptions) -> Self {
+        fn new(options: Self::ContextOptions) -> Self {
             // The counter only records a construction count; no other state depends on this ordering.
-            context_calls.fetch_add(1, Ordering::Relaxed);
+            options.fetch_add(1, Ordering::Relaxed);
             Self
         }
 

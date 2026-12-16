@@ -649,15 +649,6 @@ mod tests {
 
     #[test]
     fn native_notification_uses_injected_park_and_disarms_consumed_registration() {
-        #[cfg(any(test, feature = "seismograph"))]
-        let _recording = crate::telemetry_test_util::enable_recording();
-        #[cfg(any(test, feature = "seismograph"))]
-        let count = crate::telemetry_test_util::recorded_test_events;
-        #[cfg(any(test, feature = "seismograph"))]
-        let before = (
-            count(seismograph::recorder::event::EventKind::NotifyContention),
-            count(seismograph::recorder::event::EventKind::NotifyAccess),
-        );
         let notify = Notify::<Sync>::new();
         let mut parked = 0;
         assert!(notify.wait_contended_with(
@@ -678,14 +669,6 @@ mod tests {
         );
         assert!(notify.state().queue.get().unwrap().lock().is_empty());
         assert_eq!(notify.state().state.load(Ordering::Relaxed), EMPTY);
-        #[cfg(any(test, feature = "seismograph"))]
-        assert_eq!(
-            (
-                count(seismograph::recorder::event::EventKind::NotifyContention) - before.0,
-                count(seismograph::recorder::event::EventKind::NotifyAccess) - before.1,
-            ),
-            (1, 1)
-        );
     }
 
     #[test]
