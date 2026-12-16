@@ -160,6 +160,68 @@ fn blocking_pool_growth_respects_its_configured_limit() {
 }
 
 #[test]
+fn single_queued_blocking_task_does_not_starve_behind_occupied_worker() {
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
+        .build()
+        .unwrap();
+    let gate = Arc::new(BlockingGate {
+        released: Mutex::new(false),
+        changed: Condvar::new(),
+    });
+    let _release_gate = ReleaseBlockingGate(Arc::clone(&gate));
+    let scheduler = runtime.scheduler();
+
+    let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            let worker = thread::current().id();
+            blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let blocker_worker = blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    // A single queued task must trigger pool growth instead of starving behind the occupied worker.
+    let (second_done_tx, second_done_rx) = mpsc::channel();
+    let second = scheduler.spawn_blocking(move || {
+        let worker = thread::current().id();
+        second_done_tx.send(worker).unwrap();
+        worker
+    });
+    let second_worker = second_done_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_ne!(second_worker, blocker_worker);
+    assert_eq!(second.join().unwrap(), second_worker);
+
+    // With both threads occupied, a third task must wait rather than exceeding max_blocking_threads(2).
+    let (second_blocker_started_tx, second_blocker_started_rx) = mpsc::channel();
+    let second_blocker = scheduler.spawn_blocking({
+        let gate = Arc::clone(&gate);
+        move || {
+            let worker = thread::current().id();
+            second_blocker_started_tx.send(worker).unwrap();
+            gate.wait();
+            worker
+        }
+    });
+    let second_blocker_worker = second_blocker_started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert_eq!(second_blocker_worker, second_worker);
+
+    let third = scheduler.spawn_blocking(|| thread::current().id());
+
+    gate.release();
+    let mut worker_ids = HashSet::new();
+    worker_ids.insert(blocker.join().unwrap());
+    worker_ids.insert(second_blocker.join().unwrap());
+    worker_ids.insert(third.join().unwrap());
+    runtime.stop().unwrap();
+
+    assert_eq!(worker_ids.len(), 2);
+}
+
+#[test]
 fn the_last_thread_pool_replaces_previous_ones() {
     for previous in [
         ThreadPool::new().async_workers(0),
