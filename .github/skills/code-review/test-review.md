@@ -106,7 +106,9 @@ Markers: `fs::write`, `File::create`, `create_dir_all`.
 
 ### Cargo crate build scripts
 
-In a crate's Cargo build script (`build.rs` or the path set by `package.build` in `Cargo.toml`), flag an added or changed step when only test code consumes its output or setting. This includes generating a deterministic test fixture or helper and probing a tool solely for a test. Cite the step and the test code that consumes the result. Leave steps needed by production builds alone, even when tests also use their output.
+Do not add test-only steps to a crate's Cargo build script (`build.rs` or the path set by `package.build` in `Cargo.toml`). This includes generating ad-hoc deterministic test fixtures or helpers and probing tools solely for tests. Flag each added or changed test-only step that falls outside the exception below, and cite the test code that consumes its output or setting.
+
+An API or ecosystem tool can use `build.rs` as the standard way to generate code for production scenarios. For example, gRPC and protobuf tools generate production code and benchmark code as well as test code. In these cases, the same `build.rs` pattern can generate code for tests, including tests in dedicated test crates.
 
 Prepare shared integration-test executables through test orchestration before invoking the test runner. Do not prepare them inside crate build scripts or fixture constructors. Pass their exact paths to the tests.
 

@@ -66,6 +66,16 @@ Cargo `[[test]] required-features` instead.
 Never let conditionally compiled test-only code alter unconditional production
 behavior.
 
+Do not add test-only steps to a crate's Cargo build script (`build.rs` or the
+path set by `package.build` in `Cargo.toml`). This includes generating ad-hoc
+deterministic test fixtures or helpers and probing tools solely for tests.
+
+An API or ecosystem tool can use `build.rs` as the standard way to generate code
+for production scenarios. For example, gRPC and protobuf tools generate
+production code and benchmark code as well as test code. In these cases, the
+same `build.rs` pattern can generate code for tests, including tests in
+dedicated test crates.
+
 Unit tests cover internal component contracts that public APIs cannot exercise.
 Test each internal contract, not incidental implementation details.
 
