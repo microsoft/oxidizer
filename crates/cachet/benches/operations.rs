@@ -12,7 +12,7 @@ use std::time::Instant;
 use cachet::{Cache, CacheEntry, CacheTier};
 use cachet_memory::InMemoryCache;
 use cachet_tier::MockCache;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 use tick::Clock;
 use tokio::runtime::Runtime;
 use tracing_subscriber::layer::SubscriberExt;
@@ -219,7 +219,49 @@ fn bench_wrapper_overhead(c: &mut Criterion) {
         });
     });
 
+    // get_or_insert hits without stampede protection, with it for every call, and with it for misses only
+    group.bench_function("get_or_insert_hit", |b| {
+        let cache = rt.block_on(async { Cache::builder(Clock::new_tokio()).storage(InMemoryCache::new()).build() });
+        bench_get_or_insert_hit(b, &rt, &cache);
+    });
+
+    group.bench_function("get_or_insert_hit_with_stampede_protection", |b| {
+        let cache = rt.block_on(async {
+            Cache::builder(Clock::new_tokio())
+                .storage(InMemoryCache::new())
+                .stampede_protection()
+                .build()
+        });
+        bench_get_or_insert_hit(b, &rt, &cache);
+    });
+
+    group.bench_function("get_or_insert_hit_with_stampede_protection_for_misses", |b| {
+        let cache = rt.block_on(async {
+            Cache::builder(Clock::new_tokio())
+                .storage(InMemoryCache::new())
+                .stampede_protection_for_misses()
+                .build()
+        });
+        bench_get_or_insert_hit(b, &rt, &cache);
+    });
+
     group.finish();
+}
+
+fn bench_get_or_insert_hit(b: &mut Bencher<'_>, rt: &Runtime, cache: &Cache<String, String>) {
+    let key = "key".to_string();
+    rt.block_on(cache.insert(key.clone(), CacheEntry::new("value".to_string())))
+        .expect("InMemoryCache accepts every insert");
+
+    b.iter_custom(|iters| {
+        rt.block_on(async {
+            let start = Instant::now();
+            for _ in 0..iters {
+                let _ = black_box(cache.get_or_insert(black_box(&key), || async { String::new() }).await);
+            }
+            start.elapsed()
+        })
+    });
 }
 
 criterion_group!(benches, bench_cache_operations, bench_wrapper_overhead);

@@ -9,6 +9,8 @@ testing_aids::init_tracing!();
 
 mod cache {
 
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -16,7 +18,9 @@ mod cache {
     use cachet::Error;
     use cachet::telemetry::handler::RequestId;
     use cachet::{Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTier, CacheTierEvent};
-    use cachet_tier::MockCache;
+    use cachet_tier::{CacheOp, MockCache};
+    use future_assert::FutureTestExt;
+    use futures::channel::oneshot;
     use tick::Clock;
 
     #[test]
@@ -407,5 +411,233 @@ mod cache {
             let entry = cache.optionally_get_or_insert("key", || async { Some(42) }).await.unwrap();
             assert_eq!(*entry.unwrap().value(), 42);
         });
+    }
+
+    /// Records each completed operation, marked when it went through stampede protection.
+    #[derive(Clone, Default)]
+    struct OperationLog(Arc<Mutex<Vec<String>>>);
+
+    impl OperationLog {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    impl CacheEventHandler for OperationLog {
+        fn on_tier_event(&self, _: &CacheTierEvent<'_>) {}
+
+        fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
+            let marker = if event.coalesced { " (coalesced)" } else { "" };
+            self.0.lock().unwrap().push(format!("{}{marker}", event.operation));
+        }
+    }
+
+    fn build_cache_with_miss_stampede(storage: &MockCache<String, i32>, log: &OperationLog) -> Cache<String, i32> {
+        Cache::builder::<String, i32>(Clock::new_frozen())
+            .storage(storage.clone())
+            .event_handler(log.clone())
+            .stampede_protection_for_misses()
+            .build()
+    }
+
+    fn reads(storage: &MockCache<String, i32>, key: &str) -> usize {
+        storage
+            .operations()
+            .iter()
+            .filter(|operation| matches!(operation, CacheOp::Get(read) if read == key))
+            .count()
+    }
+
+    #[test]
+    fn miss_stampede_protection_serves_hits_without_coalescing() {
+        let storage = MockCache::new();
+        let log = OperationLog::default();
+        let cache = build_cache_with_miss_stampede(&storage, &log);
+        block_on(async {
+            cache.insert("hit".to_string(), CacheEntry::new(1)).await.unwrap();
+            assert_eq!(*cache.get_or_insert("hit", || async { 0 }).await.unwrap().value(), 1);
+            assert_eq!(
+                *cache
+                    .get_or_insert_with("hit", || async { CacheEntry::new(0) })
+                    .await
+                    .unwrap()
+                    .value(),
+                1
+            );
+            assert_eq!(
+                *cache
+                    .try_get_or_insert("hit", || async { Ok::<_, std::io::Error>(0) })
+                    .await
+                    .unwrap()
+                    .value(),
+                1
+            );
+            assert_eq!(
+                *cache
+                    .try_get_or_insert_with("hit", || async { Ok::<_, std::io::Error>(CacheEntry::new(0)) })
+                    .await
+                    .unwrap()
+                    .value(),
+                1
+            );
+            assert_eq!(
+                *cache
+                    .optionally_get_or_insert("hit", || async { Some(0) })
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                1
+            );
+            assert_eq!(reads(&storage, "hit"), 5, "each hit reads storage once");
+
+            assert_eq!(*cache.get_or_insert("a", || async { 2 }).await.unwrap().value(), 2);
+            assert_eq!(
+                *cache
+                    .get_or_insert_with("b", || async { CacheEntry::new(3) })
+                    .await
+                    .unwrap()
+                    .value(),
+                3
+            );
+            assert_eq!(
+                *cache
+                    .try_get_or_insert("c", || async { Ok::<_, std::io::Error>(4) })
+                    .await
+                    .unwrap()
+                    .value(),
+                4
+            );
+            assert_eq!(
+                *cache
+                    .try_get_or_insert_with("d", || async { Ok::<_, std::io::Error>(CacheEntry::new(5)) })
+                    .await
+                    .unwrap()
+                    .value(),
+                5
+            );
+            assert_eq!(
+                *cache
+                    .optionally_get_or_insert("e", || async { Some(6) })
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                6
+            );
+            for key in ["a", "b", "c", "d", "e"] {
+                assert_eq!(reads(&storage, key), 2, "a miss reads storage before and inside the merger: {key}");
+            }
+        });
+        assert_eq!(
+            log.take(),
+            [
+                "cache.insert",
+                "cache.get_or_insert",
+                "cache.try_get_or_insert",
+                "cache.optionally_get_or_insert",
+                "cache.get_or_insert (coalesced)",
+                "cache.try_get_or_insert (coalesced)",
+                "cache.optionally_get_or_insert (coalesced)",
+            ]
+        );
+    }
+
+    #[test]
+    fn miss_stampede_protection_still_coalesces_concurrent_misses() {
+        let log = OperationLog::default();
+        let cache = build_cache_with_miss_stampede(&MockCache::new(), &log);
+        let loads = AtomicUsize::new(0);
+        let loads = &loads;
+        let (open, gate) = oneshot::channel::<()>();
+        let mut leader = pin!(cache.try_get_or_insert("key", move || async move {
+            loads.fetch_add(1, Ordering::Relaxed);
+            gate.await.unwrap();
+            Ok::<_, std::io::Error>(42)
+        }));
+        let mut follower = pin!(cache.try_get_or_insert("key", || async {
+            loads.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, std::io::Error>(7)
+        }));
+
+        // Both calls miss. The follower waits for the leader, whose loader waits for the gate.
+        leader.as_mut().unwrap_pending();
+        follower.as_mut().unwrap_pending();
+        open.send(()).unwrap();
+
+        assert_eq!(*leader.unwrap_ready().unwrap().value(), 42);
+        assert_eq!(*follower.unwrap_ready().unwrap().value(), 42);
+        assert_eq!(loads.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            log.take(),
+            ["cache.try_get_or_insert (coalesced)", "cache.try_get_or_insert (coalesced)"]
+        );
+    }
+
+    #[test]
+    fn miss_stampede_protection_answers_hits_and_lookup_errors_while_a_miss_computes() {
+        let storage = MockCache::new();
+        let log = OperationLog::default();
+        let cache = build_cache_with_miss_stampede(&storage, &log);
+        let (open, gate) = oneshot::channel::<()>();
+        let mut miss = pin!(cache.get_or_insert("key", move || async move {
+            gate.await.unwrap();
+            1
+        }));
+        miss.as_mut().unwrap_pending();
+
+        // A hit returns at once instead of waiting for the computing miss.
+        block_on(cache.insert("key".to_string(), CacheEntry::new(2))).unwrap();
+        assert_eq!(*cache.get_or_insert("key", || async { 3 }).unwrap_ready().unwrap().value(), 2);
+
+        // A failed lookup returns at once, and its error reaches only this caller.
+        storage.fail_when(|operation| matches!(operation, CacheOp::Get(_)));
+        cache.get_or_insert("key", || async { 3 }).unwrap_ready().unwrap_err();
+        open.send(()).unwrap();
+        assert_eq!(*miss.unwrap_ready().unwrap().value(), 1);
+
+        assert_eq!(
+            log.take(),
+            [
+                "cache.insert",
+                "cache.get_or_insert",
+                "cache.get_or_insert",
+                "cache.get_or_insert (coalesced)",
+            ]
+        );
+    }
+
+    #[test]
+    fn miss_stampede_protection_runs_get_and_invalidate_without_coalescing() {
+        let log = OperationLog::default();
+        let cache = build_cache_with_miss_stampede(&MockCache::new(), &log);
+        block_on(async {
+            cache.insert("key".to_string(), CacheEntry::new(1)).await.unwrap();
+            assert_eq!(*cache.get("key").await.unwrap().unwrap().value(), 1);
+            cache.invalidate("key").await.unwrap();
+            assert!(cache.get("key").await.unwrap().is_none());
+        });
+        assert_eq!(log.take(), ["cache.insert", "cache.get", "cache.invalidate", "cache.get"]);
+    }
+
+    #[test]
+    fn stampede_protection_coalesces_hits_and_reads_storage_once_per_miss() {
+        let storage = MockCache::new();
+        let log = OperationLog::default();
+        let cache = Cache::builder::<String, i32>(Clock::new_frozen())
+            .storage(storage.clone())
+            .event_handler(log.clone())
+            .stampede_protection()
+            .build();
+        block_on(async {
+            cache.insert("hit".to_string(), CacheEntry::new(1)).await.unwrap();
+            assert_eq!(*cache.get_or_insert("hit", || async { 0 }).await.unwrap().value(), 1);
+            assert_eq!(*cache.get_or_insert("miss", || async { 2 }).await.unwrap().value(), 2);
+        });
+        assert_eq!(reads(&storage, "miss"), 1);
+        assert_eq!(
+            log.take(),
+            ["cache.insert", "cache.get_or_insert (coalesced)", "cache.get_or_insert (coalesced)"]
+        );
     }
 }
