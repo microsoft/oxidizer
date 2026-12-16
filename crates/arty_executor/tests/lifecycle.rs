@@ -5,7 +5,6 @@
 
 mod lifecycle {
     mod completion_lifecycle;
-    mod configuration;
     mod shutdown;
     mod support;
     mod waker_lifecycle;

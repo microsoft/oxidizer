@@ -1,22 +1,25 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Recorder configuration and executor instrumentation regression tests.
+
 #![allow(clippy::panic, clippy::unwrap_used, reason = "test code")]
 
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
-use std::panic::{RefUnwindSafe, UnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
-use arty_executor::{ExecutorBuilder, PanicPolicy, ShutdownCause, TaskBuilder, TaskObserver, TaskSet, discard_task_panic_payload};
+use arty_executor::{
+    ExecutorBuilder, PanicPolicy, ShutdownCause, TaskBuilder, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet,
+    discard_task_panic_payload,
+};
 use seismograph::recorder::event::EventKind;
 use seismograph_runtime::TaskIdentity;
 use static_assertions::assert_not_impl_any;
-
-use super::support::{DiscardCompletion, TaskBuilderExt as _};
 
 assert_not_impl_any!(TaskSet: Send, Sync);
 // Captured enrichment can contain user-defined interior state.
@@ -26,14 +29,14 @@ static RECORDING: Mutex<()> = Mutex::new(());
 
 /// Serializes recorder access and restores disabled recording before unlocking.
 struct RecorderGuard {
-    _guard: std::sync::MutexGuard<'static, ()>,
+    _guard: MutexGuard<'static, ()>,
 }
 
 impl RecorderGuard {
     fn new() -> Self {
         // A failed test can poison the lock, but the recorder is restored by
         // the existing guard before that guard releases the mutex.
-        let guard = RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = RECORDING.lock().unwrap_or_else(PoisonError::into_inner);
         Self { _guard: guard }
     }
 }
@@ -43,6 +46,24 @@ impl Drop for RecorderGuard {
         // Restoration runs while the mutex remains held by `_guard`.
         seismograph::recorder(seismograph::recorder::Configuration::default());
     }
+}
+
+#[derive(Debug)]
+/// Discards task outcomes while containing panic payload cleanup failures.
+struct DiscardCompletion;
+
+impl<R: 'static> TaskCompletion<R> for DiscardCompletion {
+    fn completed(self, result: R) {
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(result))) {
+            discard_task_panic_payload(panic);
+        }
+    }
+
+    fn panicked(self, panic: TaskPanicPayload, _cause: Option<ShutdownCause>) {
+        discard_task_panic_payload(panic);
+    }
+
+    fn cancelled(self, _cause: ShutdownCause) {}
 }
 
 #[test]
@@ -802,13 +823,13 @@ fn panic_policy_is_configurable() {
         (ExecutorBuilder::new().panic_policy(PanicPolicy::IGNORE), false),
     ] {
         let mut executor = builder.build();
-        let _completion = executor
+        executor
             .tasks()
             .task(
                 TaskIdentity::from_location(std::panic::Location::caller()),
                 poll_fn(|_| -> Poll<()> { panic!("configured panic policy") }),
             )
-            .register_test();
+            .register(DiscardCompletion);
 
         _ = executor.execute_cycle();
 

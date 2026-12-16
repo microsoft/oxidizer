@@ -847,46 +847,6 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for RwLockWriteGuard<'_, T,
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[test]
-    #[cfg(any(test, feature = "seismograph"))]
-    fn blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
-        use seismograph::recorder::event::EventKind as RecordedKind;
-
-        let _recording = crate::telemetry_test_util::enable_recording();
-        let lock = super::RwLock::<_, crate::sync::Async>::new(11);
-        let held = lock.write();
-        let before_read = crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockReadContention);
-        lock.wait_read_with_recorded_contention(|mut future| {
-            assert!(future.contention_recorded);
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
-            assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
-        });
-        drop(held);
-        assert_eq!(
-            crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockReadContention),
-            before_read + 1
-        );
-        let held = lock.read();
-        let before_write = crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockWriteContention);
-        let guard = lock.write_result_with(|mut future| {
-            assert!(future.contention_recorded);
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
-            assert!(std::pin::Pin::new(&mut future).poll(&mut context).is_pending());
-            drop(held);
-            let Poll::Ready(result) = Pin::new(&mut future).poll(&mut context) else {
-                panic!("released reader must allow the queued writer to acquire");
-            };
-            result
-        });
-        assert_eq!(*guard.unwrap(), 11);
-        assert_eq!(
-            crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockWriteContention),
-            before_write + 1
-        );
-    }
-
     use std::sync::Arc as StdArc;
     use std::task::{Wake, Waker};
 

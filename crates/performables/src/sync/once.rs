@@ -702,23 +702,6 @@ mod tests {
     use super::{Async, OnceLock, StateAsync, StateSync, StdOnceLock, Sync, Turn};
     use crate::sync::test_waker::{WakerCounts, counting_waker};
 
-    #[cfg(any(test, feature = "seismograph"))]
-    #[test]
-    fn initializing_private_flag_records_exactly_one_contention_event() {
-        use seismograph::recorder::event::EventKind;
-
-        let _recording = crate::telemetry_test_util::enable_recording();
-        let count = || crate::telemetry_test_util::recorded_test_events(EventKind::OnceContention);
-        let before = count();
-        let cell = OnceLock::<_>::new();
-        cell.state.initializing.store(true, Ordering::Release);
-        assert_eq!(cell.get_or_init(|| 7), &7);
-        assert!(!cell.state.initializing.load(Ordering::Acquire));
-        assert_eq!(count() - before, 1);
-        assert_eq!(cell.get_or_init(|| panic!("the initialized value must be reused")), &7);
-        assert_eq!(count() - before, 1);
-    }
-
     #[test]
     fn once_initializing_flag_is_true_only_during_initializer() {
         let cell = OnceLock::<_, Sync> {

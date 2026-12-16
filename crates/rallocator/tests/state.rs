@@ -6,6 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use GLOBAL as Rallocator;
@@ -103,6 +104,44 @@ impl Drop for SignalOnDrop<'_> {
     }
 }
 
+/// Marks the completion command that follows the worker's active phases.
+const STOP_WORKER: u8 = 3;
+
+/// Stops and joins one worker before the recorder scope ends.
+struct WorkerGuard {
+    /// Sends the worker's terminal command during cleanup.
+    command: Arc<AtomicU8>,
+    /// Represents an active worker until either explicit or guarded joining consumes it.
+    worker: Option<JoinHandle<()>>,
+}
+
+impl WorkerGuard {
+    /// Owns a worker and the command used to request its termination.
+    fn new(command: Arc<AtomicU8>, worker: JoinHandle<()>) -> Self {
+        Self {
+            command,
+            worker: Some(worker),
+        }
+    }
+
+    /// Requests termination and returns the worker's explicit join result.
+    fn join(&mut self) -> std::thread::Result<()> {
+        self.command.store(STOP_WORKER, Ordering::Release);
+        self.worker.take().map_or(Ok(()), JoinHandle::join)
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        let result = self.join();
+        if !std::thread::panicking()
+            && let Err(panic) = result
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
 #[test]
 fn warmed_snapshot_capture_does_not_grow_backend_reservations() {
     if run_with_fresh_inventory("warmed_snapshot_capture_does_not_grow_backend_reservations") {
@@ -145,7 +184,7 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
         let mut handled = 0;
         loop {
             let requested = worker_command.load(Ordering::Acquire);
-            if requested == 3 {
+            if requested == STOP_WORKER {
                 break;
             }
             if requested == handled {
@@ -165,7 +204,8 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
         // SAFETY: The original allocation remains live throughout the worker.
         unsafe { Rallocator.dealloc(pointer, layout) };
     });
-    let _stop_worker = SignalOnDrop(&command, 3);
+    // The worker guard is newer than the recorder guard, so joining happens before recorder restoration.
+    let mut worker = WorkerGuard::new(Arc::clone(&command), worker);
     wait_for(&progress, 1);
     let before = capture();
     assert!(before.owners_complete);
@@ -214,7 +254,6 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
     assert_eq!(old.observation.unwrap().round, observation.round);
     assert!(!disabled.publication_enabled);
 
-    command.store(3, Ordering::Release);
     worker.join().unwrap();
     seismograph::recorder(Configuration::default());
     let returned = capture();
