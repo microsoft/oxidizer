@@ -3,40 +3,56 @@
 
 #![allow(missing_docs, reason = "test module")]
 #![expect(clippy::unwrap_used, reason = "harness-free integration test target")]
-#![cfg(not(miri))] // Miri cannot run tokio's runtime or spawn OS processes.
 
 //! Integration tests for [`anyspawn_azure::Runtime`]'s `azure_identity::Executor`
 //! implementation using a controlled self-contained executable.
 
+#[cfg(not(miri))]
 use std::ffi::{OsStr, OsString};
+#[cfg(not(miri))]
 use std::io::Write as _;
 use std::process::ExitCode;
+#[cfg(not(miri))]
 use std::sync::Arc;
 
+#[cfg(not(miri))]
 use anyspawn::Spawner;
+#[cfg(not(miri))]
 use anyspawn_azure::Runtime;
+#[cfg(not(miri))]
 use azure_identity::Executor;
+#[cfg(not(miri))]
 use tick::Clock;
 
+#[cfg(not(miri))]
 const CHILD_MODE_FLAG: &str = "--anyspawn-azure-child";
 
 /// Runs either the controlled child process (when invoked with `CHILD_MODE_FLAG`)
 /// or the parent executor integration tests.
 fn main() -> ExitCode {
-    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if arguments.first().is_some_and(|arg| arg == CHILD_MODE_FLAG) {
-        return run_child(&arguments[1..]);
-    }
+    // Miri cannot execute native subprocesses. The ordinary command path remains
+    // covered by native runs and cargo careful.
+    #[cfg(miri)]
+    return ExitCode::SUCCESS;
 
-    let current_exe = std::env::current_exe().unwrap();
-    let tokio_runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    tokio_runtime.block_on(async {
-        runtime_executor_runs_command(current_exe.as_os_str()).await;
-        runtime_converts_into_dyn_executor(current_exe.as_os_str()).await;
-    });
-    ExitCode::SUCCESS
+    #[cfg(not(miri))]
+    {
+        let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+        if arguments.first().is_some_and(|arg| arg == CHILD_MODE_FLAG) {
+            return run_child(&arguments[1..]);
+        }
+
+        let current_exe = std::env::current_exe().unwrap();
+        let tokio_runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        tokio_runtime.block_on(async {
+            runtime_executor_runs_command(current_exe.as_os_str()).await;
+            runtime_converts_into_dyn_executor(current_exe.as_os_str()).await;
+        });
+        ExitCode::SUCCESS
+    }
 }
 
+#[cfg(not(miri))]
 fn run_child(arguments: &[OsString]) -> ExitCode {
     let Some(status) = arguments.first().and_then(|argument| argument.to_str()) else {
         eprintln!("missing exit status");
@@ -54,6 +70,7 @@ fn run_child(arguments: &[OsString]) -> ExitCode {
     ExitCode::from(status)
 }
 
+#[cfg(not(miri))]
 async fn runtime_executor_runs_command(executable: &OsStr) {
     let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
     let output = runtime
@@ -74,6 +91,7 @@ async fn runtime_executor_runs_command(executable: &OsStr) {
     assert_eq!(String::from_utf8(output.stderr).unwrap(), "controlled stderr");
 }
 
+#[cfg(not(miri))]
 async fn runtime_converts_into_dyn_executor(executable: &OsStr) {
     let executor: Arc<dyn Executor> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
     let output = executor

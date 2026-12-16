@@ -2,8 +2,6 @@
 // Licensed under the MIT License.
 
 //! Direct same-pool blocking joins must be rejected instead of starving their pool.
-#![cfg(not(miri))]
-
 mod panic_support;
 
 use std::cell::RefCell;

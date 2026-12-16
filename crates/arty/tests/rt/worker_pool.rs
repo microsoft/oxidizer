@@ -1097,8 +1097,8 @@ fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
 
 #[test]
 #[cfg_attr(
-    miri,
-    ignore = "the unmonitored variant covers this cancellation under Miri; the native and cargo careful suites run this test"
+    all(miri, windows),
+    ignore = "Miri cannot call the Windows OpenProcessToken security FFI used by the monitor; native and cargo careful cover monitored forwarding"
 )]
 fn a_monitored_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
     // With monitoring, the job carries the context of the forwarding pool to the `ThreadPool`.
@@ -1294,7 +1294,11 @@ fn a_thread_pool_pins_each_async_worker_and_the_worker_records_its_memory_region
     assert_eq!(attached_node, numa_node(0));
 }
 
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    miri,
+    ignore = "processor-affinity queries require native Linux OS integration; native Linux tests and cargo careful cover blocking-thread pinning"
+)]
 #[test]
 fn blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker() {
     use many_cpus::SystemHardware;

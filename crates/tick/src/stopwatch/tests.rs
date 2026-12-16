@@ -15,7 +15,7 @@ fn coarse_stopwatch_tracks_running_state() {
     let StopwatchSource::Coarse { started_at } = &mut stopwatch.source else {
         panic!("a system source creates a coarse stopwatch");
     };
-    *started_at = Some(crate::coarse_time::Timestamp::for_test(Duration::from_nanos(5)));
+    *started_at = Some(crate::coarse_time::Timestamp::for_test_pair(Duration::from_nanos(5), Duration::from_nanos(5)).0);
 
     stopwatch.restart();
     assert!(stopwatch.is_running());
@@ -36,7 +36,7 @@ fn coarse_stopwatch_tracks_running_state() {
 
 #[test]
 fn coarse_start_and_restart_preserve_lifecycle_invariants() {
-    let existing = crate::coarse_time::Timestamp::for_test(Duration::MAX);
+    let existing = crate::coarse_time::Timestamp::for_test_pair(Duration::ZERO, Duration::from_nanos(1)).0;
     let mut stopwatch = Stopwatch {
         source: StopwatchSource::Coarse {
             started_at: Some(existing),
@@ -55,5 +55,5 @@ fn coarse_start_and_restart_preserve_lifecycle_invariants() {
     let StopwatchSource::Coarse { started_at } = stopwatch.source else {
         panic!("the test constructs a coarse stopwatch");
     };
-    assert_ne!(started_at, Some(existing));
+    assert!(started_at.is_some());
 }

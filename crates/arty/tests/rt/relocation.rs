@@ -304,7 +304,6 @@ fn spawn_anywhere_results_joined_outside_arty_are_not_relocated() {
     runtime.stop().unwrap();
 }
 
-#[cfg(not(miri))]
 #[test]
 fn a_foreign_owner_cannot_rebind_a_registered_thread_id() {
     struct RelocationSource(Option<arty::core::Thread>);

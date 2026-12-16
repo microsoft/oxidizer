@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #![allow(missing_docs, reason = "test module")]
-#![cfg(not(miri))] // Miri cannot run tokio's runtime or spawn OS processes.
 
 //! Integration tests for [`anyspawn_azure::Runtime`].
 //!
@@ -118,8 +117,8 @@ async fn runtime_abort_resolves_without_waiting() {
     assert!(matches!(task.as_mut().poll(&mut Context::from_waker(wake)), Poll::Ready(Ok(()))));
 }
 
-#[tokio::test]
-async fn runtime_sleep_completes_when_the_clock_advances() {
+#[test]
+fn runtime_sleep_completes_when_the_clock_advances() {
     let control = ClockControl::new();
     let runtime = Runtime::new(Spawner::new_tokio(None), control.to_clock());
     let mut sleep = runtime.sleep(Duration::milliseconds(1));
@@ -130,13 +129,13 @@ async fn runtime_sleep_completes_when_the_clock_advances() {
     assert!(sleep.as_mut().poll(&mut Context::from_waker(waker)).is_ready());
 }
 
-#[tokio::test]
-async fn runtime_yield_now_yields_once_then_completes() {
+#[test]
+fn runtime_yield_now_yields_once_then_completes() {
     use std::task::{Context, Poll};
 
     use futures::task::noop_waker;
 
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+    let runtime = Runtime::new(Spawner::new_tokio(None), ClockControl::new().to_clock());
     let mut future = runtime.yield_now();
 
     let waker = noop_waker();

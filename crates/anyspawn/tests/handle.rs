@@ -13,7 +13,6 @@ use anyspawn::{JoinHandle, Spawner};
 static_assertions::assert_impl_all!(anyspawn::JoinHandle<()>: Send, Unpin);
 static_assertions::assert_not_impl_any!(anyspawn::JoinHandle<()>: Sync);
 
-#[cfg_attr(miri, ignore)]
 #[tokio::test]
 async fn join_handle_debug() {
     let spawner = Spawner::new_tokio(None);
