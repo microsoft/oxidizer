@@ -470,24 +470,10 @@
 //! |---------|-------------|
 //! | `std` *(default)* | Enables [`std::io::Write`] on [`Vec<u8>`](vec::Vec) for use with `write!`, `std::io::copy`, `serde_json::to_writer`, and similar. Disable for `#![no_std]` environments (the crate still requires `alloc`). |
 //! | `stats` | Enables runtime instrumentation counters returned by `Arena::stats`. Disable for the tightest allocation throughput when you don't need observability. |
-#![cfg_attr(
-    feature = "serde",
-    doc = "| `serde` | Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through [`derive@de::DeserializeIn`](de::DeserializeIn) and [`Arena::deserialize`]. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire). |"
-)]
-#![cfg_attr(
-    not(feature = "serde"),
-    doc = "| `serde` | Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through `DeserializeIn` and `Arena::deserialize`. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire). |"
-)]
+//! | `serde` | Adds `Serialize` impls for arena strings and vectors, plus arena-aware deserialization through `DeserializeIn` and `Arena::deserialize`. With `serde + utf16`, also adds serialization for the UTF-16 types (transcoded to UTF-8 on the wire). |
 //! | `serde_json` | Implies `serde` and adds [`Arena::deserialize_json`] convenience methods with trailing-input checks and optional resource limits. |
 //! | `dst` | Enables the `dst` module for constructing true dynamically-sized types and trait objects in the arena via the `Arena::alloc_dst_*` families. |
-#![cfg_attr(
-    feature = "utf16",
-    doc = "| `utf16` | Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, [`Utf16String`](strings::Utf16String), and [`format_utf16!`](strings::format_utf16!)) backed by the [`widestring`](https://crates.io/crates/widestring) crate. Lengths are counted in `u16` elements. |"
-)]
-#![cfg_attr(
-    not(feature = "utf16"),
-    doc = "| `utf16` | Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, `Utf16String`, and `format_utf16!`) backed by the `widestring` crate. Lengths are counted in `u16` elements. |"
-)]
+//! | `utf16` | Adds a parallel UTF-16 string surface (`Arc<Utf16Str>`, `Box<Utf16Str>`, `Utf16String`, and `format_utf16!`) backed by the [`widestring`](https://crates.io/crates/widestring) crate. Lengths are counted in `u16` elements. |
 //! | `zerocopy` | Provides [`ZerocopyView`](zerocopy::ZerocopyView) for safe zero-initialized allocation of types implementing [`zerocopy::FromZeros`](::zerocopy::FromZeros). Access via [`Arena::zerocopy()`]. |
 //! | `bytemuck` | Provides [`BytemuckView`](bytemuck::BytemuckView) for safe zero-initialized allocation of types implementing [`bytemuck::Zeroable`](::bytemuck::Zeroable). Access via [`Arena::bytemuck()`]. |
 //! | `bytes` | Adds [`From`] conversions from [`Arc<[u8]>`](Arc) and [`Arc<str>`](Arc) into [`bytes::Bytes`](::bytes::Bytes), enabling zero-copy integration with the Tokio / Hyper async ecosystem. |

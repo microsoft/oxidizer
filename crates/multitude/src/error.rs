@@ -35,6 +35,11 @@ enum ErrorKind {
 /// * the request needs an alignment larger than the arena can satisfy; or
 /// * computing the request's layout overflowed the addressable range.
 ///
+/// The backing-allocator and byte-budget causes both make
+/// [`is_allocator_failure`](Self::is_allocator_failure) return `true`, but
+/// remain distinct error values. [`PartialEq`]/[`Eq`] compare them as unequal,
+/// and [`Display`](core::fmt::Display) renders a different message for each.
+///
 /// Like [`core::alloc::AllocError`], this carries no backtrace or source error.
 ///
 /// ```
@@ -82,6 +87,11 @@ impl AllocError {
     };
 
     /// Report whether the backing allocator or byte budget prevented growth.
+    ///
+    /// This returns `true` for both a backing-allocator failure and exhaustion
+    /// of the configured byte budget. [`PartialEq`]/[`Eq`] still distinguish
+    /// those causes as unequal values, and [`Display`](core::fmt::Display)
+    /// renders a different message for each cause.
     ///
     /// ```
     /// let arena = multitude::Arena::builder().byte_budget(0).build();
@@ -232,6 +242,7 @@ mod tests {
         let err = AllocError::ALIGNMENT_TOO_LARGE;
         let copied = err;
         assert_eq!(err, copied);
+        assert_ne!(AllocError::ALLOCATOR_FAILED, AllocError::BUDGET_EXCEEDED);
         assert_ne!(AllocError::ALLOCATOR_FAILED, AllocError::CAPACITY_OVERFLOW);
     }
 
