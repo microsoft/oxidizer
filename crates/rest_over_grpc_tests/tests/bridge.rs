@@ -660,43 +660,65 @@ fn tonic_bridge_forwards_http_extensions_through_serve_http_and_rest_service() {
 }
 
 #[test]
-fn externally_authenticated_transcoder_constructs_rest_service_generically() {
+fn tonic_transcoder_constructs_externally_authenticated_and_guarded_services_generically() {
     use std::sync::Arc;
 
     use bytes::Bytes;
     use http_body_util::{BodyExt as _, Full};
     use rest_over_grpc::serving::RestService;
-    use rest_over_grpc::transcoding::ExternallyAuthenticatedTranscoder;
+    use rest_over_grpc::transcoding::TonicTranscoder;
     use tower_service::Service as _;
 
-    fn mount_rest<T, H>(handler: H) -> RestService<T>
+    fn mount_externally_authenticated<T, H>(handler: H) -> RestService<T>
     where
-        T: ExternallyAuthenticatedTranscoder<H>,
+        T: TonicTranscoder<H>,
     {
-        RestService::new(T::from_externally_authenticated(handler))
+        RestService::new(T::externally_authenticated(handler))
     }
 
-    let request = || {
-        http::Request::builder()
-            .method(http::Method::GET)
-            .uri("/v1/greet/Generic")
-            .body(Full::new(Bytes::new()))
-            .unwrap()
+    fn mount_guarded<T, H, G>(handler: H, guard: G) -> RestService<T::Guarded<G>>
+    where
+        T: TonicTranscoder<H>,
+        G: Fn(&T::GuardMetadata) -> Result<(), T::GuardError> + Clone + Send + Sync,
+    {
+        RestService::new(T::with_guard(handler, guard))
+    }
+
+    let request = |authorized: bool| {
+        let mut builder = http::Request::builder().method(http::Method::GET).uri("/v1/greet/Generic");
+        if authorized {
+            builder = builder.header(http::header::AUTHORIZATION, "Bearer trusted");
+        }
+        builder.body(Full::new(Bytes::new())).unwrap()
     };
 
-    // Direct Transcoder<_> inferred without naming GreeterRestBridge.
-    let mut direct_service = mount_rest::<Transcoder<_>, _>(GreeterService);
-    let direct_resp = block_on(direct_service.call(request())).unwrap();
+    // Externally authenticated via Transcoder<_> without naming GreeterRestBridge.
+    let mut direct_service = mount_externally_authenticated::<Transcoder<_>, _>(GreeterService);
+    let direct_resp = block_on(direct_service.call(request(false))).unwrap();
     assert_eq!(direct_resp.status(), http::StatusCode::OK);
     let direct_bytes = block_on(direct_resp.into_body().collect()).unwrap().to_bytes();
     let direct_json: serde_json::Value = serde_json::from_slice(&direct_bytes).unwrap();
     assert_eq!(direct_json["message"], "Hello, Generic!");
 
-    // Arc<Transcoder<_>> also works through the blanket Arc impl.
-    let mut arc_service = mount_rest::<Arc<Transcoder<_>>, _>(GreeterService);
-    let arc_resp = block_on(arc_service.call(request())).unwrap();
+    // Externally authenticated via Arc<Transcoder<_>>.
+    let mut arc_service = mount_externally_authenticated::<Arc<Transcoder<_>>, _>(GreeterService);
+    let arc_resp = block_on(arc_service.call(request(false))).unwrap();
     assert_eq!(arc_resp.status(), http::StatusCode::OK);
-    let arc_bytes = block_on(arc_resp.into_body().collect()).unwrap().to_bytes();
-    let arc_json: serde_json::Value = serde_json::from_slice(&arc_bytes).unwrap();
-    assert_eq!(arc_json["message"], "Hello, Generic!");
+
+    // Guarded via Transcoder<_> rejects unauthorized and allows authorized requests.
+    let mut guarded_service = mount_guarded::<Transcoder<_>, _, _>(GreeterService, authenticated);
+    let unauth_resp = block_on(guarded_service.call(request(false))).unwrap();
+    assert_eq!(unauth_resp.status(), http::StatusCode::UNAUTHORIZED);
+    let auth_resp = block_on(guarded_service.call(request(true))).unwrap();
+    assert_eq!(auth_resp.status(), http::StatusCode::OK);
+    let auth_bytes = block_on(auth_resp.into_body().collect()).unwrap().to_bytes();
+    let auth_json: serde_json::Value = serde_json::from_slice(&auth_bytes).unwrap();
+    assert_eq!(auth_json["message"], "Hello, Generic!");
+
+    // Guarded via Arc<Transcoder<_>> also works through the blanket Arc impl.
+    let mut arc_guarded = mount_guarded::<Arc<Transcoder<_>>, _, _>(GreeterService, authenticated);
+    let arc_unauth = block_on(arc_guarded.call(request(false))).unwrap();
+    assert_eq!(arc_unauth.status(), http::StatusCode::UNAUTHORIZED);
+    let arc_auth = block_on(arc_guarded.call(request(true))).unwrap();
+    assert_eq!(arc_auth.status(), http::StatusCode::OK);
 }

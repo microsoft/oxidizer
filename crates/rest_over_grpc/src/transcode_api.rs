@@ -114,19 +114,42 @@ impl<D: Transcode + Send> Transcode for std::sync::Arc<D> {
     }
 }
 
-/// Constructs a [`Transcode`] transcoder whose handlers acknowledge that
-/// authorization is enforced externally before requests reach the transcoder.
+/// Constructs a [`Transcode`] transcoder around `tonic` service handlers using
+/// either an explicit authorization guard or an externally-authenticated
+/// bridge.
 ///
 /// Generated `Transcoder` types implement this trait when `tonic` bridge
-/// emission is enabled (the default). Auth-enforcing serving wrappers can bound
-/// on `T: ExternallyAuthenticatedTranscoder<H>` and call
-/// `RestService::new(T::from_externally_authenticated(handler))` without naming
-/// the generated `{Service}RestBridge` type directly.
+/// emission is enabled (the default), mirroring `{Service}RestBridge::with_guard`
+/// and `{Service}RestBridge::externally_authenticated`. Serving wrappers can
+/// bound on `T: TonicTranscoder<H>` and construct a transcoder generically
+/// without naming `{Service}RestBridge` directly.
 ///
 /// For a single-service transcoder, `H` is the `tonic` service implementation.
 /// For a multi-service transcoder, `H` is the tuple of service implementations
 /// `(H0, H1, ...)`.
-pub trait ExternallyAuthenticatedTranscoder<H>: Transcode + Sized {
+pub trait TonicTranscoder<H>: Transcode + Sized {
+    /// Request metadata type passed to a [`with_guard`](Self::with_guard)
+    /// authorization function (for generated `tonic` bridges,
+    /// `tonic::metadata::MetadataMap`).
+    type GuardMetadata;
+
+    /// Error type returned by a [`with_guard`](Self::with_guard) authorization
+    /// function (for generated `tonic` bridges, `tonic::Status`).
+    type GuardError;
+
+    /// Transcoder type returned by [`with_guard`](Self::with_guard) for a given
+    /// guard `G`.
+    type Guarded<G>: Transcode + Send
+    where
+        G: Fn(&Self::GuardMetadata) -> Result<(), Self::GuardError> + Clone + Send + Sync;
+
+    /// Wraps `handlers` in guarded bridges that run `guard` on each request's
+    /// metadata before invoking the underlying handler.
+    #[must_use]
+    fn with_guard<G>(handlers: H, guard: G) -> Self::Guarded<G>
+    where
+        G: Fn(&Self::GuardMetadata) -> Result<(), Self::GuardError> + Clone + Send + Sync;
+
     /// Wraps `handlers` in externally-authenticated bridges and returns the
     /// resulting transcoder.
     ///
@@ -134,12 +157,26 @@ pub trait ExternallyAuthenticatedTranscoder<H>: Transcode + Sized {
     /// when an upstream layer enforces equivalent authentication and
     /// authorization before requests reach the transcoder.
     #[must_use]
-    fn from_externally_authenticated(handlers: H) -> Self;
+    fn externally_authenticated(handlers: H) -> Self;
 }
 
-impl<H, D: ExternallyAuthenticatedTranscoder<H> + Send> ExternallyAuthenticatedTranscoder<H> for std::sync::Arc<D> {
-    fn from_externally_authenticated(handlers: H) -> Self {
-        Self::new(D::from_externally_authenticated(handlers))
+impl<H, D: TonicTranscoder<H> + Send> TonicTranscoder<H> for std::sync::Arc<D> {
+    type GuardMetadata = D::GuardMetadata;
+    type GuardError = D::GuardError;
+    type Guarded<G>
+        = std::sync::Arc<D::Guarded<G>>
+    where
+        G: Fn(&Self::GuardMetadata) -> Result<(), Self::GuardError> + Clone + Send + Sync;
+
+    fn with_guard<G>(handlers: H, guard: G) -> Self::Guarded<G>
+    where
+        G: Fn(&Self::GuardMetadata) -> Result<(), Self::GuardError> + Clone + Send + Sync,
+    {
+        std::sync::Arc::new(D::with_guard(handlers, guard))
+    }
+
+    fn externally_authenticated(handlers: H) -> Self {
+        Self::new(D::externally_authenticated(handlers))
     }
 }
 
