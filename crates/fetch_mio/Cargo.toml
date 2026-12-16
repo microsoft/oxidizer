@@ -43,8 +43,7 @@ benchmark = ["tick/test-util"]
 
 [dependencies]
 # internal
-anyspawn = { workspace = true, features = ["arty"] }
-arty = { workspace = true }
+arty = { workspace = true, features = ["rt"] }
 arty_mio = { workspace = true }
 fetch_options = { workspace = true }
 http_extensions = { workspace = true }
@@ -55,7 +54,6 @@ templated_uri = { workspace = true }
 tick = { workspace = true }
 
 # external
-futures = { workspace = true, features = ["async-await", "std"] }
 http = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true, features = ["client-legacy"] }
@@ -66,6 +64,7 @@ socket2 = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+anyspawn = { path = "../anyspawn", features = ["arty"] }
 arty = { path = "../arty", features = ["macros", "rt", "test-util"] }
 arty_io_core = { path = "../arty_io_core" }
 criterion = { workspace = true }
@@ -73,6 +72,7 @@ ctor = { workspace = true, features = ["proc_macro"] }
 fetch_hyper = { path = "../fetch_hyper", features = ["native-tls", "rustls"] }
 fetch_tls = { path = "../fetch_tls", features = ["native-tls", "rustls"] }
 future_assert = { path = "../future_assert" }
+futures = { workspace = true, features = ["async-await", "std"] }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
 metabench = { path = "../metabench", default-features = false }
 native-tls = { workspace = true, features = ["alpn"] }
