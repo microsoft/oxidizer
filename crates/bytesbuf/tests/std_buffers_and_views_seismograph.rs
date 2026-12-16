@@ -3,13 +3,35 @@
 
 //! Seismograph integration for buffer and view shapes.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use bytesbuf::mem::GlobalPool;
 use bytesbuf::{BytesBuf, BytesView};
 use new_zealand::nz;
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+static RECORDER: Mutex<()> = Mutex::new(());
+
+/// Serializes recorder configuration and restores it before another test can access it.
+struct RecorderGuard {
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl RecorderGuard {
+    fn new() -> Self {
+        // A prior assertion may panic while another guard owns this lock; the
+        // recorder is restored by this guard before the lock can be released.
+        let guard = RECORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self { _guard: guard }
+    }
+}
+
+impl Drop for RecorderGuard {
+    fn drop(&mut self) {
+        // The mutex remains held until this field is dropped after this method.
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+    }
+}
 
 bytesbuf_testing::define_test_memory!();
 
@@ -56,6 +78,7 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
     use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
     use seismograph_io::{Buffer, IoOutcome, IoResourceKind, Operation, Resource};
 
+    let _recorder = RecorderGuard::new();
     let release = SnapshotOptions::default().event_buffers(EventBufferDisposition::Release);
     let memory = TestMemory::with_block_size(nz!(4));
     let mut buffer = memory.reserve(8);
@@ -120,7 +143,6 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
             ],
         )
     );
-    seismograph::recorder(Configuration::default());
 }
 
 #[test]

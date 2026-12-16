@@ -6,7 +6,7 @@
 #![cfg(not(miri))]
 
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
 use performables::sync::Async;
@@ -15,22 +15,52 @@ use seismograph::recorder::event::{EventKind, ObjectId};
 use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::{SnapshotOptions, decode};
 
+/// Serializes recorder use within this integration-test executable.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// Restores recorder configuration before releasing exclusive test access.
+///
+/// The guard exists before recorder mutation and stays held through both
+/// scenarios in the test.
+struct RecordingGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RecordingGuard {
+    fn disabled() -> Self {
+        let guard = Self {
+            _lock: RECORDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        seismograph::recorder(Configuration::default());
+        guard
+    }
+
+    fn enable() {
+        seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 #[test]
 fn notifications_have_distinct_stable_events_and_live_recording() {
+    let _recording = RecordingGuard::disabled();
     let notify = Box::new(Notify::<Async>::new());
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*notify).cast::<()>());
-    seismograph::recorder(Configuration::default());
     let mut wait = pin!(notify.wait_async());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(wait.as_mut().poll(&mut cx).is_pending());
-    seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
+    RecordingGuard::enable();
     notify.notify_one();
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
     let mut pending = notify.wait_async();
     assert!(!pending.enable());
     drop(pending);
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::recorder(Configuration::default());
     let kinds = decode(encoded.as_bytes())
         .unwrap()
         .events
@@ -63,7 +93,6 @@ impl Wake for ReentrantWait {
 fn reentrant_delivery_records_signal_before_access() {
     let notify = Arc::new(Notify::<Async>::new());
     let id = ObjectId::from_ptr(Arc::as_ptr(&notify).cast::<()>());
-    seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
     let wait = Arc::new(ReentrantWait(Mutex::new(Box::pin({
         let notify = Arc::clone(&notify);
         async move { notify.wait_async().await }
@@ -74,7 +103,6 @@ fn reentrant_delivery_records_signal_before_access() {
     notify.notify_one();
 
     let encoded = seismograph::snapshot(SnapshotOptions::default()).unwrap();
-    seismograph::recorder(Configuration::default());
     let kinds = decode(encoded.as_bytes())
         .unwrap()
         .events

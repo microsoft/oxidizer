@@ -946,7 +946,7 @@ mod tests {
     fn a_blocking_acquisition_records_contention_once_for_its_whole_wait() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let count = crate::telemetry_test_util::recorded_test_events;
         let semaphore = Arc::new(Semaphore::<Async>::new(1));
         let mut held = Semaphore::try_acquire_owned(&semaphore);
@@ -992,7 +992,7 @@ mod tests {
     fn a_native_blocking_acquisition_records_contention_once_and_access_when_it_wakes() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::telemetry_test_util::enable_recording();
+        let _recording = crate::telemetry_test_util::enable_recording();
         let count = crate::telemetry_test_util::recorded_test_events;
         let semaphore = Arc::new(Semaphore::<Sync>::new(1));
         let held = Semaphore::try_acquire_owned(&semaphore).unwrap();
