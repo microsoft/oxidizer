@@ -46,6 +46,7 @@ opentelemetry_sdk = { workspace = true, features = ["logs", "metrics"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 performables = { path = "../performables", default-features = false }
 static_assertions = { workspace = true }
+testing = { path = "../testing" }
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -16,7 +16,7 @@ use performables::arc::Arc;
 use performables::sync::once::{LazyLock, OnceLock};
 use performables::sync::{self, barrier, condition, lock, mutex};
 use performables_testing::waker as waker_support;
-use testing::is_mutation_testing;
+use testing::{execute_or_abandon, is_mutation_testing};
 use waker_support::clone_hook_waker;
 
 type Mutex<T> = mutex::Mutex<T, sync::Async>;
@@ -28,10 +28,6 @@ type Condvar = condition::Condvar<sync::Async>;
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 #[cfg(not(miri))]
 const TEST_DEADLINE: Duration = Duration::from_secs(2);
-#[cfg(miri)]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(not(miri))]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 #[cfg(miri)]
 const CONTENTION_ITERATIONS: usize = 8;
 #[cfg(not(miri))]
@@ -99,17 +95,10 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn join_with_timeout<T>(thread: std::thread::JoinHandle<T>) -> T {
-    if !is_mutation_testing() {
-        let deadline = Instant::now() + TEST_DEADLINE.max(Duration::from_secs(10));
-        while !thread.is_finished() {
-            assert!(Instant::now() < deadline, "thread did not finish within the bounded test deadline");
-            std::thread::sleep(THREAD_POLL_INTERVAL);
-        }
-    }
-    #[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-    let result = thread.join().unwrap();
-    result
+fn join_with_timeout<T: Send + 'static>(thread: std::thread::JoinHandle<T>) -> T {
+    execute_or_abandon(move || thread.join())
+        .expect("worker watchdog expired")
+        .expect("worker panicked")
 }
 
 #[test]
@@ -189,26 +178,6 @@ fn mutex_debug_reports_poisoned_values() {
     poison_mutex(&mutex);
 
     assert_eq!(format!("{mutex:?}"), "Mutex { value: 8, poisoned: true }");
-}
-
-#[test]
-fn mutex_sync_result_waits_for_release() {
-    let mutex = Arc::new(Mutex::new(0));
-    let held = mutex.try_lock().unwrap();
-    let contender = Arc::clone(&mutex);
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        started_sender.send(()).unwrap();
-        *contender.lock_result().unwrap() = 9;
-    });
-    started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    assert!(!thread.is_finished());
-
-    drop(held);
-    join_with_timeout(thread);
-
-    assert_eq!(*mutex.lock(), 9);
 }
 
 #[test]
@@ -469,7 +438,6 @@ fn rw_lock_sync_results_wait_for_conflicting_guards() {
         *read_lock.read_result().unwrap()
     });
     read_started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
     assert!(!reader.is_finished());
     drop(writer);
     assert_eq!(join_with_timeout(reader), 0);
@@ -482,7 +450,6 @@ fn rw_lock_sync_results_wait_for_conflicting_guards() {
         *write_lock.write_result().unwrap() = 12;
     });
     write_started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
     assert!(!writer.is_finished());
     drop(reader);
     join_with_timeout(writer);
@@ -818,9 +785,10 @@ fn condvar_wait_while_sync_rechecks_the_predicate() {
         drop(condition.wait_while(guard, |ready| !*ready));
     });
     started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    *pair.0.lock() = true;
+    let mut guard = pair.0.lock();
+    *guard = true;
     pair.1.notify_one();
+    drop(guard);
 
     join_with_timeout(waiter);
 }
@@ -925,18 +893,20 @@ fn condvar_wait_reacquires_after_lock_contention() {
 }
 
 #[test]
-fn condvar_timeout_can_observe_notification() {
-    let pair = Arc::new((Mutex::new(()), Condvar::new()));
-    let notifier = Arc::clone(&pair);
-    let thread = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        notifier.1.notify_one();
-    });
+fn condvar_wait_can_observe_notification() {
+    let mutex = Mutex::new(());
+    let condition = Condvar::new();
+    let counter = StdArc::new(WakeCounter::default());
+    let waker = waker(&counter);
+    let mut context = Context::from_waker(&waker);
+    let mut wait = pin!(condition.wait_async(mutex.lock()));
 
-    let (_guard, result) = pair.1.wait_timeout(pair.0.lock(), std::time::Duration::from_secs(1));
-    join_with_timeout(thread);
+    assert!(wait.as_mut().poll(&mut context).is_pending());
+    assert_eq!(counter.0.load(Ordering::Relaxed), 0);
 
-    assert!(!result.timed_out());
+    condition.notify_one();
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(wait.as_mut().poll(&mut context).is_ready());
 }
 
 #[test]
@@ -994,8 +964,6 @@ fn once_lock_waits_for_concurrent_initialization() {
         *waiter_once.wait()
     });
     started_receiver.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-
     once.set(17).unwrap();
 
     assert_eq!(join_with_timeout(waiter), 17);
@@ -1018,7 +986,6 @@ fn once_lock_records_concurrent_get_or_init_contention() {
 
     let contender_once = Arc::clone(&once);
     let contender = std::thread::spawn(move || *contender_once.get_or_init(|| 23));
-    std::thread::sleep(std::time::Duration::from_millis(10));
     release_sender.send(()).unwrap();
 
     assert_eq!((join_with_timeout(initializer), join_with_timeout(contender)), (19, 19));

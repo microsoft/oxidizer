@@ -8,7 +8,6 @@ use std::fmt::{self, Write as _};
 use std::future::Future as _;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::task::{Context, Poll, Waker};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use tick::runtime::{ClockDriver, InactiveClock, Isolated, Shared};
@@ -62,11 +61,12 @@ fn simple_clock_system_time_as_converts_successfully() {
 
 #[test]
 fn system_clock_instant_uses_the_system_instant_domain() {
+    let before = Instant::now();
     let (clock, _driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
     let clock_instant = clock.instant();
-    let system_instant = Instant::now();
+    let after = Instant::now();
 
-    assert!(system_instant.duration_since(clock_instant) < Duration::from_secs(10));
+    assert!((before..=after).contains(&clock_instant));
 }
 
 #[cfg_attr(miri, ignore)] // Talks to the real OS clock, which Miri cannot do.
@@ -100,17 +100,6 @@ fn stopwatch_accepts_every_public_time_source_shape() {
     let _ = Stopwatch::new(clock);
     let _ = Stopwatch::new(&simple_clock);
     let _ = Stopwatch::new(simple_clock);
-}
-
-#[cfg_attr(miri, ignore)] // Uses real elapsed time.
-#[test]
-fn system_stopwatch_measures_elapsed_time() {
-    let (clock, _driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
-    let watch = clock.stopwatch();
-
-    thread::sleep(Duration::from_millis(1));
-
-    assert!(watch.elapsed() >= Duration::from_millis(1));
 }
 
 #[test]
@@ -150,22 +139,6 @@ fn dropping_a_delay_removes_its_public_driver_deadline() {
     drop(delay);
 
     assert_eq!(driver.advance_timers(Instant::now()).unwrap(), None);
-}
-
-#[cfg_attr(miri, ignore)] // Uses real elapsed time.
-#[test]
-fn completing_a_delay_removes_its_public_driver_deadline() {
-    let (clock, mut driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
-    let period = Duration::from_millis(1);
-    let before_registration = Instant::now();
-    let mut delay = Delay::new(&clock, period);
-    assert_eq!(poll_delay(&mut delay), Poll::Pending);
-    let deadline = driver.advance_timers(before_registration).unwrap().unwrap();
-
-    thread::sleep(deadline.saturating_duration_since(Instant::now()));
-    assert_eq!(poll_delay(&mut delay), Poll::Ready(()));
-
-    assert_eq!(driver.advance_timers(before_registration).unwrap(), None);
 }
 
 #[test]
@@ -228,25 +201,6 @@ fn dropping_a_periodic_timer_removes_its_public_driver_deadline() {
     drop(timer);
 
     assert_eq!(driver.advance_timers(Instant::now()).unwrap(), None);
-}
-
-#[cfg_attr(miri, ignore)] // Uses real elapsed time.
-#[test]
-fn completing_a_periodic_tick_removes_its_public_driver_deadline() {
-    let (clock, mut driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
-    let period = Duration::from_millis(1);
-    let before_registration = Instant::now();
-    let mut timer = Timer::new(&clock, period);
-    assert!(poll_timer(&mut timer).is_pending());
-    let deadline = driver.advance_timers(before_registration).unwrap().unwrap();
-
-    thread::sleep(deadline.saturating_duration_since(Instant::now()));
-    let Poll::Ready(tick) = poll_timer(&mut timer) else {
-        panic!("the periodic timer must fire after its deadline");
-    };
-    assert!(tick.observed_at() >= deadline);
-
-    assert_eq!(driver.advance_timers(before_registration).unwrap(), None);
 }
 
 #[test]

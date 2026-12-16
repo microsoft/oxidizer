@@ -24,6 +24,10 @@ fn completion_timeout() -> Duration {
     COMPLETION_TIMEOUT
 }
 
+fn completion_clock() -> tick::Clock {
+    tick::ClockControl::new().to_clock()
+}
+
 struct Block {
     started: channel::OneshotSender<()>,
     release: channel::OneshotReceiver<()>,
@@ -208,24 +212,25 @@ async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
     let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
+    let clock = completion_clock();
 
     spawned.actor().stop().await.expect("stop is admitted");
     // The scope drops this waiter before the next one starts.
     {
-        let mut completion = pin!(spawned.wait_for_completion(cx.clock(), completion_timeout()));
+        let mut completion = pin!(spawned.wait_for_completion(&clock, completion_timeout()));
         assert!(matches!(poll!(&mut completion), Poll::Pending));
     }
 
     let observer = spawned.clone();
     // This waiter borrows `observer`, so the scope ends it before the drop below.
     {
-        let mut another_wait = pin!(observer.wait_for_completion(cx.clock(), completion_timeout()));
+        let mut another_wait = pin!(observer.wait_for_completion(&clock, completion_timeout()));
         assert!(matches!(poll!(&mut another_wait), Poll::Pending));
         release.send(()).expect("handler is still running");
         another_wait.await.expect("observer sees completion");
     }
     spawned
-        .wait_for_completion(cx.clock(), Duration::ZERO)
+        .wait_for_completion(&completion_clock(), Duration::ZERO)
         .await
         .expect("completed task wins over zero timeout");
 
@@ -245,9 +250,10 @@ async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
     let spawned = system.builder().spawn(LifecycleActor::default());
     let release = block_lifecycle_actor(spawned.actor()).await;
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 2).await;
+    let clock = completion_clock();
 
     spawned.actor().drain().await.expect("drain is admitted");
-    let mut completion = pin!(spawned.wait_for_completion(cx.clock(), completion_timeout()));
+    let mut completion = pin!(spawned.wait_for_completion(&clock, completion_timeout()));
     assert!(matches!(poll!(&mut completion), Poll::Pending));
     release.send(()).expect("handler is still running");
     completion.await.expect("drain completes");
@@ -266,7 +272,7 @@ async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
         .stream(futures::stream::iter([LifecycleMessage::Stop]))
         .spawn(LifecycleActor { dropped: Some(dropped) });
 
-    within_turns(spawned.wait_for_completion(cx.clock(), completion_timeout()))
+    within_turns(spawned.wait_for_completion(&completion_clock(), completion_timeout()))
         .await
         .expect("self-stopping actor completes");
 
@@ -285,7 +291,7 @@ async fn completion_reports_an_actor_panic(cx: TaskContext) {
         .expect("panic message is admitted");
 
     let exit = spawned
-        .wait_for_completion(cx.clock(), completion_timeout())
+        .wait_for_completion(&completion_clock(), completion_timeout())
         .await
         .expect("a panicked actor has ended");
 
@@ -299,11 +305,12 @@ async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContex
     let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
     let observer = spawned.clone();
-    let mut longer_wait = pin!(observer.wait_for_completion(cx.clock(), completion_timeout()));
+    let clock = completion_clock();
+    let mut longer_wait = pin!(observer.wait_for_completion(&clock, completion_timeout()));
     assert!(poll!(longer_wait.as_mut()).is_pending());
 
     let error = spawned
-        .wait_for_completion(cx.clock(), Duration::ZERO)
+        .wait_for_completion(&completion_clock(), Duration::ZERO)
         .await
         .expect_err("blocked actor must time out");
     assert_eq!(error.timeout(), Duration::ZERO);
@@ -315,7 +322,7 @@ async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContex
     release.send(()).expect("timeout did not cancel the handler");
     longer_wait.await.expect("other observer still completes");
     spawned
-        .wait_for_completion(cx.clock(), Duration::ZERO)
+        .wait_for_completion(&completion_clock(), Duration::ZERO)
         .await
         .expect("wait can be retried after timeout");
     for acknowledgement in buffered {
@@ -349,7 +356,7 @@ async fn completion_timeout_uses_configured_duration(cx: TaskContext) {
     spawned.actor().stop().await.expect("stop is admitted");
     release.send(()).expect("timed out task is still running");
     spawned
-        .wait_for_completion(cx.clock(), completion_timeout())
+        .wait_for_completion(&completion_clock(), completion_timeout())
         .await
         .expect("task completes after release");
 }
@@ -365,7 +372,7 @@ async fn completion_releases_buffered_replies_while_sender_is_retained(cx: TaskC
     assert!(poll!(&mut queued).is_pending(), "the active handler still owns the inbox");
 
     release.send(()).unwrap();
-    actor.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
+    actor.wait_for_completion(&completion_clock(), completion_timeout()).await.unwrap();
 
     assert!(
         matches!(poll!(&mut queued), Poll::Ready(Err(_))),
@@ -398,7 +405,10 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     handled.await.unwrap();
 
     spawned.drain().await.unwrap();
-    spawned.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
+    spawned
+        .wait_for_completion(&completion_clock(), completion_timeout())
+        .await
+        .unwrap();
     let (original, received) = channel::oneshot();
     let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
     let closed = spawned.try_tell(message).unwrap_err();

@@ -354,6 +354,27 @@ mod tests {
 
     use super::{Bitmap, CHUNK_BITS, Chunk};
 
+    /// Releases the paused reader if the owner-side assertion unwinds.
+    struct BarrierRelease<'a> {
+        barrier: &'a Barrier,
+        armed: bool,
+    }
+
+    impl BarrierRelease<'_> {
+        fn release(mut self) {
+            self.armed = false;
+            self.barrier.wait();
+        }
+    }
+
+    impl Drop for BarrierRelease<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                self.barrier.wait();
+            }
+        }
+    }
+
     #[test]
     fn failed_page_ownership_restores_the_abandoned_entry() {
         let chunks = [Chunk::new(), Chunk::new()];
@@ -391,31 +412,44 @@ mod tests {
         let (owner_waiting, waiting) = mpsc::channel();
 
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                assert_eq!(
-                    bitmap.find(0, |_| {
-                        reader_paused.send(()).unwrap();
-                        rendezvous.wait();
-                        assert!(!removed.load(Ordering::Acquire));
-                        false
-                    }),
-                    None
-                );
+            scope.spawn({
+                let bitmap = &bitmap;
+                let rendezvous = &rendezvous;
+                let removed = &removed;
+                move || {
+                    assert_eq!(
+                        bitmap.find(0, |_| {
+                            reader_paused.send(()).unwrap();
+                            rendezvous.wait();
+                            assert!(!removed.load(Ordering::Acquire));
+                            false
+                        }),
+                        None
+                    );
+                }
             });
             paused.recv().unwrap();
-            scope.spawn(|| {
-                let mut first_wait = true;
-                bitmap.remove_with_wait(31, || {
-                    if first_wait {
-                        first_wait = false;
-                        owner_waiting.send(()).unwrap();
-                    }
-                    std::hint::spin_loop();
-                });
-                removed.store(true, Ordering::Release);
+            scope.spawn({
+                let bitmap = &bitmap;
+                let removed = &removed;
+                move || {
+                    let mut first_wait = true;
+                    bitmap.remove_with_wait(31, || {
+                        if first_wait {
+                            first_wait = false;
+                            owner_waiting.send(()).unwrap();
+                        }
+                        std::hint::spin_loop();
+                    });
+                    removed.store(true, Ordering::Release);
+                }
             });
-            let waited = waiting.recv_timeout(std::time::Duration::from_secs(5));
-            rendezvous.wait();
+            let release = BarrierRelease {
+                barrier: &rendezvous,
+                armed: true,
+            };
+            let waited = testing::recv_with_watchdog(&waiting);
+            release.release();
             waited.unwrap();
         });
 

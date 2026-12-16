@@ -32,7 +32,7 @@ impl Timestamp {
     }
 }
 
-#[cfg(all(target_os = "linux", not(miri), not(test)))]
+#[cfg(all(target_os = "linux", not(miri)))]
 fn platform_time() -> Timestamp {
     let mut timestamp = std::mem::MaybeUninit::<libc::timespec>::uninit();
 
@@ -48,7 +48,7 @@ fn platform_time() -> Timestamp {
     Timestamp(Duration::new(seconds, nanoseconds))
 }
 
-#[cfg(all(windows, not(miri), not(test)))]
+#[cfg(all(windows, not(miri)))]
 fn platform_time() -> Timestamp {
     // SAFETY: GetTickCount64 has no safety requirements.
     Timestamp(Duration::from_millis(unsafe {
@@ -57,7 +57,6 @@ fn platform_time() -> Timestamp {
 }
 
 #[must_use]
-#[cfg(not(all(test, any(target_os = "linux", windows), not(miri))))]
 pub(crate) fn now() -> Timestamp {
     #[cfg(all(any(target_os = "linux", windows), not(miri)))]
     {
@@ -68,12 +67,6 @@ pub(crate) fn now() -> Timestamp {
     {
         Timestamp(Instant::now())
     }
-}
-
-#[must_use]
-#[cfg(all(test, any(target_os = "linux", windows), not(miri)))]
-pub(crate) const fn now() -> Timestamp {
-    Timestamp(Duration::ZERO)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

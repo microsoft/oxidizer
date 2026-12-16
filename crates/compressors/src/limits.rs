@@ -25,23 +25,7 @@ const RATIO_FLOOR_BYTES: u64 = 32 * 1024;
 /// 64 MiB is a policy guardrail for the common case, not a universal safety guarantee: a server
 /// decompressing many bodies at once still has to bound its own concurrency. A caller who buffers
 /// more, or less, passes explicit [`DecompressorLimits`] to `decompress_with_limits`.
-#[cfg(not(test))]
-pub(crate) const DEFAULT_MAX_OUTPUT_LEN: u64 = SHIPPED_MAX_OUTPUT_LEN;
-
-/// The shipped cap is [`SHIPPED_MAX_OUTPUT_LEN`]. See its definition for the purpose of this cap.
-///
-/// Lowered to 1 MiB for the crate's own tests. Every case that has to cross this bound builds a
-/// payload derived from it, so the shipped value costs the suite a 64 MiB allocation per such case
-/// and one brotli compression of that size, for no added confidence. Those tests determine
-/// that the bound is applied, resolved and overridden correctly, and none of that depends on its
-/// magnitude. They state the bound through this constant rather than a literal, so they follow it
-/// down.
-#[cfg(test)]
-pub(crate) const DEFAULT_MAX_OUTPUT_LEN: u64 = 1024 * 1024;
-
-/// What a real build caps buffered output at, named separately from [`DEFAULT_MAX_OUTPUT_LEN`] so
-/// that a test build, which lowers that constant, can still assert the documented figure.
-pub(crate) const SHIPPED_MAX_OUTPUT_LEN: u64 = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_OUTPUT_LEN: u64 = 64 * 1024 * 1024;
 
 /// The cap the buffering conveniences put on concatenated stream count.
 ///
@@ -411,11 +395,12 @@ mod tests {
     fn the_shared_defaults_are_the_documented_values() {
         // Pinned as literals rather than by reference to the constants, so moving either one is a
         // deliberate edit here and there. The documentation table that quotes these numbers
-        // cannot drift away from them unnoticed. Asserted against the shipped constant because this
-        // is a test build, where `DEFAULT_MAX_OUTPUT_LEN` is deliberately lowered.
-        assert_eq!(SHIPPED_MAX_OUTPUT_LEN, 64 * 1024 * 1024, "the shared output cap is 64 MiB");
+        // cannot drift away from them unnoticed.
+        assert_eq!(DEFAULT_MAX_OUTPUT_LEN, 64 * 1024 * 1024, "the shared output cap is 64 MiB");
         assert_eq!(DEFAULT_MAX_STREAMS, 1024, "the shared stream cap is 1024");
-        assert_eq!(DEFAULT_MAX_OUTPUT_LEN, 1024 * 1024, "test builds lower the output cap to 1 MiB");
+        let limits = FormatLimits::new(None, Some(DEFAULT_MAX_OUTPUT_LEN), None);
+        limits.check(0, DEFAULT_MAX_OUTPUT_LEN, 0).unwrap();
+        assert!(limits.check(0, DEFAULT_MAX_OUTPUT_LEN + 1, 0).is_err());
     }
 
     #[test]

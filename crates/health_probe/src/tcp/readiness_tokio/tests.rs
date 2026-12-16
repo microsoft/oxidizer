@@ -9,26 +9,26 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
-use std::time::Duration;
 
 use futures::channel::oneshot;
 use health::{Aggregator, Attribute, Component, Health, Monitor, Publisher};
 use observed::Sink;
 use tick::{Clock, ClockControl};
 use tokio::runtime::Builder;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
 
 use super::{ACCEPT_RETRY_DELAY, Builder as ReadinessBuilder, HealthMonitor, TcpIo, is_peer_accept_error, serve_with, wait_before_retry};
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081);
 
 macro_rules! runtime_test {
     ($name:ident, $body:block) => {
         #[test]
         fn $name() {
-            Builder::new_current_thread().enable_time().build().unwrap().block_on(async $body);
+            testing::execute_or_terminate_process(|| {
+                Builder::new_current_thread().enable_time().build().unwrap().block_on(async $body);
+            });
         }
     };
 }
@@ -41,26 +41,26 @@ struct ScriptedIo {
 struct ScriptedIoInner {
     binds: Mutex<VecDeque<BindStep>>,
     accepts: Mutex<VecDeque<AcceptStep>>,
-    bind_calls: AtomicUsize,
-    accept_calls: AtomicUsize,
+    bind_calls: watch::Sender<usize>,
+    accept_calls: watch::Sender<usize>,
 }
 
 enum BindStep {
     Ready,
-    ReadyTracked(Arc<AtomicBool>),
+    ReadyTracked(oneshot::Sender<()>),
     WaitReady(oneshot::Receiver<()>),
-    WaitReadyTracked(oneshot::Receiver<()>, Arc<AtomicBool>),
+    WaitReadyTracked(oneshot::Receiver<()>, oneshot::Sender<()>),
     Error(io::ErrorKind),
 }
 
 struct ScriptedListener {
-    dropped: Option<Arc<AtomicBool>>,
+    dropped: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for ScriptedListener {
     fn drop(&mut self) {
-        if let Some(dropped) = &self.dropped {
-            dropped.store(true, Ordering::SeqCst);
+        if let Some(dropped) = self.dropped.take() {
+            let _ = dropped.send(());
         }
     }
 }
@@ -143,34 +143,32 @@ impl HealthMonitor for ScriptedMonitor {
 
 impl ScriptedIo {
     fn new(binds: impl IntoIterator<Item = BindStep>, accepts: impl IntoIterator<Item = AcceptStep>) -> Self {
+        let (bind_calls, _) = watch::channel(0);
+        let (accept_calls, _) = watch::channel(0);
         Self {
             inner: Arc::new(ScriptedIoInner {
                 binds: Mutex::new(binds.into_iter().collect()),
                 accepts: Mutex::new(accepts.into_iter().collect()),
-                bind_calls: AtomicUsize::new(0),
-                accept_calls: AtomicUsize::new(0),
+                bind_calls,
+                accept_calls,
             }),
         }
     }
 
-    async fn wait_for_bind_calls(&self, count: usize) {
-        timeout(TEST_TIMEOUT, async {
-            while self.inner.bind_calls.load(Ordering::SeqCst) < count {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+    async fn wait_for_bind_calls(&self, count: usize, server: &mut JoinHandle<io::Result<()>>) {
+        let mut calls = self.inner.bind_calls.subscribe();
+        tokio::select! {
+            result = calls.wait_for(|observed| *observed >= count) => { _ = result.unwrap(); },
+            result = server => panic!("server terminated before binding {count} times: {result:?}"),
+        }
     }
 
-    async fn wait_for_accept_calls(&self, count: usize) {
-        timeout(TEST_TIMEOUT, async {
-            while self.inner.accept_calls.load(Ordering::SeqCst) < count {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+    async fn wait_for_accept_calls(&self, count: usize, server: &mut JoinHandle<io::Result<()>>) {
+        let mut calls = self.inner.accept_calls.subscribe();
+        tokio::select! {
+            result = calls.wait_for(|observed| *observed >= count) => { _ = result.unwrap(); },
+            result = server => panic!("server terminated before accepting {count} times: {result:?}"),
+        }
     }
 }
 
@@ -181,7 +179,7 @@ impl TcpIo for ScriptedIo {
     fn bind(&self, _address: SocketAddr) -> impl Future<Output = io::Result<Self::Listener>> + Send {
         let inner = Arc::clone(&self.inner);
         async move {
-            inner.bind_calls.fetch_add(1, Ordering::SeqCst);
+            inner.bind_calls.send_modify(|calls| *calls += 1);
             let step = inner.binds.lock().unwrap().pop_front().unwrap();
             match step {
                 BindStep::Ready => Ok(ScriptedListener { dropped: None }),
@@ -202,7 +200,7 @@ impl TcpIo for ScriptedIo {
     fn accept<'a>(&'a self, _listener: &'a Self::Listener) -> impl Future<Output = io::Result<Self::Stream>> + Send + 'a {
         let inner = Arc::clone(&self.inner);
         async move {
-            inner.accept_calls.fetch_add(1, Ordering::SeqCst);
+            inner.accept_calls.send_modify(|calls| *calls += 1);
             let step = {
                 let mut accepts = inner.accepts.lock().unwrap();
                 match accepts.front() {
@@ -312,14 +310,10 @@ runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
     );
     let (_component, monitor, _publisher) = healthy_fixture().await;
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-    let server = spawn_server(io.clone(), monitor, clock);
+    let mut server = spawn_server(io.clone(), monitor, clock);
 
-    timeout(TEST_TIMEOUT, async {
-        io.wait_for_bind_calls(3).await;
-        io.wait_for_accept_calls(expected_accept_calls).await;
-    })
-    .await
-    .unwrap();
+    io.wait_for_bind_calls(3, &mut server).await;
+    io.wait_for_accept_calls(expected_accept_calls, &mut server).await;
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
@@ -336,49 +330,36 @@ runtime_test!(initial_bind_failure_is_returned, {
     };
 
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(io.inner.accept_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*io.inner.bind_calls.borrow(), 1);
+    assert_eq!(*io.inner.accept_calls.borrow(), 0);
 });
 
 runtime_test!(accepted_connection_is_closed, {
     let dropped = Arc::new(AtomicBool::new(false));
     let io = ScriptedIo::new([BindStep::Ready], [AcceptStep::Ready(Arc::clone(&dropped)), AcceptStep::Pending]);
     let (_component, monitor, _publisher) = healthy_fixture().await;
-    let server = spawn_server(io.clone(), monitor, Clock::new_frozen());
+    let mut server = spawn_server(io.clone(), monitor, Clock::new_frozen());
 
-    io.wait_for_accept_calls(2).await;
+    io.wait_for_accept_calls(2, &mut server).await;
     assert!(dropped.load(Ordering::SeqCst));
-    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*io.inner.bind_calls.borrow(), 1);
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 });
 
 runtime_test!(health_change_closes_listener_and_reopens_after_recovery, {
-    let listener_dropped = Arc::new(AtomicBool::new(false));
-    let io = ScriptedIo::new(
-        [BindStep::ReadyTracked(Arc::clone(&listener_dropped)), BindStep::Ready],
-        [AcceptStep::Pending],
-    );
+    let (listener_dropped, wait_listener_dropped) = oneshot::channel();
+    let io = ScriptedIo::new([BindStep::ReadyTracked(listener_dropped), BindStep::Ready], [AcceptStep::Pending]);
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
-    let server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
+    let mut server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
 
-    io.wait_for_accept_calls(1).await;
+    io.wait_for_accept_calls(1, &mut server).await;
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
-    timeout(TEST_TIMEOUT, async {
-        while !listener_dropped.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_listener_dropped.await.unwrap();
     publish_and_wait(&mut publisher, &mut monitor, Health::Healthy).await;
-    timeout(TEST_TIMEOUT, async {
-        io.wait_for_bind_calls(2).await;
-        io.wait_for_accept_calls(2).await;
-    })
-    .await
-    .unwrap();
+    io.wait_for_bind_calls(2, &mut server).await;
+    io.wait_for_accept_calls(2, &mut server).await;
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
@@ -392,7 +373,7 @@ runtime_test!(health_change_cancels_retry_wait, {
 
     tokio::task::yield_now().await;
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
-    timeout(TEST_TIMEOUT, wait).await.unwrap().unwrap();
+    wait.await.unwrap();
 });
 
 runtime_test!(healthy_report_change_keeps_retry_waiting, {
@@ -442,43 +423,33 @@ runtime_test!(health_change_after_rebind_failure_stops_rebinding, {
     let mut server = Box::pin(serve_with(io.clone(), &mut server_monitor, ADDRESS, &clock));
 
     assert!(matches!(futures::poll!(server.as_mut()), Poll::Pending));
-    assert_eq!(io.inner.accept_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*io.inner.accept_calls.borrow(), 1);
     control.advance(ACCEPT_RETRY_DELAY);
     assert!(matches!(futures::poll!(server.as_mut()), Poll::Pending));
-    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*io.inner.bind_calls.borrow(), 2);
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
     control.advance(ACCEPT_RETRY_DELAY);
     assert!(matches!(futures::poll!(server.as_mut()), Poll::Pending));
-    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*io.inner.bind_calls.borrow(), 2);
 });
 
 runtime_test!(health_change_after_bind_skips_listening, {
     let (release, wait) = oneshot::channel();
-    let listener_dropped = Arc::new(AtomicBool::new(false));
+    let (listener_dropped, wait_listener_dropped) = oneshot::channel();
     let io = ScriptedIo::new(
-        [BindStep::WaitReadyTracked(wait, Arc::clone(&listener_dropped)), BindStep::Ready],
+        [BindStep::WaitReadyTracked(wait, listener_dropped), BindStep::Ready],
         [AcceptStep::Pending],
     );
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
-    let server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
+    let mut server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
 
-    io.wait_for_bind_calls(1).await;
+    io.wait_for_bind_calls(1, &mut server).await;
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
     release.send(()).unwrap();
-    timeout(TEST_TIMEOUT, async {
-        while !listener_dropped.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_listener_dropped.await.unwrap();
     publish_and_wait(&mut publisher, &mut monitor, Health::Healthy).await;
-    timeout(TEST_TIMEOUT, async {
-        io.wait_for_bind_calls(2).await;
-        io.wait_for_accept_calls(1).await;
-    })
-    .await
-    .unwrap();
+    io.wait_for_bind_calls(2, &mut server).await;
+    io.wait_for_accept_calls(1, &mut server).await;
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
@@ -497,18 +468,18 @@ runtime_test!(post_bind_health_check_skips_accept, {
     monitor_control.set(Health::Unhealthy);
     release.send(()).unwrap();
     assert!(matches!(futures::poll!(server.as_mut()), Poll::Pending));
-    assert_eq!(io.inner.accept_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*io.inner.accept_calls.borrow(), 0);
 });
 
 runtime_test!(healthy_report_change_keeps_listener, {
     let io = ScriptedIo::new([BindStep::Ready], [AcceptStep::Pending]);
     let (_component, monitor, mut publisher) = healthy_fixture().await;
-    let server = spawn_server(io.clone(), monitor, Clock::new_frozen());
+    let mut server = spawn_server(io.clone(), monitor, Clock::new_frozen());
 
-    io.wait_for_accept_calls(1).await;
+    io.wait_for_accept_calls(1, &mut server).await;
     publisher.publish(Health::Healthy, [("revision", "2")]);
-    timeout(TEST_TIMEOUT, io.wait_for_accept_calls(2)).await.unwrap();
-    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
+    io.wait_for_accept_calls(2, &mut server).await;
+    assert_eq!(*io.inner.bind_calls.borrow(), 1);
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());

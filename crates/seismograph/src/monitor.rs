@@ -46,6 +46,15 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CLIENTS: usize = 16;
 static SNAPSHOT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
+fn wait_until_test(mut condition: impl FnMut() -> bool) {
+    testing::execute_or_terminate_process(|| {
+        while !condition() {
+            std::thread::yield_now();
+        }
+    });
+}
+
 /// Running OS-authorized local monitor.
 #[derive(derive_more::Debug)]
 #[non_exhaustive]
@@ -1506,21 +1515,16 @@ mod tests {
 
     #[cfg_attr(coverage_nightly, coverage(off))] // OS scheduling makes the number of polling iterations nondeterministic.
     fn wait_for_active_clients(monitor: &Monitor, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let active_count = monitor
+        wait_until_test(|| {
+            monitor
                 .active_clients
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .streams
-                .len();
-            if active_count == expected {
-                break;
-            }
-            assert!(Instant::now() < deadline, "listener did not accept the expected clients");
-            thread::sleep(Duration::from_millis(10));
-        }
+                .len()
+                == expected
+        });
     }
 
     #[cfg_attr(miri, ignore)]
@@ -1695,15 +1699,8 @@ mod tests {
 
         let mut stream = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(2)).unwrap();
         seismograph_protocol::write_request(&mut stream, 1, &Request::ReadRecorderStatistics).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if let Some(error) = monitor.last_error() {
-                assert_eq!(error, "monitor handshake is required");
-                break;
-            }
-            assert!(Instant::now() < deadline, "listener did not publish its client error");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until_test(|| monitor.last_error().is_some());
+        assert_eq!(monitor.last_error().as_deref(), Some("monitor handshake is required"));
     }
 
     #[cfg_attr(miri, ignore)]

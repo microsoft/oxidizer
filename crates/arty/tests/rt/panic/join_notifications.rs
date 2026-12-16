@@ -4,8 +4,8 @@
 //! A safe receiver waker can panic while a task publishes its outcome.
 
 use std::pin::pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 
 use thread_aware::Unaware;
@@ -14,14 +14,14 @@ use crate::runtime_support::runtime;
 use crate::support::JoinHandleExt as _;
 
 struct PanicWake {
-    notified: Arc<AtomicBool>,
+    notified: mpsc::Sender<()>,
     notifications: Arc<AtomicUsize>,
 }
 
 impl Wake for PanicWake {
     fn wake(self: Arc<Self>) {
         self.notifications.fetch_add(1, Ordering::SeqCst);
-        self.notified.store(true, Ordering::SeqCst);
+        self.notified.send(()).unwrap();
         assert!(!std::thread::panicking());
         panic!("join receiver notification");
     }
@@ -55,21 +55,18 @@ fn assert_remote_notification_preserves_outcome(panics: bool) {
         },
     );
     let mut join = pin!(join);
-    let notified = Arc::new(AtomicBool::new(false));
+    let (notified, notification) = mpsc::channel();
     let notifications = Arc::new(AtomicUsize::new(0));
     let waker = Waker::from(Arc::new(PanicWake {
-        notified: Arc::clone(&notified),
+        notified,
         notifications: Arc::clone(&notifications),
     }));
     assert!(join.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
     release.send(());
-    let deadline = std::time::Instant::now() + testing::TEST_TIMEOUT;
-    while !notified.load(Ordering::SeqCst) {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
-    }
-    // The flag records notification only. The result channel and execution
-    // counters establish the task outcome independently.
+    testing::recv_with_watchdog(&notification).unwrap();
+    // Notification only proves that the waker ran. The result channel and
+    // execution counters establish the task outcome independently.
     let outcome = futures::executor::block_on(join);
     if panics {
         let error = outcome.unwrap_err();
@@ -102,20 +99,21 @@ fn remote_panicking_join_waker_on_cancellation_is_contained() {
         .scheduler()
         .spawn_anywhere((), |_, ()| async { std::future::pending::<()>().await });
     let mut join = pin!(join);
-    let notified = Arc::new(AtomicBool::new(false));
+    let (notified, notification) = mpsc::channel();
     let notifications = Arc::new(AtomicUsize::new(0));
     let waker = Waker::from(Arc::new(PanicWake {
-        notified: Arc::clone(&notified),
+        notified,
         notifications: Arc::clone(&notifications),
     }));
     assert!(join.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
 
     crate::support::runtime_control(&runtime).shutdown();
     runtime.stop().unwrap();
 
-    assert!(join.as_mut().poll(&mut Context::from_waker(&waker)).is_ready());
+    assert!(join.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
-    assert!(notified.load(Ordering::SeqCst));
+    assert_eq!(notification.try_recv(), Ok(()));
 }
 
 #[test]
@@ -129,21 +127,18 @@ fn blocking_panicking_join_waker_is_contained() {
         42
     });
     let mut join = pin!(join);
-    let notified = Arc::new(AtomicBool::new(false));
+    let (notified, notification) = mpsc::channel();
     let notifications = Arc::new(AtomicUsize::new(0));
     let waker = Waker::from(Arc::new(PanicWake {
-        notified: Arc::clone(&notified),
+        notified,
         notifications: Arc::clone(&notifications),
     }));
     assert!(join.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
     started_rx.recv().unwrap();
     release_tx.send(()).unwrap();
 
-    let deadline = std::time::Instant::now() + testing::TEST_TIMEOUT;
-    while !notified.load(Ordering::SeqCst) {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    testing::recv_with_watchdog(&notification).unwrap();
     assert_eq!(futures::executor::block_on(join).unwrap(), 42);
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
     runtime.stop().unwrap();
@@ -162,13 +157,14 @@ fn blocking_panicking_join_waker_on_cancellation_is_contained() {
 
     let queued = runtime.scheduler().spawn_blocking(|| 42);
     let mut queued = pin!(queued);
-    let notified = Arc::new(AtomicBool::new(false));
+    let (notified, notification) = mpsc::channel();
     let notifications = Arc::new(AtomicUsize::new(0));
     let waker = Waker::from(Arc::new(PanicWake {
-        notified: Arc::clone(&notified),
+        notified,
         notifications: Arc::clone(&notifications),
     }));
     assert!(queued.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
 
     crate::support::runtime_control(&runtime).shutdown();
     release_tx.send(()).unwrap();
@@ -179,6 +175,6 @@ fn blocking_panicking_join_waker_on_cancellation_is_contained() {
         panic!("queued blocking work must report shutdown");
     };
     assert!(error.is_shutdown());
-    assert!(notified.load(Ordering::SeqCst));
+    assert_eq!(notification.try_recv(), Ok(()));
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
 }

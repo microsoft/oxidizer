@@ -324,31 +324,23 @@ mod tests {
     fn native_barrier_last_arrival_notifies_the_waiting_participant() {
         let barrier = Barrier::<Sync>::new(2);
         let (ready, waiting) = std::sync::mpsc::channel();
-        let timeout = if cfg!(miri) {
-            Duration::from_mins(2)
-        } else {
-            Duration::from_secs(5)
-        };
 
-        std::thread::scope(|scope| {
-            let follower = scope.spawn(|| {
-                let mut ready = Some(ready);
-                barrier.wait_with(|phase| {
-                    if let Some(ready) = ready.take() {
-                        ready.send(()).unwrap();
-                    }
-                    let (guard, outcome) = barrier.raw.changed.wait_timeout(phase, timeout).unwrap();
-                    if outcome.timed_out() {
-                        drop(guard);
-                        panic!("the last arrival must notify the waiting participant");
-                    }
-                    guard
-                })
+        testing::execute_or_terminate_process(|| {
+            std::thread::scope(|scope| {
+                let follower = scope.spawn(|| {
+                    let mut ready = Some(ready);
+                    barrier.wait_with(|phase| {
+                        if let Some(ready) = ready.take() {
+                            ready.send(()).unwrap();
+                        }
+                        barrier.raw.changed.wait(phase).unwrap()
+                    })
+                });
+
+                waiting.recv().unwrap();
+                assert!(barrier.wait().is_leader());
+                assert!(!follower.join().unwrap().is_leader());
             });
-
-            waiting.recv().unwrap();
-            assert!(barrier.wait().is_leader());
-            assert!(!follower.join().unwrap().is_leader());
         });
     }
 

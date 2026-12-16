@@ -8,14 +8,22 @@
 //!
 //! These drive the runtime adapter on a real Tokio spawner and clock.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::task::{Context, Poll, Waker};
 
 use anyspawn::Spawner;
 use anyspawn_azure::Runtime;
 use azure_core::async_runtime::AsyncRuntime;
 use azure_core::time::Duration;
-use tick::Clock;
+use tick::{Clock, ClockControl};
+struct AbortDrop(mpsc::Sender<()>);
+
+impl Drop for AbortDrop {
+    fn drop(&mut self) {
+        _ = self.0.send(());
+    }
+}
 
 #[tokio::test]
 async fn runtime_spawn_runs_task_to_completion() {
@@ -86,24 +94,40 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 #[tokio::test]
 async fn runtime_abort_resolves_without_waiting() {
     let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+    let (dropped, task_dropped) = mpsc::channel();
+    let guard = AbortDrop(dropped);
+    let mut task = runtime.spawn(Box::pin(async move {
+        let _guard = guard;
+        std::future::pending::<()>().await;
+    }));
+    let wake = Waker::noop();
 
-    // The task never completes on its own; aborting must wake the waiter so the
-    // await resolves rather than hanging forever. The timeout bounds the wait so
-    // a broken `abort` fails the test promptly instead of hanging.
-    let task = runtime.spawn(Box::pin(std::future::pending::<()>()));
+    assert!(task.as_mut().poll(&mut Context::from_waker(wake)).is_pending());
     task.abort();
+    let mut observed_drop = false;
+    // This covers the bounded executor turns needed to observe one task cancellation.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+        if task_dropped.try_recv().is_ok() {
+            observed_drop = true;
+            break;
+        }
+    }
 
-    tokio::time::timeout(std::time::Duration::from_secs(10), task)
-        .await
-        .expect("abort should wake the waiter so the task resolves promptly")
-        .unwrap();
+    assert!(observed_drop, "aborting must drop the pending task");
+    assert!(matches!(task.as_mut().poll(&mut Context::from_waker(wake)), Poll::Ready(Ok(()))));
 }
 
 #[tokio::test]
-async fn runtime_sleep_completes() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+async fn runtime_sleep_completes_when_the_clock_advances() {
+    let control = ClockControl::new();
+    let runtime = Runtime::new(Spawner::new_tokio(None), control.to_clock());
+    let mut sleep = runtime.sleep(Duration::milliseconds(1));
+    let waker = Waker::noop();
 
-    runtime.sleep(Duration::milliseconds(1)).await;
+    assert!(sleep.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
+    control.advance(std::time::Duration::from_millis(1));
+    assert!(sleep.as_mut().poll(&mut Context::from_waker(waker)).is_ready());
 }
 
 #[tokio::test]

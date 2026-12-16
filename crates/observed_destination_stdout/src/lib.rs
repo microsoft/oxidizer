@@ -564,25 +564,27 @@ mod tests {
         });
         processor.set_resource(&Resource::builder_empty().build());
 
-        thread::scope(|s| {
-            let emitter_continue_tx = emitter_continue_tx;
-            let t = s.spawn(|| {
-                let scope = InstrumentationScope::builder("stdout").build();
+        testing::execute_or_terminate_process(|| {
+            thread::scope(|s| {
+                let emitter_continue_tx = emitter_continue_tx;
+                let t = s.spawn(|| {
+                    let scope = InstrumentationScope::builder("stdout").build();
 
-                let mut record = SdkLoggerProvider::builder().build().logger("stdout").create_log_record();
-                record.set_body("before-shutdown".into());
-                record.set_timestamp(SystemTime::UNIX_EPOCH + TEST_TIMESTAMP_OFFSET);
+                    let mut record = SdkLoggerProvider::builder().build().logger("stdout").create_log_record();
+                    record.set_body("before-shutdown".into());
+                    record.set_timestamp(SystemTime::UNIX_EPOCH + TEST_TIMESTAMP_OFFSET);
 
-                processor.emit(&mut record, &scope);
+                    processor.emit(&mut record, &scope);
+                });
+
+                emitter_started_rx.recv().unwrap();
+
+                processor.shutdown_with_timeout(Duration::from_secs(1)).unwrap();
+
+                emitter_continue_tx.send(()).unwrap();
+
+                t.join().unwrap();
             });
-
-            emitter_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-
-            processor.shutdown_with_timeout(Duration::from_secs(1)).unwrap();
-
-            emitter_continue_tx.send(()).unwrap();
-
-            t.join().unwrap();
         });
 
         assert_eq!(

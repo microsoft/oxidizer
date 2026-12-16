@@ -7,130 +7,121 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{AcqRel, Acquire};
-use std::time::Duration;
 
 use future_assert::FutureTestExt;
-use futures_util::StreamExt;
-use futures_util::stream::FuturesUnordered;
-use tokio::sync::Notify;
 use uniflight::Merger;
 
 fn unreachable_future() -> std::future::Pending<String> {
     std::future::pending()
 }
 
-/// Waits for a [`Notify`] signal with a generous timeout, panicking with `msg`
-/// if the signal is not received. Prevents test hangs if synchronization breaks.
-async fn await_notify(notify: &Notify, msg: &str) {
-    tokio::time::timeout(Duration::from_secs(5), notify.notified()).await.expect(msg);
-}
-
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn direct_call() {
+#[test]
+fn direct_call() {
     let group = Merger::<String, String, _>::new_per_process();
-    let result = group
-        .execute("key", || async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            "Result".to_string()
-        })
-        .await;
+    let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn parallel_call() {
-    let call_counter = AtomicUsize::default();
-
+#[test]
+fn parallel_call() {
+    let call_counter = Arc::new(AtomicUsize::default());
     let group = Merger::<String, String, _>::new_per_process();
-    let futures = FuturesUnordered::new();
-    for _ in 0..10 {
-        futures.push(group.execute("key", || async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut leader = pin!(group.execute("key", {
+        let call_counter = Arc::clone(&call_counter);
+        move || async move {
+            gate.await.unwrap();
             call_counter.fetch_add(1, AcqRel);
             "Result".to_string()
-        }));
+        }
+    }));
+    let mut followers: Vec<_> = (0..9)
+        .map(|_| Box::pin(group.execute("key", || async { "Unreachable".to_string() })))
+        .collect();
+
+    leader.as_mut().unwrap_pending();
+    for follower in &mut followers {
+        follower.as_mut().unwrap_pending();
     }
+    release.send(()).unwrap();
 
-    assert!(futures.all(|out| async move { out == Ok("Result".to_string()) }).await);
-    assert_eq!(call_counter.load(Acquire), 1);
-}
-
-#[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn parallel_call_seq_await() {
-    let call_counter = AtomicUsize::default();
-
-    let group = Merger::<String, String, _>::new_per_process();
-    let mut futures = Vec::new();
-    for _ in 0..10 {
-        futures.push(group.execute("key", || async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            call_counter.fetch_add(1, AcqRel);
-            "Result".to_string()
-        }));
-    }
-
-    for fut in futures {
-        assert_eq!(fut.await, Ok("Result".to_string()));
+    assert_eq!(leader.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    for mut follower in followers {
+        assert_eq!(follower.as_mut().unwrap_ready(), Ok("Result".to_string()));
     }
     assert_eq!(call_counter.load(Acquire), 1);
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn call_with_static_str_key() {
+#[test]
+fn parallel_call_seq_await() {
+    let call_counter = Arc::new(AtomicUsize::default());
     let group = Merger::<String, String, _>::new_per_process();
-    let result = group
-        .execute("key", || async {
-            tokio::time::sleep(Duration::from_millis(1)).await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut leader = pin!(group.execute("key", {
+        let call_counter = Arc::clone(&call_counter);
+        move || async move {
+            gate.await.unwrap();
+            call_counter.fetch_add(1, AcqRel);
             "Result".to_string()
-        })
-        .await;
+        }
+    }));
+    let mut follower = pin!(group.execute("key", || async { "Unreachable".to_string() }));
+
+    leader.as_mut().unwrap_pending();
+    follower.as_mut().unwrap_pending();
+    release.send(()).unwrap();
+
+    assert_eq!(leader.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    assert_eq!(follower.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    assert_eq!(call_counter.load(Acquire), 1);
+}
+
+#[cfg_attr(miri, ignore)]
+#[test]
+fn call_with_static_str_key() {
+    let group = Merger::<String, String, _>::new_per_process();
+    let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn call_with_static_string_key() {
+#[test]
+fn call_with_static_string_key() {
     let group = Merger::<String, String, _>::new_per_process();
-    let result = group
-        .execute("key", || async {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-            "Result".to_string()
-        })
-        .await;
+    let result = group.execute("key", || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn call_with_custom_key() {
+#[test]
+fn call_with_custom_key() {
     #[derive(Clone, PartialEq, Eq, Hash)]
     struct K(i32);
     let group = Merger::<K, String, _>::new_per_process();
-    let result = group
-        .execute(&K(1), || async {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-            "Result".to_string()
-        })
-        .await;
+    let result = group.execute(&K(1), || async { "Result".to_string() }).unwrap_ready();
     assert_eq!(result, Ok("Result".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn late_wait() {
+#[test]
+fn late_wait() {
     let group = Merger::<String, String, _>::new_per_process();
-    let fut_early = group.execute("key", || async {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut early = pin!(group.execute("key", || async move {
+        gate.await.unwrap();
         "Result".to_string()
-    });
-    let fut_late = group.execute("key", unreachable_future);
-    assert_eq!(fut_early.await, Ok("Result".to_string()));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(fut_late.await, Ok("Result".to_string()));
+    }));
+    let mut late = pin!(group.execute("key", unreachable_future));
+
+    early.as_mut().unwrap_pending();
+    late.as_mut().unwrap_pending();
+    release.send(()).unwrap();
+
+    assert_eq!(early.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    assert_eq!(late.as_mut().unwrap_ready(), Ok("Result".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]
@@ -165,77 +156,42 @@ fn pending_leader_is_not_cancelled() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn leader_panic_returns_error_to_all() {
-    let group: Arc<Merger<String, String>> = Arc::new(Merger::new());
-    let leader_registered = Arc::new(Notify::new());
-    let follower_registered = Arc::new(Notify::new());
+#[test]
+fn leader_panic_returns_error_to_all() {
+    let group: Merger<String, String> = Merger::new();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut leader = pin!(group.execute("key", || async move {
+        gate.await.unwrap();
+        panic!("leader panicked")
+    }));
+    let mut follower = pin!(group.execute("key", || async { "follower result".to_string() }));
 
-    // Leader: registers cell, signals readiness, waits for follower, then panics.
-    let leader_handle = tokio::spawn({
-        let group = Arc::clone(&group);
-        let leader_registered = Arc::clone(&leader_registered);
-        let follower_registered = Arc::clone(&follower_registered);
-        async move {
-            let fut = group.execute("key", || async move {
-                // Wait until follower is actively waiting on our cell before panicking
-                await_notify(&follower_registered, "follower should register before timeout").await;
-                panic!("leader panicked")
-            });
-            leader_registered.notify_one();
-            fut.await
-        }
-    });
+    leader.as_mut().unwrap_pending();
+    follower.as_mut().unwrap_pending();
+    release.send(()).unwrap();
 
-    await_notify(&leader_registered, "leader should register before timeout").await;
-
-    // Follower: finds leader's cell, signals readiness, then awaits the result.
-    let follower_handle = tokio::spawn({
-        let group = Arc::clone(&group);
-        let follower_registered = Arc::clone(&follower_registered);
-        async move {
-            let fut = group.execute("key", || async {
-                // This should never run - we're a follower
-                "follower result".to_string()
-            });
-            // Cell is joined. Signal the leader to proceed.
-            follower_registered.notify_one();
-            fut.await
-        }
-    });
-
-    // Leader gets LeaderPanicked error (panic is caught, not propagated)
-    let leader_err = leader_handle.await.expect("task should not panic - panic is caught").unwrap_err();
+    let leader_err = leader.as_mut().unwrap_ready().unwrap_err();
     assert_eq!(leader_err.message(), "leader panicked");
-
-    // Follower also gets LeaderPanicked error with same message
-    let follower_err = follower_handle.await.expect("follower task should not panic").unwrap_err();
+    let follower_err = follower.as_mut().unwrap_ready().unwrap_err();
     assert_eq!(follower_err.message(), "leader panicked");
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn debug_impl() {
+#[test]
+fn debug_impl() {
     let group: Merger<String, String> = Merger::new();
+    assert!(format!("{group:?}").contains("Merger"));
 
-    // Test Debug on empty group
-    let debug_str = format!("{group:?}");
-    assert!(debug_str.contains("Merger"));
-
-    // Create a pending work item to populate the mapping
-    let fut = group.execute("key", || async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut future = pin!(group.execute("key", || async move {
+        gate.await.unwrap();
         "Result".to_string()
-    });
+    }));
+    future.as_mut().unwrap_pending();
 
-    // Debug should still work with entries in the mapping
-    let debug_str = format!("{group:?}");
-    assert!(debug_str.contains("Merger"));
-    // The inner storage is a DashMap
-    assert!(debug_str.contains("DashMap"));
-
-    // Complete the work
-    assert_eq!(fut.await, Ok("Result".to_string()));
+    assert!(format!("{group:?}").contains("DashMap"));
+    release.send(()).unwrap();
+    assert_eq!(future.as_mut().unwrap_ready(), Ok("Result".to_string()));
 }
 
 #[cfg_attr(miri, ignore)]
@@ -263,30 +219,36 @@ async fn per_thread_strategy() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn clone_shares_state() {
+#[test]
+fn clone_shares_state() {
     let group1 = Merger::<String, String, _>::new_per_process();
     let group2 = group1.clone();
 
-    let call_counter = AtomicUsize::default();
+    let call_counter = Arc::new(AtomicUsize::default());
 
-    // Start work on clone 1
-    let fut1 = group1.execute("key", || async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        call_counter.fetch_add(1, AcqRel);
-        "Result".to_string()
-    });
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut first = pin!(group1.execute("key", {
+        let call_counter = Arc::clone(&call_counter);
+        move || async move {
+            gate.await.unwrap();
+            call_counter.fetch_add(1, AcqRel);
+            "Result".to_string()
+        }
+    }));
 
-    // Clone 2 should join the same work
-    let fut2 = group2.execute("key", || async {
-        call_counter.fetch_add(1, AcqRel);
-        "Unreachable".to_string()
-    });
+    let mut second = pin!(group2.execute("key", {
+        let call_counter = Arc::clone(&call_counter);
+        move || async move {
+            call_counter.fetch_add(1, AcqRel);
+            "Unreachable".to_string()
+        }
+    }));
 
-    let (r1, r2) = tokio::join!(fut1, fut2);
-    assert_eq!(r1, Ok("Result".to_string()));
-    assert_eq!(r2, Ok("Result".to_string()));
-    // Work should only execute once
+    first.as_mut().unwrap_pending();
+    second.as_mut().unwrap_pending();
+    release.send(()).unwrap();
+    assert_eq!(first.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    assert_eq!(second.as_mut().unwrap_ready(), Ok("Result".to_string()));
     assert_eq!(call_counter.load(Acquire), 1);
 }
 
@@ -361,15 +323,9 @@ async fn mixed_panic_and_success() {
     let group: Merger<String, String> = Merger::new();
 
     // Start multiple keys concurrently - some panic, some succeed
-    let panic_fut = group.execute("panic_key", || async {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        panic!("intentional panic")
-    });
+    let panic_fut = group.execute("panic_key", || async { panic!("intentional panic") });
 
-    let success_fut = group.execute("success_key", || async {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        "success".to_string()
-    });
+    let success_fut = group.execute("success_key", || async { "success".to_string() });
 
     let (panic_result, success_result) = tokio::join!(panic_fut, success_fut);
 
@@ -384,51 +340,29 @@ async fn mixed_panic_and_success() {
 }
 
 #[cfg_attr(miri, ignore)]
-#[tokio::test]
-async fn follower_closure_not_called_on_panic() {
-    let group: Arc<Merger<String, String>> = Arc::new(Merger::new());
+#[test]
+fn follower_closure_not_called_on_panic() {
+    let group: Merger<String, String> = Merger::new();
     let follower_called = Arc::new(AtomicUsize::new(0));
-    let leader_registered = Arc::new(Notify::new());
-    let follower_registered = Arc::new(Notify::new());
-
-    // Leader: registers cell, signals readiness, waits for follower, then panics.
-    let leader_handle = tokio::spawn({
-        let group = Arc::clone(&group);
-        let leader_registered = Arc::clone(&leader_registered);
-        let follower_registered = Arc::clone(&follower_registered);
-        async move {
-            let fut = group.execute("key", || async move {
-                await_notify(&follower_registered, "follower should register before timeout").await;
-                panic!("leader panic")
-            });
-            leader_registered.notify_one();
-            fut.await
-        }
-    });
-
-    await_notify(&leader_registered, "leader should register before timeout").await;
-
-    // Follower: finds leader's cell, signals readiness, then awaits.
-    let follower_handle = tokio::spawn({
-        let group = Arc::clone(&group);
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut leader = pin!(group.execute("key", || async move {
+        gate.await.unwrap();
+        panic!("leader panic")
+    }));
+    let mut follower = pin!(group.execute("key", {
         let follower_called = Arc::clone(&follower_called);
-        let follower_registered = Arc::clone(&follower_registered);
-        async move {
-            let fut = group.execute("key", || async {
-                follower_called.fetch_add(1, AcqRel);
-                "follower result".to_string()
-            });
-            follower_registered.notify_one();
-            fut.await
+        move || async move {
+            follower_called.fetch_add(1, AcqRel);
+            "follower result".to_string()
         }
-    });
+    }));
 
-    let leader_err = leader_handle.await.expect("task join").unwrap_err();
+    leader.as_mut().unwrap_pending();
+    follower.as_mut().unwrap_pending();
+    release.send(()).unwrap();
+    let leader_err = leader.as_mut().unwrap_ready().unwrap_err();
     assert_eq!(leader_err.message(), "leader panic");
-
-    let follower_err = follower_handle.await.expect("task join").unwrap_err();
+    let follower_err = follower.as_mut().unwrap_ready().unwrap_err();
     assert_eq!(follower_err.message(), "leader panic");
-
-    // Follower's closure was never called
     assert_eq!(follower_called.load(Acquire), 0);
 }

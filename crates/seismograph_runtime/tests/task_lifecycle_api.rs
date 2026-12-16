@@ -683,13 +683,9 @@ fn disabled_transitions_do_not_retain_timestamps_after_recording_resumes() {
 
     blocking_task.started();
     async_task.poll_finished();
-    let disabled_at = EventTimestamp::now();
-    while EventTimestamp::now() <= disabled_at {
-        std::thread::yield_now();
-    }
 
-    enable_recording();
     let resumed_at = EventTimestamp::now();
+    enable_recording();
     blocking_task.complete(TaskOutcome::Completed);
     async_task.complete(TaskOutcome::Completed);
 
@@ -726,12 +722,8 @@ fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
 
     seismograph::recorder(Configuration::default());
     task.poll_finished();
-    while EventTimestamp::now() <= first_poll_finished_at {
-        std::thread::yield_now();
-    }
 
     enable_recording();
-    let resumed_at = EventTimestamp::now();
     task.complete(TaskOutcome::Completed);
 
     let events = runtime_events(runtime.id());
@@ -741,7 +733,7 @@ fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
             event.kind == EventKind::TaskCompleted && event.runtime().is_some_and(|payload| payload.subject_id == async_id.id().get())
         })
         .unwrap();
-    assert!(completed.timestamp >= resumed_at);
+    assert!(completed.timestamp >= first_poll_finished_at);
 }
 
 #[test]

@@ -59,10 +59,6 @@ mod observation {
         EFFECTS.set(effects);
     }
 
-    pub(in crate::sync) fn park_is_injected() -> bool {
-        PARK.with_borrow(Option::is_some)
-    }
-
     pub(in crate::sync) fn injected_park() -> bool {
         PARK.with_borrow_mut(|park| {
             if let Some(park) = park {
@@ -109,8 +105,7 @@ mod observation {
 pub(super) use observation::with_retry_budget;
 #[cfg(test)]
 pub(super) use observation::{
-    check_retry_budget, injected_park, park_is_injected, record_fence, record_lock, record_slow_release, record_wake_dispatch, take,
-    with_park,
+    check_retry_budget, injected_park, record_fence, record_lock, record_slow_release, record_wake_dispatch, take, with_park,
 };
 
 #[cfg(test)]

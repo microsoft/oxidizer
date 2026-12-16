@@ -101,24 +101,16 @@ pub(crate) unsafe fn release(address: *mut u8, size: usize) {
 }
 
 pub(crate) fn wait(word: &AtomicU32, expected: u32) {
-    // Bound broken wake protocols in unit tests so mutation runs fail rather
-    // than strand the test process. Production waits have no deadline.
-    const TIMEOUT: *const libc::timespec = if cfg!(test) {
-        &libc::timespec { tv_sec: 30, tv_nsec: 0 }
-    } else {
-        std::ptr::null()
-    };
     while word.load(Ordering::Acquire) == expected {
         // SAFETY: AtomicU32 provides the aligned four-byte futex word, which
-        // stays live until this wait returns. The optional timeout stays live
-        // through the syscall.
+        // stays live until this wait returns.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_futex,
                 word.as_ptr(),
                 libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
                 expected,
-                TIMEOUT,
+                std::ptr::null::<libc::timespec>(),
             )
         };
         check_wait_result(result);

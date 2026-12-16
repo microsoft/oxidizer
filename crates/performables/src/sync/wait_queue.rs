@@ -43,16 +43,12 @@ pub(super) fn block_on<F: Future>(future: F) -> F::Output {
     let waker = thread_waker();
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
-    #[cfg(test)]
-    let deadline = test_deadline();
-    #[cfg(not(test))]
-    let deadline = None;
     loop {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(output) => return output,
             // #[gamma::skip(call.replace_with_default, tag = "timeout", reason = "November 4 campaign: removing the pending-future park exceeded the test timeout.")]
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "The park still runs and returns unit, which is also its default result.")]
-            Poll::Pending => park_current(deadline),
+            Poll::Pending => park_current(),
         }
     }
 }
@@ -89,42 +85,13 @@ pub(super) fn wait_briefly_until(ready: impl Fn() -> bool) -> bool {
 }
 
 // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "November 4 campaign: an empty parker made pending-future loops exceed the test timeout.")]
-// #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "The deadline only bounds the test watchdog; production ignores it and parks without a deadline.")]
 #[inline]
-fn park_current(deadline: Option<Instant>) {
-    #[cfg(not(test))]
-    let _ = deadline;
+fn park_current() {
     #[cfg(test)]
     if crate::sync::effects::injected_park() {
         return;
     }
-    #[cfg(test)]
-    test_park(deadline);
-    // #[gamma::skip(stmt.delete_call, reason = "The native parking adapter is replaced by the injected parker in deterministic tests; blocking-poll tests verify one park per pending result.")]
-    #[cfg(not(test))]
     park();
-}
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-fn test_deadline() -> Option<Instant> {
-    if crate::sync::effects::park_is_injected() {
-        return None;
-    }
-    (!testing::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 2 }))
-}
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))] // Test watchdog; mutation runs deliberately park without a deadline.
-fn test_park(deadline: Option<Instant>) {
-    if let Some(deadline) = deadline {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .expect("test future must make progress before the deadline");
-        park_timeout(remaining);
-    } else {
-        park();
-    }
 }
 
 pub(super) fn block_on_timeout<F: Future>(future: F, timeout: Duration) -> Option<F::Output> {
@@ -609,7 +576,7 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
     use std::time::{Duration, Instant};
 
-    use super::{Timeout, WaitQueue, Waiter, block_on, block_on_timeout, block_on_until, block_on_until_with};
+    use super::{Timeout, WaitQueue, Waiter, block_on, block_on_until, block_on_until_with};
 
     #[derive(Default)]
     struct WakeCounter(AtomicUsize);
@@ -890,9 +857,12 @@ mod tests {
 
     #[test]
     fn blocking_executor_is_woken_by_another_thread() {
+        use std::sync::mpsc;
+
         struct WakeAfterSpawn {
             ready: Arc<AtomicBool>,
             spawned: bool,
+            finished: mpsc::Sender<()>,
         }
 
         impl Future for WakeAfterSpawn {
@@ -907,27 +877,26 @@ mod tests {
                     self.spawned = true;
                     let ready = Arc::clone(&self.ready);
                     let waker = cx.waker().clone();
+                    let finished = self.finished.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(20));
                         ready.store(true, Ordering::Release);
                         waker.wake();
+                        finished.send(()).unwrap();
                     });
                 }
                 Poll::Pending
             }
         }
 
-        let started = Instant::now();
-        let completed = block_on_timeout(
-            WakeAfterSpawn {
+        let (finished, finished_rx) = mpsc::channel();
+        testing::execute_or_terminate_process(|| {
+            block_on(WakeAfterSpawn {
                 ready: Arc::new(AtomicBool::new(false)),
                 spawned: false,
-            },
-            Duration::from_secs(1),
-        );
-
-        assert_eq!(completed, Some(()));
-        assert!(started.elapsed() < Duration::from_millis(500));
+                finished,
+            });
+        });
+        testing::recv_with_watchdog(&finished_rx).unwrap();
     }
 
     #[test]

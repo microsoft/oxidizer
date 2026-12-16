@@ -225,7 +225,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(files.file_bytes(path).as_deref(), Some([1, 2, 3].as_slice()));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         insta::assert_debug_snapshot!("capture_snapshot_requests", observed);
         worker.join().unwrap();
     }
@@ -252,7 +252,7 @@ mod tests {
             &client,
         )
         .unwrap();
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         insta::assert_debug_snapshot!("capture_snapshot_stop_requests", observed);
         worker.join().unwrap();
     }
@@ -297,7 +297,7 @@ mod tests {
                 .to_string()
                 .contains("failed to capture snapshot: monitor rejected the request: capture denied")
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -324,7 +324,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "failed to write snapshot: write denied");
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -352,7 +352,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("failed to capture snapshot"));
         assert!(message.contains("failed to stop recording"));
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -419,7 +419,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "failed to prepare output directory: mkdir denied");
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         assert!(observed.iter().any(|(_, request)| {
             matches!(request, seismograph_protocol::message::Request::SetRecording(config) if *config == RecordingConfiguration::default())
         }));

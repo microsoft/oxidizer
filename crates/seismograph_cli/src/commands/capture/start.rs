@@ -23,7 +23,6 @@ pub(super) fn run(args: &StartArgs, client: &MonitorIo) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use seismograph_protocol::message::{RecordingConfiguration, Response};
 
@@ -83,7 +82,7 @@ mod tests {
             &client,
         )
         .unwrap();
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         insta::assert_debug_snapshot!("capture_start_requests", observed);
         worker.join().unwrap();
     }
@@ -111,7 +110,7 @@ mod tests {
             error.to_string(),
             "failed to start recording: monitor rejected the request: start denied"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        testing::recv_with_watchdog(&requests).unwrap();
         worker.join().unwrap();
     }
 
@@ -132,7 +131,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("recording state could not be confirmed"));
-        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let observed = testing::recv_with_watchdog(&requests).unwrap();
         assert_eq!(
             observed
                 .into_iter()

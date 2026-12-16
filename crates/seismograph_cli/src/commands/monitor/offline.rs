@@ -234,7 +234,7 @@ mod tests {
         let path = PathBuf::from("native file with spaces.seismograph");
         let length = u64::try_from(bytes.len()).unwrap();
         let loader = Loader::start_reader(path, io::Cursor::new(bytes), length).unwrap();
-        let snapshot = loader.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+        let snapshot = testing::recv_with_watchdog(&loader.receiver).unwrap().unwrap();
         assert_eq!(snapshot.model().capture().sources()[0].data, data);
         let has_native = snapshot.native_heaps().is_some();
         let records_empty = snapshot.model().allocations().records().len() == 0;

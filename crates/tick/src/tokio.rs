@@ -86,29 +86,37 @@ mod tests {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
-    use testing::TEST_TIMEOUT;
-
     use super::*;
 
     #[derive(Debug)]
     struct CountingWake(AtomicUsize);
 
     fn run_with_paused_time(test: impl Future<Output = ()>) {
-        ::tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap()
-            .block_on(test);
+        testing::execute_or_terminate_process(|| {
+            ::tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(test);
+        });
+    }
+
+    fn run_runtime_test(test: impl Future<Output = ()>) {
+        testing::execute_or_terminate_process(|| {
+            ::tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test);
+        });
     }
 
     async fn next_driver_event(
         observed_events: &mut ::tokio::sync::mpsc::UnboundedReceiver<(Option<Instant>, Option<WaitOutcome>)>,
     ) -> (Option<Instant>, Option<WaitOutcome>) {
-        ::tokio::time::timeout(Duration::from_secs(1), observed_events.recv())
-            .await
-            .unwrap()
-            .unwrap()
+        observed_events.recv().await.unwrap()
     }
 
     async fn next_driver_event_without_time_advance(
@@ -306,20 +314,17 @@ mod tests {
     }
 
     #[cfg_attr(miri, ignore)] // The logic we call talks to the real OS, which Miri cannot do.
-    #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn hidden_driver_task_finishes_when_clock_is_dropped() {
-        // Unit access is required because the public API intentionally hides the driver task's
-        // join handle; public timing and relocation behavior is covered by integration tests.
-        let (clock, handle) = Clock::new_tokio_core();
+    #[test]
+    fn hidden_driver_task_finishes_when_clock_is_dropped() {
+        run_runtime_test(async {
+            // Unit access is required because the public API intentionally hides the driver task's
+            // join handle; public timing and relocation behavior is covered by integration tests.
+            let (clock, handle) = Clock::new_tokio_core();
+            let timer = clock.register_timer(Instant::now() + Duration::from_mins(1), Waker::noop().clone());
+            clock.unregister_timer(timer);
+            drop(clock);
 
-        ::tokio::time::timeout(TEST_TIMEOUT, clock.delay(Duration::from_millis(15)))
-            .await
-            .unwrap();
-        drop(clock);
-
-        ::tokio::time::timeout(TEST_TIMEOUT, handle)
-            .await
-            .expect("the hidden driver task must terminate after its final clock owner is dropped")
-            .unwrap();
+            handle.await.unwrap();
+        });
     }
 }

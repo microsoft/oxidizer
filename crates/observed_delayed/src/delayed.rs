@@ -125,6 +125,16 @@ impl EventProcessor for DelayedEventProcessor {
     }
 
     fn flush(&self) -> Result<(), FlushError> {
+        self.flush_with_replay_lock(lock_or_recover)
+    }
+}
+
+impl DelayedEventProcessor {
+    /// Runs a flush and acquires replay synchronization through `acquire_replay`.
+    ///
+    /// Unit tests hold the replay lock and use this private seam to observe
+    /// actual contention before the lock acquisition.
+    fn flush_with_replay_lock(&self, acquire_replay: impl FnOnce(&Mutex<()>) -> MutexGuard<'_, ()>) -> Result<(), FlushError> {
         let inner = {
             let buffer = lock_or_recover(&self.shared.buffer);
             match self.shared.inner.get() {
@@ -142,7 +152,7 @@ impl EventProcessor for DelayedEventProcessor {
 
         // `initialize` holds the replay lock from before it publishes the processors
         // until its replay ends, so this waits until the buffered events reach them.
-        drop(lock_or_recover(&self.shared.replay));
+        drop(acquire_replay(&self.shared.replay));
 
         // Flush every inner processor, then report all failures at once: the
         // aggregate becomes this processor's cause, so nothing is discarded.
@@ -422,5 +432,34 @@ mod tests {
                     .dimension("value", value)
             })
         );
+    }
+
+    #[test]
+    fn flush_observes_contention_before_waiting_for_replay() {
+        let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
+        let mock = MockProcessor::new();
+        init.initialize([Arc::new(mock).coerce::<dyn EventProcessor>(|arc| arc)]);
+        let replay = lock_or_recover(&processor.shared.replay);
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let flusher = scope.spawn(|| {
+                processor
+                    .flush_with_replay_lock(|replay| {
+                        assert!(replay.try_lock().is_none());
+                        waiting_tx.send(()).unwrap();
+                        lock_or_recover(replay)
+                    })
+                    .unwrap();
+                done_tx.send(()).unwrap();
+            });
+
+            testing::recv_with_watchdog(&waiting_rx).unwrap();
+            assert!(matches!(done_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            drop(replay);
+            flusher.join().unwrap();
+        });
+        testing::recv_with_watchdog(&done_rx).unwrap();
     }
 }
