@@ -1,19 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Arty runtime integration for [`HttpClient`].
+//! Runs [`HttpClient`] operations on the Arty runtime.
 //!
-//! The bundled Arty transport uses Arty's scheduler and I/O services directly, without Tokio or a
-//! Tokio compatibility layer.
+//! Supply application-owned memory and telemetry with [`ArtyDeps::from_context`], then pass the
+//! dependencies to [`HttpClient::builder_arty`]. For examples and demos, pass an Arty task
+//! [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) directly to the builder or
+//! [`HttpClient::new_arty`].
 //!
-//! Production services construct [`ArtyDeps`] with [`ArtyDeps::from_context`], supplying an
-//! application-owned memory provider and telemetry sink, and pass the dependencies to
-//! [`HttpClient::builder_arty`]. Examples and demos may pass an Arty task
-//! [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) directly to [`HttpClient::new_arty`] or
-//! [`HttpClient::builder_arty`].
-//!
-//! This module requires the `arty` feature and at least one TLS backend: `rustls` (or its `tls`
-//! alias) for the default backend, or `native-tls` for the platform backend.
+//! Enable the `arty` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use std::any::type_name;
 use std::fmt;
@@ -33,31 +28,29 @@ use crate::custom::{CustomContext, CustomDeps, Isolation};
 use crate::handlers::TransportHandler;
 use crate::{HttpClient, HttpClientBuilder};
 
-/// Dependencies for running [`HttpClient`] operations on the Arty runtime.
+/// Supplies application resources to an Arty [`HttpClient`].
 ///
-/// Arty supplies the clock, scheduler, and I/O service from the task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html). The application
-/// owns and supplies the memory provider and telemetry sink.
+/// Production services should create these dependencies with [`ArtyDeps::from_context`] and pass
+/// them to [`HttpClient::builder_arty`]. This keeps the memory provider and telemetry sink under
+/// application control.
 ///
-/// Cloning these dependencies clones the memory provider and runtime handles. Thread-aware
-/// relocation through [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html) forwards to those fields so worker-local services and the
-/// memory provider move to the destination worker.
+/// The runtime and memory fields follow
+/// [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html)
+/// relocation. An ordinary clone keeps the same Arty worker association.
 ///
-/// Production services should create these dependencies with [`ArtyDeps::from_context`], supplying
-/// an application-owned memory provider and telemetry sink, and pass them to
-/// [`HttpClient::builder_arty`]. Converting directly from `&Context` is a convenience path for
-/// examples and demos that creates an instance-local `GlobalPool` memory provider and selects the
-/// no-op `Sink::noop()` telemetry sink.
+/// Converting directly from `&Context` is a convenience path for examples and demos. It creates an
+/// instance-local `GlobalPool` and uses the no-op `Sink::noop()` telemetry sink.
 #[derive(Clone, ThreadAware)]
 pub struct ArtyDeps {
-    /// Clock used for request timing, retries, and timeouts.
+    /// Supplies time for request operations.
     pub clock: Clock,
-    /// Arty scheduler used to drive asynchronous HTTP operations.
+    /// Runs the client's Arty tasks.
     pub scheduler: Scheduler,
-    /// Arty I/O service used for outbound network operations.
+    /// Opens the client's network I/O resources.
     pub io: Io,
-    /// Memory provider used for HTTP request and response body allocations.
+    /// Allocates request and response bodies.
     pub memory: OpaqueMemory,
-    /// Telemetry sink that receives `observed` events.
+    /// Receives telemetry from the client.
     pub sink: Sink,
 }
 
@@ -73,11 +66,10 @@ impl fmt::Debug for ArtyDeps {
 }
 
 impl ArtyDeps {
-    /// Creates [`ArtyDeps`] from an Arty task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html).
+    /// Creates Arty client dependencies with application-owned resources.
     ///
-    /// This pairs Arty's clock, scheduler, and I/O service with the caller's memory provider and
-    /// telemetry sink. It is the recommended constructor for production services when combined with
-    /// [`HttpClient::builder_arty`].
+    /// The method takes the runtime services from `context` and keeps the supplied `memory` and
+    /// `sink`. Use these dependencies with [`HttpClient::builder_arty`].
     ///
     /// # Examples
     ///
@@ -106,12 +98,11 @@ impl ArtyDeps {
     }
 }
 
-/// Converts an Arty task context into dependencies for examples and demos.
+/// Creates example and demo dependencies from an Arty task context.
 ///
-/// This convenience conversion extracts the clock, scheduler, and I/O service from `context`,
-/// creates an instance-local `GlobalPool` memory provider, and selects the no-op `Sink::noop()`
-/// telemetry sink. Production services should use [`ArtyDeps::from_context`] with application-owned
-/// memory and telemetry, then pass the dependencies to [`HttpClient::builder_arty`].
+/// This convenience conversion creates an instance-local `GlobalPool` and selects the no-op
+/// `Sink::noop()` telemetry sink. Production services should use [`ArtyDeps::from_context`] with
+/// application-owned memory and telemetry.
 impl From<&Context> for ArtyDeps {
     fn from(context: &Context) -> Self {
         Self::from_context(context, GlobalPool::new(), Sink::noop())
@@ -119,34 +110,28 @@ impl From<&Context> for ArtyDeps {
 }
 
 impl HttpClient {
-    /// Creates an [`HttpClientBuilder`] configured for the Arty runtime.
+    /// Creates a client builder for the Arty runtime.
     ///
-    /// The builder uses Arty's scheduler and I/O services directly, without Tokio or a Tokio
-    /// compatibility layer. It is available when the `arty` feature and at least one TLS backend
-    /// (`rustls` or `native-tls`) are enabled.
+    /// Production services should pass [`ArtyDeps::from_context`] with application-owned memory and
+    /// telemetry. Passing a task
+    /// [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) directly is a convenience
+    /// path for examples and demos.
     ///
-    /// Production services should pass dependencies created with [`ArtyDeps::from_context`] and
-    /// application-owned memory and telemetry. Passing an Arty task [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) directly is a
-    /// convenience path for examples and demos.
+    /// Each client uses the connection pools of its current Arty worker. Relocation moves the
+    /// client to the destination worker's pools; cloning keeps the existing worker association.
     ///
-    /// A client built on or relocated to an Arty worker uses isolated per-worker pipelines and that
-    /// worker's configured connection-pool slots, with one transport per slot. Pools on different
-    /// workers do not share connections. An ordinary clone continues to use its existing worker
-    /// partition and pools.
-    ///
-    /// The Arty builder uses default TCP socket settings and does not expose TCP socket tuning.
+    /// The bundled Arty transport uses default TCP socket settings.
     ///
     /// # Panics
     ///
-    /// [`HttpClientBuilder::build`] panics if the supplied dependencies do not belong to an active,
-    /// available Arty worker; another Arty async worker accesses the assigned I/O context; I/O
-    /// driver creation fails; or TLS certificate verifier initialization or TLS backend
-    /// construction fails.
+    /// [`HttpClientBuilder::build`] panics if the dependencies do not belong to an available Arty
+    /// worker, another Arty async worker uses the assigned I/O context, I/O driver creation fails,
+    /// or TLS setup fails. Build on the current Arty task or on an external thread while that worker
+    /// remains active.
     ///
-    /// Supply dependencies from the current Arty task's [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html), or build on an external thread
-    /// while the assigned worker remains active. When transferring dependencies or a client to
-    /// another worker, use Arty-aware relocation through [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html) rather than an ordinary
-    /// clone.
+    /// To move dependencies or a client to another worker, use
+    /// [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html)
+    /// relocation.
     ///
     /// # Examples
     ///
@@ -190,33 +175,28 @@ impl HttpClient {
         )
     }
 
-    /// Creates an [`HttpClient`] for the Arty runtime with default transport and pipeline settings.
+    /// Creates an Arty client with default transport and pipeline settings.
     ///
-    /// This is a convenience constructor for examples and demos. When given `&Context`, it creates an
-    /// instance-local `GlobalPool` memory provider and uses the no-op `Sink::noop()` telemetry sink.
-    /// When given existing [`ArtyDeps`], it retains the caller-supplied memory provider and
-    /// telemetry sink.
+    /// This convenience constructor is for examples and demos. A task
+    /// [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html) creates an instance-local
+    /// `GlobalPool` and selects the no-op `Sink::noop()` telemetry sink. Existing dependencies keep
+    /// their supplied resources.
     ///
     /// Production services should use [`HttpClient::builder_arty`] with
     /// [`ArtyDeps::from_context`] and application-owned dependencies.
     ///
     /// # Panics
     ///
-    /// Panics if the dependencies do not belong to an active, available Arty worker; another Arty
-    /// async worker accesses the assigned I/O context; or I/O driver creation, TLS certificate
-    /// verifier initialization, or TLS backend construction fails.
-    ///
-    /// Pass dependencies from the current task's [`Context`](https://docs.rs/arty/latest/arty/struct.Context.html), or call from an external thread while
-    /// the assigned worker remains active. Use Arty-aware relocation through [`ThreadAware`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html) when
-    /// moving dependencies or clients to another worker.
+    /// Panics if the dependencies do not belong to an available Arty worker, another Arty async
+    /// worker uses the assigned I/O context, I/O driver creation fails, or TLS setup fails. Build on
+    /// the current Arty task or on an external thread while that worker remains active.
     #[must_use]
     pub fn new_arty(deps: impl Into<ArtyDeps>) -> Self {
         Self::builder_arty(deps).build()
     }
 }
 
-/// Carries worker-relocatable Arty services through [`CustomDeps::extras`] into
-/// `build_arty_handler`, keeping [`CustomDeps`] runtime-agnostic.
+/// Carries Arty services that follow the client to its current worker.
 #[derive(Clone, Debug, ThreadAware)]
 struct ArtyExtras {
     /// Worker-local Arty scheduler used to spawn asynchronous transport tasks.
@@ -225,8 +205,7 @@ struct ArtyExtras {
     io: Io,
 }
 
-/// Builds one per-pool-slot transport inside an isolated worker partition, binding that worker's
-/// `MioContext`, `MioConnector`, Arty task spawner, and TLS backend into a `HyperTransport`.
+/// Builds the transport for one connection-pool slot on the current Arty worker.
 fn build_arty_handler(cx: CustomContext<ArtyExtras>) -> fetch_hyper::HyperTransport {
     let scheduler = cx.extras.scheduler.clone();
     let context = cx.extras.io.context::<MioContext>(&MioOptions::default().sink(cx.sink.clone()));

@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Tokio-runtime entry points for [`HttpClient`].
+//! Runs [`HttpClient`] operations on the Tokio runtime.
 //!
-//! [`TokioDeps`][crate::tokio::TokioDeps] contains runtime dependencies.
-//! [`TokioTransportOptions`][crate::tokio::TokioTransportOptions] contains transport-specific
-//! options. The factory methods create clients that use Tokio and [`fetch_hyper`](https://docs.rs/fetch_hyper/latest/fetch_hyper/).
+//! Create [`TokioDeps`](crate::tokio::TokioDeps) with application-owned resources, then pass them to a Tokio builder.
+//! [`TokioTransportOptions`](crate::tokio::TokioTransportOptions) configures the transport's TCP sockets. Shared pipeline and transport
+//! settings remain on [`HttpClientBuilder`].
 //!
-//! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
+//! Enable the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use anyspawn::Spawner;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
@@ -39,10 +39,14 @@ use connector_calls::HttpConnector;
 
 /// Dependencies for HTTP operations on Tokio.
 ///
-/// It contains the clock, the memory provider and the `observed` sink.
+/// Production services should use [`new`](Self::new) with application-owned resources, then pass
+/// these dependencies to a Tokio client builder.
 ///
-/// Set `memory` to select the provider for HTTP body allocations.
-/// Cloning dependencies clones that provider, and relocation forwards to it.
+/// Clones retain the same resource handles. Relocation moves the memory provider to the destination
+/// execution context.
+///
+/// [`with_clock`](Self::with_clock) and `Default` are convenience paths for examples and demos.
+/// They select an instance-local `GlobalPool`; `Default` also creates a Tokio clock and a no-op sink.
 #[derive(Debug, Clone, ThreadAware)]
 #[fundle::deps]
 pub struct TokioDeps {
@@ -55,7 +59,7 @@ pub struct TokioDeps {
 }
 
 impl TokioDeps {
-    /// Creates dependencies with an application-owned clock, memory provider and sink.
+    /// Creates dependencies with application-owned resources.
     #[must_use]
     pub fn new(clock: &Clock, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
         Self {
@@ -65,26 +69,30 @@ impl TokioDeps {
         }
     }
 
-    /// Creates demo dependencies with the given clock and sink and a new global pool.
+    /// Creates example and demo dependencies with an instance-local memory pool.
     ///
-    /// Production services should use [`new`][Self::new] with an application-owned provider.
+    /// Production services should use [`new`](Self::new) with an application-owned memory provider.
     #[must_use]
     pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
         Self::new(clock, GlobalPool::new(), sink)
     }
 }
 
-/// Creates demo dependencies with a Tokio clock, a new global pool and no telemetry sink.
+/// Creates example and demo dependencies with instance-local resources.
+///
+/// This convenience implementation creates a Tokio clock, an instance-local `GlobalPool`, and the
+/// no-op `Sink::noop()` telemetry sink. Production services should use [`TokioDeps::new`] with
+/// application-owned resources.
 impl Default for TokioDeps {
     fn default() -> Self {
         Self::with_clock(&Clock::new_tokio(), Sink::noop())
     }
 }
 
-/// Options specific to the bundled Tokio transport.
+/// Configures the bundled Tokio transport.
 ///
-/// These options configure outbound TCP sockets opened by the Tokio transport. Fetch exposes TCP
-/// socket settings only through the Tokio builder; its Arty transport uses default socket settings.
+/// The transport applies these options when it opens outbound TCP sockets. Shared pipeline and
+/// transport settings remain on [`HttpClientBuilder`].
 ///
 /// Pass an instance to [`HttpClient::builder_tokio_with_options`] to apply it.
 ///
@@ -103,7 +111,7 @@ impl Default for TokioDeps {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct TokioTransportOptions {
-    /// Socket options for each outbound TCP connection.
+    /// Controls each outbound TCP connection.
     pub socket: SocketOptions,
 }
 
@@ -127,30 +135,23 @@ impl TokioTransportOptions {
 }
 
 impl HttpClient {
-    /// Creates an HTTP client builder for Tokio.
+    /// Creates a Tokio client builder with default transport options.
     ///
-    /// This method uses the default transport-specific options. Use
-    /// [`builder_tokio_with_options`][Self::builder_tokio_with_options] to pass
-    /// [`TokioTransportOptions`].
-    ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// Use [`builder_tokio_with_options`](Self::builder_tokio_with_options) to configure the
+    /// transport's TCP sockets. Production services should supply application-owned dependencies.
     pub fn builder_tokio(deps: impl Into<TokioDeps>) -> HttpClientBuilder {
         Self::builder_tokio_with_options(deps, TokioTransportOptions::default())
     }
 
-    /// Creates an [`HttpClientBuilder`] for Tokio with transport-specific options.
+    /// Creates a Tokio client builder with transport-specific options.
     ///
-    /// `options` configures settings exposed only through the Tokio builder. Shared transport and
-    /// pipeline settings remain on [`HttpClientBuilder`].
-    ///
-    /// This method is available when the `tokio` feature and at least one TLS backend (`rustls` or
-    /// `native-tls`) are enabled.
+    /// Shared pipeline and transport settings remain on [`HttpClientBuilder`]. Production services
+    /// should supply application-owned dependencies.
     ///
     /// # Panics
     ///
-    /// [`HttpClientBuilder::build`] panics if TLS certificate verifier initialization or TLS
-    /// backend construction fails.
+    /// [`HttpClientBuilder::build`] panics outside a Tokio runtime context, if I/O driver creation
+    /// fails, or if TLS setup fails.
     ///
     /// # Examples
     ///
@@ -177,21 +178,16 @@ impl HttpClient {
         })
     }
 
-    /// Creates an [`HttpClient`] for the Tokio runtime with default transport and pipeline settings.
+    /// Creates a Tokio client with default transport and pipeline settings.
     ///
-    /// This is a convenience constructor for examples and demos. It creates a Tokio clock, an
-    /// instance-local `GlobalPool` memory provider, and the no-op `Sink::noop()` telemetry sink.
-    /// Production services should use [`HttpClient::builder_tokio`] or
-    /// [`HttpClient::builder_tokio_with_options`] with [`TokioDeps::new`] and application-owned
-    /// dependencies.
-    ///
-    /// This method is available when the `tokio` feature and at least one TLS backend (`rustls` or
-    /// `native-tls`) are enabled.
+    /// This convenience constructor is for examples and demos. It selects a Tokio clock, an
+    /// instance-local `GlobalPool`, and the no-op `Sink::noop()` telemetry sink. Production services
+    /// should use [`HttpClient::builder_tokio`] or [`HttpClient::builder_tokio_with_options`] with
+    /// [`TokioDeps::new`] and application-owned resources.
     ///
     /// # Panics
     ///
-    /// Panics if called outside a Tokio runtime context, or if TLS certificate verifier
-    /// initialization or TLS backend construction fails.
+    /// Panics outside a Tokio runtime context, if I/O driver creation fails, or if TLS setup fails.
     #[must_use]
     pub fn new_tokio() -> Self {
         Self::builder_tokio(TokioDeps::default()).build()

@@ -36,9 +36,8 @@ resilience, telemetry, and test utilities.
 performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 retries run above that handler.
 
-* Tokio and Arty each have a bundled transport integrated directly with the runtime’s scheduler
-  and I/O services. The bundled Arty transport runs natively on Arty without Tokio or a Tokio
-  compatibility layer. A custom transport can integrate any other async runtime and I/O
+* Tokio and Arty each have a bundled transport. The Arty integration runs directly on Arty and
+  does not require Tokio. A custom transport can support another async runtime and I/O
   implementation.
 * A transport implements [`RequestHandler`][__link1]. It can use the bundled hyper transport, a custom
   client, or another client such as [`reqwest`][__link2].
@@ -102,9 +101,9 @@ async fn main() -> Result<(), HttpError> {
 
 ### Arty
 
-`fetch`’s bundled Arty transport uses Arty’s scheduler and I/O services directly, without Tokio or
-a compatibility layer. Enable the `arty` feature and a TLS backend described in
-[TLS Support](#tls-support). Arty applications can create a client from the task context:
+The bundled Arty transport runs directly on Arty and does not require Tokio. Enable the `arty`
+feature and a TLS backend described in [TLS Support](#tls-support), then create a client from
+the task context:
 
 ```rust
 use arty::task::Context;
@@ -137,7 +136,7 @@ fn build_client(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) 
 ```
 
 A client built on or relocated to an Arty worker uses that worker’s connection-pool slots.
-An ordinary clone continues to use its existing worker partition and pools.
+Cloning a client does not move it to another worker.
 
 ## Making Requests
 
@@ -505,7 +504,6 @@ A fake client can:
 [`FakeHandler`][__link58]:
 
 ```rust
-
 // Always return a 200 response.
 let client = HttpClient::new_fake(StatusCode::OK);
 
@@ -623,7 +621,7 @@ platform trust store. It:
 * Validates host names and certificate expiration.
 * Applies TLS security policies.
 
-Each TLS backend works with both bundled runtime integrations, Tokio and Arty:
+Both bundled runtime integrations support each TLS backend:
 
 ```rust
 use fetch::HttpClient;
@@ -663,7 +661,7 @@ Or use native TLS with Arty:
 fetch = { version = "*", features = ["native-tls", "arty"] }
 ```
 
-If both backends are enabled:
+If both TLS backends are enabled:
 
 ## Automatic Response Decompression
 
@@ -764,7 +762,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb9tmZJwnYdzkbXVwafy0nmX8bVGGTEmsQ2nobgNsVAuU0H8NhZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbxS7WNOFsT2cb6ACwkd-Nw54bvOqv2896L9kblYHH0Qt1Wo9hZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
  [__link0]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient::put

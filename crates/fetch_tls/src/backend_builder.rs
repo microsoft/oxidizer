@@ -66,22 +66,17 @@ impl TlsBackendBuilder {
         self
     }
 
-    /// Sets the default rustls [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html) without setting a
-    /// default server certificate verifier.
+    /// Sets the default rustls
+    /// [`CryptoProvider`](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html).
     ///
-    /// This replaces any previously configured rustls crypto provider and clears any default
-    /// server certificate verifier configured by an earlier [`configure_rustls`](Self::configure_rustls)
-    /// call.
+    /// This replaces the configured provider and clears any verifier previously supplied by
+    /// [`configure_rustls`](Self::configure_rustls).
     ///
-    /// Because this method does not set a default verifier, building rustls options — or automatic
-    /// options when rustls is the default backend — with [`build_backend`](Self::build_backend)
-    /// requires either the [`TlsOptions`] to supply a verifier through
-    /// [`TlsOptionsBuilder::server_certificate_verifier`](crate::TlsOptionsBuilder::server_certificate_verifier)
-    /// or a subsequent [`configure_rustls`](Self::configure_rustls) call to supply one. Otherwise,
+    /// To build a rustls backend after this call, the [`TlsOptions`] must supply a verifier, or the
+    /// caller must call [`configure_rustls`](Self::configure_rustls). Otherwise,
     /// [`build_backend`](Self::build_backend) returns [`BackendError`].
     ///
-    /// If this builder has no default backend, this method selects rustls. If a default backend is
-    /// already selected, this method preserves it.
+    /// The method selects rustls as the default backend only when no default is selected.
     #[cfg_attr(
         any(feature = "native-tls", test),
         doc = "Call [`defaults_to_native_tls`](Self::defaults_to_native_tls) afterward to select native TLS as the default backend instead."
@@ -105,12 +100,11 @@ impl TlsBackendBuilder {
         self
     }
 
-    /// Sets the rustls crypto provider and default server certificate verifier.
+    /// Sets the rustls crypto provider and default certificate verifier.
     ///
     /// The builder uses this verifier when the application does not provide one.
     ///
-    /// If no default backend is selected, this method selects rustls. Call
-    /// `defaults_to_native_tls` afterward to select native TLS instead.
+    /// The method selects rustls as the default backend only when no default is selected.
     #[cfg(any(feature = "rustls", test))]
     #[must_use]
     pub fn configure_rustls(

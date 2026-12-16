@@ -1,45 +1,43 @@
 # HTTP client memory implementation
 
-`CustomDeps` and the internal `Transport` store `OpaqueMemory`.
-`create_body_builder` clones that provider into each `HttpBodyBuilder`.
-The client uses these builders for request bodies and pipeline services.
-Each transport factory receives a builder through `CustomContext`.
-This path keeps one provider choice across client and transport construction without adding provider type parameters.
+## Provider flow
 
-The Tokio constructor copies `TokioDeps::memory` into `CustomDeps`.
-Its handler passes the context's body builder to `HyperTransportBuilder`.
-The standalone Hyper builder requires a caller-supplied body builder.
-Production setup goes through `HttpClient::builder_tokio` with dependencies
-from `TokioDeps::new`. `TokioDeps::default`, `TokioDeps::with_clock`, and
-`HttpClient::new_tokio` only support short examples and demos and create their
-own provider.
+`CustomDeps` and the internal `Transport` store `OpaqueMemory`. This keeps the provider concrete at
+the dependency boundary and avoids adding provider type parameters throughout the client and
+transport types.
 
-The Arty constructor copies `ArtyDeps::memory` into `CustomDeps`. It passes the `Scheduler` and
-`Io` services through `ArtyExtras` to the transport factory. The factory builds the Arty Hyper
-transport directly over `arty_mio` and `fetch_mio`. It does not use Tokio or Arty's Tokio
-compatibility runtime.
-The factory runs under `Isolation::Isolated`. Thread-aware relocation moves the scheduler and I/O
-dependencies to each destination worker before that worker constructs its transport. A client
-built on or relocated to a worker gets one Hyper transport for every configured pool slot in that
-worker's partition; workers do not share those transports or their connections. An ordinary clone
-retains the client's existing partition.
+`create_body_builder` clones the selected provider into each `HttpBodyBuilder`. The client uses those
+builders for request bodies and pipeline services. Each transport factory receives a builder
+through `CustomContext`, so client and transport construction use the same provider choice.
 
-Production setup goes through `HttpClient::builder_arty` with dependencies from
-`ArtyDeps::from_context`. That constructor takes the clock, scheduler, and I/O service from the Arty
-task context while the application supplies the memory provider and telemetry sink.
-`HttpClient::new_arty(&context)` only supports examples and demos: `From<&Context> for ArtyDeps`
-creates an instance-local global pool and a no-op telemetry sink. Passing an existing `ArtyDeps` to
-`HttpClient::new_arty` retains its caller-supplied memory provider and telemetry sink.
+The Tokio constructor copies `TokioDeps::memory` into `CustomDeps`. Its handler passes the context's
+body builder to `HyperTransportBuilder`. The standalone Hyper builder still requires a caller-owned
+body builder.
 
-Fake constructors copy `FakeDeps::memory`. The test-only default clones the
-shared provider from `HttpBodyBuilder::new_fake`.
+Fake constructors copy `FakeDeps::memory`. Their test-only default clones the shared provider from
+`HttpBodyBuilder::new_fake`.
 
-Thread-aware derives include the memory fields.
-The isolated transport path relocates its stored dependencies before it creates a handler on a new thread.
-The shared transport path retains its shared handler while the client's own body builder follows client relocation.
-`OpaqueMemory` forwards cloning and relocation to the caller's provider.
+## Arty transport construction
 
-`HttpClient::reserve` borrows its stored body builder directly.
-It does not acquire an owned provider for each reservation.
-`HttpClient::memory` returns an independent owned provider for callers that need one.
-Callers can retain that result across allocations.
+The Arty constructor copies `ArtyDeps::memory` into `CustomDeps`. It passes `Scheduler` and `Io`
+through `ArtyExtras` to the transport factory. The factory creates the Hyper transport over
+`arty_mio` and `fetch_mio`, without Tokio or Arty's Tokio compatibility runtime.
+
+The factory uses `Isolation::Isolated`. Thread-aware relocation moves the scheduler and I/O
+dependencies to each destination worker before that worker creates its transport. Each client built
+or relocated on a worker gets one Hyper transport for each configured pool slot in that worker's
+partition. This design gives each worker local services and prevents workers from sharing
+transports or connections.
+
+An ordinary clone does not relocate. It keeps the client's existing worker partition and transports.
+
+## Relocation and reservations
+
+Thread-aware derives include the memory fields. The isolated transport path relocates its stored
+dependencies before it creates a handler on a new thread. The shared transport path keeps its
+shared handler while the client's own body builder follows client relocation. `OpaqueMemory`
+forwards cloning and relocation to the caller's provider.
+
+`HttpClient::reserve` borrows the client's body builder directly. It does not create an owned
+provider for each reservation. `HttpClient::memory` returns an independent owned provider for
+callers that need to retain it across allocations.

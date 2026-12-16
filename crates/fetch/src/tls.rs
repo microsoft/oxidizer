@@ -1,10 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! TLS configuration for HTTP clients.
+//! Configures TLS for HTTP clients.
 //!
-//! [`fetch_tls`](https://docs.rs/fetch_tls/latest/fetch_tls/) defines the TLS types. This module re-exports them. The `rustls` and `native-tls`
-//! Cargo features select the available backends.
+//! Pass a [`TlsOptions`](crate::tls::TlsOptions) value to a client builder to choose the backend and configure TLS. This
+//! module re-exports the public types from
+//! [`fetch_tls`](https://docs.rs/fetch_tls/latest/fetch_tls/). Enable `rustls` or `native-tls` to
+//! make the corresponding backend available.
 
 #[cfg(any(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
@@ -24,18 +26,15 @@ pub use fetch_tls::{AutoBackend, ClientIdentity, ClientIdentityError, TlsOptions
 ))]
 use fetch_tls::{TlsBackend, TlsBackendBuilder};
 
-/// Materializes a [`TlsBackend`] from client [`TlsOptions`] and [`TransportOptions`] ALPN
-/// preferences for the bundled Tokio and Arty Hyper transports.
+/// Builds the TLS backend used by a bundled runtime transport.
 ///
-/// The function leaves `supported_http_versions` unset when it is empty so the backend defaults
-/// apply. It supplies the default `aws-lc-rs` crypto provider and OS platform verifier only when
-/// [`TlsBackendBuilder`] reports them missing, preserving caller-supplied providers and verifiers.
-/// When `native-tls` is enabled without `rustls`, it selects native TLS as the default.
+/// Caller-selected backends, crypto providers, and certificate verifiers take priority. Rustls
+/// receives the standard provider and platform verifier when the options do not supply them.
+/// Native TLS becomes the default when it is the only enabled backend.
 ///
 /// # Panics
 ///
-/// Panics if platform verifier initialization or backend construction fails. See
-/// `crates/fetch/TODO.md`, "Fallible TLS client construction".
+/// Panics if platform verifier initialization or backend construction fails.
 #[cfg(any(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
     all(feature = "tokio", any(feature = "rustls", feature = "native-tls")),
@@ -73,35 +72,31 @@ pub(crate) fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> 
     backend.expect("TLS backend construction must succeed for the configured TlsOptions")
 }
 
-/// Reports whether a [`TlsBackendBuilder`] error indicates that a rustls crypto provider or
-/// default backend has not been configured.
+/// Reports whether building the backend still needs a rustls provider.
 #[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
 fn backend_needs_rustls_provider(error: &fetch_tls::BackendError) -> bool {
     let message = error.to_string();
     message.contains("No rustls crypto provider was provided") || message.contains("TlsBackendBuilder has no default TLS backend")
 }
 
-/// Reports whether a [`TlsBackendBuilder`] error indicates that a rustls server certificate
-/// verifier has not been configured.
+/// Reports whether building the backend still needs a rustls certificate verifier.
 #[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
 fn backend_needs_rustls_verifier(error: &fetch_tls::BackendError) -> bool {
     error.to_string().contains("No rustls server certificate verifier was provided")
 }
 
-/// Installs the default `aws-lc-rs` crypto provider without replacing a caller-configured
-/// certificate verifier.
+/// Adds the default rustls provider while retaining any configured verifier.
 #[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
 fn configure_rustls_provider(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
     builder.configure_rustls_crypto_provider(provider)
 }
 
-/// Installs the default `aws-lc-rs` crypto provider and the OS platform certificate verifier
-/// (`rustls_platform_verifier::Verifier`).
+/// Adds the default rustls provider and platform certificate verifier.
 ///
 /// # Panics
 ///
-/// Panics if platform verifier initialization fails.
+/// Panics if the platform certificate verifier cannot initialize.
 #[cfg(all(feature = "rustls", any(feature = "tokio", feature = "arty", test)))]
 fn configure_rustls_defaults(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
@@ -112,7 +107,7 @@ fn configure_rustls_defaults(builder: TlsBackendBuilder) -> TlsBackendBuilder {
     builder.configure_rustls(provider, verifier)
 }
 
-/// Selects native TLS as the default backend when `native-tls` is enabled without `rustls`.
+/// Selects native TLS when it is the only enabled TLS backend.
 #[cfg(all(
     feature = "native-tls",
     any(test, all(not(feature = "rustls"), any(feature = "tokio", feature = "arty")))

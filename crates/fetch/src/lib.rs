@@ -37,9 +37,8 @@
 //! performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 //! retries run above that handler.
 //!
-//! - Tokio and Arty each have a bundled transport integrated directly with the runtime's scheduler
-//!   and I/O services. The bundled Arty transport runs natively on Arty without Tokio or a Tokio
-//!   compatibility layer. A custom transport can integrate any other async runtime and I/O
+//! - Tokio and Arty each have a bundled transport. The Arty integration runs directly on Arty and
+//!   does not require Tokio. A custom transport can support another async runtime and I/O
 //!   implementation.
 //! - A transport implements [`RequestHandler`]. It can use the bundled hyper transport, a custom
 //!   client, or another client such as [`reqwest`](https://docs.rs/reqwest/).
@@ -103,18 +102,18 @@
 //! ```
 #![cfg_attr(
     any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))),
-    doc = "[`HttpClient::new_tokio`] is a convenience constructor for examples and demos. It creates an instance-local `GlobalPool` memory provider and selects the no-op `Sink::noop()` telemetry sink. Production services should use [`HttpClient::builder_tokio`] with [`TokioDeps::new`](tokio::TokioDeps::new) and application-owned dependencies."
+    doc = "[`HttpClient::new_tokio`] is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with [`TokioDeps::new`](tokio::TokioDeps::new) and pass them to [`HttpClient::builder_tokio`]."
 )]
 #![cfg_attr(
     not(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))),
-    doc = "`HttpClient::new_tokio` is a convenience constructor for examples and demos. It creates an instance-local `GlobalPool` memory provider and selects the no-op `Sink::noop()` telemetry sink. Production services should use `HttpClient::builder_tokio` with `TokioDeps::new` and application-owned dependencies. These APIs require the `tokio` feature and a TLS backend (`rustls` or `native-tls`)."
+    doc = "`HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool and disables telemetry. Production services should create application-owned dependencies with `TokioDeps::new` and pass them to `HttpClient::builder_tokio`. Enable `tokio` and `rustls` or `native-tls` to use these APIs."
 )]
 //!
 //! ## Arty
 //!
-//! `fetch`'s bundled Arty transport uses Arty's scheduler and I/O services directly, without Tokio or
-//! a compatibility layer. Enable the `arty` feature and a TLS backend described in
-//! [TLS Support](#tls-support). Arty applications can create a client from the task context:
+//! The bundled Arty transport runs directly on Arty and does not require Tokio. Enable the `arty`
+//! feature and a TLS backend described in [TLS Support](#tls-support), then create a client from
+//! the task context:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
@@ -137,11 +136,11 @@
 //! `ohno`'s `app-err` feature in the application dependency.
 #![cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "[`HttpClient::new_arty`] and converting directly from `&Context` are convenience paths for examples and demos that create an instance-local `GlobalPool` memory provider and select the no-op `Sink::noop()` telemetry sink. Production services should use the application-owned dependency pattern below."
+    doc = "[`HttpClient::new_arty`] and `From<&Context>` are for examples and demos. They create an instance-local memory pool and disable telemetry. Production services should provide application-owned memory and telemetry through [`ArtyDeps::from_context`](arty::ArtyDeps::from_context), then call [`HttpClient::builder_arty`]:"
 )]
 #![cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "`HttpClient::new_arty` and converting directly from `&Context` are convenience paths for examples and demos that create an instance-local `GlobalPool` memory provider and select the no-op `Sink::noop()` telemetry sink. These APIs require the `arty` feature and a TLS backend. Production services should use the application-owned dependency pattern below."
+    doc = "`HttpClient::new_arty` and `From<&Context>` are for examples and demos. They create an instance-local memory pool and disable telemetry. Production services should provide application-owned memory and telemetry through `ArtyDeps::from_context`, then call `HttpClient::builder_arty`. Enable `arty` and a TLS backend to use these APIs:"
 )]
 //!
 //! ```rust,no_run
@@ -159,16 +158,8 @@
 //! }
 //! # }
 //! ```
-#![cfg_attr(
-    all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "Use [`HttpClient::builder_arty`] with [`ArtyDeps::from_context`](arty::ArtyDeps::from_context) for production clients."
-)]
-#![cfg_attr(
-    not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "Use `HttpClient::builder_arty` with `ArtyDeps::from_context` for production clients. Enable `arty` and `rustls` or `native-tls`; the `tls` feature aliases `rustls`."
-)]
 //! A client built on or relocated to an Arty worker uses that worker's connection-pool slots.
-//! An ordinary clone continues to use its existing worker partition and pools.
+//! Cloning a client does not move it to another worker.
 //!
 //! # Making Requests
 //!
@@ -748,7 +739,7 @@
 //! - Validates host names and certificate expiration.
 //! - Applies TLS security policies.
 //!
-//! Each TLS backend works with both bundled runtime integrations, Tokio and Arty:
+//! Both bundled runtime integrations support each TLS backend:
 //!
 //! ```rust,no_run
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
@@ -791,7 +782,7 @@
 //! fetch = { version = "*", features = ["native-tls", "arty"] }
 //! ```
 //!
-//! If both backends are enabled:
+//! If both TLS backends are enabled:
 #![cfg_attr(
     all(any(feature = "rustls", test), any(feature = "native-tls", test)),
     doc = "Use [`TlsOptions::builder_rustls`](tls::TlsOptions::builder_rustls) or [`TlsOptions::builder_native_tls`](tls::TlsOptions::builder_native_tls) to select a backend for each client."
@@ -861,11 +852,11 @@
 //! - `arty` enables the Arty runtime integration, running directly on Arty without Tokio.
 #![cfg_attr(
     all(feature = "arty", any(feature = "rustls", feature = "native-tls")),
-    doc = "  Combining `arty` with `rustls`, `native-tls`, or the `tls` alias exposes [`HttpClient::builder_arty`], [`HttpClient::new_arty`], and the [`arty`] module. The bundled transport requires a TLS feature even when the client permits plain HTTP."
+    doc = "  Combining `arty` with a TLS backend exposes [`HttpClient::builder_arty`], [`HttpClient::new_arty`], and the [`arty`] module. The bundled transport requires a TLS backend even when the client permits plain HTTP."
 )]
 #![cfg_attr(
     not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))),
-    doc = "  Combining `arty` with `rustls`, `native-tls`, or the `tls` alias exposes `HttpClient::builder_arty`, `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS feature even when the client permits plain HTTP."
+    doc = "  Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`, `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend even when the client permits plain HTTP."
 )]
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
