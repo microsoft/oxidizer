@@ -115,19 +115,40 @@ fn queue<T>(capacity: Option<NonZeroUsize>, values: VecDeque<T>) -> (Sender<T>, 
         Receiver {
             shared,
             registration: None,
+            confirmed: ConfirmedWait::default(),
         },
     )
 }
 
 // The queue status word mirrors flags of the locked state for lock-free
-// checks. Every write happens under the state lock, and only when a flag
-// changes, so a queue that keeps a backlog leaves the word and its cache line
-// unchanged. STATUS_NONEMPTY changes when the queue fills from empty or drains.
-// STATUS_FULL changes when a bounded queue reaches or leaves its capacity.
+// checks. Every write happens under the state lock, and only when a flag or
+// the receive wake count changes, so a queue that keeps a backlog leaves the
+// word and its cache line unchanged. STATUS_NONEMPTY changes when the queue
+// fills from empty or drains. STATUS_FULL changes when a bounded queue reaches
+// or leaves its capacity.
+//
+// The bits above the flags count the receive waiters that a send took out of
+// the wait list. A receiver whose poll returned `Pending` remembers this count
+// from the locked state, where it found the queue empty. It also remembers the
+// addresses of the waker in its entry, which the entry keeps alive. While the
+// count and the flags stay the same, its entry is still in the list, so its
+// next poll with a waker at those addresses needs no lock. Other removals need
+// no count change. A forwarded wake hands
+// on a value that a send queued after the receiver kept its count, and that
+// send already changed the count. Closure sets STATUS_RECEIVE_CLOSED for good,
+// which ends the checks as well. Every store of the word keeps the count bits,
+// and every lock-free reader tests single flags.
 const STATUS_RECEIVE_CLOSED: usize = 1;
 const STATUS_SEND_CLOSED: usize = 2;
 const STATUS_NONEMPTY: usize = 4;
 const STATUS_FULL: usize = 8;
+const STATUS_FLAGS: usize = STATUS_RECEIVE_CLOSED | STATUS_SEND_CLOSED | STATUS_NONEMPTY | STATUS_FULL;
+const STATUS_RECEIVE_WAKE: usize = STATUS_FULL << 1;
+// The receive wake count stops at this value instead of wrapping around, so a
+// count that a receiver remembered cannot come back. A saturated count
+// confirms no wait, and every later wait takes the lock. A 64-bit count cannot
+// reach it in practice, but a 32-bit count reaches it after 2^28 wakes.
+const RECEIVE_WAKES_SATURATED: usize = !STATUS_FLAGS;
 
 #[derive(Debug)]
 struct QueueState<T> {
@@ -227,6 +248,23 @@ fn register_waiter(
     }
 }
 
+/// Returns the wait of `registration` that a later poll can confirm without
+/// the lock, if its entry is still in the wait list.
+///
+/// The wait records the addresses of the waker in the entry, which the entry
+/// keeps alive. The waker of a poll can drop after the poll, and another task
+/// can then poll with its addresses. A saturated count confirms no wait.
+fn confirmable_wait<T>(state: &mut QueueState<T>, registration: Option<Key>) -> Option<ConfirmedWait> {
+    let wakes = state.published & !STATUS_FLAGS;
+    // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "Both callers registered the wait before they confirm it, so `registration` is never `None` here.")]
+    let key = registration?;
+    let stored = state.receive_waiters.get_mut(key)?;
+    (wakes != RECEIVE_WAKES_SATURATED).then(|| ConfirmedWait {
+        waker: WakerIdentity::of(stored),
+        wakes,
+    })
+}
+
 impl<T> QueueShared<T> {
     fn state(&self) -> StateGuard<'_, QueueState<T>> {
         self.state.lock()
@@ -247,7 +285,7 @@ impl<T> QueueShared<T> {
 
     /// Publishes every flag of `state`, recomputed. Call it under the lock after a rare change.
     fn publish(&self, state: &mut QueueState<T>) {
-        let status = state.status(self.capacity);
+        let status = (state.published & !STATUS_FLAGS) | state.status(self.capacity);
         self.publish_flags(state, status);
     }
 
@@ -307,6 +345,9 @@ impl<T> QueueShared<T> {
         });
         let receiver = state.receive_waiters.pop_front();
         let mut status = state.published | STATUS_NONEMPTY;
+        if receiver.is_some() && status & !STATUS_FLAGS != RECEIVE_WAKES_SATURATED {
+            status += STATUS_RECEIVE_WAKE;
+        }
         if !self.has_capacity(state.occupied()) {
             status |= STATUS_FULL;
         }
@@ -484,7 +525,17 @@ impl<T> QueueShared<T> {
         })
     }
 
-    fn poll_receive(&self, registration: &mut Option<Key>, waker: &Waker, location: &'static Location<'static>) -> Poll<Result<T, Error>> {
+    /// Polls a receive that keeps its wait list entry in `registration`.
+    ///
+    /// A `Pending` result sets `confirmed` to the wait that a later poll can
+    /// confirm without the lock.
+    fn poll_receive(
+        &self,
+        registration: &mut Option<Key>,
+        waker: &Waker,
+        location: &'static Location<'static>,
+        confirmed: &mut Option<ConfirmedWait>,
+    ) -> Poll<Result<T, Error>> {
         if registration.is_none() {
             // A first poll tries a plain receive, which needs no waker.
             match self.try_receive(location) {
@@ -493,7 +544,7 @@ impl<T> QueueShared<T> {
                 Err(_) => {}
             }
         }
-        self.poll_receive_wait(registration, waker, location)
+        self.poll_receive_wait(registration, waker, location, confirmed)
     }
 
     // Out of line, so the first poll of a ready receive stays small.
@@ -503,6 +554,7 @@ impl<T> QueueShared<T> {
         registration: &mut Option<Key>,
         waker: &Waker,
         location: &'static Location<'static>,
+        confirmed: &mut Option<ConfirmedWait>,
     ) -> Poll<Result<T, Error>> {
         // A first wait on an empty, open queue registers, so clone before locking.
         let mut prepared = (registration.is_none() && !self.receive_ready_hint()).then(|| waker.clone());
@@ -524,11 +576,13 @@ impl<T> QueueShared<T> {
             }
             if replaced {
                 // The registration holds the current waker, or a wake already used it.
+                *confirmed = confirmable_wait(&mut state, *registration);
                 drop(state);
                 return Poll::Pending;
             }
             match register_waiter(&mut state.receive_waiters, registration, waker, &mut prepared) {
                 Registration::Current => {
+                    *confirmed = confirmable_wait(&mut state, *registration);
                     drop(state);
                     drop(prepared);
                     return Poll::Pending;
@@ -873,6 +927,23 @@ pub struct Receiver<T> {
     shared: Arc<QueueShared<T>>,
     // The wait list entry of a pending `poll_recv` or `Stream::poll_next`.
     registration: Option<Key>,
+    confirmed: ConfirmedWait,
+}
+
+/// The wait that the last `Pending` of a receiver left in the wait list.
+///
+/// Each poll that takes the lock replaces it. A poll that confirms no wait
+/// leaves the default, which matches no waker. A recorded wait cannot match
+/// after its entry leaves the list: a send that takes the entry changes the
+/// count, a receive can take a value only after such a send queued it, and
+/// closure sets `STATUS_RECEIVE_CLOSED`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ConfirmedWait {
+    // The addresses of the waker in the entry, which the entry keeps alive.
+    // The default identity matches no waker.
+    waker: WakerIdentity,
+    // The receive wake count of the status word at that poll.
+    wakes: usize,
 }
 
 impl<T> Receiver<T> {
@@ -953,14 +1024,36 @@ impl<T> Receiver<T> {
     )]
     #[track_caller]
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Error>> {
+        if self.wait_is_confirmed(cx.waker()) {
+            return Poll::Pending;
+        }
         let location = Location::caller();
         let waiting = self.registration.is_some();
-        let result = self.shared.poll_receive(&mut self.registration, cx.waker(), location);
+        let mut confirmed = None;
+        let result = self
+            .shared
+            .poll_receive(&mut self.registration, cx.waker(), location, &mut confirmed);
+        self.confirmed = confirmed.unwrap_or_default();
         // A wait records contention once, when it joins the wait list.
         if result.is_pending() && !waiting {
             self.shared.record_at(EventKind::ChannelReceiveContention, location);
         }
         result
+    }
+
+    /// Returns whether the wait of the last `Pending` still holds without the lock.
+    ///
+    /// It holds while no send took the entry out of the wait list, the channel
+    /// is open, and `waker` has the addresses of the waker in the entry, so it
+    /// wakes the same task. That poll found the queue empty, and a send that
+    /// queues a value takes a waiter out, so a value in the queue also changes
+    /// the count.
+    fn wait_is_confirmed(&self, waker: &Waker) -> bool {
+        if self.confirmed.waker != WakerIdentity::of(waker) {
+            return false;
+        }
+        let status = self.shared.status();
+        status & STATUS_RECEIVE_CLOSED == 0 && status & !STATUS_FLAGS == self.confirmed.wakes
     }
 
     /// Receives the next value, blocking the current thread while the channel is empty.
@@ -1071,6 +1164,7 @@ impl<T> Clone for Receiver<T> {
         Self {
             shared: Arc::clone(&self.shared),
             registration: None,
+            confirmed: ConfirmedWait::default(),
         }
     }
 }
@@ -1338,7 +1432,10 @@ impl<T> Future for RecvFuture<'_, T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let result = this.shared.poll_receive(&mut this.registration, cx.waker(), this.location);
+        // A future is usually polled once before its wake, so it keeps no confirmed wait.
+        let result = this
+            .shared
+            .poll_receive(&mut this.registration, cx.waker(), this.location, &mut None);
         if result.is_pending() && matches!(this.contention, ContentionRecording::Pending) {
             this.shared.record_at(EventKind::ChannelReceiveContention, this.location);
             this.contention = ContentionRecording::Recorded;
@@ -1434,9 +1531,9 @@ impl<T> OneshotShared<T> {
 /// The address pair that `Waker::will_wake` compares.
 ///
 /// The receiver remembers the waker it published, so a later poll from the same
-/// task needs no access to the shared slot. `NONE` cannot match a real waker, whose
-/// vtable address is never zero.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// task needs no access to the shared slot. `NONE`, which is also the default,
+/// cannot match a real waker, whose vtable address is never zero.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct WakerIdentity([usize; 2]);
 
 impl WakerIdentity {
@@ -2363,6 +2460,177 @@ mod tests {
     }
 
     #[test]
+    fn a_current_receive_wait_is_confirmed_without_the_lock() {
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let mut context = Context::from_waker(&waker);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        crate::sync::effects::take();
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        assert_eq!(crate::sync::effects::take().locks, 0);
+        sender.try_send(7).unwrap();
+        assert_eq!(counts.wakes(), 1);
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(7)));
+    }
+
+    #[test]
+    fn a_receive_wait_that_another_task_polls_with_the_same_waker_addresses_wakes_that_task() {
+        // An executor can poll each task with a waker at one address, and only
+        // the clones point at a task. A registered clone keeps its own
+        // addresses alive, but not those of the polling waker.
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let first = Arc::new(WakerCounts::default());
+        let second = Arc::new(WakerCounts::default());
+        let current = std::sync::Mutex::new(Arc::clone(&first));
+        let waker = shared_polling_waker(&current);
+        let mut context = Context::from_waker(&waker);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        *current.lock().unwrap() = Arc::clone(&second);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        sender.try_send(1).unwrap();
+        // Only the waker of the most recent poll gets the wake-up.
+        assert_eq!((first.wakes(), second.wakes()), (0, 1));
+    }
+
+    #[test]
+    fn a_saturated_receive_wake_count_stays_and_confirms_no_wait() {
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let mut context = Context::from_waker(&waker);
+        // The next send that takes a waiter saturates the count.
+        {
+            let mut state = sender.shared.state();
+            state.published = RECEIVE_WAKES_SATURATED - STATUS_RECEIVE_WAKE;
+            sender.shared.status.store(state.published, Ordering::Release);
+        }
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        sender.try_send(1).unwrap();
+        assert_eq!(receiver.shared.status() & !STATUS_FLAGS, RECEIVE_WAKES_SATURATED);
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(1)));
+        // A wait at the saturated count takes the lock on every poll.
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        crate::sync::effects::take();
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        assert!(crate::sync::effects::take().locks > 0);
+        sender.try_send(2).unwrap();
+        assert_eq!(receiver.shared.status() & !STATUS_FLAGS, RECEIVE_WAKES_SATURATED);
+        assert_eq!(counts.wakes(), 2);
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(2)));
+    }
+
+    #[test]
+    fn a_receive_wait_that_a_send_consumed_registers_again() {
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let other = receiver.clone();
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let mut context = Context::from_waker(&waker);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        // The send takes the entry out of the wait list, and another receiver takes the value.
+        sender.try_send(1).unwrap();
+        assert_eq!(other.try_recv(), Ok(1));
+        crate::sync::effects::take();
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        assert!(crate::sync::effects::take().locks > 0);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        assert_eq!(crate::sync::effects::take().locks, 0);
+        sender.try_send(2).unwrap();
+        assert_eq!(counts.wakes(), 2);
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(2)));
+    }
+
+    #[test]
+    fn a_receive_wait_from_another_task_takes_the_lock_once() {
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let other = receiver.clone();
+        let first = Arc::new(WakerCounts::default());
+        let second = Arc::new(WakerCounts::default());
+        let first_waker = counting_waker(&first);
+        let second_waker = counting_waker(&second);
+        assert!(receiver.poll_recv(&mut Context::from_waker(&first_waker)).is_pending());
+        // A send changes the receive wake count before the wait moves to another task.
+        sender.try_send(0).unwrap();
+        assert_eq!(other.try_recv(), Ok(0));
+        assert!(receiver.poll_recv(&mut Context::from_waker(&first_waker)).is_pending());
+        crate::sync::effects::take();
+        assert!(receiver.poll_recv(&mut Context::from_waker(&second_waker)).is_pending());
+        assert!(crate::sync::effects::take().locks > 0);
+        assert!(receiver.poll_recv(&mut Context::from_waker(&second_waker)).is_pending());
+        assert_eq!(crate::sync::effects::take().locks, 0);
+        sender.try_send(3).unwrap();
+        assert_eq!((first.wakes(), second.wakes()), (1, 1));
+    }
+
+    #[test]
+    fn a_replaced_receive_wait_whose_entry_a_send_took_registers_again() {
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let hook_sender = sender.clone();
+        let other = receiver.clone();
+        // The replaced waker's destructor runs between the replacement and the
+        // next lock. Its send takes the new entry, and another receiver takes the value.
+        let replaced = drop_hook_waker(move || {
+            hook_sender.try_send(5).unwrap();
+            assert_eq!(other.try_recv(), Ok(5));
+        });
+        assert!(receiver.poll_recv(&mut Context::from_waker(&replaced)).is_pending());
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let mut context = Context::from_waker(&waker);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        assert_eq!(counts.wakes(), 1);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        sender.try_send(6).unwrap();
+        assert_eq!(counts.wakes(), 2);
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(6)));
+    }
+
+    #[test]
+    fn a_published_status_keeps_the_receive_wake_count() {
+        use futures_sink::Sink as _;
+
+        let (mut sink, mut receiver) = super::bounded::<u32>(2);
+        let sender = sink.clone();
+        let other = receiver.clone();
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let mut context = Context::from_waker(&waker);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        sender.try_send(1).unwrap();
+        assert_eq!(other.try_recv(), Ok(1));
+        let count = receiver.shared.status() & !STATUS_FLAGS;
+        // Dropping a sink with an unused reservation publishes recomputed flags.
+        assert!(Pin::new(&mut sink).poll_ready(&mut Context::from_waker(Waker::noop())).is_ready());
+        drop(sink);
+        assert_eq!(receiver.shared.status() & !STATUS_FLAGS, count);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        sender.try_send(2).unwrap();
+        assert_eq!(counts.wakes(), 2);
+    }
+
+    #[test]
+    fn a_confirmed_receive_wait_ends_when_the_last_sender_leaves() {
+        let (sender, mut receiver) = super::unbounded::<u32>();
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let mut context = Context::from_waker(&waker);
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        drop(sender);
+        assert_eq!(counts.wakes(), 1);
+        assert!(matches!(receiver.poll_recv(&mut context), Poll::Ready(Err(error)) if error.is_closed()));
+    }
+
+    #[test]
+    fn a_send_into_a_backlog_without_waiters_leaves_the_status_unchanged() {
+        let (sender, _receiver) = super::unbounded::<u32>();
+        sender.try_send(1).unwrap();
+        let status = sender.shared.status();
+        sender.try_send(2).unwrap();
+        assert_eq!(sender.shared.status(), status);
+    }
+
+    #[test]
     fn lock_checked_queue_operations_detect_state_newer_than_the_status() {
         let (sender, receiver) = super::bounded::<u32>(2);
         sender.shared.state().closed = true;
@@ -2756,10 +3024,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        ERROR_CLOSED, ERROR_EMPTY, ERROR_FULL, ERROR_TIMEOUT, Error, QueueState, STATUS_FULL, STATUS_NONEMPTY, STATUS_RECEIVE_CLOSED,
-        STATUS_SEND_CLOSED, SlotList, WatchChange, WatchChanged, bounded, oneshot, watch,
+        ERROR_CLOSED, ERROR_EMPTY, ERROR_FULL, ERROR_TIMEOUT, Error, QueueState, RECEIVE_WAKES_SATURATED, STATUS_FLAGS, STATUS_FULL,
+        STATUS_NONEMPTY, STATUS_RECEIVE_CLOSED, STATUS_RECEIVE_WAKE, STATUS_SEND_CLOSED, SlotList, WatchChange, WatchChanged, bounded,
+        oneshot, watch,
     };
-    use crate::sync::test_waker::{WakerCounts, counting_waker, distinct_waker};
+    use crate::sync::test_waker::{WakerCounts, counting_waker, distinct_waker, drop_hook_waker, shared_polling_waker};
 
     #[derive(Default)]
     struct WakeCounter(AtomicUsize);
@@ -3475,7 +3744,7 @@ mod tests {
         let mut registration = None;
         let result = receiver
             .shared
-            .poll_receive_wait(&mut registration, &waker, std::panic::Location::caller());
+            .poll_receive_wait(&mut registration, &waker, std::panic::Location::caller(), &mut None);
         assert_eq!((result, counts.clones()), (Poll::Ready(Ok(7)), 0));
         assert!(registration.is_none());
     }
