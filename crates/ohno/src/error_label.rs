@@ -452,12 +452,58 @@ mod tests {
         assert_eq!(label, "connection_reset.broken_pipe");
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn error_kind_all_variants() {
-        let kind_map: Vec<_> = ALL_ERROR_KINDS.iter().map(|v| (*v, ErrorLabel::from(*v))).collect();
+        let expected = [
+            (ErrorKind::WouldBlock, "would_block"),
+            (ErrorKind::TimedOut, "timed_out"),
+            (ErrorKind::ConnectionReset, "connection_reset"),
+            (ErrorKind::ConnectionAborted, "connection_aborted"),
+            (ErrorKind::NotConnected, "not_connected"),
+            (ErrorKind::ConnectionRefused, "connection_refused"),
+            (ErrorKind::AddrInUse, "addr_in_use"),
+            (ErrorKind::AddrNotAvailable, "addr_not_available"),
+            (ErrorKind::BrokenPipe, "broken_pipe"),
+            (ErrorKind::Interrupted, "interrupted"),
+            (ErrorKind::StaleNetworkFileHandle, "stale_network_file_handle"),
+            (ErrorKind::ResourceBusy, "resource_busy"),
+            (ErrorKind::HostUnreachable, "host_unreachable"),
+            (ErrorKind::NetworkUnreachable, "network_unreachable"),
+            (ErrorKind::NetworkDown, "network_down"),
+            (ErrorKind::NotFound, "not_found"),
+            (ErrorKind::PermissionDenied, "permission_denied"),
+            (ErrorKind::AlreadyExists, "already_exists"),
+            (ErrorKind::InvalidData, "invalid_data"),
+            (ErrorKind::InvalidInput, "invalid_input"),
+            (ErrorKind::UnexpectedEof, "unexpected_eof"),
+            (ErrorKind::WriteZero, "write_zero"),
+            (ErrorKind::Unsupported, "unsupported"),
+            (ErrorKind::OutOfMemory, "out_of_memory"),
+            (ErrorKind::NotADirectory, "not_directory"),
+            (ErrorKind::IsADirectory, "is_directory"),
+            (ErrorKind::DirectoryNotEmpty, "directory_not_empty"),
+            (ErrorKind::ReadOnlyFilesystem, "read_only_filesystem"),
+            (ErrorKind::StorageFull, "storage_full"),
+            (ErrorKind::NotSeekable, "not_seekable"),
+            (ErrorKind::QuotaExceeded, "quota_exceeded"),
+            (ErrorKind::FileTooLarge, "file_too_large"),
+            (ErrorKind::ExecutableFileBusy, "executable_file_busy"),
+            (ErrorKind::Deadlock, "deadlock"),
+            (ErrorKind::CrossesDevices, "crosses_devices"),
+            (ErrorKind::TooManyLinks, "too_many_links"),
+            (ErrorKind::InvalidFilename, "invalid_filename"),
+            (ErrorKind::ArgumentListTooLong, "argument_list_too_long"),
+            (ErrorKind::Other, "other"),
+        ];
 
-        insta::assert_debug_snapshot!(kind_map);
+        assert_eq!(expected.len(), ALL_ERROR_KINDS.len(), "every I/O error kind needs an expectation");
+        for &kind in ALL_ERROR_KINDS {
+            let (_, label) = expected
+                .iter()
+                .find(|(expected_kind, _)| *expected_kind == kind)
+                .unwrap_or_else(|| panic!("missing I/O error kind expectation: {kind:?}"));
+            assert_eq!(ErrorLabel::from(kind), *label, "{kind:?}");
+        }
     }
 
     /// Test helper: extracts labels only from `std::io::Error`.

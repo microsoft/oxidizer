@@ -19,12 +19,14 @@ use http_extensions::{HttpError, Result};
 #[cfg(not(test))]
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioIo;
+#[cfg(feature = "private-test-util")]
+use layered::Service as _;
 use observed::Sink;
 use seatbelt::RecoveryInfo;
 use templated_uri::BaseUri;
 use thread_aware::ThreadAware;
 use tick::Clock;
-use tower_service::Service as _;
+use tower_service::Service;
 
 use crate::custom::{CustomContext, CustomDeps, Isolation};
 use crate::error_labels::LABEL_SCHEME_NOT_ALLOWED;
@@ -264,32 +266,67 @@ impl layered::Service<BaseUri> for TokioConnector {
     type Out = Result<TokioIo<::tokio::net::TcpStream>>;
 
     async fn execute(&self, input: BaseUri) -> Self::Out {
-        // RequestFilter::HttpAndHttps admits any scheme. Because enforce_http(false) disables the
-        // hyper guard, this guard rejects FTP before dialing.
-        let scheme = input.origin().scheme();
-        if scheme != &Scheme::HTTP && scheme != &Scheme::HTTPS {
-            return Err(HttpError::other(
-                format!("the connector supports only http and https, not '{scheme}'"),
-                RecoveryInfo::never(),
-                LABEL_SCHEME_NOT_ALLOWED,
-            ));
-        }
-
-        // Resolve the port through templated_uri instead of the hyper scheme defaults.
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "the preceding scheme guard permits only http and https, which both have a default effective port")]
-        let port = input.try_effective_port()?;
-        let uri = http::Uri::from(input.with_port(port));
-
         // HttpConnector needs &mut self. Its clone shares configuration and has no resolver state.
         let mut connector = self.connector.clone();
-
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "the concrete HttpConnector uses GaiResolver whose poll_ready always returns Ready(Ok(())); no readiness error can propagate")]
-        std::future::poll_fn(|cx| connector.poll_ready(cx))
-            .await
-            .map_err(map_connect_error)?;
-
-        connector.call(uri).await.map_err(map_connect_error)
+        execute_with_connector(&mut connector, input).await
     }
+}
+
+/// Applies the Tokio connector's URI policy and forwards the connection operation.
+async fn execute_with_connector<C>(connector: &mut C, input: BaseUri) -> Result<C::Response>
+where
+    C: Service<http::Uri>,
+    C::Error: std::error::Error + Send + Sync + 'static,
+{
+    // RequestFilter::HttpAndHttps admits any scheme. Because enforce_http(false) disables the
+    // hyper guard, this guard rejects every other scheme before dialing.
+    let scheme = input.origin().scheme();
+    if scheme != &Scheme::HTTP && scheme != &Scheme::HTTPS {
+        return Err(HttpError::other(
+            format!("the connector supports only http and https, not '{scheme}'"),
+            RecoveryInfo::never(),
+            LABEL_SCHEME_NOT_ALLOWED,
+        ));
+    }
+
+    // Resolve the port through templated_uri instead of the hyper scheme defaults.
+    // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "the preceding scheme guard permits only http and https, which both have a default effective port")]
+    let port = input.try_effective_port()?;
+    let uri = http::Uri::from(input.with_port(port));
+
+    std::future::poll_fn(|cx| connector.poll_ready(cx))
+        .await
+        .map_err(map_connect_error)?;
+
+    connector.call(uri).await.map_err(map_connect_error)
+}
+
+/// A connected TCP socket exposed only to the crate's integration tests.
+#[cfg(feature = "private-test-util")]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct PrivateConnectedSocket {
+    stream: ::tokio::net::TcpStream,
+}
+
+#[cfg(feature = "private-test-util")]
+impl PrivateConnectedSocket {
+    /// Inspects the operating system's `TCP_NODELAY` setting on the connection.
+    #[doc(hidden)]
+    pub fn nodelay(&self) -> std::io::Result<bool> {
+        self.stream.nodelay()
+    }
+}
+
+/// Connects a socket for the dedicated operating-system option test.
+#[cfg(feature = "private-test-util")]
+#[doc(hidden)]
+pub async fn connect_tcp_for_private_test(options: SocketOptions, uri: &str) -> Result<PrivateConnectedSocket> {
+    let input = BaseUri::try_from(uri)?;
+    let stream = TokioConnector::new(options).execute(input).await?;
+    Ok(PrivateConnectedSocket {
+        stream: stream.into_inner(),
+    })
 }
 
 /// Widens a socket buffer size for hyper's `usize`-typed setters.
@@ -379,7 +416,9 @@ fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::future::Ready;
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
     use std::time::{Duration, SystemTime};
 
     use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
@@ -643,105 +682,63 @@ mod tests {
         let _backend = super::build_tls_backend(&options, TlsOptions::default());
     }
 
-    /// Dials `127.0.0.1:port` over `http` through a [`TokioConnector`] configured with `options`.
-    async fn connect_with(options: fetch_options::SocketOptions, port: u16) -> http_extensions::Result<tokio::net::TcpStream> {
-        connect_to(options, &format!("http://127.0.0.1:{port}")).await
+    /// Records requests to a scripted connector without opening a socket.
+    #[derive(Clone, Default)]
+    struct ScriptedConnector {
+        calls: Arc<Mutex<Vec<http::Uri>>>,
+        failure: Option<std::io::ErrorKind>,
     }
 
-    /// Dials `uri` through a [`TokioConnector`] configured with `options`.
-    async fn connect_to(options: fetch_options::SocketOptions, uri: &str) -> http_extensions::Result<tokio::net::TcpStream> {
-        use layered::Service as _;
+    impl tower_service::Service<http::Uri> for ScriptedConnector {
+        type Response = ();
+        type Error = WrappingError;
+        type Future = Ready<Result<Self::Response, Self::Error>>;
 
-        let base_uri = templated_uri::BaseUri::try_from(uri)?;
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
 
-        super::TokioConnector::new(options)
-            .execute(base_uri)
-            .await
-            .map(hyper_util::rt::TokioIo::into_inner)
+        fn call(&mut self, req: http::Uri) -> Self::Future {
+            self.calls.lock().unwrap().push(req);
+            std::future::ready(match self.failure {
+                Some(kind) => Err(WrappingError(std::io::Error::from(kind))),
+                None => Ok(()),
+            })
+        }
     }
 
-    #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn connector_connects_with_default_options() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
+    async fn connector_forwards_http_and_https_effective_ports() {
+        let mut connector = ScriptedConnector::default();
+        for uri in [
+            "http://example.test/path/",
+            "https://example.test/path/",
+            "http://example.test:8123/path/",
+            "https://example.test:9443/path/",
+        ] {
+            super::execute_with_connector(&mut connector, uri.parse().unwrap()).await.unwrap();
+        }
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-
-        // Default options request no tuning and leave the effective behavior to lower layers.
-        let stream = connect_with(SocketOptions::default(), port).await?;
-        assert_eq!(stream.peer_addr()?.port(), port);
-        Ok(())
+        assert_eq!(
+            connector.calls.lock().unwrap().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "http://example.test:80/path/",
+                "https://example.test:443/path/",
+                "http://example.test:8123/path/",
+                "https://example.test:9443/path/",
+            ]
+        );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn connector_applies_no_delay() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-
-        // `no_delay` is applied to the connected stream, so it is observable on the result.
-        let stream = connect_with(SocketOptions::default().no_delay(true), port).await?;
-        assert!(stream.nodelay()?);
-
-        let stream = connect_with(SocketOptions::default().no_delay(false), port).await?;
-        assert!(!stream.nodelay()?);
-
-        Ok(())
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_connects_with_all_options_set() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-
-        // The kernel is free to clamp or scale the requested buffer sizes, and hyper only warns
-        // when it rejects one outright, so the sizes are not observable on the result. What is
-        // asserted is that requesting them does not prevent the connection from being made.
-        let options = SocketOptions::default()
-            .receive_buffer_size(64 * 1024)
-            .send_buffer_size(64 * 1024)
-            .no_delay(true);
-
-        let stream = connect_with(options, port).await?;
-        assert_eq!(stream.peer_addr()?.port(), port);
-        assert!(stream.nodelay()?);
-        Ok(())
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_accepts_https_targets() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-
-        // The transport adds TLS after this connector. HTTPS targets retain their scheme but this
-        // connector must open plain TCP. Therefore, enforce_http(false) is required.
-        let stream = connect_to(SocketOptions::default(), &format!("https://127.0.0.1:{port}")).await?;
-
-        assert_eq!(stream.peer_addr()?.port(), port);
-        Ok(())
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_rejects_non_http_schemes() -> http_extensions::Result<()> {
+    async fn connector_rejects_non_http_schemes_without_calling_the_service() {
         use ohno::Labeled as _;
         use seatbelt::{Recovery as _, RecoveryKind};
 
-        // RequestFilter::HttpAndHttps admits any scheme and enforce_http(false) disables the hyper
-        // check. The explicit guard rejects FTP before dialing. The explicit port makes the scheme
-        // guard, not default-port resolution, reject the request.
-        let error = connect_to(fetch_options::SocketOptions::default(), "ftp://127.0.0.1:21")
+        let mut connector = ScriptedConnector::default();
+        let error = super::execute_with_connector(&mut connector, "ftp://example.test:21".parse().unwrap())
             .await
-            .expect_err("the connector rejects every non-HTTP scheme before dialing");
+            .expect_err("the connector rejects every non-HTTP scheme before calling the service");
 
         assert_eq!(error.label().as_str(), "scheme_not_allowed");
         assert!(
@@ -749,26 +746,21 @@ mod tests {
             "the diagnostic must identify the rejected scheme: {error}"
         );
         assert_eq!(error.recovery().kind(), RecoveryKind::Never);
-        Ok(())
+        assert!(connector.calls.lock().unwrap().is_empty());
     }
 
-    #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn connector_surfaces_connect_failure_as_recoverable_io_error() -> http_extensions::Result<()> {
+    async fn connector_maps_injected_connection_refused_without_losing_its_cause() {
         use seatbelt::{Recovery as _, RecoveryInfo};
 
-        // Drop the listener so the connection fails. Another process can bind the port during the
-        // short interval before the connection, but that interval is only a few microseconds.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        drop(listener);
-
-        let error = connect_with(fetch_options::SocketOptions::default().send_buffer_size(64 * 1024), port)
+        let mut connector = ScriptedConnector {
+            failure: Some(std::io::ErrorKind::ConnectionRefused),
+            ..ScriptedConnector::default()
+        };
+        let error = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap())
             .await
-            .expect_err("the listener was dropped before dialing, so the connection must be refused");
+            .expect_err("the scripted connector refuses the connection");
 
-        // hyper's own `Display` is only a static summary, so the operating system detail has to
-        // survive in the source chain for the message to be diagnosable at all.
         assert!(
             std::error::Error::source(&error).is_some(),
             "the underlying I/O cause must be preserved, got: {error}"
@@ -778,7 +770,6 @@ mod tests {
             RecoveryInfo::from(std::io::ErrorKind::ConnectionRefused).kind(),
             "the refused connection must keep the recovery classification of a plain I/O error"
         );
-        Ok(())
     }
 
     /// An error that is not itself an [`std::io::Error`] but wraps one, mirroring the shape of
