@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::executor::block_on;
 use health::{Aggregator, Component, Health};
 use observed::Sink;
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 const TURN_TIMEOUT: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 3 });
 

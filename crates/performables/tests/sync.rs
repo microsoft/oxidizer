@@ -5,12 +5,6 @@
 
 //! Integration tests for executor-independent, async-capable synchronization.
 
-#[cfg(feature = "serde")]
-#[path = "support/serializer.rs"]
-mod serializer_support;
-#[path = "support/waker.rs"]
-mod waker_support;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::Arc as StdArc;
@@ -18,23 +12,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use performables::arc::Arc;
-#[cfg(feature = "seismograph")]
-use performables::arc::PerThread;
+use performables::arc::{Arc, PerThread};
 use performables::sync::once::{LazyLock, OnceLock};
 use performables::sync::{self, barrier, condition, lock, mutex};
-#[cfg(feature = "seismograph")]
+use performables_testing::{serializer as serializer_support, waker as waker_support};
 use seismograph::recorder::Configuration;
-#[cfg(feature = "seismograph")]
 use seismograph::recorder::event::{self as recorder, EventKind};
-#[cfg(feature = "serde")]
 use serde::de::value::{Error as ValueError, U64Deserializer};
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "serde")]
 use serializer_support::ValueSerializer;
-use testing_aids::is_mutation_testing;
-#[cfg(feature = "seismograph")]
+use testing::is_mutation_testing;
 use thread_aware::Relocator;
 use waker_support::clone_hook_waker;
 
@@ -202,7 +189,6 @@ fn mutex_supports_owned_access_defaults_and_formatting() {
     assert_eq!(Mutex::<usize>::default().into_inner(), 0);
 }
 
-#[cfg(feature = "serde")]
 #[test]
 fn arc_and_mutex_serde_delegate_to_their_values() {
     let arc = Arc::new(42_u64);
@@ -1075,7 +1061,6 @@ fn lazy_lock_supports_debug_default_and_poisoning() {
     catch_unwind(AssertUnwindSafe(|| LazyLock::force(&poisoned))).unwrap_err();
 }
 #[test]
-#[cfg(feature = "seismograph")]
 #[cfg_attr(miri, ignore)]
 #[expect(clippy::too_many_lines, reason = "one scenario verifies all telemetry-enabled primitives")]
 fn ownership_and_lock_operations_emit_runtime_telemetry() {

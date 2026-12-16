@@ -11,12 +11,11 @@
 #![allow(dead_code, reason = "test-local structs with unused fields")]
 #![allow(clippy::panic_in_result_fn, reason = "tests deliberately trigger panics")]
 
-mod common;
-
 use core::cmp::Ordering;
 
 use multitude::Arena;
 use multitude::vec::{CollectIn, Vec};
+use multitude_testing as common;
 
 #[test]
 fn pop_and_clear() {

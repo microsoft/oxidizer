@@ -21,7 +21,7 @@ use performables::sync::Async;
 use performables::sync::once::OnceLock;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 assert_impl_all!(OnceLock<u32, Async>: Send, Sync, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(OnceLock<Cell<u32>, Async>: Send);
@@ -652,7 +652,4 @@ fn owned_access_conversions_and_formatting() {
     assert_eq!(OnceLock::<_, Async>::from(11).into_inner(), Some(11));
 }
 
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::{edge_cases as support, waker as waker_support};

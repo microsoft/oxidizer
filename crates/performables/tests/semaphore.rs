@@ -19,7 +19,7 @@ use performables::sync::semaphore::{OwnedSemaphorePermit, Semaphore, SemaphoreAc
 use performables::sync::{Async, Mode};
 use static_assertions::assert_impl_all;
 use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 use waker_support::clone_hook_waker;
 
 assert_impl_all!(Semaphore: Send, Sync, UnwindSafe, RefUnwindSafe);
@@ -686,7 +686,4 @@ fn a_blocking_semaphore_gives_a_returned_permit_to_a_waiting_thread() {
     assert_eq!(semaphore.available_permits(), 0);
 }
 
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;
+use performables_testing::{edge_cases as support, waker as waker_support};

@@ -23,7 +23,7 @@ use http_compression::OriginalBody;
 use http_extensions::HttpBodyOptions;
 use ohno::Labeled as _;
 
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 const URL: &str = "https://example.com/resource";
 

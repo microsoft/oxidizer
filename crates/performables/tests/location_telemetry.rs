@@ -3,7 +3,6 @@
 
 //! Caller source-location tracking for instrumented `performables` operations.
 
-#![cfg(feature = "seismograph")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::pin::Pin;

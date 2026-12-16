@@ -810,8 +810,7 @@ mod tests {
                 true
             }
         });
-        let deadline =
-            (!testing_aids::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 5 }));
+        let deadline = (!testing::is_mutation_testing()).then(|| Instant::now() + Duration::from_secs(if cfg!(miri) { 120 } else { 5 }));
         while notify.state().state.load(Ordering::Acquire) != WAITING {
             if let Some(deadline) = deadline {
                 assert!(Instant::now() < deadline, "the blocking waiter must register");

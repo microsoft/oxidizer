@@ -1006,13 +1006,13 @@ mod tests {
     use std::task::Wake;
     use std::thread;
 
+    use ::testing::{TEST_TIMEOUT, async_test};
     use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
     #[cfg(not(miri))]
     use events_once::BoxedSender;
     use events_once::{Event, IntoValueError};
     use nonempty::NonEmpty;
-    use testing_aids::{TEST_TIMEOUT, async_test};
     use thread_aware::{ThreadAware, ThreadBuilder};
     use tick::ClockControl;
 
@@ -2563,7 +2563,7 @@ mod tests {
 
         let wake = Signal::waker(&signal);
         let notifier = thread::spawn(move || {
-            if testing_aids::is_mutation_testing() {
+            if ::testing::is_mutation_testing() {
                 wait_entered.recv().unwrap();
             } else {
                 wait_entered.recv_timeout(TEST_TIMEOUT).unwrap();
