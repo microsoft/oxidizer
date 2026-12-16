@@ -7,7 +7,7 @@
 
 #[cfg(feature = "stats")]
 mod stats_tests {
-    use plurality::{MultiPool, Pool, PoolStats};
+    use plurality::{LocalMultiPool, MultiPool, Pool, PoolStats};
 
     /// A brand-new pool has allocated nothing yet.
     #[test]
@@ -108,5 +108,23 @@ mod stats_tests {
         // Freeing returns slots but not chunks, so the lifetime totals hold.
         drop((a, b, c, d));
         assert_eq!(pool.stats(), grown);
+    }
+
+    /// A local multi pool reports empty and per-layout totals through the
+    /// same public `stats` contract.
+    #[test]
+    fn local_multi_stats_sum_across_layouts() {
+        let pool = LocalMultiPool::builder().chunk_size(2).build();
+        assert_eq!(pool.stats(), PoolStats::default());
+
+        let first = pool.alloc_box(1_u8);
+        let second = pool.alloc_box(2_u64);
+        let stats = pool.stats();
+        assert_eq!(stats.total_chunks_allocated, 2);
+        assert_eq!(stats.total_chunks_allocated, pool.chunks_allocated());
+        assert!(stats.total_bytes_allocated > 0);
+
+        drop((first, second));
+        assert_eq!(pool.stats(), stats);
     }
 }

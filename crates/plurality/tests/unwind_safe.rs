@@ -12,7 +12,10 @@ use core::ptr::NonNull;
 use std::panic::catch_unwind;
 
 use allocator_api2::alloc::{Allocator, Global};
-use plurality::{Alloc, Arc, Box, MultiPool, MultiPoolBuilder, Pool, PoolBuilder, Rc};
+use plurality::{
+    Alloc, Arc, Box, LocalAlloc, LocalBox, LocalMultiPool, LocalMultiPoolBuilder, LocalPool, LocalPoolBuilder, LocalRc, MultiPool,
+    MultiPoolBuilder, Pool, PoolBuilder, Rc,
+};
 use static_assertions::assert_not_impl_any;
 
 fn assert_unwind_safe<T: UnwindSafe>() {}
@@ -88,6 +91,51 @@ fn unwind_safe_bounds_follow_ownership() {
     // borrow carries only lifetime and thread-affinity constraints.
     assert_unwind_safe::<Alloc<'static, u64, InteriorMutableAllocator>>();
     assert_ref_unwind_safe::<Alloc<'static, u64, InteriorMutableAllocator>>();
+}
+
+#[test]
+fn local_unwind_safe_bounds_follow_ownership_and_allocator_sharing() {
+    assert_unwind_safe::<LocalPool<u64>>();
+    assert_ref_unwind_safe::<LocalPool<u64>>();
+    assert_unwind_safe::<LocalPool<Cell<u64>>>();
+    assert_ref_unwind_safe::<LocalPool<Cell<u64>>>();
+    assert_unwind_safe::<LocalPoolBuilder<u64>>();
+    assert_ref_unwind_safe::<LocalPoolBuilder<u64>>();
+    assert_unwind_safe::<LocalPoolBuilder<Cell<u64>>>();
+    assert_ref_unwind_safe::<LocalPoolBuilder<Cell<u64>>>();
+    assert_unwind_safe::<LocalMultiPool>();
+    assert_ref_unwind_safe::<LocalMultiPool>();
+    assert_unwind_safe::<LocalMultiPoolBuilder>();
+    assert_ref_unwind_safe::<LocalMultiPoolBuilder>();
+
+    assert_unwind_safe::<LocalBox<u64>>();
+    assert_ref_unwind_safe::<LocalBox<u64>>();
+    assert_unwind_safe::<LocalRc<u64>>();
+    assert_ref_unwind_safe::<LocalRc<u64>>();
+    assert_unwind_safe::<LocalAlloc<'static, u64>>();
+    assert_ref_unwind_safe::<LocalAlloc<'static, u64>>();
+
+    assert_unwind_safe::<LocalBox<Cell<u64>>>();
+    assert_not_impl_any!(LocalBox<Cell<u64>>: RefUnwindSafe);
+    assert_not_impl_any!(LocalRc<Cell<u64>>: UnwindSafe);
+    assert_not_impl_any!(LocalRc<Cell<u64>>: RefUnwindSafe);
+    assert_unwind_safe::<LocalAlloc<'static, Cell<u64>, Global>>();
+    assert_not_impl_any!(LocalAlloc<'static, Cell<u64>, Global>: RefUnwindSafe);
+
+    assert_not_impl_any!(LocalPool<u64, InteriorMutableAllocator>: UnwindSafe);
+    assert_not_impl_any!(LocalPool<u64, InteriorMutableAllocator>: RefUnwindSafe);
+    assert_unwind_safe::<LocalPoolBuilder<u64, InteriorMutableAllocator>>();
+    assert_not_impl_any!(LocalPoolBuilder<u64, InteriorMutableAllocator>: RefUnwindSafe);
+    assert_not_impl_any!(LocalMultiPool<InteriorMutableAllocator>: UnwindSafe);
+    assert_not_impl_any!(LocalMultiPool<InteriorMutableAllocator>: RefUnwindSafe);
+    assert_unwind_safe::<LocalMultiPoolBuilder<InteriorMutableAllocator>>();
+    assert_not_impl_any!(LocalMultiPoolBuilder<InteriorMutableAllocator>: RefUnwindSafe);
+    assert_not_impl_any!(LocalBox<u64, InteriorMutableAllocator>: UnwindSafe);
+    assert_not_impl_any!(LocalBox<u64, InteriorMutableAllocator>: RefUnwindSafe);
+
+    // The local borrowed handle carries no allocator reference.
+    assert_unwind_safe::<LocalAlloc<'static, u64, InteriorMutableAllocator>>();
+    assert_ref_unwind_safe::<LocalAlloc<'static, u64, InteriorMutableAllocator>>();
 }
 
 #[test]

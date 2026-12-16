@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+// Parallel family: keep this builder in parity with `local_multi_builder.rs`
+// using the checklist in `docs/IMPLEMENTATION.md`, "Parallel-family parity
+// matrix & maintenance checklist".
+
 use core::fmt;
 
 use allocator_api2::alloc::{Allocator, Global};
@@ -44,7 +48,7 @@ impl MultiPoolBuilder<Global> {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
-            // #[gamma::skip(expr.increment, reason = "Slot strides are multiples of four, so adding one to the aligned byte target does not cross a stride boundary.")]
+            // #[gamma::skip(expr.increment, reason = "The default byte target is aligned so adding one byte cannot cross the next slot-stride boundary.")]
             sizing: ChunkSizing::Bytes(DEFAULT_CHUNK_BYTES),
             max_chunks: None,
             max_layouts: None,

@@ -3,10 +3,10 @@
 Which operations may overlap, which threads may perform them, and what the
 caller supplies. Part of the [architecture](../DESIGN.md).
 
-## Concurrency model
+## Atomic-backed concurrency model
 
-The pool follows a **single allocator, multiple reclaimers** discipline, and
-this discipline shapes the whole design.
+The atomic-backed `Pool` and `MultiPool` family follows a **single allocator,
+multiple reclaimers** discipline, and this discipline shapes its design.
 
 ```text
         ┌──────────────────────────────────────────────┐
@@ -41,6 +41,11 @@ only by the single allocator thread (notably the directory of chunks) needs no
 synchronization at all; its confinement to that one thread is itself the
 soundness argument. The [free list](./memory.md) is where the hand-off happens.
 
+The `LocalPool` and `LocalMultiPool` family does not provide this hand-off.
+Local pools, builders, and handles are `!Send + !Sync`. Allocation, reclamation,
+and teardown remain on one thread and use `Cell` bookkeeping without
+cross-thread fences.
+
 That confinement does more than avoid a lock. The chunk directory is a growable
 vector of chunk pointers, so acquiring a chunk may reallocate it. Reclamation
 therefore never consults the directory: it recovers the slot, the chunk and the
@@ -60,17 +65,18 @@ declines to choose a synchronization primitive, an allocation batching policy,
 or a poisoning story on the caller's behalf, and in exchange the caller gets a
 lock whose scope is the allocation call rather than the value's whole lifetime.
 
-## Thread mobility
+## Atomic-backed thread mobility
 
-Moving a pool is independent of moving its values, and a pool is `Send`
-whenever its allocator is — with no bound on the values it serves. A pool
-object owns no values: every safely reachable value is owned through a handle,
-the pool offers no iteration, and teardown reclaims chunk memory without ever
-reading or dropping element storage. A thread that receives a pool object
-therefore has no route to a value another thread placed in it, and can only
-draw free slots, which hold nothing live. Thread mobility for values is carried
-entirely by the handles — a handle to a non-`Send` value is itself non-`Send`
-and stays on its thread regardless of where the pool goes.
+Moving an atomic-backed pool is independent of moving its values, and `Pool`
+or `MultiPool` is `Send` whenever its allocator is — with no bound on the values
+it serves. The pool object owns no values: every safely reachable value is
+owned through a handle, the pool offers no iteration, and teardown reclaims
+chunk memory without ever reading or dropping element storage. A thread that
+receives a pool object therefore has no route to a value another thread placed
+in it, and can only draw free slots, which hold nothing live. Thread mobility
+for values is carried by the atomic-family handles — a handle to a non-`Send`
+value is itself non-`Send` and stays on its thread regardless of where the pool
+goes. Local pools, builders, and handles have no thread-mobility option.
 
 This relaxation rests on the pool object never yielding or dropping a value,
 which the [invariant list](../DESIGN.md#design-invariants-at-a-glance) records

@@ -31,7 +31,7 @@ use std::ptr::from_ref;
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use plurality::{Arc, Box, MultiPool};
+use plurality::{Arc, Box, LocalBox, LocalMultiPool, LocalRc, MultiPool};
 
 /// Values recording their destruction into a shared counter, over a spread of
 /// layouts. The pool must keep their slots apart even though one pool serves
@@ -98,6 +98,16 @@ enum Handle {
     AlignedShared(Arc<Aligned>),
 }
 
+/// A local handle in the flavour the op stream asked for.
+enum LocalHandle {
+    NarrowBoxed(LocalBox<Narrow>),
+    NarrowShared(LocalRc<Narrow>),
+    WideBoxed(LocalBox<Wide>),
+    WideShared(LocalRc<Wide>),
+    AlignedBoxed(LocalBox<Aligned>),
+    AlignedShared(LocalRc<Aligned>),
+}
+
 /// A handle the op stream still holds, tagged with the identity of the
 /// allocation behind it.
 ///
@@ -123,6 +133,27 @@ impl Entry {
             Handle::WideShared(v) => v.verify(self.stamp),
             Handle::AlignedBoxed(v) => v.verify(self.stamp),
             Handle::AlignedShared(v) => v.verify(self.stamp),
+        }
+    }
+}
+
+/// A local handle and the identity of its allocation.
+struct LocalEntry {
+    handle: LocalHandle,
+    address: usize,
+    stamp: u64,
+}
+
+impl LocalEntry {
+    /// Verifies the allocation's payload through its local handle.
+    fn verify(&self) {
+        match &self.handle {
+            LocalHandle::NarrowBoxed(value) => value.verify(self.stamp),
+            LocalHandle::NarrowShared(value) => value.verify(self.stamp),
+            LocalHandle::WideBoxed(value) => value.verify(self.stamp),
+            LocalHandle::WideShared(value) => value.verify(self.stamp),
+            LocalHandle::AlignedBoxed(value) => value.verify(self.stamp),
+            LocalHandle::AlignedShared(value) => value.verify(self.stamp),
         }
     }
 }
@@ -331,6 +362,103 @@ fn run(input: &[u8]) {
     );
 }
 
+/// Interprets `input` against the local multi-pool counterpart.
+fn run_local(input: &[u8]) {
+    let counter = StdArc::new(AtomicUsize::new(0));
+    let pool = LocalMultiPool::builder()
+        .chunk_size(CHUNK_SIZE as u32)
+        .max_chunks(MAX_CHUNKS)
+        .max_layouts(MAX_LAYOUTS)
+        .build();
+    let mut handles: Vec<LocalEntry> = Vec::new();
+    let mut created = 0_usize;
+    let mut oracle = Oracle::default();
+    let mut stamps = 0_u64..;
+
+    macro_rules! alloc {
+        ($method:ident, $value:ident, $variant:ident, $layout:ident) => {{
+            let stamp = stamps.next().unwrap();
+            let result = pool.$method($value::new(&counter, stamp));
+            let admitted = oracle.can_allocate($layout);
+            created += 1;
+            match result {
+                Ok(held) => {
+                    assert!(admitted, "local allocation succeeded despite exhausted finite capacity");
+                    let address = from_ref(&*held) as usize;
+                    oracle.claim(address, $layout);
+                    handles.push(LocalEntry {
+                        handle: LocalHandle::$variant(held),
+                        address,
+                        stamp,
+                    });
+                }
+                Err(err) => {
+                    assert!(!admitted, "local allocation failed while finite capacity remained");
+                    assert!(err.is_capacity_exhausted());
+                }
+            }
+        }};
+    }
+
+    let mut bytes = input.iter().copied().take(MAX_INPUT_BYTES);
+    while let Some(cmd) = bytes.next() {
+        match cmd % 8 {
+            0 => alloc!(try_alloc_box, Narrow, NarrowBoxed, NARROW),
+            1 => alloc!(try_alloc_rc, Narrow, NarrowShared, NARROW),
+            2 => alloc!(try_alloc_box, Wide, WideBoxed, WIDE),
+            3 => alloc!(try_alloc_rc, Wide, WideShared, WIDE),
+            4 => alloc!(try_alloc_box, Aligned, AlignedBoxed, ALIGNED),
+            5 => alloc!(try_alloc_rc, Aligned, AlignedShared, ALIGNED),
+            6 => {
+                if !handles.is_empty() {
+                    let idx = bytes.next().unwrap_or(0) as usize % handles.len();
+                    let entry = &handles[idx];
+                    let address = entry.address;
+                    let stamp = entry.stamp;
+                    let clone = match &entry.handle {
+                        LocalHandle::NarrowShared(value) => Some(LocalHandle::NarrowShared(value.clone())),
+                        LocalHandle::WideShared(value) => Some(LocalHandle::WideShared(value.clone())),
+                        LocalHandle::AlignedShared(value) => Some(LocalHandle::AlignedShared(value.clone())),
+                        _ => None,
+                    };
+                    entry.verify();
+                    if let Some(handle) = clone {
+                        oracle.retain(address);
+                        handles.push(LocalEntry { handle, address, stamp });
+                    }
+                }
+            }
+            _ => {
+                if !handles.is_empty() {
+                    let idx = bytes.next().unwrap_or(0) as usize % handles.len();
+                    let entry = handles.swap_remove(idx);
+                    entry.verify();
+                    oracle.release(entry.address);
+                }
+            }
+        }
+    }
+
+    while let Some(entry) = handles.pop() {
+        entry.verify();
+        oracle.release(entry.address);
+    }
+
+    assert_eq!(
+        counter.load(Ordering::Relaxed),
+        created,
+        "expected {created} drops, saw {}",
+        counter.load(Ordering::Relaxed)
+    );
+    assert_eq!(pool.len(), 0, "local pool should have no live allocations");
+    assert!(oracle.live.is_empty(), "every local handle was released");
+    assert_eq!(
+        pool.layouts(),
+        oracle.layouts(),
+        "the local pool must hold one layout pool per admitted layout"
+    );
+}
+
 #[test]
 fn single_slot_exhaustion_and_reuse() {
     let counter = StdArc::new(AtomicUsize::new(0));
@@ -370,6 +498,45 @@ fn single_slot_exhaustion_and_reuse() {
 }
 
 #[test]
+fn single_slot_local_exhaustion_and_reuse() {
+    let counter = StdArc::new(AtomicUsize::new(0));
+    let pool = LocalMultiPool::builder()
+        .chunk_size(1)
+        .max_chunks(1)
+        .max_layouts(MAX_LAYOUTS)
+        .build();
+    let mut created = 0_usize;
+    let mut oracle = Oracle::default();
+
+    let first = pool.try_alloc_box(Narrow::new(&counter, 0)).unwrap();
+    let first_address = from_ref(&*first) as usize;
+    oracle.claim(first_address, NARROW);
+    created += 1;
+
+    let rejected = pool.try_alloc_box(Narrow::new(&counter, 1)).err().unwrap();
+    assert!(rejected.is_capacity_exhausted());
+    created += 1;
+
+    drop(first);
+    oracle.release(first_address);
+    let reused = pool.try_alloc_box(Narrow::new(&counter, 2)).unwrap();
+    assert_eq!(from_ref(&*reused) as usize, first_address);
+    assert_eq!(pool.chunks_allocated_of::<Narrow>(), 1);
+    reused.verify(2);
+    oracle.claim(first_address, NARROW);
+    created += 1;
+    drop(reused);
+    oracle.release(first_address);
+
+    assert_eq!(counter.load(Ordering::Relaxed), created);
+    assert!(oracle.live.is_empty());
+    assert_eq!(pool.len(), 0);
+}
+
+#[test]
 fn multi_pool_invariants() {
-    bolero::check!().for_each(|input: &[u8]| run(input));
+    bolero::check!().for_each(|input: &[u8]| {
+        run(input);
+        run_local(input);
+    });
 }

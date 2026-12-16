@@ -236,6 +236,19 @@ fn per_layout_queries_report_an_unseen_layout_without_creating_one() {
     assert_eq!(pool.len_of::<u64>(), 1);
 }
 
+#[test]
+fn per_layout_queries_report_maximum_and_available_capacity() {
+    let pool = MultiPool::builder().chunk_size(2).max_chunks(2).build();
+
+    assert_eq!(pool.max_capacity_of::<u32>(), 4);
+    assert_eq!(pool.available_of::<u32>(), 0);
+    let borrowed = pool.alloc(1_u32);
+    assert_eq!(pool.available_of::<u32>(), 2);
+    let detached = pool.alloc_box(2_u32);
+    assert_eq!(pool.available_of::<u32>(), 1);
+    drop((borrowed, detached));
+}
+
 // ── heterogeneous pooling ────────────────────────────────────────────────
 
 #[test]

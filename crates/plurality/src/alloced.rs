@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+// Parallel family: keep this wrapper in parity with `local_alloc.rs` using the
+// checklist in `docs/IMPLEMENTATION.md`, "Parallel-family parity matrix &
+// maintenance checklist".
+
 use core::marker::PhantomData;
 use core::mem::{MaybeUninit, forget};
 use core::ops::{Deref, DerefMut};
@@ -8,17 +12,18 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::Pool;
+use crate::atomic::AtomicU32;
 use crate::common::{impl_handle_common, impl_handle_mut};
-use crate::pool::drop_and_free_borrowed;
+use crate::pool::{AtomicCore, Pool, drop_and_free_borrowed};
 use crate::slot::SlotCell;
 
-/// A unique, owning handle that borrows its originating [`Pool`] or [`MultiPool`](crate::MultiPool).
+/// A unique, owning handle to a value in a [`Pool`](crate::Pool) that **borrows**
+/// the pool.
 ///
-/// Its lifetime keeps the originating pool alive. Allocation and reclamation
-/// therefore skip pool-reference updates. The handle is `!Send`, cannot outlive
-/// that pool, and cannot be stored in `'static` data — use [`Box`](crate::Box)
-/// for detached storage.
+/// `Alloc` is the cheapest handle: because its `'pool` lifetime statically proves
+/// the pool outlives it, allocating and freeing skip the pool's reference count
+/// entirely. The trade-off is that it is `!Send` and cannot outlive the pool or
+/// be stored in `'static` data — use [`Box`](crate::Box) for that.
 ///
 /// Derefs to `&T`/`&mut T`; dropping it runs `T`'s destructor and returns the
 /// slot to the pool.
@@ -26,9 +31,9 @@ use crate::slot::SlotCell;
 /// `Alloc` cannot be pinned because forgetting it may end the pool borrow
 /// without keeping the backing storage alive.
 pub struct Alloc<'pool, T, A: Allocator = Global> {
-    slot: NonNull<SlotCell<T>>,
-    // The `Pool` reference models the originating `Pool` or `MultiPool` borrow:
-    // it prevents outliving either owner and keeps this handle on one thread.
+    slot: NonNull<SlotCell<T, AtomicU32>>,
+    // Ties the handle to the pool borrow (so it can't outlive the pool) and, via
+    // `&Pool` being `!Send`/`!Sync`, keeps the handle on one thread.
     _pool: PhantomData<&'pool Pool<T, A>>,
 }
 
@@ -41,16 +46,13 @@ impl<T: core::panic::RefUnwindSafe, A: Allocator> core::panic::RefUnwindSafe for
 impl<T: core::panic::UnwindSafe, A: Allocator> core::panic::UnwindSafe for Alloc<'_, T, A> {}
 
 impl<T, A: Allocator> Alloc<'_, T, A> {
-    /// Constructs a borrowed owner from a claimed slot.
+    #[inline]
+    /// Constructs a borrowed owner from a claimed occupied slot.
     ///
     /// # Safety
-    /// `slot` must be the address of a live, exclusively claimed occupied
-    /// slot, initialized for `T`, whose value is laid out for this handle.
-    /// Its ownership must transfer exactly once, and the returned lifetime must
-    /// be covered by a valid borrow of the originating pool. `Alloc` claims no
-    /// pool reference.
-    #[inline]
-    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    /// The slot must be live, initialized, exclusively owned, and transferred
+    /// exactly once under a valid borrow of its originating pool.
+    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T, AtomicU32>>) -> Self {
         Self { slot, _pool: PhantomData }
     }
 }
@@ -62,11 +64,11 @@ impl<'pool, T, A: Allocator> Alloc<'pool, MaybeUninit<T>, A> {
     /// The value must have been fully initialized before calling.
     #[must_use]
     pub unsafe fn assume_init(self) -> Alloc<'pool, T, A> {
-        let slot = self.slot.cast::<SlotCell<T>>();
+        let slot = self.slot.cast::<SlotCell<T, AtomicU32>>();
         // Don't run the uninit handle's destructor; transfer the slot as-is.
         forget(self);
-        // SAFETY: the caller initialized the value, and `forget` transfers
-        // this handle's exclusive claimed slot under the existing pool borrow.
+        // SAFETY: the caller initialized the value, and `forget` transfers the
+        // handle's exclusive slot claim under the same pool borrow.
         unsafe { Alloc::from_slot(slot) }
     }
 }
@@ -94,7 +96,7 @@ impl<T, A: Allocator> Drop for Alloc<'_, T, A> {
     fn drop(&mut self) {
         // SAFETY: unique owner of the occupied slot. No `pool_refcount` work —
         // the `'pool` borrow proves the pool is alive.
-        unsafe { drop_and_free_borrowed::<T>(self.slot) };
+        unsafe { drop_and_free_borrowed::<T, AtomicCore>(self.slot) };
     }
 }
 

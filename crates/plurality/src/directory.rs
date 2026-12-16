@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::{mem, ptr};
 
-use crate::error::AllocError;
+use crate::AllocError;
 
 /// A buffer that [`reserve_one`] displaced, owned by the caller until dropped.
 ///

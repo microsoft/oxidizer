@@ -8,15 +8,16 @@ honest. Back to the [implementation hub](../IMPLEMENTATION.md).
 ## One formula, two consumers
 
 A slot is a value followed by counter/free-list storage and a fixed `u32`
-in-chunk index, laid out as `#[repr(C)]`. For the current pool family, the
-counter storage type is `AtomicU32`; its logical `u32` count must not be
-confused with the storage type. Every offset follows from the value's size and
-alignment plus the selected counter storage type:
+in-chunk index, laid out as `#[repr(C)]`. Define `S` before deriving the
+geometry as the pool family's selected counter/free-list storage type:
+`AtomicU32` for the atomic-backed family and `Cell<u32>` for the local family.
+Every offset follows from the value's size and alignment plus `S`'s size and
+alignment:
 
 ```text
-cell_align   = max(align, align_of::<AtomicU32>(), align_of::<u32>())
-refcount_off = round_up(size, align_of::<AtomicU32>())
-index_off    = round_up(refcount_off + size_of::<AtomicU32>(), align_of::<u32>())
+cell_align   = max(align, align_of::<S>(), align_of::<u32>())
+refcount_off = round_up(size, align_of::<S>())
+index_off    = round_up(refcount_off + size_of::<S>(), align_of::<u32>())
 stride       = round_up(index_off + size_of::<u32>(), cell_align)
 slots_off    = round_up(size_of::<ChunkHeader>(), cell_align)
 chunk_align  = max(align_of::<ChunkHeader>(), cell_align)
@@ -24,7 +25,9 @@ chunk_bytes  = pad_to_align(slots_off + stride * slot_count, chunk_align)
 ```
 
 A slot's alignment must hold the counter storage, the index, and the value.
-The target may align `AtomicU32` more strictly than a plain `u32`.
+The target or Loom build can align those storage representations differently.
+The `u32` index is separate from `S` and keeps the same width and alignment in
+both families.
 
 These formulas have two independent consumers that must agree exactly:
 
@@ -35,11 +38,11 @@ These formulas have two independent consumers that must agree exactly:
 
 The handle cannot ask the pool, because finding the pool is the whole point of
 the walk. Agreement is therefore structural, not negotiated — both sides
-evaluate the same formulas over the same value layout and counter storage type.
-Construction and pointer recovery must agree on that selected type. Housing those formulas in one
-place is what makes that guarantee auditable, and it is what makes a
-layout-parameterised pool possible at all: the reclamation half of the pool
-does not depend on the element type, only on its layout.
+evaluate the same formulas over the same value layout and selected storage
+type. Construction and pointer recovery must agree on `S`. Housing those
+formulas in one place makes that guarantee auditable and makes a
+layout-parameterised pool possible: reclamation depends on the value layout and
+the fixed `S`, not on the element type.
 
 Two standard-library guarantees carry the chain from `Layout::new::<T>()` to
 the slot's first field, and both are load-bearing: `UnsafeCell<T>` is
@@ -59,7 +62,7 @@ used.
 ## The geometry provider
 
 ```rust
-pub(crate) unsafe trait SlotGeometry: Copy {
+pub(crate) unsafe trait SlotGeometry<S>: Copy {
     fn stride(self) -> usize;
     fn refcount_offset(self) -> usize;
     fn index_offset(self) -> usize;
@@ -86,18 +89,18 @@ only together, and their consistency is exactly what it is asking the geometry
 for.
 
 The first five methods answer with numbers. The last two are the addressing
-directions built on them, and they are where the two providers differ. Both
-have default bodies that multiply the stride, which is what `RuntimeGeometry`
-uses. `TypedGeometry<T>` overrides them with typed pointer arithmetic over
-`SlotCell<T>`, so the typed path emits an indexed address rather than a
-multiply — the reason the typed pool's instruction count is unchanged by having
-a provider at all.
+directions built on them. Both have default bodies that multiply the stride,
+which `RuntimeGeometry<S>` uses for both directions and `TypedGeometry<T, S>`
+uses for `header_of` so the compiler can fuse the negative-stride multiply-add
+on targets like ARM64. `TypedGeometry<T, S>` overrides `slot_at` with typed
+pointer arithmetic over `SlotCell<T, S>`, so forward indexing emits a scaled
+address.
 
-`TypedGeometry<T>` is zero-sized. Its methods return the formulas above over
+`TypedGeometry<T, S>` is zero-sized. Its methods return the formulas above over
 `size_of::<T>()` and `align_of::<T>()`, so every geometry expression on the
 typed path folds to a constant. Storing it in `PoolInner` costs nothing.
 
-`RuntimeGeometry` is a small `Copy` struct holding the precomputed offsets. It
+`RuntimeGeometry<S>` is a small `Copy` struct holding the precomputed offsets. It
 is built once, when a layout pool is constructed, and stored in `PoolInner`, so
 the hot path loads values rather than recomputing them.
 
@@ -107,8 +110,8 @@ Both providers evaluate the same formulas, which is the point: agreement
 between a pool addressing a slot and a handle walking back from one is
 structural, not negotiated. What differs is *when* they are evaluated.
 
-`TypedGeometry<T>` evaluates them in `const` context over `size_of::<T>()` and
-`align_of::<T>()`. `RuntimeGeometry` evaluates them once, at layout pool
+`TypedGeometry<T, S>` evaluates them in `const` context over `size_of::<T>()` and
+`align_of::<T>()`. `RuntimeGeometry<S>` evaluates them once, at layout pool
 construction, over a `Layout` known only at run time, and stores the results.
 The erased free path derives a fresh runtime geometry from the value's runtime
 size and alignment instead of reading the provider stored in the pool —
@@ -145,11 +148,11 @@ errors, so the diagnostic is poor and the check cannot be tested negatively;
 that is acceptable for an assertion whose only job is to fail a build that
 would otherwise ship a corrupted free list.
 
-A value allocated from a multi pool meets `RuntimeGeometry` on both of its
+A value allocated from a multi pool meets `RuntimeGeometry<S>` on both of its
 ordinary paths: allocation reads the layout pool's stored geometry, and the
 detachable handles reclaim through the erased free path. The bound owner is
 what pulls the typed provider in — its drop path recovers the chunk header
-through `TypedGeometry<T>`, whose constructor forces the check — so the multi
+through `TypedGeometry<T, S>`, whose constructor forces the check — so the multi
 pool's tests deliberately drive their layout spread through it as well as
 through the handles.
 
@@ -161,7 +164,7 @@ agrees with itself and disagrees with the compiler. Comparing against the
 compiler's layout is what turns such a bug into a failed build.
 
 One consumer is deliberately left on an independent derivation for the same
-reason. The bound owner holds a `NonNull<SlotCell<T>>` and reaches the value,
+reason. The bound owner holds a `NonNull<SlotCell<T, S>>` and reaches the value,
 the reference count and the index through the compiler's field offsets rather
 than through the formulas (see [handles](./handles.md)); only its step back to
 the chunk header consults a geometry provider. A formula bug shared by both

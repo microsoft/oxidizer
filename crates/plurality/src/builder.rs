@@ -10,17 +10,13 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
-use crate::Pool;
-use crate::atomic::{AtomicU32, AtomicUsize};
+use crate::atomic::AtomicU32;
 use crate::chunk::chunk_layout;
 use crate::geometry::TypedGeometry;
-use crate::pool::{PoolCore, PoolInner, publish_address, teardown_erased};
-use crate::slot::{FREE_END, MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS};
+use crate::pool::{AtomicCore, Pool, PoolCore, PoolCoreOps, PoolInner, publish_address, teardown_erased};
+use crate::slot::{MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS};
 
 /// Default number of slots per chunk.
-///
-/// The typed pool builders share this tuning so they acquire capacity in the
-/// same-sized growth steps by default.
 pub(crate) const DEFAULT_CHUNK_SIZE: u32 = 32;
 
 /// Configures and builds a [`Pool`].
@@ -138,43 +134,37 @@ impl<T, A: Allocator> PoolBuilder<T, A> {
                 max = max,
             );
         }
-        let layout = chunk_layout::<T>(chunk_size as usize).unwrap_or_else(|| {
+        let layout = chunk_layout::<T, AtomicU32>(chunk_size as usize).unwrap_or_else(|| {
             panic!(
                 "chunk layout overflow for payload type {payload_type}: effective slot stride {slot_stride} bytes, \
                  effective chunk size {chunk_size} slots",
                 payload_type = core::any::type_name::<T>(),
-                slot_stride = crate::geometry::stride(core::mem::size_of::<T>(), core::mem::align_of::<T>()),
+                slot_stride = crate::geometry::stride::<AtomicU32>(core::mem::size_of::<T>(), core::mem::align_of::<T>()),
             )
         });
 
         let inner = PoolInner {
             core: PoolCore {
-                free_head: AtomicU32::new(FREE_END),
-                pool_refcount: AtomicUsize::new(1),
-                teardown: teardown_erased::<A, TypedGeometry<T>>,
+                ops: AtomicCore::new(),
+                teardown: teardown_erased::<A, TypedGeometry<T, AtomicU32>, AtomicCore>,
             },
             me: NonNull::dangling(),
             chunk_size,
             shift: chunk_size.trailing_zeros(),
             mask: chunk_size - 1,
             max_chunks: self.max_chunks,
-            chunks_allocated: AtomicU32::new(0),
-            #[cfg(any(test, feature = "stats"))]
-            bytes_allocated: AtomicUsize::new(0),
             chunk_layout: layout,
             directory: UnsafeCell::new(Vec::new()),
             allocator: self.allocator,
-            geometry: TypedGeometry::<T>::new(),
+            geometry: TypedGeometry::<T, AtomicU32>::new(),
         };
         let inner = AllocBox::into_raw(AllocBox::new(inner));
         let inner = NonNull::new(inner).expect("Box::into_raw never returns a null pointer");
-        // SAFETY: `inner` addresses the initialized pool allocation, nothing
-        // has borrowed it, and no `Pool` handle exists yet. The address is
-        // published with its own provenance.
+        // SAFETY: `inner` addresses the initialized pool nothing has borrowed
+        // yet, and carries the allocation's own provenance.
         unsafe { publish_address(inner) };
-        // SAFETY: `inner` came from `Box::into_raw`, the initialized allocation
-        // is unique, and its pool refcount is one with its self address
-        // published above; this transfers its sole initial pool claim.
+        // SAFETY: `inner` came from `Box::into_raw`, its sole pool reference is
+        // initialized, and its self address was published above.
         unsafe { Pool::from_inner(inner) }
     }
 }
