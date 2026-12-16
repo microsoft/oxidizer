@@ -107,9 +107,13 @@ pub(crate) struct WorkerState {
     owner_waker: Waker,
     /// Allocates unique, non-reused registration tokens.
     next_token: AtomicUsize,
-    /// Runs native source callbacks without holding the registration lock.
-    registry: Registry,
-    /// Stores registrations and coordinates shutdown.
+    /// Stores registrations and coordinates shutdown and registry ownership.
+    ///
+    /// Every native registry operation clones its registry while holding this
+    /// lock and an `active_operations` permit. The clone is dropped before
+    /// that permit is released. Once `closed` is true and all permits are
+    /// released, `close_registrations` takes the final registry clone and
+    /// drops it outside this lock.
     registrations: Mutex<Registrations>,
     /// Wakes shutdown after the last native registry operation completes.
     registrations_idle: Condvar,
@@ -131,8 +135,7 @@ impl WorkerState {
             owner_waker,
             // #[gamma::skip(literal.int_increment, reason = "The public token contract requires uniqueness and non-reuse, not a particular first numeric value.")]
             next_token: AtomicUsize::new(0),
-            registry,
-            registrations: Mutex::new(Registrations::default()),
+            registrations: Mutex::new(Registrations::new(registry)),
             registrations_idle: Condvar::new(),
             failure: Mutex::new(None),
             sink,
@@ -141,9 +144,10 @@ impl WorkerState {
         }
     }
 
-    /// Borrows the native registry used by source callbacks.
-    pub(crate) const fn registry(&self) -> &Registry {
-        &self.registry
+    /// Clones the native registry while it remains available to the worker.
+    #[cfg(test)]
+    pub(crate) fn registry(&self) -> Option<Arc<Registry>> {
+        self.registrations.lock().registry.clone()
     }
 
     /// Borrows the worker's telemetry sink.
@@ -165,12 +169,18 @@ impl WorkerState {
     }
 
     /// Reserves a token and permit before native registration.
-    pub(crate) fn begin_registration(&self, token: Token, entry: Arc<RegistrationEntry>) -> Result<(), DriverClosed> {
+    pub(crate) fn begin_registration(&self, token: Token, entry: Arc<RegistrationEntry>) -> Result<Arc<Registry>, DriverClosed> {
         let mut registrations = self.registrations.lock();
         if registrations.closed {
             return Err(DriverClosed::new());
         }
 
+        let registry = Arc::clone(
+            registrations
+                .registry
+                .as_ref()
+                .expect("an open worker retains its registry until shutdown observes zero active operations"),
+        );
         let active_operations = registrations
             .active_operations
             // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "An incorrect permit increment prevents shutdown from reaching zero active operations.")]
@@ -180,7 +190,7 @@ impl WorkerState {
         registrations.values.reserve(1);
         registrations.values.insert(token, entry);
         registrations.active_operations = active_operations;
-        Ok(())
+        Ok(registry)
     }
 
     /// Accepts or removes a provisional registration.
@@ -236,9 +246,18 @@ impl WorkerState {
                     .expect("the active-operation counter overflowed, which indicates a permit-accounting bug");
                 let removed = occupied.remove();
                 *active_operations = next_active_operations;
+                let registry = Arc::clone(
+                    registrations
+                        .registry
+                        .as_ref()
+                        .expect("an open worker retains its registry until shutdown observes zero active operations"),
+                );
                 drop(registrations);
                 drop(removed);
-                Some(RegistryOperation { worker: self })
+                Some(RegistryOperation {
+                    worker: self,
+                    registry: Some(registry),
+                })
             }
             _ => None,
         }
@@ -283,7 +302,7 @@ impl WorkerState {
 
     /// Rejects new registrations and closes all current entries.
     pub(crate) fn close_registrations(&self) {
-        let registrations = {
+        let (registry, registrations) = {
             let mut registrations = self.registrations.lock();
             registrations.closed = true;
             #[cfg(test)]
@@ -294,9 +313,12 @@ impl WorkerState {
             while registrations.active_operations != 0 {
                 registrations = self.registrations_idle.wait(registrations);
             }
-            std::mem::take(&mut registrations.values)
+            let registry = registrations.registry.take();
+            let values = std::mem::take(&mut registrations.values);
+            (registry, values)
         };
 
+        drop(registry);
         let mut waiters = Vec::new();
         for (_, registration) in registrations {
             let (read_waiter, write_waiter) = registration.close_and_take_waiters();
@@ -370,18 +392,31 @@ impl WorkerState {
 pub(crate) struct RegistryOperation<'a> {
     /// Releases the permit when this guard is dropped.
     worker: &'a WorkerState,
+    /// Keeps the registry alive until its native operation finishes.
+    registry: Option<Arc<Registry>>,
+}
+
+impl RegistryOperation<'_> {
+    /// Borrows the registry retained for this operation.
+    pub(crate) fn registry(&self) -> &Registry {
+        self.registry
+            .as_deref()
+            .expect("an active registry operation retains its registry until the operation permit is released")
+    }
 }
 
 impl Drop for RegistryOperation<'_> {
     // #[gamma::skip(fn_value.unit, stmt.delete_call, tag = "timeout", reason = "Leaking the active registry operation prevents shutdown from observing an idle registry.")]
     fn drop(&mut self) {
+        drop(self.registry.take());
         self.worker.finish_registry_operation();
     }
 }
 
-#[derive(Default)]
 /// Tracks registration admission, permits, and entries under one lock.
 struct Registrations {
+    /// Keeps the registry available while registration admission is open.
+    registry: Option<Arc<Registry>>,
     /// Rejects registrations after shutdown starts.
     closed: bool,
     /// Reports the admission-close transition in a test.
@@ -391,6 +426,20 @@ struct Registrations {
     active_operations: usize,
     /// Stores active entries by registration token.
     values: HashMap<Token, Arc<RegistrationEntry>>,
+}
+
+impl Registrations {
+    /// Creates open registration state that owns the worker registry.
+    fn new(registry: Registry) -> Self {
+        Self {
+            registry: Some(Arc::new(registry)),
+            closed: false,
+            #[cfg(test)]
+            close_checkpoint: None,
+            active_operations: 0,
+            values: HashMap::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +471,26 @@ mod tests {
 
         assert_eq!(worker.allocate_token().unwrap(), Token(usize::MAX - 2));
         _ = worker.allocate_token().unwrap_err();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn closing_worker_drops_its_registry_immediately() {
+        let poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+        let registry = worker.registry().unwrap();
+        let weak = Arc::downgrade(&registry);
+        drop(registry);
+
+        worker.close_registrations();
+
+        assert!(worker.registry().is_none());
+        assert_eq!(weak.strong_count(), 0);
     }
 
     #[test]
@@ -526,7 +595,7 @@ mod tests {
         worker.commit_registration();
         assert!(worker.begin_deregistration(second_token, &second).is_some());
         worker.close_registrations();
-        assert!(worker.begin_registration(worker.allocate_token().unwrap(), second).is_err());
+        _ = worker.begin_registration(worker.allocate_token().unwrap(), second).err().unwrap();
     }
 
     #[test]

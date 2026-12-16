@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use mio::event::Source;
-use mio::{Interest, Token};
+use mio::{Interest, Registry, Token};
 use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
 
@@ -252,7 +252,7 @@ where
         let Some(operation) = self.worker.begin_deregistration(self.token, &self.entry) else {
             return;
         };
-        let failure = if let Err(error) = self.worker.registry().deregister(&mut self.source) {
+        let failure = if let Err(error) = operation.registry().deregister(&mut self.source) {
             let failure = WorkerFailure::from(SourceDeregistrationFailed::from(error));
             let first = self.worker.record_failure(failure.clone());
             Some((failure, first))
@@ -273,6 +273,8 @@ where
 struct RegistrationRollback<'a> {
     /// Worker that owns the provisional entry and operation permit.
     worker: &'a WorkerState,
+    /// Keeps the native registry alive until the operation completes.
+    registry: Option<Arc<Registry>>,
     /// Identifies the provisional entry.
     token: Token,
     /// Verifies that rollback removes the intended entry.
@@ -282,8 +284,16 @@ struct RegistrationRollback<'a> {
 }
 
 impl RegistrationRollback<'_> {
+    /// Borrows the registry retained by this operation.
+    fn registry(&self) -> &Registry {
+        self.registry
+            .as_deref()
+            .expect("an unfinished registration retains its registry until its operation permit is released")
+    }
+
     /// Commits the registration and disables rollback.
     fn commit(&mut self) {
+        drop(self.registry.take());
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping the permit release leaves shutdown waiting on a completed registration.")]
         self.worker.commit_registration();
         self.armed = false;
@@ -294,6 +304,7 @@ impl Drop for RegistrationRollback<'_> {
     // #[gamma::skip(fn_value.unit, cond.always_false, tag = "timeout", reason = "Skipping rollback or closure leaks an active registration operation and blocks shutdown.")]
     fn drop(&mut self) {
         if self.armed {
+            drop(self.registry.take());
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping rollback leaves the provisional map entry active and blocks shutdown.")]
             self.worker.rollback_registration(self.token, self.entry);
             // #[gamma::skip(stmt.delete_call, reason = "A failed registration never escapes to a caller, so closing its private readiness entry has no additional observable effect after rollback removes it.")]
@@ -635,19 +646,20 @@ where
         error
     })?;
     let entry = Arc::new(RegistrationEntry::default());
-    worker.begin_registration(token, Arc::clone(&entry)).map_err(|error| {
+    let registry = worker.begin_registration(token, Arc::clone(&entry)).map_err(|error| {
         let error = RegisterError::from(error);
         worker.report_source_failure(SourceOperation::Registration, &error);
         error
     })?;
     let mut rollback = RegistrationRollback {
         worker: &worker,
+        registry: Some(registry),
         token,
         entry: &entry,
         // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Treating a new registration transaction as committed can skip rollback during registration failure.")]
         armed: true,
     };
-    if let Err(error) = worker.registry().register(&mut source, token, interest) {
+    if let Err(error) = rollback.registry().register(&mut source, token, interest) {
         drop(rollback);
         let error = RegisterError::from(SourceRegistrationFailed::from(error));
         worker.report_source_failure(SourceOperation::Registration, &error);
@@ -656,7 +668,7 @@ where
 
     // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Reporting a successful native registration as unsuccessful can make the registration rollback path block shutdown.")]
     if !worker.finish_registration(token, &entry, true) {
-        let failure = if let Err(error) = worker.registry().deregister(&mut source) {
+        let failure = if let Err(error) = rollback.registry().deregister(&mut source) {
             let failure = WorkerFailure::from(SourceDeregistrationFailed::from(error));
             let first = worker.record_failure(failure.clone());
             Some((failure, first))

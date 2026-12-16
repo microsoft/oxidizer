@@ -211,8 +211,15 @@ fn successful_registration_and_readiness_emit_no_events() {
     let registration = io.register(receiver, Interest::READABLE).unwrap();
 
     sender.send(&[1]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
-    assert!(matches!(poll_read_ready(&registration), Poll::Ready(Ok(()))));
+    let mut ready = false;
+    for _ in 0..64 {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
+        if matches!(poll_read_ready(&registration), Poll::Ready(Ok(()))) {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "polling must observe the expected readiness");
     drop(registration);
 
     assert_eq!(event_names(&processor), ["arty.mio.driver.started"]);

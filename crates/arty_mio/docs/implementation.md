@@ -99,8 +99,12 @@ The registration state has three coordinated fields:
 
 A condition variable waits until `active_operations` reaches zero. Shutdown
 closes admission, waits without a timeout for active calls, removes the map,
-and closes each registration. It does not tear down the native poller while a
-custom source callback still uses a cloned registry.
+and closes each registration. Each operation holds an owned registry clone
+while admission remains open and its active-operation permit is held. After
+the final permit is released, shutdown removes and drops the worker's last
+registry clone. This releases the registry's native handle even when retained
+`Registered<S>` values keep worker state alive. It also prevents native poller
+teardown from interleaving with a custom source callback.
 
 Source callbacks therefore need to finish without waiting for worker
 progress, readiness dispatch, or later driver shutdown. The driver invokes

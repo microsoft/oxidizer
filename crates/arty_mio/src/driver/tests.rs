@@ -335,7 +335,11 @@ fn secondary_helper_panic_resumes_during_shutdown() {
 
     let mut source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let sender = StdUdpSocket::bind("127.0.0.1:0").unwrap();
-    worker.registry().register(&mut source, Token(0), Interest::READABLE).unwrap();
+    worker
+        .registry()
+        .unwrap()
+        .register(&mut source, Token(0), Interest::READABLE)
+        .unwrap();
     sender.send_to(&[1], source.local_addr().unwrap()).unwrap();
     panic_rx.recv().unwrap();
 
