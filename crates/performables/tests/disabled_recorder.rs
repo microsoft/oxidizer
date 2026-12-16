@@ -9,7 +9,14 @@
 use std::cell::Cell;
 use std::ptr;
 
-use seismograph::recorder::event::EventClass;
+use seismograph::recorder::event::{EventClass, EventKind as SeismographEventKind, ObjectId};
+
+// The isolated telemetry build has no unit-test capture, so its observation hook is a no-op.
+mod telemetry_test_util {
+    use super::{ObjectId, SeismographEventKind};
+
+    pub(crate) fn observe(_kind: SeismographEventKind, _object: ObjectId, _location: Option<&'static std::panic::Location<'static>>) {}
+}
 
 #[path = "../src/telemetry.rs"]
 mod telemetry;
