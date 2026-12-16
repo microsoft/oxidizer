@@ -336,7 +336,15 @@ impl<A: Allocator> RouteDirectory<A> {
         unsafe { directory::has_room(&self.layouts) }
     }
 
-    fn install(&self, layout: Layout, pool: LayoutPool<A>) -> LayoutPoolRef<A> {
+    /// Publishes a layout pool and its routing key into the paired directories.
+    ///
+    /// # Safety
+    ///
+    /// The caller must have reserved room for at least one additional element
+    /// in both `self.pools` and `self.layouts`, with no intervening allocator
+    /// call that could consume that room. Neither vector may reallocate during
+    /// its `push`, and no directory borrow may be live.
+    unsafe fn install(&self, layout: Layout, pool: LayoutPool<A>) -> LayoutPoolRef<A> {
         debug_assert!(self.has_room(), "step 4 must leave room in both directories");
 
         // SAFETY: `MultiPool` is !Sync and reservation guarantees both pushes
@@ -540,7 +548,10 @@ impl<A: Allocator + Clone> MultiPool<A> {
         // pools.len()` holds at every instant and a key is never visible before
         // its pool. Both push into capacity reserved in step 4, so neither
         // reallocates and neither can fail.
-        Ok(self.directory.install(layout, pool))
+        // SAFETY: step 4 reserved both pushes, and `_displaced` remains alive
+        // across this call. `MultiPool` is !Sync, so no directory borrow can
+        // become concurrent here.
+        Ok(unsafe { self.directory.install(layout, pool) })
     }
 
     /// Scans the key vector for `layout`, returning a view of its pool.

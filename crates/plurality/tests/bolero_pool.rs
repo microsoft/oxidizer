@@ -59,9 +59,9 @@ struct Oracle {
 }
 
 impl Oracle {
-    /// Predicts allocation against the pool's single-slot cap.
+    /// Predicts allocation against the pool's slot cap.
     fn can_allocate(&self) -> bool {
-        self.live.is_empty()
+        self.live.len() < MAX_SLOTS
     }
 
     fn claim(&mut self, address: usize) {
@@ -88,59 +88,27 @@ impl Oracle {
 // while keeping generated cases inexpensive under repeated Bolero runs.
 const MAX_INPUT_BYTES: usize = 64;
 
+// Two-slot chunks exercise `splice_chain`, non-zero slot offsets, and
+// multi-node free lists.
+const CHUNK_SIZE: usize = 2;
+
+// Two chunks exercise `PoolInner::grow()` and non-zero chunk numbers while
+// keeping capacity small enough for generated streams to reach exhaustion and
+// reuse.
+const MAX_CHUNKS: u32 = 2;
+
+const MAX_SLOTS: usize = CHUNK_SIZE * MAX_CHUNKS as usize;
+
 /// Interprets `input` as an op stream and checks the invariants.
 fn run(input: &[u8]) {
     let counter = StdArc::new(AtomicUsize::new(0));
-    // A one-slot cap makes every rejected allocation and every successful
-    // reuse directly observable.
-    let pool = Pool::<Tracked>::builder().chunk_size(1).max_chunks(1).build();
+    let pool = Pool::<Tracked>::builder()
+        .chunk_size(CHUNK_SIZE as u32)
+        .max_chunks(MAX_CHUNKS)
+        .build();
     let mut handles: Vec<Entry> = Vec::new();
     let mut created = 0_usize;
     let mut oracle = Oracle::default();
-
-    let first_arc = pool.try_alloc_arc(Tracked(counter.clone())).unwrap();
-    let arc_address = from_ref(&*first_arc) as usize;
-    oracle.claim(arc_address);
-    created += 1;
-    let arc_clone = first_arc.clone();
-    oracle.retain(arc_address);
-    drop(first_arc);
-    oracle.release(arc_address);
-    assert!(!oracle.can_allocate());
-    let error = pool.try_alloc_box(Tracked(counter.clone())).err().unwrap();
-    assert!(error.is_capacity_exhausted());
-    created += 1;
-    drop(arc_clone);
-    oracle.release(arc_address);
-
-    let reused_arc = pool.try_alloc_arc(Tracked(counter.clone())).unwrap();
-    assert_eq!(from_ref(&*reused_arc) as usize, arc_address);
-    oracle.claim(arc_address);
-    created += 1;
-    drop(reused_arc);
-    oracle.release(arc_address);
-
-    let first_rc = pool.try_alloc_rc(Tracked(counter.clone())).unwrap();
-    let rc_address = from_ref(&*first_rc) as usize;
-    oracle.claim(rc_address);
-    created += 1;
-    let rc_clone = first_rc.clone();
-    oracle.retain(rc_address);
-    drop(first_rc);
-    oracle.release(rc_address);
-    assert!(!oracle.can_allocate());
-    let error = pool.try_alloc_box(Tracked(counter.clone())).err().unwrap();
-    assert!(error.is_capacity_exhausted());
-    created += 1;
-    drop(rc_clone);
-    oracle.release(rc_address);
-
-    let reused_rc = pool.try_alloc_rc(Tracked(counter.clone())).unwrap();
-    assert_eq!(from_ref(&*reused_rc) as usize, rc_address);
-    oracle.claim(rc_address);
-    created += 1;
-    drop(reused_rc);
-    oracle.release(rc_address);
 
     let mut bytes = input.iter().copied().take(MAX_INPUT_BYTES);
     while let Some(cmd) = bytes.next() {
@@ -244,7 +212,67 @@ fn run(input: &[u8]) {
     );
     assert!(oracle.live.is_empty(), "every handle was released");
     assert_eq!(pool.len(), 0, "pool should have no live allocations");
-    assert_eq!(pool.chunks_allocated(), 1, "freed slots should be reused");
+    assert!(
+        u64::from(pool.chunks_allocated()) <= u64::from(MAX_CHUNKS),
+        "pool should stay within its chunk cap"
+    );
+}
+
+#[test]
+fn single_slot_exhaustion_and_reuse() {
+    let counter = StdArc::new(AtomicUsize::new(0));
+    let pool = Pool::<Tracked>::builder().chunk_size(1).max_chunks(1).build();
+    let mut created = 0_usize;
+    let mut oracle = Oracle::default();
+
+    let first_arc = pool.try_alloc_arc(Tracked(counter.clone())).unwrap();
+    let arc_address = from_ref(&*first_arc) as usize;
+    oracle.claim(arc_address);
+    created += 1;
+    let arc_clone = first_arc.clone();
+    oracle.retain(arc_address);
+    drop(first_arc);
+    oracle.release(arc_address);
+    assert_eq!(oracle.live.len(), 1);
+    let error = pool.try_alloc_box(Tracked(counter.clone())).err().unwrap();
+    assert!(error.is_capacity_exhausted());
+    created += 1;
+    drop(arc_clone);
+    oracle.release(arc_address);
+
+    let reused_arc = pool.try_alloc_arc(Tracked(counter.clone())).unwrap();
+    assert_eq!(from_ref(&*reused_arc) as usize, arc_address);
+    oracle.claim(arc_address);
+    created += 1;
+    drop(reused_arc);
+    oracle.release(arc_address);
+
+    let first_rc = pool.try_alloc_rc(Tracked(counter.clone())).unwrap();
+    let rc_address = from_ref(&*first_rc) as usize;
+    oracle.claim(rc_address);
+    created += 1;
+    let rc_clone = first_rc.clone();
+    oracle.retain(rc_address);
+    drop(first_rc);
+    oracle.release(rc_address);
+    assert_eq!(oracle.live.len(), 1);
+    let error = pool.try_alloc_box(Tracked(counter.clone())).err().unwrap();
+    assert!(error.is_capacity_exhausted());
+    created += 1;
+    drop(rc_clone);
+    oracle.release(rc_address);
+
+    let reused_rc = pool.try_alloc_rc(Tracked(counter.clone())).unwrap();
+    assert_eq!(from_ref(&*reused_rc) as usize, rc_address);
+    oracle.claim(rc_address);
+    created += 1;
+    drop(reused_rc);
+    oracle.release(rc_address);
+
+    assert_eq!(counter.load(Ordering::Relaxed), created);
+    assert!(oracle.live.is_empty());
+    assert_eq!(pool.len(), 0);
+    assert_eq!(pool.chunks_allocated(), 1);
 }
 
 #[test]

@@ -415,20 +415,18 @@ an `AllocError`.
 
 ## Failure
 
-`AllocError` is a `Copy` newtype over a private enum with two cases, so that
-the discriminants are not part of the public API and can be matched only
-through predicate methods:
+`AllocError` is a `Copy` newtype over a private enum. Its variants map to two
+public predicate classifications, so callers inspect failures only through
+predicate methods:
 
-- **Capacity exhausted** — every slot is occupied and the pool cannot grow,
-  because it reached its chunk cap or the addressable slot ceiling. For a multi
-  pool it also covers a request for an unseen layout when the layout cap is
-  reached.
-- **Allocator failure** — memory for the pool's own use could not be obtained.
-  That covers a chunk, the chunk directory that indexes it, and, on the multi
-  pool's cold path, the layout directory and the metadata of a new layout pool.
-  These allocator failures share a case because the caller's recourse is
-  identical, and because a third case would be a breaking change to an error
-  type callers match on.
+- **Capacity exhausted** — every slot is occupied and no further growth is
+  possible. This also covers an unseen layout when the multi pool has reached
+  `max_layouts`, and a requested layout that cannot be represented as a routing
+  layout after widening it for slot metadata.
+- **Allocator failure** — the pool could not allocate a chunk, the chunk
+  directory, the layout directory, or layout-pool metadata. It also covers a
+  representable routing layout whose one-slot chunk `Layout` cannot be
+  represented.
 
 Failures are handled in three ways. The fallible allocation family returns
 `Result`. The panicking family routes the same error through one cold function

@@ -984,9 +984,11 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
     fn pop_free(&self) -> Option<NonNull<u8>> {
         let geometry = self.geometry;
         loop {
-            // The acquired head observes the `Release` publication of every
-            // link in the chain. The slot's next link is private while that
-            // head remains current, so no concurrent pop can invalidate it.
+            // Acquire observes the Release publication of every link in the
+            // chain. Reading `next` from `head` is race- and ABA-free because
+            // !Sync enforces single-consumer exclusion: concurrent pushes may
+            // advance `free_head`, but no concurrent pop can remove or reuse
+            // `head`.
             let head = self.core.free_head.load(Acquire);
             if head == FREE_END {
                 return None;
@@ -998,8 +1000,9 @@ impl<A: Allocator, G: SlotGeometry> PoolInner<A, G> {
             if
             // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             // AcqRel carries the acquired link publication to the newly
-            // exposed head. Acquire on failure observes the winning head
-            // before the retry rebuilds its slot link.
+            // exposed head. On failure, `.is_ok()` discards the returned head;
+            // the retry immediately reloads the winning head through
+            // `free_head.load(Acquire)` at the top of the loop.
             self.core.free_head.compare_exchange_weak(head, next, AcqRel, Acquire).is_ok() {
                 return Some(slot);
             }
@@ -1191,8 +1194,10 @@ unsafe fn splice_chain(last_link: *mut AtomicU32, free_head: &AtomicU32, base_in
         if
         // #[gamma::skip(cond.always_false, cond.negate, result.is_ok_to_is_err, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         // AcqRel observes the current chain and releases the completed
-        // combined chain. Acquire on failure observes the winning head before
-        // the retry rebuilds the tail from that snapshot.
+        // combined chain. On failure, `.is_ok()` discards the returned head;
+        // the retry immediately reloads the winning head through
+        // `free_head.load(Acquire)` at the top of the loop before rewriting
+        // `*last_link`.
         free_head.compare_exchange_weak(head, base_index, AcqRel, Acquire).is_ok() {
             // #[gamma::skip(loop.break_to_continue, loop.delete_break, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             break;
