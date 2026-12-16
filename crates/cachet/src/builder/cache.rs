@@ -13,6 +13,7 @@ use tick::Clock;
 use super::buildable::Buildable;
 use super::fallback::FallbackBuilder;
 use super::sealed::{CacheTierBuilder, Sealed};
+use crate::cache::StampedeProtection;
 #[cfg(any(test, feature = "memory"))]
 use crate::eviction::EvictionHook;
 use crate::policy::InsertPolicy;
@@ -47,7 +48,7 @@ pub struct CacheBuilder<K, V, CT = ()> {
     pub(crate) policy: InsertPolicy<V>,
     pub(crate) clock: Clock,
     pub(crate) telemetry: CacheTelemetry,
-    pub(crate) stampede_protection: bool,
+    pub(crate) stampede_protection: StampedeProtection,
     #[cfg(any(test, feature = "memory"))]
     pub(crate) eviction_hook: Option<Arc<EvictionHook>>,
     pub(crate) _phantom: PhantomData<(K, V)>,
@@ -62,7 +63,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
             policy: InsertPolicy::default(),
             clock,
             telemetry: CacheTelemetry::new(),
-            stampede_protection: false,
+            stampede_protection: StampedeProtection::Off,
             #[cfg(any(test, feature = "memory"))]
             eviction_hook: None,
             _phantom: PhantomData,
@@ -233,6 +234,9 @@ impl<K, V, CT> CacheBuilder<K, V, CT> {
     /// This prevents the "thundering herd" problem where many concurrent cache
     /// misses for the same key overwhelm the backend.
     ///
+    /// For an in-memory cache where most calls are hits, see
+    /// [`stampede_protection_for_misses()`](Self::stampede_protection_for_misses).
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -247,7 +251,70 @@ impl<K, V, CT> CacheBuilder<K, V, CT> {
     /// ```
     #[must_use]
     pub fn stampede_protection(mut self) -> Self {
-        self.stampede_protection = true;
+        self.stampede_protection = StampedeProtection::All;
+        self
+    }
+
+    /// Enables stampede protection only for get-or-insert calls that miss.
+    ///
+    /// Use this mode for an in-memory cache where most calls are hits. A hit
+    /// reads storage and returns at once. It does not join the merger that
+    /// coalesces calls for the same key, so it does not pay for the allocations
+    /// and shared map updates of that merger. Concurrent misses for the same key
+    /// still share one computation.
+    ///
+    /// This mode differs from [`stampede_protection()`](Self::stampede_protection)
+    /// in these ways:
+    ///
+    /// - A get-or-insert call ([`get_or_insert`](Cache::get_or_insert),
+    ///   [`get_or_insert_with`](Cache::get_or_insert_with),
+    ///   [`try_get_or_insert`](Cache::try_get_or_insert),
+    ///   [`try_get_or_insert_with`](Cache::try_get_or_insert_with), and
+    ///   [`optionally_get_or_insert`](Cache::optionally_get_or_insert)) reads
+    ///   storage before it joins the merger.
+    /// - A miss reads storage twice, and tier telemetry reports both reads. The
+    ///   second read happens inside the merger, so that two concurrent misses
+    ///   never both compute the value.
+    /// - If the first read fails, only that caller gets the error. If it panics,
+    ///   the panic reaches only that caller and does not become an error.
+    /// - [`get`](Cache::get) and [`invalidate`](Cache::invalidate) do not coalesce,
+    ///   because they compute nothing.
+    /// - Only get-or-insert calls that miss report `coalesced = true` in
+    ///   [`CacheOperationEvent`](crate::CacheOperationEvent) and in the
+    ///   `cache.coalesced` log field. Dashboards that count coalesced operations
+    ///   show lower numbers.
+    ///
+    /// Keep [`stampede_protection()`](Self::stampede_protection) for a remote or
+    /// slow tier. There, concurrent hits for the same key share one remote read.
+    ///
+    /// If you call both methods, the last call sets the mode.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use cachet::Cache;
+    /// use tick::Clock;
+    /// # async {
+    ///
+    /// let clock = Clock::new_tokio();
+    /// let cache = Cache::builder::<String, i32>(clock)
+    ///     .memory()
+    ///     .stampede_protection_for_misses()
+    ///     .build();
+    ///
+    /// // A miss computes the value once, even when other callers wait for the same key.
+    /// let entry = cache.get_or_insert("key", || async { 42 }).await?;
+    /// assert_eq!(*entry.value(), 42);
+    ///
+    /// // A hit returns the stored value without joining other callers.
+    /// let entry = cache.get_or_insert("key", || async { 0 }).await?;
+    /// assert_eq!(*entry.value(), 42);
+    /// # Ok::<(), cachet::Error>(())
+    /// # };
+    /// ```
+    #[must_use]
+    pub fn stampede_protection_for_misses(mut self) -> Self {
+        self.stampede_protection = StampedeProtection::Misses;
         self
     }
 
