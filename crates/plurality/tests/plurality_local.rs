@@ -688,10 +688,13 @@ fn local_uninitialized_handles_transfer_ownership_and_drop_exactly_once() {
     drop(initialized);
     assert_eq!(alloc_drops.get(), 1);
 
-    let unused_drops = StdRc::new(Cell::new(0));
-    let unused = box_pool.alloc_uninit_box();
+    let unused_drops = Cell::new(0);
+    let unused_pool = LocalPool::<BorrowedDropProbe<'_>>::new();
+    let mut unused = unused_pool.alloc_uninit_box();
+    unused.write(BorrowedDropProbe(&unused_drops));
     drop(unused);
     assert_eq!(unused_drops.get(), 0);
+    assert!(unused_pool.is_empty());
     assert!(box_pool.is_empty());
 }
 
