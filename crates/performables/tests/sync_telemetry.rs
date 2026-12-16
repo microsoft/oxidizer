@@ -57,6 +57,51 @@ impl RecordingGuard {
     }
 }
 
+/// Joins a worker before the recorder guard drops, including during unwind.
+struct WorkerGuard<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T> WorkerGuard<T> {
+    fn new(worker: std::thread::JoinHandle<T>) -> Self {
+        Self(Some(worker))
+    }
+
+    fn take(&mut self) -> std::thread::JoinHandle<T> {
+        self.0.take().expect("worker is joined at most once")
+    }
+}
+
+impl<T> Drop for WorkerGuard<T> {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            _ = worker.join();
+        }
+    }
+}
+
+/// Releases a barrier participant before a blocked worker is joined on unwind.
+struct BarrierReleaseGuard<'a> {
+    barrier: &'a Barrier,
+    armed: bool,
+}
+
+impl<'a> BarrierReleaseGuard<'a> {
+    fn new(barrier: &'a Barrier) -> Self {
+        Self { barrier, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BarrierReleaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            _ = self.barrier.wait();
+        }
+    }
+}
+
 impl Drop for RecordingGuard {
     fn drop(&mut self) {
         seismograph::recorder(Configuration::default());
@@ -78,7 +123,8 @@ fn waker(counter: &StdArc<WakeCounter>) -> Waker {
 }
 
 #[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-fn join_with_timeout<T>(thread: std::thread::JoinHandle<T>) -> T {
+fn join_with_timeout<T>(worker: &mut WorkerGuard<T>) -> T {
+    let thread = worker.0.as_ref().unwrap();
     if !is_mutation_testing() {
         let deadline = Instant::now() + TEST_DEADLINE.max(Duration::from_secs(10));
         while !thread.is_finished() {
@@ -86,7 +132,7 @@ fn join_with_timeout<T>(thread: std::thread::JoinHandle<T>) -> T {
             std::thread::sleep(THREAD_POLL_INTERVAL);
         }
     }
-    thread.join().unwrap()
+    worker.take().join().unwrap()
 }
 
 #[test]
@@ -97,7 +143,8 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let value = Arc::new(7_u64);
     let arc_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&value).cast::<()>());
     let other_thread = Arc::clone(&value);
-    join_with_timeout(std::thread::spawn(move || std::hint::black_box(*other_thread)));
+    let mut worker = WorkerGuard::new(std::thread::spawn(move || std::hint::black_box(*other_thread)));
+    join_with_timeout(&mut worker);
     std::hint::black_box(*value);
     let dropped = Arc::new(8_u64);
     let dropped_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&dropped).cast::<()>());
@@ -133,9 +180,11 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let barrier = Arc::new(Barrier::new(2));
     let barrier_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*barrier).cast::<()>());
     let other_barrier = Arc::clone(&barrier);
-    let barrier_thread = std::thread::spawn(move || other_barrier.wait());
+    let mut barrier_thread = WorkerGuard::new(std::thread::spawn(move || other_barrier.wait()));
+    let mut release_barrier = BarrierReleaseGuard::new(&barrier);
     let barrier_result = barrier.wait();
-    let other_barrier_result = join_with_timeout(barrier_thread);
+    release_barrier.disarm();
+    let other_barrier_result = join_with_timeout(&mut barrier_thread);
     assert_ne!(barrier_result.is_leader(), other_barrier_result.is_leader());
 
     let condition = Condvar::new();
@@ -155,12 +204,12 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let waiting_once = Arc::new(OnceLock::<_>::new());
     let waiting_once_id = recorder::ObjectId::from_ptr(std::ptr::from_ref(&*waiting_once).cast::<()>());
     let setter_once = Arc::clone(&waiting_once);
-    let once_setter = std::thread::spawn(move || {
+    let mut once_setter = WorkerGuard::new(std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(10));
         setter_once.set(19).unwrap();
-    });
+    }));
     assert_eq!(waiting_once.wait(), &19);
-    join_with_timeout(once_setter);
+    join_with_timeout(&mut once_setter);
 
     let (channel_sender, channel_receiver) = performables::sync::channel::unbounded::<usize>();
     assert!(channel_receiver.try_recv().unwrap_err().is_empty());
