@@ -196,6 +196,8 @@ unsafe impl PoolCoreOps for AtomicCore {
         }
     }
 
+    // A spurious weak-CAS failure cannot be forced deterministically.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     unsafe fn splice_chain(&self, last_link: *mut Self::SlotLink, base_index: u32) {
         loop {
             let head = self.free_head.load(Acquire);
@@ -391,6 +393,8 @@ pub(crate) struct ErasedSlot<T: ?Sized, C: PoolCoreOps> {
 }
 
 impl<T: ?Sized, C: PoolCoreOps> Clone for ErasedSlot<T, C> {
+    // Required only as the supertrait bound of `Copy`; callers copy `ErasedSlot` by value.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn clone(&self) -> Self {
         *self
     }
