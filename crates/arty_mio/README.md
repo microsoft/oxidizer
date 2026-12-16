@@ -89,7 +89,7 @@ async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbe-2W4AHov38bH1Id8h3GTAIbKyikzjr76v0bFOe2Wh5VvNphZIGCaGFydHlfbWlvZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbe-2W4AHov38bH1Id8h3GTAIbKyikzjr76v0bFOe2Wh5VvNphZIGCaGFydHlfbWlvZTAuMS4w
  [__link0]: https://docs.rs/mio/latest/mio/event/trait.Source.html
  [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
  [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
