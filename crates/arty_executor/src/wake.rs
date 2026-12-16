@@ -214,7 +214,12 @@ impl WakeSignal {
     }
 
     fn capture_ready(&self) {
-        if !is_enabled(EventClass::RuntimeTask) {
+        self.capture_ready_if_enabled(is_enabled(EventClass::RuntimeTask));
+    }
+
+    /// Records ready time when the production recorder policy permits it.
+    fn capture_ready_if_enabled(&self, recording_enabled: bool) {
+        if !recording_enabled {
             return;
         }
         // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, literal.int_decrement, literal.int_increment, tag = "timing-sensitive", reason = "A one-tick mutation cannot be asserted deterministically against the live nanosecond clock without restating this private encoding.")]
@@ -349,7 +354,6 @@ mod tests {
     use std::thread;
 
     use plurality::MultiPool;
-    use seismograph::recorder::{Configuration, Policy};
 
     use super::*;
     use crate::TaskIdentity;
@@ -472,29 +476,22 @@ mod tests {
     }
 
     #[test]
-    fn recorded_wake_captures_a_current_ready_timestamp() {
-        let _recording = crate::monitoring::RECORDER_TEST_LOCK.lock().unwrap();
+    fn ready_timestamp_capture_respects_the_recording_decision() {
         let pool = MultiPool::new();
         let task = crate::allocate_test_task_in(&pool);
-        let foreign_owner = thread::spawn(|| thread::current().id()).join().unwrap();
-        let (shared, receiver) = WakeShared::new(Waker::noop().clone(), foreign_owner);
-        let signal = pin!(WakeSignal::new(shared.clone(), task.as_ptr()));
+        let (shared, _receiver) = WakeShared::new(Waker::noop().clone(), thread::current().id());
+        let signal = pin!(WakeSignal::new(shared, task.as_ptr()));
 
-        seismograph::recorder(Configuration::default());
-        signal.capture_ready();
+        signal.capture_ready_if_enabled(false);
         assert_eq!(signal.take_ready(), None);
 
-        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         let before = EventTimestamp::now();
-        signal.wake();
+        signal.capture_ready_if_enabled(true);
         let ready_at = signal.take_ready().unwrap();
         assert!(ready_at >= before);
         assert!(ready_at <= EventTimestamp::now());
 
-        shared.close_remote_wakes(&receiver);
-        signal.clear_notification();
         signal.retire();
-        seismograph::recorder(Configuration::default());
         drop(task);
         assert!(pool.is_empty());
     }

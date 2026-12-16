@@ -483,7 +483,10 @@ mod tests {
     use crate::context::{CompletionResult, RequestContext};
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::{ConnectHandle, RequestHandle, SessionHandle};
-    use crate::mocks::{closing, complete, complete_request_error, context_pointer, drive, installed_context, raw_handle};
+    use crate::mocks::{
+        ContextRegistry, closing, complete, complete_request_error, context_pointer, drive, installed_context, installed_context_value,
+        raw_handle,
+    };
     use crate::operation::{ContextInstallation, ContextPool};
     use crate::session::WinHttpSession;
 
@@ -639,6 +642,7 @@ mod tests {
 
     #[derive(Default)]
     struct Record {
+        registry: ContextRegistry,
         context: AtomicUsize,
         read_calls: AtomicUsize,
         trailer_queries: AtomicUsize,
@@ -1152,7 +1156,7 @@ mod tests {
         // holds no borrow; and the payload states the lent address and the one
         // byte just initialized there.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, lent.cast(), 1);
+            complete(&record.registry, context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, lent.cast(), 1);
         }
 
         let frame = drive(next_frame(&mut body)).unwrap().unwrap();
@@ -1294,6 +1298,7 @@ mod tests {
             assert_eq!(handle.as_ptr().addr(), REQUEST);
             assert_eq!(option, WINHTTP_OPTION_CONTEXT_VALUE);
             let context = usize::from_ne_bytes(value.try_into().unwrap());
+            installed_context_value(&option_record.registry, context);
             option_record.context.store(context, Ordering::SeqCst);
             Ok(())
         });
@@ -1335,7 +1340,13 @@ mod tests {
                         // zero count, which `WinHTTP` uses to signal the end of
                         // the response body.
                         unsafe {
-                            complete(context, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, std::ptr::null_mut(), 0);
+                            complete(
+                                &read_record.registry,
+                                context,
+                                WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+                                std::ptr::null_mut(),
+                                0,
+                            );
                         }
                     } else {
                         // SAFETY: complete requires an installed,
@@ -1349,6 +1360,7 @@ mod tests {
                         // exactly that many bytes there.
                         unsafe {
                             complete(
+                                &read_record.registry,
                                 context,
                                 WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                                 buffer.as_ptr().cast(),
@@ -1376,6 +1388,7 @@ mod tests {
                     // describe bytes no read wrote.
                     unsafe {
                         complete(
+                            &read_record.registry,
                             context,
                             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                             buffer.as_ptr().wrapping_add(1).cast(),
@@ -1393,7 +1406,7 @@ mod tests {
                     // supplies the payload itself. The mock script (`reader`)
                     // establishes all of them.
                     unsafe {
-                        complete_request_error(context, 12030);
+                        complete_request_error(&read_record.registry, context, 12030);
                     }
                     Ok(())
                 }
@@ -1410,6 +1423,7 @@ mod tests {
                     // claim more bytes than the lent buffer holds.
                     unsafe {
                         complete(
+                            &read_record.registry,
                             context,
                             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                             buffer.as_ptr().cast(),
@@ -1444,7 +1458,7 @@ mod tests {
             Ok(())
         });
 
-        let facade = BindingsFacade::mock(Arc::new(bindings));
+        let facade = BindingsFacade::mock_with_registry(Arc::new(bindings), record.registry.clone());
         let session = Arc::new(WinHttpSession::from_handle(SessionHandle::new(raw_handle(SESSION), facade.clone())));
         let contexts = ContextPool::new(Pool::new());
         let guard = ContextInstallation::new(
@@ -1455,7 +1469,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&guard);
+        let context = installed_context(&record.registry, &guard);
         drop((session, contexts));
         let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         ReaderHarness {
@@ -1479,7 +1493,7 @@ mod tests {
         // before calling here, so no notification is in flight and none can
         // follow; and the harness borrows the context only sharedly.
         unsafe {
-            closing(context);
+            closing(&record.registry, context);
         }
 
         assert_eq!(record.connect_closes.load(Ordering::SeqCst), 1);
@@ -1488,7 +1502,7 @@ mod tests {
 
     /// Reads the context pointer the mock bindings recorded at installation.
     fn recorded_context(record: &Record) -> *mut RequestContext {
-        context_pointer(record.context.load(Ordering::SeqCst))
+        context_pointer(&record.registry, record.context.load(Ordering::SeqCst))
     }
 
     fn write_byte_query(bytes: &[u8], buffer: Option<NonNull<u8>>, byte_len: &mut u32) -> crate::error::Result<()> {

@@ -5111,6 +5111,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "syn 3.0.9",
+ "tempfile",
  "tokio",
  "tower-service",
 ]
