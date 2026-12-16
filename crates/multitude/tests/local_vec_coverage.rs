@@ -13,6 +13,7 @@ mod common;
 use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::ops::Bound;
+use core::ptr::NonNull;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
@@ -114,6 +115,21 @@ fn zero_sized_values_use_addressable_logical_capacity() {
     assert_eq!(tail.len(), 4);
     assert_eq!(values.capacity(), usize::MAX);
     assert_eq!(tail.capacity(), usize::MAX);
+}
+
+#[test]
+fn zero_sized_extension_reports_length_overflow() {
+    let arena = LocalArena::new();
+    let mut values = arena.alloc_vec::<()>();
+    // SAFETY: a ZST slice contains no bytes, so its byte length is zero even
+    // when the element count is `usize::MAX`; the dangling pointer is aligned.
+    let all_addresses = unsafe { core::slice::from_raw_parts(NonNull::<()>::dangling().as_ptr(), usize::MAX) };
+
+    values.try_extend_from_slice(all_addresses).unwrap();
+    let error = values.try_extend_from_slice([()]).unwrap_err();
+
+    assert!(error.is_capacity_overflow());
+    assert_eq!(values.len(), usize::MAX);
 }
 
 #[test]
@@ -605,6 +621,71 @@ fn shrink_split_pop_and_flatten_cover_storage_boundaries() {
     assert_eq!(reclaimable.capacity(), 8);
     reclaimable.shrink_to_fit();
     assert_eq!(reclaimable.capacity(), reclaimable.len());
+}
+
+#[test]
+fn shrink_to_fit_reclaims_grown_tail_in_preallocated_chunk() {
+    let arena = LocalArena::builder().with_capacity(16 * 1024).max_normal_alloc(4096).build();
+    let mut values = arena.alloc_vec_with_capacity::<u8>(1);
+    let original = values.as_ptr();
+
+    values.reserve_exact(8192);
+
+    assert_eq!(values.as_ptr(), original);
+    assert!(values.capacity() >= 8192);
+    values.extend(core::iter::repeat_n(7_u8, 8192));
+    values.truncate(4);
+    values.shrink_to_fit();
+
+    assert_eq!(values.as_slice(), &[7, 7, 7, 7]);
+    assert_eq!(values.capacity(), values.len());
+}
+
+#[test]
+fn oversized_freezable_storage_freezes_with_initialized_prefix() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let mut values = arena.alloc_vec_with_capacity::<u32>(1);
+    values.extend([10, 20]);
+    values.reserve_exact(2048);
+    values.extend([30, 40]);
+    let boxed = values.into_boxed_slice();
+    assert_eq!(&*boxed, &[10, 20, 30, 40]);
+
+    let mut values = arena.alloc_vec_with_capacity::<u32>(1);
+    values.extend([50, 60]);
+    values.reserve_exact(2048);
+    values.extend([70, 80]);
+    let shared = values.into_rc_slice();
+    assert_eq!(&*shared, &[50, 60, 70, 80]);
+    assert_eq!(multitude::LocalRc::strong_count(&shared), 1);
+    let clone = shared.clone();
+    assert_eq!(multitude::LocalRc::strong_count(&shared), 2);
+    assert_eq!(multitude::LocalRc::strong_count(&clone), 2);
+    assert_eq!(&*clone, &[50, 60, 70, 80]);
+    drop(clone);
+    assert_eq!(multitude::LocalRc::strong_count(&shared), 1);
+}
+
+#[test]
+fn oversized_non_freezable_storage_honors_requested_capacity() {
+    /// Forces the ordinary slice path because its alignment exceeds the
+    /// smart-pointer prefix limit.
+    #[derive(Clone, Copy, Debug)]
+    #[repr(align(32768))]
+    struct OverAligned {
+        _value: u8,
+    }
+
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let mut values = arena.alloc_vec::<OverAligned>();
+
+    // Reserve without constructing 32 KiB-aligned stack temporaries (which
+    // trip Windows x64 MSVC stack-probe limits under unoptimized coverage).
+    values.try_reserve_exact(2).unwrap();
+    let capacity = values.capacity();
+    assert!(capacity >= 2);
+    assert!(values.spare_capacity_mut().len() >= 2);
+    assert_eq!(values.as_ptr().cast::<u8>().align_offset(align_of::<OverAligned>()), 0);
 }
 
 #[cfg(feature = "stats")]

@@ -216,6 +216,121 @@ fn allocator_resizes_preserve_alignment_bytes_and_zero_extension() {
 }
 
 #[test]
+fn allocator_shrink_realigns_a_retained_byte() {
+    use std::alloc::Layout;
+
+    let arena = LocalArena::new();
+    let allocator = &arena;
+    let barrier_layout = Layout::from_size_align(1, 1).unwrap();
+    let barrier = allocator.allocate(barrier_layout).unwrap();
+    let old_layout = Layout::from_size_align(2, 1).unwrap();
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    assert_eq!(original.as_ptr().addr() % 2, 1);
+    // SAFETY: `original` owns two writable bytes.
+    unsafe {
+        original.as_ptr().write(0xD3);
+        original.as_ptr().add(1).write(0xE4);
+    }
+    let new_layout = Layout::from_size_align(1, 2).unwrap();
+
+    // SAFETY: `original` owns `old_layout`, and `new_layout` fits within it.
+    let shrunk = unsafe { allocator.shrink(original, old_layout, new_layout) }.unwrap();
+
+    assert_eq!(shrunk.cast::<u8>().as_ptr().addr() % 2, 0);
+    // SAFETY: shrink preserves the retained byte and initializes the block.
+    assert_eq!(unsafe { shrunk.cast::<u8>().as_ptr().read() }, 0xD3);
+    // SAFETY: both remaining allocations came from this allocator with their
+    // matching layouts.
+    unsafe {
+        allocator.deallocate(shrunk.cast(), new_layout);
+        allocator.deallocate(barrier.cast(), barrier_layout);
+    }
+}
+
+#[test]
+fn allocator_shrink_realigns_a_one_byte_allocation() {
+    use std::alloc::Layout;
+
+    let arena = LocalArena::new();
+    let allocator = &arena;
+    let barrier_layout = Layout::from_size_align(1, 1).unwrap();
+    let barrier = allocator.allocate(barrier_layout).unwrap();
+    let old_layout = Layout::from_size_align(1, 1).unwrap();
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    assert_eq!(original.as_ptr().addr() % 2, 1);
+    // SAFETY: `original` owns its byte.
+    unsafe { original.as_ptr().write(0xA7) };
+    let new_layout = Layout::from_size_align(1, 2).unwrap();
+
+    // SAFETY: `original` owns `old_layout`, and `new_layout` has the same size.
+    let shrunk = unsafe { allocator.shrink(original, old_layout, new_layout) }.unwrap();
+
+    assert_eq!(shrunk.cast::<u8>().as_ptr().addr() % 2, 0);
+    // SAFETY: the one-byte realigning shrink preserves the initialized byte.
+    assert_eq!(unsafe { shrunk.cast::<u8>().as_ptr().read() }, 0xA7);
+    // SAFETY: both remaining allocations came from this allocator with their
+    // matching layouts.
+    unsafe {
+        allocator.deallocate(shrunk.cast(), new_layout);
+        allocator.deallocate(barrier.cast(), barrier_layout);
+    }
+}
+
+#[test]
+fn allocator_blocked_growth_relocates_before_extending() {
+    use std::alloc::Layout;
+
+    let arena = LocalArena::new();
+    let allocator = &arena;
+    let old_layout = Layout::from_size_align(8, 1).unwrap();
+    let new_layout = Layout::from_size_align(16, 1).unwrap();
+
+    let original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    let blocker = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    // SAFETY: both pointers own eight writable bytes.
+    unsafe {
+        original.as_ptr().write_bytes(0x31, old_layout.size());
+        blocker.as_ptr().write_bytes(0x42, old_layout.size());
+    }
+    // SAFETY: `original` owns `old_layout`, and `new_layout` is larger.
+    let grown = unsafe { allocator.grow(original, old_layout, new_layout) }.unwrap();
+    assert_ne!(grown.cast::<u8>().as_ptr(), original.as_ptr());
+    // SAFETY: `grown` owns sixteen writable bytes.
+    let grown_bytes = unsafe { grown.as_ref() };
+    assert_eq!(&grown_bytes[..8], &[0x31; 8]);
+    // SAFETY: `grown` owns sixteen writable bytes, and the write uses its tail.
+    unsafe { grown.cast::<u8>().as_ptr().add(8).write_bytes(0x53, 8) };
+    // SAFETY: `blocker` owns all eight bytes and `grow` must not overwrite it.
+    assert_eq!(unsafe { core::slice::from_raw_parts(blocker.as_ptr(), 8) }, &[0x42; 8]);
+
+    let zeroed_original = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    let zeroed_blocker = allocator.allocate(old_layout).unwrap().cast::<u8>();
+    // SAFETY: both pointers own eight writable bytes.
+    unsafe {
+        zeroed_original.as_ptr().write_bytes(0x64, old_layout.size());
+        zeroed_blocker.as_ptr().write_bytes(0x75, old_layout.size());
+    }
+    // SAFETY: `zeroed_original` owns `old_layout`, and `new_layout` is larger.
+    let grown_zeroed = unsafe { allocator.grow_zeroed(zeroed_original, old_layout, new_layout) }.unwrap();
+    assert_ne!(grown_zeroed.cast::<u8>().as_ptr(), zeroed_original.as_ptr());
+    // SAFETY: `grow_zeroed` initializes the complete returned block.
+    let grown_zeroed_bytes = unsafe { grown_zeroed.as_ref() };
+    assert_eq!(&grown_zeroed_bytes[..8], &[0x64; 8]);
+    assert!(grown_zeroed_bytes[8..].iter().all(|byte| *byte == 0));
+    // SAFETY: `zeroed_blocker` owns all eight bytes and `grow_zeroed` must
+    // not overwrite it.
+    assert_eq!(unsafe { core::slice::from_raw_parts(zeroed_blocker.as_ptr(), 8) }, &[0x75; 8]);
+
+    // SAFETY: all allocations came from this allocator with matching layouts.
+    unsafe {
+        allocator.deallocate(grown.cast(), new_layout);
+        allocator.deallocate(blocker, old_layout);
+        allocator.deallocate(grown_zeroed.cast(), new_layout);
+        allocator.deallocate(zeroed_blocker, old_layout);
+    }
+}
+
+#[test]
 fn zeroed_growth_replaces_blocks_that_need_stricter_alignment() {
     use std::alloc::Layout;
 
@@ -841,13 +956,13 @@ mod local_zerocopy_views {
 
     use super::{FailingAllocator, LocalArena};
 
-    /// A zero-initializable type that exceeds the regular allocation alignment
+    /// A zeroed type that exceeds the regular allocation alignment
     /// cap.
     #[derive(Debug, FromZeros)]
     #[repr(C, align(65536))]
     struct OverAligned([u8; 0]);
 
-    /// A zero-initializable type that exceeds the smart-pointer alignment cap.
+    /// A zeroed type that exceeds the smart-pointer alignment cap.
     #[derive(Debug, FromZeros)]
     #[repr(C, align(32768))]
     struct SmartOverAligned([u8; 0]);

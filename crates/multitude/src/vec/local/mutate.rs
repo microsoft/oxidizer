@@ -311,11 +311,6 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
         let data_addr = self.buf.as_ptr() as usize;
         // Buffer byte size is bounded by its chunk, so this cannot overflow.
         let total_bytes = cap * elem;
-        // Oversized buffers are never at the `current` bump cursor.
-        // #[gamma::skip(cond.always_false, relational.gt_to_ge, literal.bool_flip, reason = "The current arena cannot reclaim an oversized buffer, so asking it to reclaim such a tail and returning its rejection preserves the resulting capacity")]
-        if total_bytes > self.arena.max_normal_alloc() {
-            return false;
-        }
         let end_addr = data_addr + total_bytes;
         let reclaim_bytes = (cap - target_cap) * elem;
         if reclaim(end_addr, reclaim_bytes) {

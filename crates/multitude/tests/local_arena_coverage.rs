@@ -22,7 +22,8 @@
 mod common;
 
 use core::alloc::Layout;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
+use core::mem::ManuallyDrop;
 use core::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -58,12 +59,12 @@ fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
     let wrapped_values = MacroArena::alloc_vec_from_elem(&wrapped, 7_u32, 2);
     assert_eq!(&*wrapped_values, &[7, 7]);
     let wrapped_reserved = MacroArena::alloc_vec_with_capacity::<u8>(&wrapped, 11);
-    assert_eq!(wrapped_reserved.capacity(), 11);
+    assert!(wrapped_reserved.capacity() >= 11);
 
     let empty = MacroArena::alloc_vec_from_elem(&local, 9_u32, 0);
     assert!(empty.is_empty());
     let reserved = MacroArena::alloc_vec_with_capacity::<u16>(&local, 7);
-    assert_eq!(reserved.capacity(), 7);
+    assert!(reserved.capacity() >= 7);
     let default_vec = MacroArena::alloc_vec::<u8>(&local);
     assert!(default_vec.is_empty());
     let string = MacroArena::alloc_string(&local);
@@ -71,7 +72,7 @@ fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
 }
 
 #[test]
-fn builder_rejects_invalid_ranges_and_preserves_exact_capacity() {
+fn builder_rejects_invalid_ranges_and_preserves_requested_capacity() {
     for invalid in [0, 1, 4095] {
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
@@ -93,7 +94,7 @@ fn builder_rejects_invalid_ranges_and_preserves_exact_capacity() {
     local.reset();
 
     let values = local.alloc_vec_with_capacity::<u16>(13);
-    assert_eq!(values.capacity(), 13);
+    assert!(values.capacity() >= 13);
 }
 
 #[test]
@@ -241,11 +242,26 @@ fn string_owners_cover_empty_normal_oversized_and_failure_paths() {
     _ = failing.try_alloc_str("x".repeat(8192)).unwrap_err();
 }
 
+#[cfg(feature = "stats")]
+#[test]
+fn empty_prefixed_box_refills_instead_of_ending_at_chunk_boundary() {
+    let arena = LocalArena::builder().with_capacity(65_536).max_normal_alloc(60_000).build();
+    drop(arena.alloc([0_u8; 8192]));
+
+    let prefix_bytes = size_of::<usize>();
+    let remaining = usize::try_from(arena.stats().wasted_tail_bytes).unwrap();
+    assert!(remaining > prefix_bytes);
+    drop(arena.alloc_slice_fill_with(remaining - prefix_bytes, |_| 0_u8));
+    assert_eq!(arena.stats().wasted_tail_bytes, prefix_bytes as u64);
+
+    let value = arena.try_alloc_str_box("").unwrap();
+    assert!(value.is_empty());
+    drop(value);
+}
+
 #[test]
 fn oversized_string_allocation_reports_backing_failure() {
-    let arena = LocalArena::builder_in(FailingAllocator::new(0))
-        .max_normal_alloc(4096)
-        .build();
+    let arena = LocalArena::builder_in(FailingAllocator::new(0)).max_normal_alloc(4096).build();
 
     _ = arena.try_alloc_str("x".repeat(8192)).unwrap_err();
 }
@@ -294,6 +310,15 @@ fn oversized_slices_cover_copy_clone_closure_and_iterator_refills() {
     assert_eq!(arena.alloc_slice_clone_rc(&source).len(), source.len());
     assert_eq!(arena.alloc_slice_fill_with_rc(5000, |index| index as u32).len(), 5000);
     assert_eq!(arena.alloc_slice_fill_iter_rc(0_u32..5000).len(), 5000);
+}
+
+#[test]
+fn prefixed_smart_slice_refill_reserves_every_payload_byte() {
+    let arena = LocalArena::builder().max_normal_alloc(4096).build();
+    let slice = arena.alloc_slice_fill_with_rc(200, |index| [index as u64; 4]);
+
+    assert_eq!(slice[0], [0; 4]);
+    assert_eq!(slice[199], [199; 4]);
 }
 
 #[cfg(feature = "stats")]
@@ -462,16 +487,18 @@ fn over_aligned_zero_sized_values_are_rejected_by_slice_entry_points() {
     #[derive(Clone, Copy)]
     struct Rejected([u8; 0]);
 
-    let value = Rejected([]);
+    // Pass empty slices/iterators so no 64 KiB-aligned value is placed on the
+    // stack or in a COFF static; alignment is validated before length.
+    let empty: &[Rejected] = &[];
     let arena = LocalArena::new();
-    assert!(arena.try_alloc_slice_copy([value]).is_err());
-    assert!(arena.try_alloc_slice_clone([value]).is_err());
-    assert!(arena.try_alloc_slice_fill_with(1, |_| value).is_err());
-    assert!(arena.try_alloc_slice_fill_iter([value]).is_err());
-    assert!(arena.try_alloc_slice_copy_box([value]).is_err());
-    assert!(arena.try_alloc_slice_clone_box([value]).is_err());
-    assert!(arena.try_alloc_slice_copy_rc([value]).is_err());
-    assert!(arena.try_alloc_slice_clone_rc([value]).is_err());
+    assert!(arena.try_alloc_slice_copy(empty).is_err());
+    assert!(arena.try_alloc_slice_clone(empty).is_err());
+    assert!(arena.try_alloc_slice_fill_with(0, |_| -> Rejected { unreachable!() }).is_err());
+    assert!(arena.try_alloc_slice_fill_iter(core::iter::empty::<Rejected>()).is_err());
+    assert!(arena.try_alloc_slice_copy_box(empty).is_err());
+    assert!(arena.try_alloc_slice_clone_box(empty).is_err());
+    assert!(arena.try_alloc_slice_copy_rc(empty).is_err());
+    assert!(arena.try_alloc_slice_clone_rc(empty).is_err());
 }
 
 #[cfg(feature = "stats")]
@@ -856,6 +883,91 @@ fn alloc_slice_clone_refills_normal_chunk_and_retries() {
     let source = [7_u32; 500];
     let cloned = arena.alloc_slice_clone(source);
     assert_eq!(&*cloned, &source);
+}
+
+/// Gives a deallocator one reentrant allocation through a live local arena.
+#[derive(Clone)]
+struct ReentrantSliceAllocator {
+    state: Rc<RefCell<ReentrantSliceState>>,
+}
+
+/// Controls the single callback and records that it completed.
+struct ReentrantSliceState {
+    arena: *const LocalArena<ReentrantSliceAllocator>,
+    armed: bool,
+    reentered: bool,
+}
+
+// SAFETY: allocation and deallocation forward unchanged to `Global`. The
+// callback re-enters only through the live arena pointer installed by the test.
+unsafe impl Allocator for ReentrantSliceAllocator {
+    fn allocate(&self, layout: Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, layout: Layout) {
+        // SAFETY: `ptr` and `layout` satisfy the forwarding allocator contract.
+        unsafe { Global.deallocate(ptr, layout) };
+        let arena = {
+            let mut state = self.state.borrow_mut();
+            if !state.armed {
+                return;
+            }
+            state.armed = false;
+            state.reentered = true;
+            state.arena
+        };
+        // SAFETY: the test installs the pointer while `arena` remains live.
+        let arena = unsafe { &*arena };
+        let retained = ManuallyDrop::new(arena.alloc([13_u8; 7000]));
+        assert_eq!(retained[6999], 13);
+    }
+}
+
+/// Runs one slice refill while its displaced chunk invokes the allocator.
+fn assert_reentrant_slice_refill_succeeds(operation: impl FnOnce(&LocalArena<ReentrantSliceAllocator>)) {
+    let allocator = ReentrantSliceAllocator {
+        state: Rc::new(RefCell::new(ReentrantSliceState {
+            arena: core::ptr::null(),
+            armed: false,
+            reentered: false,
+        })),
+    };
+    let arena = LocalArena::builder_in(allocator.clone())
+        .with_capacity(4096)
+        .max_normal_alloc(4096)
+        .build();
+    allocator.state.borrow_mut().arena = &raw const arena;
+    drop(arena.alloc_box([0_u8; 3000]));
+    allocator.state.borrow_mut().armed = true;
+
+    operation(&arena);
+
+    let state = allocator.state.borrow();
+    assert!(state.reentered);
+}
+
+#[test]
+fn reentrant_deallocator_allows_every_slice_refill_to_retry() {
+    #[derive(Clone, Copy)]
+    struct Cloneable(u32);
+
+    assert_reentrant_slice_refill_succeeds(|arena| {
+        let value = arena.try_alloc_slice_copy([7_u32; 500]).unwrap();
+        assert_eq!(value[499], 7);
+    });
+    assert_reentrant_slice_refill_succeeds(|arena| {
+        let value = arena.try_alloc_slice_clone([Cloneable(11); 500]).unwrap();
+        assert_eq!(value[499].0, 11);
+    });
+    assert_reentrant_slice_refill_succeeds(|arena| {
+        let value = arena.try_alloc_slice_fill_with(500, |index| index as u32).unwrap();
+        assert_eq!(value[499], 499);
+    });
+    assert_reentrant_slice_refill_succeeds(|arena| {
+        let value = arena.try_alloc_slice_fill_iter(0_u32..500).unwrap();
+        assert_eq!(value[499], 499);
+    });
 }
 
 #[cfg(feature = "stats")]

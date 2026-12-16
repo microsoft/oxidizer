@@ -94,9 +94,11 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         // A pointer aligned for the old layout also satisfies a weaker
         // alignment. A nonempty old block is required because a dangling
         // zero-sized pointer does not identify a retained chunk.
-        // #[gamma::skip(cond.always_false, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.ne_to_eq, relational.le_to_lt, literal.int_increment, expr.decrement, reason = "All these mutations disable the fast path or make it miss; the grow contract permits the allocation-copy fallback for a valid result.")]
+        // #[gamma::skip(cond.always_false, logical.and_remove_left, relational.ne_to_eq, literal.int_increment, reason = "Allocator::grow permits allocate-and-copy fallback when the in-place fast path is not selected")]
         if old_layout.size() != 0
+            // #[gamma::skip(relational.le_to_lt, reason = "Allocator::grow permits allocate-and-copy fallback when both layouts have equal alignment")]
             && new_layout.align() <= old_layout.align()
+            // #[gamma::skip(expr.decrement, reason = "Allocator::grow permits allocate-and-copy fallback when the pointer check rejects the fast path")]
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
         {
             return Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()));
@@ -123,7 +125,7 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
     }
 
     unsafe fn grow_zeroed(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, literal.int_increment, reason = "These mutations disable in-place growth or make the fast-path candidate miss; reallocating and copying is equivalent under the allocator contract.")]
+        // #[gamma::skip(logical.and_remove_left, literal.int_increment, reason = "Allocator::grow_zeroed permits allocate-and-copy fallback when the in-place fast path is not selected")]
         if old_layout.size() != 0
             && new_layout.align() <= old_layout.align()
             && self.try_grow_local_in_place(ptr.as_ptr() as usize, old_layout.size(), new_layout.size())
@@ -156,14 +158,13 @@ unsafe impl<A: Allocator + Clone> Allocator for &LocalArena<A> {
         // Keeping a larger bump block is legal: `new_layout` fits it, and
         // deallocation does not require the original size. Avoiding a fresh
         // allocation also avoids abandoning both the old and copied blocks.
-        // #[gamma::skip(cond.always_false, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, relational.ne_to_eq, relational.le_to_lt, literal.int_increment, reason = "These mutations choose the allocation-copy path instead of reuse; both satisfy the shrink contract and preserve the retained prefix.")]
+        // #[gamma::skip(cond.always_false, logical.and_remove_left, relational.ne_to_eq, literal.int_increment, relational.le_to_lt, reason = "Allocator::shrink permits allocate-and-copy fallback, or reuse of a valid aligned old pointer for a zero-sized shrink")]
         if new_layout.size() != 0 && new_layout.align() <= old_layout.align() {
             return Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()));
         }
 
         let new = self.allocate(new_layout)?;
-        // #[gamma::skip(cond.always_true, reason = "The added zero-sized u8 copy has valid aligned nonnull pointers and copies no bytes")]
-        // #[gamma::skip(literal.int_increment, reason = "Changing the zero test to one only enables an equivalent zero-byte copy for zero-sized destinations")]
+        // #[gamma::skip(cond.always_true, reason = "copy_nonoverlapping with count zero is a no-op for valid non-null aligned pointers")]
         if new_layout.size() != 0 {
             // SAFETY: the shrink contract guarantees the old block covers
             // `new_layout.size()` bytes; the allocations do not overlap.

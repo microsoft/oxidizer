@@ -295,7 +295,6 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
         // `len <= cap` is a LocalVec invariant, so this subtraction never underflows
         // and avoids the `checked_add` overflow guard on the hot fast path.
         if cap - len < other.len() {
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "A valid Rust slice has at most isize::MAX elements and the vector invariant limits len the same way, so this sum cannot overflow for a conforming slice")]
             let needed = len.checked_add(other.len()).ok_or(AllocError::CAPACITY_OVERFLOW)?;
             self.try_grow_to(grow_target(cap, needed))?;
         }

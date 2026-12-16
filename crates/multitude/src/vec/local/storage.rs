@@ -139,11 +139,9 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     fn grow_into_oversized_buffer(&mut self, new_cap: usize, refill_hint: usize, old_cap: usize) -> Result<(), AllocError> {
         // #[gamma::skip(expr.decrement, reason = "The provider rounds oversized reservations and adds alignment allowance, so one byte less still fits this request")]
         let (new_ptr, new_cap_actual) = self.arena.alloc_oversized_local_with(refill_hint, |mutator| {
-            // #[gamma::skip(cond.always_false, reason = "Using the ordinary uninitialized slice for a freezable element omits zero-copy freezing metadata, but freeze operations preserve their public behavior through the documented relocation fallback")]
             let ticket = if const { buffer_freezable::<T>() } {
                 mutator.try_alloc_freezable_slice::<T>(new_cap)
             } else {
-                // #[gamma::skip(expr.decrement, reason = "Dedicated-chunk alignment rounds this adjacent request to the same usable element capacity")]
                 mutator.try_alloc_uninit_slice::<T>(new_cap)
             };
             ticket

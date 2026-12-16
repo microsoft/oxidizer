@@ -472,10 +472,8 @@ where
                     values.try_reserve(capacity).map_err(S::Error::custom)?;
                 }
                 while let Some(value) = sequence.next_element_seed(LocalDeserializeInSeed::<T, A>::new(self.arena))? {
-                    // #[gamma::skip(cond.always_true, reason = "Vec::try_reserve(1) is a no-op whenever one free slot already exists")]
-                    // #[gamma::skip(call.replace_with_default, call_result.default, cond.always_false, cond.negate, expr.increment, reason = "The following Vec::push performs the needed growth when this explicit reserve is omitted; reserve prediction changes allocation timing and capacity, not decoded values")]
+                    // #[gamma::skip(cond.always_true, literal.int_increment, reason = "Reserving two instead of one is a permitted capacity-growth choice; Vec::try_reserve is also a no-op whenever one free slot already exists")]
                     if vec_needs_reserve(values.len(), values.capacity()) {
-                        // #[gamma::skip(try.propagate_to_unwrap, literal.int_decrement, literal.int_increment, reason = "Reserving zero, one, or two elements does not change decoded values under ordinary allocation; Vec::push performs the eventual allocation")]
                         values.try_reserve(1).map_err(S::Error::custom)?;
                     }
                     values.push(value);

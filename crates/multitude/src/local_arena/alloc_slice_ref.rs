@@ -302,17 +302,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
         };
         // A live slice has a representable byte size.
         let size = mem::size_of_val(src);
-        let mut refilled = false;
         loop {
             if let Some(u) = self.try_reserve_local_slice_with_size::<T>(len.get(), size) {
                 return Ok(u.init_copy_from_slice(src));
             }
-            debug_assert!(!refilled, "the requested slice refill did not provide enough space for a retry");
             if let Some(slice) = self.refill_or_alloc_oversized_slice_copy::<T>(src, len)? {
                 return Ok(slice);
             }
-            // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, reason = "Debug-only progress tracking flag read solely by debug_assert! to detect infinite refill loops")]
-            refilled = true;
         }
     }
 
@@ -322,8 +318,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// returns the dedicated allocation immediately.
     #[cold]
     #[inline(never)]
-    // Skipped because removing the refill side effect makes the caller's retry
-    // loop infinite.
+    // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "Returning Ok(None) removes the refill progress step, so the caller's retry loop cannot terminate")]
     fn refill_or_alloc_oversized_slice_copy<T: Copy>(&self, src: &[T], len: NonZero<usize>) -> Result<Option<&mut [T]>, AllocError> {
         debug_assert_eq!(src.len(), len.get());
         let refill_hint = worst_case_slice_payload::<T>(len.get());
@@ -380,17 +375,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // See `alloc_slice_copy_raw`. Hoisted byte size lets the reservation
         // skip the `checked_mul` overflow guard.
         let size = mem::size_of_val(src);
-        let mut refilled = false;
         loop {
             if let Some(u) = self.try_reserve_local_slice_with_size::<T>(len.get(), size) {
                 return Ok(u.init_clone_from_slice(src));
             }
-            debug_assert!(!refilled, "the requested slice refill did not provide enough space for a retry");
             if let Some(slice) = self.refill_or_alloc_oversized_slice_clone::<T>(src, len)? {
                 return Ok(slice);
             }
-            // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, reason = "Debug-only progress tracking flag read solely by debug_assert! to detect infinite refill loops")]
-            refilled = true;
         }
     }
 
@@ -404,7 +395,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
         clippy::mut_from_ref,
         reason = "internal helper hands out a fresh, disjoint arena slot per call; the returned &mut is wrapped in an owning Alloc at the public boundary"
     )]
-    // Skipped because returning without refilling makes the retry loop infinite.
+    // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "Returning Ok(None) removes the refill progress step, so the caller's retry loop cannot terminate")]
     fn refill_or_alloc_oversized_slice_clone<T: Clone>(&self, src: &[T], len: NonZero<usize>) -> Result<Option<&mut [T]>, AllocError> {
         debug_assert_eq!(src.len(), len.get());
         let refill_hint = worst_case_slice_payload::<T>(len.get());
@@ -467,15 +458,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         refill_hint: usize,
         f: F,
     ) -> Result<&mut [T], AllocError> {
-        let mut refilled = false;
         loop {
             if let Some(u) = self.try_reserve_local_slice::<T>(len.get()) {
                 return Ok(u.init_with(f));
             }
-            debug_assert!(
-                !refilled,
-                "the requested closure-filled slice refill did not provide enough space for a retry"
-            );
             // #[gamma::skip(cond.always_true, expr.decrement, expr.increment, reason = "Dedicated and normal chunks are interchangeable for a successful allocation; selecting the adjacent route only changes internal chunk accounting.")]
             if self.is_oversized(refill_hint) {
                 // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent refill hints are conservative and do not change the initialized slice.")]
@@ -490,8 +476,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
             }
             // #[gamma::skip(expr.decrement, expr.increment, reason = "The normal refill hint is a conservative placement request, so adjacent values preserve the allocation result.")]
             self.refill(refill_hint)?;
-            // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, reason = "Debug-only progress tracking flag read solely by debug_assert! to detect infinite refill loops")]
-            refilled = true;
         }
     }
 
@@ -543,15 +527,10 @@ impl<A: Allocator + Clone> LocalArena<A> {
         refill_hint: usize,
         iter: I,
     ) -> Result<&mut [T], AllocError> {
-        let mut refilled = false;
         loop {
             if let Some(u) = self.try_reserve_local_slice::<T>(len.get()) {
                 return Ok(u.init_from_iter(iter));
             }
-            debug_assert!(
-                !refilled,
-                "the requested iterator-filled slice refill did not provide enough space for a retry"
-            );
             // #[gamma::skip(cond.always_true, expr.decrement, expr.increment, reason = "Dedicated and normal chunks are interchangeable for a successful allocation; selecting the adjacent route only changes internal chunk accounting.")]
             if self.is_oversized(refill_hint) {
                 // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent refill hints are conservative and do not change the initialized slice.")]
@@ -566,8 +545,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
             }
             // #[gamma::skip(expr.decrement, expr.increment, reason = "The normal refill hint is a conservative placement request, so adjacent values preserve the allocation result.")]
             self.refill(refill_hint)?;
-            // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, reason = "Debug-only progress tracking flag read solely by debug_assert! to detect infinite refill loops")]
-            refilled = true;
         }
     }
 }

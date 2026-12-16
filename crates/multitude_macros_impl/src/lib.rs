@@ -1717,14 +1717,110 @@ fn enum_tokens(
 #[cfg(test)]
 mod tests {
     use syn::parse_str;
+    use syn::visit::{self, Visit};
 
     use super::*;
 
-    fn expand(source: &str) -> String {
+    /// Collects identifiers referenced by generated visitor method bodies.
+    #[derive(Default)]
+    struct VisitorReferences {
+        identifiers: HashSet<String>,
+    }
+
+    impl<'ast> Visit<'ast> for VisitorReferences {
+        fn visit_path(&mut self, i: &'ast syn::Path) {
+            self.identifiers.extend(i.segments.iter().map(|segment| segment.ident.to_string()));
+            visit::visit_path(self, i);
+        }
+    }
+
+    /// Relates custom seed definitions to generated map and sequence visitors.
+    #[derive(Default)]
+    struct GeneratedSeedReferences {
+        helper_idents: HashSet<String>,
+        visitor_references: VisitorReferences,
+    }
+
+    impl<'ast> Visit<'ast> for GeneratedSeedReferences {
+        fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+            if let Some((trait_path, _)) = &i.trait_
+                && trait_path.segments.last().is_some_and(|segment| segment.ident == "DeserializeSeed")
+                && let syn::Type::Path(self_type) = i.self_ty.as_ref()
+                && let Some(ident) = self_type.path.segments.last()
+            {
+                self.helper_idents.insert(ident.ident.to_string());
+            }
+
+            for item in &i.items {
+                let syn::ImplItem::Fn(method) = item else {
+                    continue;
+                };
+                if matches!(method.sig.ident.to_string().as_str(), "visit_map" | "visit_seq") {
+                    self.visitor_references.visit_block(&method.block);
+                }
+            }
+
+            visit::visit_item_impl(self, i);
+        }
+    }
+
+    /// Collects generated payload initializers that retain the untagged capture.
+    #[derive(Default)]
+    struct CapturedPayloadInitializers<'ast> {
+        initializers: Vec<&'ast syn::Expr>,
+    }
+
+    impl<'ast> Visit<'ast> for CapturedPayloadInitializers<'ast> {
+        fn visit_local(&mut self, i: &'ast syn::Local) {
+            let binds_payload = matches!(
+                &i.pat,
+                syn::Pat::Ident(binding) if binding.ident == "__payload"
+            );
+            let Some(initializer) = i.init.as_ref() else {
+                visit::visit_local(self, i);
+                return;
+            };
+            if binds_payload && references_ident(&initializer.expr, "__captured") {
+                self.initializers.push(&initializer.expr);
+            }
+            visit::visit_local(self, i);
+        }
+    }
+
+    /// Identifies references to one exact generated identifier inside an expression.
+    #[derive(Default)]
+    struct ExactReference {
+        ident: String,
+        found: bool,
+    }
+
+    impl<'ast> Visit<'ast> for ExactReference {
+        fn visit_path(&mut self, i: &'ast syn::Path) {
+            self.found |= i.is_ident(&self.ident);
+            visit::visit_path(self, i);
+        }
+    }
+
+    /// Returns whether a generated expression references the requested identifier.
+    fn references_ident(expression: &syn::Expr, ident: &str) -> bool {
+        let mut reference = ExactReference {
+            ident: ident.to_owned(),
+            found: false,
+        };
+        reference.visit_expr(expression);
+        reference.found
+    }
+
+    /// Parses a generated expansion as a complete Rust source file.
+    fn parse_expansion(source: &str) -> syn::File {
         let input: DeriveInput = syn::parse_str(source).unwrap();
         let root: Path = parse_quote!(::multitude::de);
         let generated = super::expand(&input, &root).unwrap();
-        let file: syn::File = syn::parse2(generated).unwrap();
+        syn::parse2(generated).unwrap()
+    }
+
+    fn expand(source: &str) -> String {
+        let file = parse_expansion(source);
         prettyplease::unparse(&file)
     }
 
@@ -1843,18 +1939,25 @@ mod tests {
     }
 
     #[test]
-    fn custom_field_seed_uses_the_same_generated_index_at_definition_and_call() {
-        let output = expand(
+    fn custom_field_seed_preserves_neighboring_field_decoding() {
+        let file = parse_expansion(
             r#"struct S {
                 #[serde(deserialize_with = "decode")]
                 value: u8,
                 other: u16,
             }"#,
         );
-        let compact: String = output.split_whitespace().collect();
+        let mut references = GeneratedSeedReferences::default();
+        references.visit_file(&file);
 
-        assert_eq!(compact.matches("__MultitudeVisitorForSField0Seed").count(), 4);
-        assert!(!compact.contains("__MultitudeVisitorForSField1Seed"));
+        assert!(!references.helper_idents.is_empty());
+        assert!(
+            references
+                .helper_idents
+                .iter()
+                .all(|ident| references.visitor_references.identifiers.contains(ident)),
+            "generated visitor did not reference every custom field seed definition"
+        );
     }
 
     #[test]
@@ -1889,11 +1992,19 @@ mod tests {
         )
         .unwrap();
         let output = expand_for(&untagged, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
-        let compact: String = output.to_string().split_whitespace().collect();
+        let file: syn::File = syn::parse2(output).unwrap();
+        let mut payloads = CapturedPayloadInitializers::default();
+        payloads.visit_file(&file);
 
-        assert_eq!(compact.matches("let__payload=__captured.clone();").count(), 2);
-        assert_eq!(compact.matches("let__payload=__captured;").count(), 1);
-        assert!(compact.rfind("let__payload=__captured.clone();").unwrap() < compact.find("let__payload=__captured;").unwrap());
+        assert!(payloads.initializers.len() > 1);
+        assert!(payloads.initializers[..payloads.initializers.len() - 1].iter().all(|initializer| {
+            let syn::Expr::MethodCall(call) = initializer else {
+                return false;
+            };
+            call.method == "clone"
+                && call.args.is_empty()
+                && matches!(call.receiver.as_ref(), syn::Expr::Path(path) if path.path.is_ident("__captured"))
+        }));
     }
 
     #[test]

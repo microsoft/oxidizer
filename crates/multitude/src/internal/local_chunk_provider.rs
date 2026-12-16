@@ -322,10 +322,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
                     unsafe { LocalChunk::set_next(chunk, survivors) };
                     survivors = chunk.cast::<u8>().as_ptr();
                 } else {
-                    let outstanding_before = self.bytes_outstanding.get();
                     let refund = ReservationGuard::new(|| self.release_bytes(total));
                     // SAFETY: the evicted zero-reference chunk is uniquely owned.
                     unsafe { LocalChunk::destroy(chunk) };
+                    let outstanding_before = self.bytes_outstanding.get();
                     drop(refund);
                     debug_assert_eq!(
                         self.bytes_outstanding.get(),
@@ -383,10 +383,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             if total >= minimum {
                 return Some(chunk);
             }
-            let outstanding_before = self.bytes_outstanding.get();
             let refund = ReservationGuard::new(|| self.release_bytes(total));
             // SAFETY: the below-floor entry is exclusively owned after pop.
             unsafe { LocalChunk::destroy(chunk) };
+            let outstanding_before = self.bytes_outstanding.get();
             drop(refund);
             debug_assert_eq!(
                 self.bytes_outstanding.get(),
@@ -678,8 +678,8 @@ mod tests {
             // reentrant operation completes.
             let provider = unsafe { &*provider };
             let acquired = provider
-                .acquire(1, SizeClass::ZERO)
-                .expect("the remaining cached chunk satisfies the request");
+                .acquire(1, SizeClass::new(2))
+                .expect("a fresh chunk satisfies the cache-miss request");
             self.state.borrow_mut().acquired = Some(acquired);
         }
     }

@@ -80,6 +80,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for Arena<A> {
     where
         T: 'a,
     {
+        // #[gamma::skip(expr.increment, reason = "alloc_vec_with_capacity promises at least the requested capacity")]
         self.alloc_vec_with_capacity(capacity)
     }
 
@@ -120,6 +121,7 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for LocalArena<A> {
     where
         T: 'a,
     {
+        // #[gamma::skip(expr.increment, reason = "alloc_vec_with_capacity promises at least the requested capacity")]
         self.alloc_vec_with_capacity(capacity)
     }
 
@@ -168,6 +170,7 @@ where
     where
         U: 'a,
     {
+        // #[gamma::skip(expr.increment, reason = "alloc_vec_with_capacity promises at least the requested capacity")]
         <T::Target as MacroArena<'a>>::alloc_vec_with_capacity(&**self, capacity)
     }
 

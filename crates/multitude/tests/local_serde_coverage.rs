@@ -23,6 +23,8 @@ use core::cmp::Reverse;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
+#[cfg(not(miri))]
+use std::alloc::{GlobalAlloc, Layout as StdLayout, System as StdSystem};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -42,6 +44,60 @@ use serde::de::value::{
     StringDeserializer, U64Deserializer,
 };
 use serde::de::{DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess, VariantAccess, Visitor};
+
+#[cfg(not(miri))]
+std::thread_local! {
+    static FAIL_NEXT_STANDARD_VEC_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Fails one standard allocator request so tests can observe fallible `Vec` growth.
+#[cfg(not(miri))]
+struct OneShotStandardAllocator;
+
+#[cfg(not(miri))]
+fn fail_next_standard_vec_allocation() -> bool {
+    FAIL_NEXT_STANDARD_VEC_ALLOCATION
+        .try_with(|should_fail| should_fail.replace(false))
+        .unwrap_or(false)
+}
+
+// SAFETY: successful requests retain the standard system allocator contract, and
+// rejected requests return a null pointer without owning or releasing storage.
+#[cfg(not(miri))]
+unsafe impl GlobalAlloc for OneShotStandardAllocator {
+    unsafe fn alloc(&self, layout: StdLayout) -> *mut u8 {
+        if fail_next_standard_vec_allocation() {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the caller supplies a valid nonzero allocation layout.
+        unsafe { StdSystem.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: StdLayout) -> *mut u8 {
+        if fail_next_standard_vec_allocation() {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the caller supplies a valid nonzero allocation layout.
+        unsafe { StdSystem.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: StdLayout, new_size: usize) -> *mut u8 {
+        if fail_next_standard_vec_allocation() {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the caller supplies the original layout and valid new size.
+        unsafe { StdSystem.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: StdLayout) {
+        // SAFETY: pointer and layout identify storage allocated by `StdSystem`.
+        unsafe { StdSystem.dealloc(ptr, layout) };
+    }
+}
+
+#[cfg(not(miri))]
+#[global_allocator]
+static STANDARD_ALLOCATOR: OneShotStandardAllocator = OneShotStandardAllocator;
 
 fn unlimited() -> DeserializationLimits {
     DeserializationLimits::unlimited()
@@ -609,6 +665,68 @@ unsafe impl Allocator for NeverAllocator {
     }
 }
 
+/// Supplies one value and fails the next standard allocation on the current thread.
+#[cfg(not(miri))]
+struct FailStandardVecGrowthSequence;
+
+#[cfg(not(miri))]
+impl<'de> SeqAccess<'de> for FailStandardVecGrowthSequence {
+    type Error = ValueError;
+
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: DeserializeSeed<'de>,
+    {
+        let value = seed.deserialize(serde::de::value::U8Deserializer::new(7))?;
+        FAIL_NEXT_STANDARD_VEC_ALLOCATION.with(|should_fail| should_fail.set(true));
+        Ok(Some(value))
+    }
+}
+
+#[cfg(not(miri))]
+impl<'de> Deserializer<'de> for FailStandardVecGrowthSequence {
+    type Error = ValueError;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_seq(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map struct enum identifier ignored_any
+    }
+}
+
+#[test]
+fn local_vec_incremental_reservation_failure_returns_serde_error() {
+    let arena = LocalArena::new_in(FailingAllocator::new(0));
+    let result = LocalVec::<u8, _>::deserialize_in(
+        &arena,
+        seq_visitor_deserializer::<ValueError, _>(ScriptedSequence::new([Visit::U8(1)], None)),
+    );
+
+    let error = result.unwrap_err();
+    assert!(!error.to_string().is_empty());
+}
+
+#[cfg(not(miri))]
+#[test]
+fn standard_vec_incremental_reservation_failure_returns_serde_error() {
+    let arena = LocalArena::new();
+    let result = <Vec<u8> as LocalDeserializeIn<'_, _>>::deserialize_in(&arena, FailStandardVecGrowthSequence);
+
+    assert!(!FAIL_NEXT_STANDARD_VEC_ALLOCATION.with(Cell::get));
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "memory allocation failed because the memory allocator returned an error"
+    );
+}
+
 #[test]
 fn local_and_shared_slice_visitors_handle_absent_hints_and_reservation_failure() {
     struct Elements {
@@ -962,6 +1080,70 @@ fn local_sequence_errors_preserve_failures_and_drop_initialized_array_values() {
             )))
             .is_err()
     );
+}
+
+#[cfg(feature = "serde_json")]
+#[test]
+fn local_derive_custom_decoders_and_untagged_fallback_preserve_payload() {
+    fn decode_plus_one<'de, D>(deserializer: D) -> Result<u8, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(u8::deserialize(deserializer)? + 1)
+    }
+
+    fn decode_plus_two_in<'de, A, D>(_: &'de LocalArena<A>, deserializer: D) -> Result<u8, D::Error>
+    where
+        A: Allocator + Clone,
+        D: Deserializer<'de>,
+    {
+        Ok(u8::deserialize(deserializer)? + 2)
+    }
+
+    fn consume_then_reject<'de, D>(deserializer: D) -> Result<u8, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        _ = <IgnoredAny as Deserialize>::deserialize(deserializer)?;
+        Err(serde::de::Error::custom("first variant rejected"))
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    struct CustomFields {
+        #[serde(deserialize_with = "decode_plus_one")]
+        first: u8,
+        #[multitude(deserialize_with = "decode_plus_two_in")]
+        second: u8,
+        ordinary: u8,
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(untagged)]
+    enum Fallback {
+        Rejected {
+            #[serde(deserialize_with = "consume_then_reject")]
+            value: u8,
+        },
+        Accepted {
+            value: u8,
+        },
+    }
+
+    let arena = LocalArena::new();
+    let custom = arena
+        .deserialize_json::<CustomFields, _>(r#"{"first":4,"second":5,"ordinary":6}"#)
+        .unwrap();
+    assert_eq!(
+        custom,
+        CustomFields {
+            first: 5,
+            second: 7,
+            ordinary: 6,
+        }
+    );
+
+    let fallback = arena.deserialize_json::<Fallback, _>(r#"{"value":7}"#).unwrap();
+    assert_eq!(fallback, Fallback::Accepted { value: 7 });
 }
 
 #[derive(Debug, PartialEq, Deserialize)]

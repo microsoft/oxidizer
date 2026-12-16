@@ -47,7 +47,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// chunk for empty strings, which header recovery requires.
     #[inline(always)]
     pub(in crate::local_arena) fn impl_alloc_prefixed_shared_bytes(&self, src: &[u8]) -> Result<LocalPayload<A>, AllocError> {
-        // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "The allocation also contains a nonempty usize length prefix, so small floor changes keep the empty payload interior and do not change the exposed string")]
+        // #[gamma::skip(literal.int_increment, reason = "An extra probe byte preserves the payload-address invariant and the externally visible empty string")]
         let payload_bytes = src.len().max(1);
         // #[gamma::skip(try.propagate_to_unwrap, reason = "A valid byte slice has at most isize::MAX bytes, leaving room for the one-word prefix within usize")]
         let total = PREFIX_BYTES.checked_add(payload_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
