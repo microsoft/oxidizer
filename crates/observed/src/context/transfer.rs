@@ -115,7 +115,13 @@ impl Transfer {
         self.enrichment.apply_state()
     }
 
-    pub(crate) fn apply_current_thread_borrowed<'a>(&'a self, state: &'a mut ApplyState) -> impl Sized + 'a {
+    /// Lends the captured enrichment to the current thread until the returned
+    /// guard drops.
+    ///
+    /// Unlike [`apply_current_thread`](Self::apply_current_thread), this does
+    /// not clone the captured chains: they move to the thread and move back
+    /// when the guard drops.
+    pub(crate) fn apply_current_thread_borrowed<'a>(&'a mut self, state: &'a mut ApplyState) -> impl Sized + 'a {
         ThreadBoundGuard::new(self.enrichment.apply(state))
     }
 }

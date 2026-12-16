@@ -360,6 +360,9 @@ Sink::composite([sink_a, sink_b])
 `Sink::transfer_context` snapshots the current thread's enrichment chain into a sendable `Transfer`.
 `EnrichFutureExt::attach` wraps a future so that snapshot is restored on every poll and removed again
 before the future yields, which keeps it from leaking into unrelated tasks sharing the worker thread.
+Each poll lends the captured chain heads to the thread and takes them back when the poll returns or
+unwinds. The heads move and are not cloned, so a poll does not update a reference count that every
+worker shares.
 
 **Contract.** An integration that adds entries of its own should carry them *inside* the transfer, with
 `Transfer::with_enrichment` (untargeted within the captured sink slots) or `Transfer::with_enrichment_for` (visible only to one `SinkId`,
