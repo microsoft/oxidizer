@@ -881,6 +881,15 @@ impl<T> Sender<T> {
         self.shared.is_empty()
     }
 
+    /// Returns whether a bounded channel has no room for another value.
+    ///
+    /// An unbounded channel is never full. Like [`is_empty`](Self::is_empty),
+    /// the answer can change at once when another endpoint sends or receives.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.shared.status() & STATUS_FULL != 0
+    }
+
     /// Returns the configured bound, or `None` for an unbounded channel.
     #[must_use]
     pub fn capacity(&self) -> Option<usize> {
