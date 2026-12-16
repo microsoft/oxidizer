@@ -30,7 +30,7 @@ use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
 ///
 /// The builder is not [`UnwindSafe`](core::panic::UnwindSafe) because it owns
 /// exclusive mutable arena storage. It is
-/// [`RefUnwindSafe`](core::panic::RefUnwindSafe).
+/// [`RefUnwindSafe`](core::panic::RefUnwindSafe) when the allocator provides that guarantee.
 ///
 /// # Example
 ///

@@ -259,7 +259,7 @@ impl<A: Allocator + Clone> fmt::Debug for ArenaBuilder<A> {
 
 #[cold]
 #[inline(never)]
-#[expect(clippy::panic, reason = "panicking constructor matches Arena's `panic_alloc` style")]
+#[expect(clippy::panic, reason = "panicking constructor matches Arena's allocation panic style")]
 fn panic_build() -> ! {
     panic!("multitude::ArenaBuilder::build: backing allocator failed");
 }

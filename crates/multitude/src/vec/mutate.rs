@@ -8,7 +8,7 @@ use core::ops::{Bound, RangeBounds};
 use allocator_api2::alloc::Allocator;
 
 use crate::AllocError;
-use crate::arena::{ExpectAlloc, panic_alloc};
+use crate::arena::ExpectAlloc;
 use crate::internal::arena_buf::ArenaBuf;
 use crate::vec::Vec;
 
@@ -608,9 +608,7 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     /// assert_eq!(values.capacity(), 3);
     /// ```
     pub fn reserve_exact(&mut self, additional: usize) {
-        if self.try_reserve_exact(additional).is_err() {
-            panic_alloc!();
-        }
+        self.try_reserve_exact(additional).expect_alloc();
     }
 
     /// Fallible variant of [`Self::reserve_exact`].

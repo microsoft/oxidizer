@@ -924,18 +924,6 @@ impl<T> ExpectAlloc<T> for Result<T, AllocError> {
     }
 }
 
-/// Cold panicking helper used by the panicking allocator variants.
-///
-/// Expands to `ExpectAlloc::expect_alloc` on a failed result.
-macro_rules! panic_alloc {
-    () => {{
-        $crate::arena::ExpectAlloc::expect_alloc(::core::result::Result::<(), $crate::AllocError>::Err(
-            $crate::AllocError::ALLOCATOR_FAILED,
-        ))
-    }};
-}
-pub(crate) use panic_alloc;
-
 /// Pointer wrapper that converts an [`AllocError`] to a panic. Used to
 /// wrap fallible internal alloc paths with panicking facades.
 #[cold]

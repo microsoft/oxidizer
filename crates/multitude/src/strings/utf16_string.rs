@@ -28,7 +28,7 @@ use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
 ///
 /// The builder is not [`UnwindSafe`](core::panic::UnwindSafe) because it owns
 /// exclusive mutable arena storage. It is
-/// [`RefUnwindSafe`](core::panic::RefUnwindSafe).
+/// [`RefUnwindSafe`](core::panic::RefUnwindSafe) when the allocator provides that guarantee.
 ///
 /// # Example
 ///
@@ -1564,7 +1564,8 @@ impl<'a, A: Allocator + Clone> FromIn<'a, StdBox<str>, A> for Utf16String<'a, A>
 /// Returned by [`Utf16String::drain`], it yields removed [`char`]s from both ends.
 ///
 /// A live drain is not [`UnwindSafe`](core::panic::UnwindSafe) because it owns
-/// an exclusive edit. It is [`RefUnwindSafe`](core::panic::RefUnwindSafe).
+/// an exclusive edit. It is [`RefUnwindSafe`](core::panic::RefUnwindSafe) when
+/// the allocator provides that guarantee.
 /// ```
 /// # #[cfg(feature = "utf16")]
 /// # fn main() {

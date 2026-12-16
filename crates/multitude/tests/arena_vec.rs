@@ -395,6 +395,36 @@ fn try_reserve_exact_returns_err_on_alloc_failure() {
     let _ = v.try_reserve_exact(16).unwrap_err();
 }
 
+fn panic_message(f: impl FnOnce()) -> std::string::String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
+    payload
+        .downcast_ref::<std::string::String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|&message| message.into()))
+        .unwrap()
+}
+
+#[test]
+fn reserve_exact_panic_reports_budget_denial_reason() {
+    let arena = Arena::builder().byte_budget(0).build();
+    let mut values = arena.alloc_vec::<u8>();
+
+    let message = panic_message(|| values.reserve_exact(1));
+
+    assert!(message.contains("the arena's configured byte budget prevented allocation"));
+}
+
+#[test]
+fn reserve_exact_panic_reports_capacity_overflow_reason() {
+    let arena = Arena::new();
+    let mut values = arena.alloc_vec();
+    values.push(1_u8);
+
+    let message = panic_message(|| values.reserve_exact(usize::MAX));
+
+    assert!(message.contains("the requested allocation size exceeds the addressable limit"));
+}
+
 #[test]
 fn resize_grow_and_shrink() {
     let arena = Arena::new();
