@@ -83,7 +83,7 @@ impl MioStream {
 impl fmt::Debug for MioStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
-            .field("token", &self.core.io.registration.token())
+            .field("registration", &self.core.io.registration)
             .finish_non_exhaustive()
     }
 }
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn debug_output_identifies_stream_and_registration_token() {
+    fn debug_output_identifies_stream_and_registration() {
         let (context, _driver) = manual_driver();
         let (source, _peer) = connected_mio_stream();
         let stream = MioStream::new(context.register(source, mio::Interest::READABLE).unwrap());
@@ -299,7 +299,7 @@ mod tests {
         let output = format!("{stream:?}");
 
         assert!(output.contains("MioStream"));
-        assert!(output.contains("token"));
+        assert!(output.contains("registration"));
     }
 
     #[test]
