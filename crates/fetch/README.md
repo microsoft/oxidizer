@@ -762,7 +762,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbxS7WNOFsT2cb6ACwkd-Nw54bvOqv2896L9kblYHH0Qt1Wo9hZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbxS7WNOFsT2cb6ACwkd-Nw54bvOqv2896L9kblYHH0Qt1Wo9hZIOCZWZldGNoZjAuMjMuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJtdGVtcGxhdGVkX3VyaWUwLjguMA
  [__link0]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.0/fetch/?search=HttpClient::put
