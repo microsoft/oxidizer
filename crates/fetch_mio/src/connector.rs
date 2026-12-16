@@ -326,8 +326,8 @@ fn blocking_join_error(error: JoinError) -> HttpError {
 /// The first unique address selects the leading family. Ref:
 /// `docs/implementation.md`, "Name resolution, address ordering, and
 /// deterministic failure identity".
-fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
-    if addresses.len() <= 1 {
+fn order_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    if address_ordering_is_unnecessary(addresses.len()) {
         return addresses;
     }
 
@@ -341,21 +341,26 @@ fn order_addresses(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     let prefer_ipv6 = unique.first().is_some_and(SocketAddr::is_ipv6);
     let mut ipv4 = unique.iter().copied().filter(SocketAddr::is_ipv4);
     let mut ipv6 = unique.iter().copied().filter(SocketAddr::is_ipv6);
-    addresses.clear();
+    let mut ordered = Vec::with_capacity(unique.len());
 
-    while addresses.len() < unique.len() {
-        let before = addresses.len();
+    while ordered.len() < unique.len() {
+        let before = ordered.len();
         let first = if prefer_ipv6 { ipv6.next() } else { ipv4.next() };
         let second = if prefer_ipv6 { ipv4.next() } else { ipv6.next() };
-        addresses.extend(first);
-        addresses.extend(second);
+        ordered.extend(first);
+        ordered.extend(second);
         debug_assert!(
-            addresses.len() > before,
+            ordered.len() > before,
             "the disjoint IPv4 and IPv6 iterators must contain an address while unique addresses remain unordered"
         );
     }
 
-    addresses
+    ordered
+}
+
+/// Reports whether an address list cannot be deduplicated or reordered.
+const fn address_ordering_is_unnecessary(address_count: usize) -> bool {
+    address_count <= 1
 }
 
 /// Races resolved addresses with staggered Happy Eyeballs attempts.
@@ -406,7 +411,7 @@ where
             launch(&mut attempts, next, addresses[next], dialer);
             next += 1;
             // The completed delay needs replacement only when another address remains.
-            // #[gamma::skip(cond.always_true, cond.always_false, cond.negate, reason = "The helper's remaining-address boundary is tested directly, and both launch triggers share this transition.")]
+            // #[gamma::skip(cond.always_true, expr.increment, reason = "Arming one extra unused trailing delay timer after the final launch has no observable effect in race_connections.")]
             if has_unlaunched_addresses(next, addresses.len()) {
                 // #[gamma::skip(stmt.delete_assign, reason = "The controlled Delay has already completed, and its subsequent poll recreates the same launch boundary as replacing it.")]
                 delay = clock.delay(HAPPY_EYEBALLS_DELAY);
@@ -576,30 +581,22 @@ fn apply_buffer_options(stream: &TcpStream, options: SocketOptions) -> std::resu
     let stream = SockRef::from(stream);
     apply_buffer_options_with(
         options,
-        |size| {
-            stream
-                .set_recv_buffer_size(size)
-                .map_err(|error| SocketOptionFailure::receive_buffer_size(size, error))
-        },
-        |size| {
-            stream
-                .set_send_buffer_size(size)
-                .map_err(|error| SocketOptionFailure::send_buffer_size(size, error))
-        },
+        |size| stream.set_recv_buffer_size(size),
+        |size| stream.set_send_buffer_size(size),
     )
 }
 
 /// Applies configured buffer sizes through injected operations.
-fn apply_buffer_options_with<E>(
+fn apply_buffer_options_with(
     options: SocketOptions,
-    set_recv: impl FnOnce(usize) -> std::result::Result<(), E>,
-    set_send: impl FnOnce(usize) -> std::result::Result<(), E>,
-) -> std::result::Result<(), E> {
+    set_recv: impl FnOnce(usize) -> io::Result<()>,
+    set_send: impl FnOnce(usize) -> io::Result<()>,
+) -> std::result::Result<(), SocketOptionFailure> {
     if let Some(size) = options.receive_buffer_size {
-        set_recv(size as usize)?;
+        set_recv(size as usize).map_err(|error| SocketOptionFailure::receive_buffer_size(size as usize, error))?;
     }
     if let Some(size) = options.send_buffer_size {
-        set_send(size as usize)?;
+        set_send(size as usize).map_err(|error| SocketOptionFailure::send_buffer_size(size as usize, error))?;
     }
     Ok(())
 }
@@ -857,12 +854,14 @@ pub mod benchmark {
         }
 
         pub(crate) fn addresses(self) -> Vec<SocketAddr> {
+            // #[gamma::skip(collection.reverse_array, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, reason = "In-memory benchmark scripts index attempts by launch order, not by the documentation address value.")]
             let first = SocketAddr::from(([192, 0, 2, 1], 443));
             if matches!(self, Self::OneAddress) {
                 vec![first]
             } else {
-                // #[gamma::skip(collection.reverse_array, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, reason = "Documentation addresses and their port provide scenario labels; changing one numeric component remains behaviorally equivalent for the in-memory benchmark.")]
+                // #[gamma::skip(collection.reverse_array, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, reason = "In-memory benchmark scripts index attempts by launch order, not by the documentation address value.")]
                 let second = SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 443));
+                // #[gamma::skip(collection.reverse_vec, reason = "In-memory benchmark scripts index attempts by launch order, not by the socket address value.")]
                 vec![first, second]
             }
         }
@@ -1083,12 +1082,12 @@ pub mod benchmark {
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    // #[gamma::skip(parameter.default_shadow, reason = "The overflow helper is reachable only when benchmark scripts and scenario addresses disagree, in which case its panic is diagnostic.")]
     #[expect(
         clippy::panic,
         reason = "benchmark scripts fail fast when connector launches exceed the scenario definition"
     )]
     /// Reports a launch that exceeds the scenario script.
+    // #[gamma::skip(parameter.default_shadow, reason = "The overflow helper is reachable only when benchmark scripts and scenario addresses disagree, in which case its panic is diagnostic.")]
     fn script_overflow(script_count: usize, index: usize, address: SocketAddr) -> ! {
         panic!("the scenario contains only {script_count} scripts and cannot launch attempt {index} for {address}")
     }
@@ -1235,6 +1234,22 @@ mod tests {
     }
 
     #[test]
+    fn address_order_returns_singleton_in_place() {
+        let address = "192.0.2.1:443".parse().unwrap();
+        let input = vec![address];
+        let pointer = input.as_ptr();
+
+        assert!(address_ordering_is_unnecessary(0));
+        assert!(address_ordering_is_unnecessary(1));
+        assert!(!address_ordering_is_unnecessary(2));
+
+        let output = order_addresses(input);
+
+        assert_eq!(output.as_ptr(), pointer);
+        assert_eq!(output, vec![address]);
+    }
+
+    #[test]
     fn stagger_timer_requires_an_unlaunched_address() {
         assert!(!has_unlaunched_addresses(0, 0));
         assert!(!has_unlaunched_addresses(1, 1));
@@ -1318,6 +1333,24 @@ mod tests {
             [Poll::Ready(Ok(()))],
             repeat_with(|| ConnectStep::Retry)
                 .take(usize::from(MAX_INTERRUPT_RETRIES))
+                .chain(once(ConnectStep::Ready)),
+        );
+
+        assert!(matches!(
+            poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
+        socket.assert_exhausted();
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn wait_resets_interrupted_retry_budget() {
+        let socket = ScriptedConnectSocket::new(
+            [Poll::Ready(Ok(())), Poll::Ready(Ok(()))],
+            [ConnectStep::Retry, ConnectStep::Wait]
+                .into_iter()
+                .chain(repeat_with(|| ConnectStep::Retry).take(usize::from(MAX_INTERRUPT_RETRIES)))
                 .chain(once(ConnectStep::Ready)),
         );
 
@@ -1481,7 +1514,7 @@ mod tests {
             options,
             |size| {
                 assert_eq!(size, 8_192);
-                Err(SocketOptionFailure::receive_buffer_size(size, receive_error))
+                Err(receive_error)
             },
             |_| panic!("send option must not run after receive option failure"),
         )
@@ -1502,7 +1535,7 @@ mod tests {
             },
             |size| {
                 assert_eq!(size, 16_384);
-                Err(SocketOptionFailure::send_buffer_size(size, send_error))
+                Err(send_error)
             },
         )
         .unwrap_err();
@@ -1563,6 +1596,18 @@ mod tests {
         let error = future.as_mut().await.unwrap_err();
         assert_eq!(error.phase(), &AttemptPhase::Registration);
         drop((listener, context));
+    }
+
+    #[test]
+    #[should_panic(expected = "MioConnectFuture was polled after it returned Ready")]
+    fn completed_mio_connect_future_panics_on_another_poll() {
+        let mut future = Box::pin(MioConnectFuture {
+            address: "192.0.2.1:443".parse().unwrap(),
+            options: SocketOptions::default(),
+            state: MioConnectState::Done,
+        });
+
+        _ = poll(future.as_mut());
     }
 
     #[test]
@@ -1818,6 +1863,34 @@ mod tests {
         assert_eq!(
             representative.source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
             io::ErrorKind::NetworkUnreachable
+        );
+    }
+
+    #[test]
+    fn immediate_launch_loop_failures_preserve_attempt_order() {
+        let dialer = ScriptedDialer::new(vec![
+            AttemptScript::Failure(AttemptPhase::Registration, io::ErrorKind::BrokenPipe),
+            AttemptScript::Failure(AttemptPhase::Connect, io::ErrorKind::ConnectionRefused),
+        ]);
+
+        let error = race_connections(&ClockControl::new().to_clock(), resolved(addresses()), &dialer)
+            .unwrap_ready()
+            .unwrap_err();
+        let aggregate = error.source().unwrap().downcast_ref::<ConnectFailures>().unwrap();
+        let failures = aggregate.failures();
+
+        assert_eq!(failures.len(), 2);
+        // The aggregate must retain the launch-loop failure, not only the
+        // terminal attempt consumed after the loop finishes.
+        assert_eq!(failures[0].phase(), &AttemptPhase::Registration);
+        assert_eq!(
+            failures[0].source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(failures[1].phase(), &AttemptPhase::Connect);
+        assert_eq!(
+            failures[1].source().unwrap().downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::ConnectionRefused
         );
     }
 
