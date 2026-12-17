@@ -143,10 +143,11 @@
 //!
 //! # Type erasure
 //!
-//! [`Box<T>`], [`Arc<T>`], and [`Rc<T>`] are generic over `T: ?Sized`, so they can
-//! hold an unsized value — a trait object or a slice — while the value stays in
-//! its pool slot. A sized handle is converted with [`Box::unsize`] /
-//! [`Arc::unsize`] / [`Rc::unsize`], which take a compiler-checked
+//! [`Box<T>`], [`LocalBox<T>`], [`Arc<T>`], [`Rc<T>`], and [`LocalRc<T>`] are
+//! generic over `T: ?Sized`, so they can hold an unsized value — a trait object
+//! or a slice — while the value stays in its pool slot. A sized handle is
+//! converted with [`Box::unsize`] / [`LocalBox::unsize`] / [`Arc::unsize`] /
+//! [`Rc::unsize`] / [`LocalRc::unsize`], which take a compiler-checked
 //! [`Coercion`](https://docs.rs/plurality/latest/plurality/struct.Coercion.html)
 //! token:
 //!

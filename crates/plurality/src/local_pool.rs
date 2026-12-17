@@ -173,8 +173,9 @@ impl<T, A: Allocator> LocalPool<T, A> {
     ///
     /// The totals include chunks grown for [`LocalAlloc`] handles. They are
     /// chunk statistics, unlike [`len`](Self::len), which reports live
-    /// detached allocations.
+    /// detached allocations. Available under the `stats` crate feature.
     #[cfg(any(test, feature = "stats"))]
+    #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
     #[must_use]
     pub fn stats(&self) -> PoolStats {
         PoolStats {
@@ -184,12 +185,23 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Allocates a unique detached handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use [`try_alloc_box`](Self::try_alloc_box)
+    /// to handle capacity exhaustion and allocator failure.
     #[inline]
     pub fn alloc_box(&self, value: T) -> LocalBox<T, A> {
         self.try_alloc_box(value).unwrap_or_else(|error| allocation_failed(error))
     }
 
     /// Allocates a unique detached handle from a constructor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_box_with`](Self::try_alloc_box_with) to handle capacity
+    /// exhaustion and allocator failure.
     #[inline]
     pub fn alloc_box_with<F: FnOnce() -> T>(&self, f: F) -> LocalBox<T, A> {
         self.try_alloc_box_with(f).unwrap_or_else(|error| allocation_failed(error))
@@ -226,12 +238,23 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Allocates a shared detached handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use [`try_alloc_rc`](Self::try_alloc_rc) to
+    /// handle capacity exhaustion and allocator failure.
     #[inline]
     pub fn alloc_rc(&self, value: T) -> LocalRc<T, A> {
         self.try_alloc_rc(value).unwrap_or_else(|error| allocation_failed(error))
     }
 
     /// Allocates a shared detached handle from a constructor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_rc_with`](Self::try_alloc_rc_with) to handle capacity
+    /// exhaustion and allocator failure.
     #[inline]
     pub fn alloc_rc_with<F: FnOnce() -> T>(&self, f: F) -> LocalRc<T, A> {
         self.try_alloc_rc_with(f).unwrap_or_else(|error| allocation_failed(error))
@@ -272,6 +295,14 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Allocates and pins a shared handle before returning it.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_rc_pin`](Self::try_alloc_rc_pin) to handle capacity
+    /// exhaustion and allocator failure.
     #[inline]
     pub fn alloc_rc_pin(&self, value: T) -> Pin<LocalRc<T, A>>
     where
@@ -281,6 +312,14 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Allocates and pins a constructed shared handle.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_rc_pin_with`](Self::try_alloc_rc_pin_with) to handle
+    /// capacity exhaustion and allocator failure.
     #[inline]
     pub fn alloc_rc_pin_with<F: FnOnce() -> T>(&self, f: F) -> Pin<LocalRc<T, A>>
     where
@@ -290,6 +329,8 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Attempts to allocate and pin a shared handle.
+    ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
     ///
     /// # Errors
     ///
@@ -306,6 +347,8 @@ impl<T, A: Allocator> LocalPool<T, A> {
 
     /// Attempts to allocate and pin a constructed shared handle.
     ///
+    /// Pinning requires `A: 'static`; see [crate#pinning](crate#pinning).
+    ///
     /// # Errors
     ///
     /// Returns an error if the pool reaches a capacity limit or cannot obtain
@@ -320,12 +363,23 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Allocates a lifetime-bound unique handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use [`try_alloc`](Self::try_alloc) to
+    /// handle capacity exhaustion and allocator failure.
     #[inline]
     pub fn alloc(&self, value: T) -> LocalAlloc<'_, T, A> {
         self.try_alloc(value).unwrap_or_else(|error| allocation_failed(error))
     }
 
     /// Allocates a lifetime-bound unique handle from a constructor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_with`](Self::try_alloc_with) to handle capacity exhaustion
+    /// and allocator failure.
     #[inline]
     pub fn alloc_with<F: FnOnce() -> T>(&self, f: F) -> LocalAlloc<'_, T, A> {
         self.try_alloc_with(f).unwrap_or_else(|error| allocation_failed(error))
@@ -362,6 +416,12 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Reserves an uninitialized detached unique handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_uninit_box`](Self::try_alloc_uninit_box) to handle capacity
+    /// exhaustion and allocator failure.
     #[must_use]
     #[inline]
     pub fn alloc_uninit_box(&self) -> LocalBox<MaybeUninit<T>, A> {
@@ -384,6 +444,12 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Reserves an uninitialized shared handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_uninit_rc`](Self::try_alloc_uninit_rc) to handle capacity
+    /// exhaustion and allocator failure.
     #[must_use]
     #[inline]
     pub fn alloc_uninit_rc(&self) -> LocalRc<MaybeUninit<T>, A> {
@@ -407,6 +473,12 @@ impl<T, A: Allocator> LocalPool<T, A> {
     }
 
     /// Reserves an uninitialized lifetime-bound handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if allocation fails. Use
+    /// [`try_alloc_uninit`](Self::try_alloc_uninit) to handle capacity
+    /// exhaustion and allocator failure.
     #[must_use]
     #[inline]
     pub fn alloc_uninit(&self) -> LocalAlloc<'_, MaybeUninit<T>, A> {

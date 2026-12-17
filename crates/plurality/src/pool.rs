@@ -45,8 +45,10 @@ use crate::{Alloc, AllocError, Arc, Box, PoolBuilder, Rc, directory};
 /// Pool-reference operations must retain the pool while any pool, layout-pool,
 /// or detached handle owns a reference, and `release_pool_ref` must return
 /// [`ControlFlow::Break`] exactly when the released reference was the final
-/// reference. Chunk-count publication must let allocations observe every chunk
-/// before they use its directory entry.
+/// reference. A pool's chunk-count writes must remain confined to the
+/// single-threaded, `!Sync` allocation side. Teardown may read the final chunk
+/// count and directory entries only after `release_pool_ref` establishes the
+/// required synchronization.
 pub(crate) unsafe trait PoolCoreOps: Sized {
     /// Stores either an occupied slot's shared-handle count or a free slot's
     /// next global index; see [`SlotCell::refcount`].
@@ -120,8 +122,10 @@ pub(crate) struct LocalCore {
 //
 // Atomic pool references account for every owning pool, layout-pool, and
 // detached handle; fetch-sub returns Break only for the transition to zero and
-// acquires prior releases before teardown. Chunk counts use release publication
-// before readers use the directory.
+// acquires prior releases before teardown. Pool `!Sync` confines allocation
+// and chunk-count writes to one thread. Every pool-reference release is
+// `Release`, and the final release's `Acquire` fence orders that allocation
+// side's chunk-count and directory writes before teardown.
 unsafe impl PoolCoreOps for AtomicCore {
     type SlotLink = AtomicU32;
 
@@ -242,7 +246,7 @@ unsafe impl PoolCoreOps for AtomicCore {
 
     #[inline]
     fn set_chunks_allocated(&self, count: u32) {
-        self.chunks_allocated.store(count, Release);
+        self.chunks_allocated.store(count, Relaxed);
     }
 
     #[cfg(any(test, feature = "stats"))]
@@ -1766,7 +1770,10 @@ pub(crate) unsafe fn teardown<A: Allocator, G: SlotGeometry<C::SlotLink>, C: Poo
         // at refcount zero, so no handle survives through which an allocator
         // could re-enter and publish a chunk.
         // Ref: docs/implementation/reentrancy.md.
-        let chunks = (&*inner.directory.get()).len();
+        // The Release decrement / Acquire fence pair from the final
+        // `release_pool_ref` observes this allocation-side count before
+        // teardown, so this read needs no ordering of its own.
+        let chunks = inner.core.ops.chunks_allocated() as usize;
         for i in 0..chunks {
             let chunk = (&*inner.directory.get())[i];
             // Loom's instrumented atomics must be dropped, not just freed,

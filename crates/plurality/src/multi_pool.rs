@@ -465,23 +465,31 @@ impl<A: Allocator + Clone> MultiPool<A> {
         self.with_layout_of::<T, _>(|pool| u64::from(pool.chunks_allocated()) * u64::from(pool.chunk_size()), || 0)
     }
 
-    /// Returns the configured slot ceiling for `T`'s layout if installed.
+    /// Returns the effective slot ceiling for `T`'s layout.
     ///
-    /// This does not guarantee that the layout can still be installed. A
-    /// routed pool at its [`max_layouts`](Self::max_layouts) cap rejects a new
-    /// layout.
+    /// This is [`chunk_size_of::<T>()`](Self::chunk_size_of) multiplied by
+    /// [`max_chunks_of::<T>()`](Self::max_chunks_of), after clamping. When
+    /// `max_chunks` is omitted, it is the layout's addressable slot ceiling.
+    /// Unlike [`Pool::max_capacity`](crate::Pool::max_capacity), this method
+    /// therefore never returns an unbounded value. It returns zero for an
+    /// unrepresentable layout and never creates a layout pool; a positive
+    /// result does not consult `max_layouts` and does not guarantee that an
+    /// unseen layout can be installed.
     #[must_use]
     pub fn max_capacity_of<T>(&self) -> u64 {
         let sizing = self.sizing_of::<T>();
         u64::from(sizing.max_chunks) * u64::from(sizing.chunk_size)
     }
 
-    /// Returns allocated slots for `T`'s routed layout minus its detached allocations.
+    /// Returns available allocated slots for `T`'s routed layout.
     ///
-    /// The result saturates at zero. Detached allocations of every value type
-    /// routed to the same layout contribute to the count. Lifetime-bound
-    /// [`Alloc`] handles can occupy slots included in the result, so a positive
-    /// result does not guarantee that another allocation fits.
+    /// Unseen layouts and layouts that cannot be pooled return zero without
+    /// creating a layout pool. The result saturates at zero and is approximate under concurrent
+    /// frees, matching [`Pool::available`](crate::Pool::available). Detached
+    /// allocations of every value type routed to the same layout contribute to
+    /// the count. Lifetime-bound [`Alloc`] handles can occupy slots included in
+    /// the result, so a positive result does not guarantee that another
+    /// allocation fits.
     #[must_use]
     pub fn available_of<T>(&self) -> u64 {
         self.with_layout_of::<T, _>(

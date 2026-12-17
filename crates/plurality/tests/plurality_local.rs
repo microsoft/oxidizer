@@ -11,13 +11,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomPinned;
 use std::ops::DerefMut;
-use std::panic::catch_unwind;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::{Rc as StdRc, Weak as StdWeak};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
-use plurality::{LocalAlloc, LocalBox, LocalMultiPool, LocalMultiPoolBuilder, LocalPool, LocalPoolBuilder, LocalRc, coerce};
+use plurality::{Coercion, LocalAlloc, LocalBox, LocalMultiPool, LocalMultiPoolBuilder, LocalPool, LocalPoolBuilder, LocalRc, coerce};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
 assert_not_impl_any!(LocalPool<u32>: Send, Sync);
@@ -36,6 +36,21 @@ assert_not_impl_any!(LocalBox<PhantomPinned>: DerefMut);
 struct LocalAllocator {
     allocations: StdRc<Cell<usize>>,
     deallocations: StdRc<RefCell<Vec<Layout>>>,
+}
+
+#[derive(Clone, Copy)]
+struct RejectingAllocator;
+
+// SAFETY: allocation always fails, so this allocator never hands out a pointer
+// or receives a pointer for deallocation.
+unsafe impl Allocator for RejectingAllocator {
+    fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Err(AllocError)
+    }
+
+    unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {
+        unreachable!("RejectingAllocator never returns an allocation")
+    }
 }
 
 // SAFETY: both methods preserve the layout and allocation provenance supplied by Global.
@@ -97,6 +112,22 @@ trait NumberValue {
 impl NumberValue for u32 {
     fn value(&self) -> u32 {
         *self
+    }
+}
+
+impl NumberValue for () {
+    fn value(&self) -> u32 {
+        0
+    }
+}
+
+#[repr(align(64))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OverAligned(u64);
+
+impl NumberValue for OverAligned {
+    fn value(&self) -> u32 {
+        u32::try_from(self.0).expect("test value fits in u32")
     }
 }
 
@@ -190,6 +221,67 @@ fn cloning_local_rc_does_not_create_an_allocation() {
 }
 
 #[test]
+fn local_unsizing_handles_zst_aligned_and_slice_shapes() {
+    let pool = LocalPool::new();
+    let boxed: LocalBox<dyn NumberValue> = LocalBox::unsize(pool.alloc_box(()), coerce!(dyn NumberValue));
+    let shared: LocalRc<dyn NumberValue> = LocalRc::unsize(pool.alloc_rc(()), coerce!(dyn NumberValue));
+    assert_eq!((boxed.value(), shared.value()), (0, 0));
+    drop((boxed, shared));
+    assert!(pool.is_empty());
+
+    let pool = LocalPool::new();
+    let boxed: LocalBox<dyn NumberValue> = LocalBox::unsize(pool.alloc_box(OverAligned(7)), coerce!(dyn NumberValue));
+    let shared: LocalRc<dyn NumberValue> = LocalRc::unsize(pool.alloc_rc(OverAligned(11)), coerce!(dyn NumberValue));
+    assert_eq!((boxed.value(), shared.value()), (7, 11));
+    assert_eq!(core::ptr::from_ref::<dyn NumberValue>(&*boxed).addr() % 64, 0);
+    assert_eq!(core::ptr::from_ref::<dyn NumberValue>(&*shared).addr() % 64, 0);
+    drop((boxed, shared));
+    assert!(pool.is_empty());
+
+    let pool = LocalPool::new();
+    let boxed: LocalBox<[u32]> = LocalBox::unsize(pool.alloc_box([1, 2, 3, 4]), Coercion::to_slice());
+    assert_eq!(&*boxed, &[1, 2, 3, 4]);
+    let boxed = LocalBox::into_raw(boxed);
+    // SAFETY: `boxed` came from `LocalBox::into_raw` immediately above.
+    let boxed: LocalBox<[u32]> = unsafe { LocalBox::from_raw(boxed) };
+    assert_eq!(&*boxed, &[1, 2, 3, 4]);
+    let shared: LocalRc<[u32]> = LocalRc::unsize(pool.alloc_rc([5, 6, 7, 8]), Coercion::to_slice());
+    assert_eq!(&*shared, &[5, 6, 7, 8]);
+    drop((boxed, shared));
+    assert!(pool.is_empty());
+}
+
+#[test]
+fn panicking_local_coercions_drop_values_and_reclaim_slots() {
+    fn coercion() -> Coercion<DropCounted, dyn NumberValue, impl FnOnce(*const DropCounted) -> *const dyn NumberValue> {
+        // SAFETY: this token deliberately panics before returning a pointer.
+        unsafe { Coercion::new(|_| -> *const dyn NumberValue { panic!("local coercion panic") }) }
+    }
+
+    let box_drops = StdRc::new(Cell::new(0));
+    let pool = LocalPool::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(AssertUnwindSafe(|| {
+        _ = LocalBox::unsize(pool.alloc_box(DropCounted(StdRc::clone(&box_drops))), coercion());
+    }))
+    .unwrap_err();
+    assert_eq!(box_drops.get(), 1);
+    assert_eq!(pool.len(), 0);
+    drop(pool.try_alloc_box(DropCounted(StdRc::clone(&box_drops))).unwrap());
+    assert_eq!(box_drops.get(), 2);
+
+    let rc_drops = StdRc::new(Cell::new(0));
+    let pool = LocalPool::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(AssertUnwindSafe(|| {
+        _ = LocalRc::unsize(pool.alloc_rc(DropCounted(StdRc::clone(&rc_drops))), coercion());
+    }))
+    .unwrap_err();
+    assert_eq!(rc_drops.get(), 1);
+    assert_eq!(pool.len(), 0);
+    drop(pool.try_alloc_rc(DropCounted(StdRc::clone(&rc_drops))).unwrap());
+    assert_eq!(rc_drops.get(), 2);
+}
+
+#[test]
 fn multi_pool_supports_every_local_handle_family() {
     let pool = LocalMultiPool::builder().chunk_size(2).max_layouts(2).build();
     let unique = pool.alloc_box(3_u32);
@@ -198,8 +290,7 @@ fn multi_pool_supports_every_local_handle_family() {
     assert_eq!(pool.layouts(), 2);
     assert_eq!(pool.len(), 2);
     assert_eq!((*unique, *shared, *borrowed), (3, 5, 7));
-    let error = pool.try_alloc_box([0_u8; 3]).unwrap_err();
-    assert!(error.is_capacity_exhausted());
+    assert!(pool.try_alloc_box([0_u8; 3]).unwrap_err().is_capacity_exhausted());
 }
 
 #[test]
@@ -216,6 +307,46 @@ fn local_multi_pool_reports_per_layout_capacity_contracts() {
 }
 
 #[test]
+fn local_multi_pool_alloc_covers_layout_spread_and_reclaims_slots() {
+    fn check<T: Clone + PartialEq + core::fmt::Debug>(pool: &LocalMultiPool, value: &T) {
+        let borrowed = pool.alloc(value.clone());
+        assert_eq!(&*borrowed, value);
+        let pointer = core::ptr::from_ref(&*borrowed);
+        assert!(pointer.is_aligned());
+        drop(borrowed);
+
+        let reclaimed = pool.alloc(value.clone());
+        assert_eq!(&*reclaimed, value);
+        assert_eq!(core::ptr::from_ref(&*reclaimed), pointer);
+        drop(reclaimed);
+        assert_eq!(pool.available_of::<T>(), pool.capacity_of::<T>());
+        assert_eq!(pool.len_of::<T>(), 0);
+    }
+
+    let pool = LocalMultiPool::new();
+    check(&pool, &1_u8);
+    check(&pool, &[2_u8, 3, 5]);
+    check(&pool, &7_u64);
+    check(&pool, &OverAligned(11));
+    check(&pool, &());
+    assert!(pool.is_empty());
+}
+
+#[test]
+fn borrowed_allocator_supports_local_non_pinning_allocations() {
+    let allocator = Global;
+    let pool = LocalPool::<u32>::builder().allocator(&allocator).build();
+    assert_eq!(*pool.alloc_box(1), 1);
+    assert_eq!(*pool.alloc_rc(2), 2);
+    assert_eq!(*pool.alloc(3), 3);
+
+    let pool = LocalMultiPool::builder().allocator(&allocator).build();
+    assert_eq!(*pool.alloc_box(4_u32), 4);
+    assert_eq!(*pool.alloc_rc(5_u32), 5);
+    assert_eq!(*pool.alloc(6_u32), 6);
+}
+
+#[test]
 fn non_send_allocator_and_alignment_work() {
     let allocator = LocalAllocator::default();
     let pool = LocalPool::<Aligned>::builder().allocator(allocator.clone()).build();
@@ -229,6 +360,19 @@ fn non_send_allocator_and_alignment_work() {
 
     let multi = LocalMultiPool::builder().allocator(allocator).build();
     assert_eq!(*multi.alloc_box(9_u8), 9);
+}
+
+#[test]
+fn rejecting_allocator_reports_allocator_failures_for_local_pools() {
+    let pool = LocalPool::<u32>::builder().allocator(RejectingAllocator).build();
+    let error = pool.try_alloc_box(1).unwrap_err();
+    assert!(error.is_allocator_failure());
+    assert!(!error.is_capacity_exhausted());
+
+    let pool = LocalMultiPool::builder().allocator(RejectingAllocator).build();
+    let error = pool.try_alloc_box(2_u32).unwrap_err();
+    assert!(error.is_allocator_failure());
+    assert!(!error.is_capacity_exhausted());
 }
 
 struct LocalReentryState {
@@ -298,6 +442,29 @@ fn constructor_panics_reclaim_slots() {
     let pool = LocalPool::<u32>::builder().chunk_size(1).max_chunks(1).build();
     catch_unwind(|| pool.try_alloc_box_with(|| -> u32 { panic!("constructor") })).unwrap_err();
     assert_eq!(*pool.alloc_box(1), 1);
+}
+
+#[test]
+fn each_local_constructor_reclaims_its_slot_after_panicking() {
+    let pool = LocalPool::<u32>::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(|| pool.try_alloc_with(|| -> u32 { panic!("local alloc constructor") })).unwrap_err();
+    assert_eq!(*pool.try_alloc(1).unwrap(), 1);
+
+    let pool = LocalPool::<u32>::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(|| pool.try_alloc_rc_with(|| -> u32 { panic!("local rc constructor") })).unwrap_err();
+    assert_eq!(*pool.try_alloc_rc(2).unwrap(), 2);
+
+    let pool = LocalMultiPool::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(|| pool.try_alloc_box_with(|| -> u32 { panic!("multi box constructor") })).unwrap_err();
+    assert_eq!(*pool.try_alloc_box(3).unwrap(), 3);
+
+    let pool = LocalMultiPool::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(|| pool.try_alloc_rc_with(|| -> u32 { panic!("multi rc constructor") })).unwrap_err();
+    assert_eq!(*pool.try_alloc_rc(4).unwrap(), 4);
+
+    let pool = LocalMultiPool::builder().chunk_size(1).max_chunks(1).build();
+    catch_unwind(|| pool.try_alloc_with(|| -> u32 { panic!("multi alloc constructor") })).unwrap_err();
+    assert_eq!(*pool.try_alloc(5).unwrap(), 5);
 }
 
 #[test]
@@ -583,7 +750,7 @@ fn local_handles_forward_standard_traits_and_mutable_access() {
     assert_eq!(AsRef::<u32>::as_ref(&unique), &14);
     assert_eq!(StdBorrow::<u32>::borrow(&unique), &14);
     assert_eq!(LocalBox::as_ptr(&unique).addr(), std::ptr::from_ref::<u32>(&unique).addr());
-    assert!(!format!("{unique:p}").is_empty());
+    assert_eq!(format!("{unique:p}"), format!("{:p}", LocalBox::as_ptr(&unique)));
     assert_eq!(format!("{unique}"), "14");
     assert_eq!(format!("{unique:?}"), "14");
 
@@ -612,7 +779,7 @@ fn local_handles_forward_standard_traits_and_mutable_access() {
     assert_eq!(StdBorrow::<u32>::borrow(&borrowed), &24);
     assert_eq!(format!("{borrowed}"), "24");
     assert_eq!(format!("{borrowed:?}"), "24");
-    assert!(!format!("{borrowed:p}").is_empty());
+    assert_eq!(format!("{borrowed:p}"), format!("{:p}", core::ptr::from_ref(&*borrowed)));
     assert_eq!(LocalAlloc::as_ptr(&borrowed), std::ptr::from_ref::<u32>(&borrowed));
     // SAFETY: `borrowed` owns the slot and no other reference to its value is active.
     unsafe { *LocalAlloc::as_mut_ptr(&mut borrowed) += 1 };
@@ -625,7 +792,7 @@ fn local_handles_forward_standard_traits_and_mutable_access() {
     assert_eq!(StdBorrow::<u32>::borrow(&shared), &31);
     assert_eq!(format!("{shared}"), "31");
     assert_eq!(format!("{shared:?}"), "31");
-    assert!(!format!("{shared:p}").is_empty());
+    assert_eq!(format!("{shared:p}"), format!("{:p}", core::ptr::from_ref(&*shared)));
     assert_eq!(shared, shared_equal);
     assert_eq!(shared.partial_cmp(&shared_equal), Some(Ordering::Equal));
     assert_eq!(shared.cmp(&shared_equal), Ordering::Equal);
@@ -728,10 +895,22 @@ fn local_pool_construction_introspection_debug_and_growth_work() {
     assert_eq!(fresh.max_capacity(), None);
     assert!(fresh.is_empty());
     let default = LocalPool::<u32>::default();
-    assert!(format!("{default:?}").contains("LocalPool"));
+    assert_eq!(
+        format!("{default:?}"),
+        format!(
+            "{} {{ chunk_size: 32, max_chunks: None, chunks_allocated: 0, len: 0 }}",
+            core::any::type_name_of_val(&default)
+        )
+    );
 
     let builder = LocalPool::<u32>::builder().chunk_size(3).max_chunks(3);
-    assert!(format!("{builder:?}").contains("chunk_size"));
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ chunk_size: 3, max_chunks: Some(3), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
     let pool = builder.build();
     assert_eq!(pool.chunk_size(), 4);
     assert_eq!(pool.max_chunks(), Some(3));
@@ -781,9 +960,18 @@ fn every_local_pool_allocation_entry_point_writes_and_reads_values() {
     LocalRc::get_mut(&mut shared).unwrap().write(19);
     // SAFETY: the only `LocalRc` initialized the value immediately above.
     assert_eq!(*unsafe { shared.assume_init() }, 19);
-    _ = pool.try_alloc_uninit_box().unwrap();
-    _ = pool.try_alloc_uninit().unwrap();
-    _ = pool.try_alloc_uninit_rc().unwrap();
+    let mut unique = pool.try_alloc_uninit_box().unwrap();
+    unique.write(20);
+    // SAFETY: `unique` was initialized immediately above.
+    assert_eq!(*unsafe { unique.assume_init() }, 20);
+    let mut borrowed = pool.try_alloc_uninit().unwrap();
+    borrowed.write(21);
+    // SAFETY: `borrowed` was initialized immediately above.
+    assert_eq!(*unsafe { borrowed.assume_init() }, 21);
+    let mut shared = pool.try_alloc_uninit_rc().unwrap();
+    LocalRc::get_mut(&mut shared).unwrap().write(22);
+    // SAFETY: the only `LocalRc` initialized the value immediately above.
+    assert_eq!(*unsafe { shared.assume_init() }, 22);
 }
 
 #[test]
@@ -862,8 +1050,39 @@ fn local_pool_builder_rejects_oversized_chunk_request() {
 fn local_pool_builder_rejects_capacity_and_layout_overflow() {
     type LargePayload = [u8; 1_usize << (usize::BITS as usize / 2)];
     let max_chunks = u32::try_from(u64::from(u32::MAX) / 4 + 1).unwrap();
-    _ = catch_unwind(|| LocalPool::<u32>::builder().chunk_size(3).max_chunks(max_chunks).build()).unwrap_err();
-    _ = catch_unwind(|| LocalPool::<LargePayload>::builder().chunk_size(1 << 31).build()).unwrap_err();
+    let panic = catch_unwind(|| LocalPool::<u32>::builder().chunk_size(3).max_chunks(max_chunks).build()).unwrap_err();
+    let panic = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    #[cfg(target_pointer_width = "64")]
+    let slot_ceiling = u64::from(u32::MAX);
+    #[cfg(not(target_pointer_width = "64"))]
+    let slot_ceiling = usize::MAX as u64 - 1;
+    assert_eq!(
+        panic,
+        format!(
+            "chunk_size * max_chunks exceeds the addressable slot/refcount ceiling: requested chunk_size 3, rounded chunk_size 4, max_chunks {max_chunks}, effective product {}, slot ceiling {}",
+            4_u64 * u64::from(max_chunks),
+            slot_ceiling
+        )
+    );
+
+    let panic = catch_unwind(|| LocalPool::<LargePayload>::builder().chunk_size(1 << 31).build()).unwrap_err();
+    let panic = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert_eq!(
+        panic,
+        format!(
+            "chunk layout overflow for payload type {}: effective slot stride {} bytes, effective chunk size 2147483648 slots",
+            core::any::type_name::<LargePayload>(),
+            std::mem::size_of::<LargePayload>() + 2 * std::mem::size_of::<u32>()
+        )
+    );
 }
 
 #[test]
@@ -887,10 +1106,13 @@ fn local_pool_builder_custom_allocator_and_debug_omit_allocator_state() {
         .chunk_size(2)
         .max_chunks(3)
         .allocator(NoopAllocator(123_456_789));
-    let rendered = format!("{builder:?}");
-    assert!(rendered.contains("chunk_size: 2"));
-    assert!(rendered.contains("max_chunks: Some(3)"));
-    assert!(!rendered.contains("123456789"));
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ chunk_size: 2, max_chunks: Some(3), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
 }
 
 #[test]
@@ -899,14 +1121,26 @@ fn local_multi_pool_construction_sizing_queries_debug_and_builder_work() {
     assert!(fresh.is_empty());
     assert_eq!(fresh.max_layouts(), None);
     let default = LocalMultiPool::default();
-    assert!(format!("{default:?}").contains("LocalMultiPool"));
+    assert_eq!(
+        format!("{default:?}"),
+        format!(
+            "{} {{ layouts: 0, max_layouts: None, chunks_allocated: 0, len: 0, .. }}",
+            core::any::type_name_of_val(&default)
+        )
+    );
 
     let builder = LocalMultiPool::builder()
         .chunk_bytes(8192)
         .chunk_size(3)
         .max_chunks(2)
         .max_layouts(4);
-    assert!(format!("{builder:?}").contains("LocalMultiPoolBuilder"));
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ sizing: Slots(3), max_chunks: Some(2), max_layouts: Some(4), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
     let pool = builder.build();
     assert_eq!(pool.chunk_size_of::<u64>(), 4);
     assert_eq!(pool.max_chunks_of::<u64>(), 2);
@@ -992,9 +1226,18 @@ fn every_local_multi_pool_allocation_entry_point_writes_and_reads_values() {
     LocalRc::get_mut(&mut shared).unwrap().write(19);
     // SAFETY: the only `LocalRc` initialized the value immediately above.
     assert_eq!(*unsafe { shared.assume_init() }, 19);
-    _ = pool.try_alloc_uninit_box::<u32>().unwrap();
-    _ = pool.try_alloc_uninit::<u32>().unwrap();
-    _ = pool.try_alloc_uninit_rc::<u32>().unwrap();
+    let mut unique = pool.try_alloc_uninit_box::<u32>().unwrap();
+    unique.write(20);
+    // SAFETY: `unique` was initialized immediately above.
+    assert_eq!(*unsafe { unique.assume_init() }, 20);
+    let mut borrowed = pool.try_alloc_uninit::<u32>().unwrap();
+    borrowed.write(21);
+    // SAFETY: `borrowed` was initialized immediately above.
+    assert_eq!(*unsafe { borrowed.assume_init() }, 21);
+    let mut shared = pool.try_alloc_uninit_rc::<u32>().unwrap();
+    LocalRc::get_mut(&mut shared).unwrap().write(22);
+    // SAFETY: the only `LocalRc` initialized the value immediately above.
+    assert_eq!(*unsafe { shared.assume_init() }, 22);
 }
 
 #[test]
@@ -1124,10 +1367,13 @@ fn local_multi_builder_custom_allocator_and_zero_caps_are_reported() {
         .max_chunks(0)
         .max_layouts(0)
         .allocator(RejectingAllocator(123_456_789));
-    let rendered = format!("{builder:?}");
-    assert!(rendered.contains("max_chunks: Some(0)"));
-    assert!(rendered.contains("max_layouts: Some(0)"));
-    assert!(!rendered.contains("123456789"));
+    assert_eq!(
+        format!("{builder:?}"),
+        format!(
+            "{} {{ sizing: Slots(2), max_chunks: Some(0), max_layouts: Some(0), .. }}",
+            core::any::type_name_of_val(&builder)
+        )
+    );
     let pool = builder.build();
     assert_eq!(pool.max_layouts(), Some(0));
     assert_eq!(pool.max_chunks_of::<u32>(), 0);
