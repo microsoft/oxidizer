@@ -15,6 +15,20 @@ pub(crate) struct Timestamp(
 
 impl Timestamp {
     #[cfg(test)]
+    pub(crate) fn for_test(value: Duration) -> Self {
+        #[cfg(all(any(target_os = "linux", windows), not(miri)))]
+        {
+            Self(value)
+        }
+
+        #[cfg(any(miri, not(any(target_os = "linux", windows))))]
+        {
+            let base = Instant::now();
+            Self(base.checked_add(value).expect("test timestamp offset must fit the Instant domain"))
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn for_test_pair(start: Duration, end: Duration) -> (Self, Self) {
         #[cfg(all(any(target_os = "linux", windows), not(miri)))]
         {
