@@ -133,7 +133,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover authority override selection"
+    )]
     fn native_tls_backend_prefers_exact_authority_over_host() {
         let connector = ::native_tls::TlsConnector::new().unwrap();
         let backend = NativeTlsBackend::new(
@@ -156,7 +159,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover case-insensitive host overrides"
+    )]
     fn native_tls_backend_matches_host_case_insensitively() {
         let connector = ::native_tls::TlsConnector::new().unwrap();
         let backend = NativeTlsBackend::new(
@@ -178,7 +184,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover IPv6 override keys"
+    )]
     fn native_tls_backend_preserves_ipv6_brackets_in_exact_key() {
         let connector = ::native_tls::TlsConnector::new().unwrap();
         let backend = NativeTlsBackend::new(
@@ -201,7 +210,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
+    #[cfg_attr(
+        miri,
+        ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover connector conversion"
+    )]
     fn native_tls_connector_converts_to_backend_payload() {
         let backend: NativeTlsBackend = ::native_tls::TlsConnector::new().unwrap().into();
         assert!(backend.server_name_overrides.is_empty());

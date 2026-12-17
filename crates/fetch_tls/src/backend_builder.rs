@@ -244,7 +244,6 @@ mod tests {
         }
 
         #[test]
-        #[cfg_attr(miri, ignore)]
         fn auto_without_default_backend_returns_error() {
             let defaults = TlsBackendBuilder::new();
 
@@ -257,7 +256,10 @@ mod tests {
             use super::*;
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover the default verifier"
+            )]
             fn rustls_falls_back_to_default_verifier() {
                 let tls = TlsOptions::builder_rustls().build();
                 let backend = rustls_defaults().build_backend(tls).unwrap();
@@ -265,7 +267,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover custom verification"
+            )]
             fn rustls_uses_caller_verifier_when_set() {
                 let tls = TlsOptions::builder_rustls()
                     .server_certificate_verifier(|_| Arc::new(AcceptAll))
@@ -275,7 +280,6 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
             fn rustls_without_defaults_returns_error() {
                 let tls = TlsOptions::builder_rustls().build();
                 let err = TlsBackendBuilder::new().build_backend(tls).unwrap_err();
@@ -284,7 +288,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover preconfigured clients"
+            )]
             fn preconfigured_passes_backend_through_unchanged() {
                 let config = ::rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
                     .with_safe_default_protocol_versions()
@@ -302,7 +309,10 @@ mod tests {
             use super::*;
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover backend selection"
+            )]
             fn native_tls_ignores_rustls_defaults() {
                 let tls = TlsOptions::builder_native_tls().build();
                 let backend = TlsBackendBuilder::new().build_backend(tls).unwrap();
@@ -310,7 +320,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover server-name overrides"
+            )]
             fn native_tls_preserves_server_name_overrides() {
                 let tls = TlsOptions::builder_native_tls()
                     .server_name_override("localhost:8443", "expected.example.test")
@@ -331,7 +344,10 @@ mod tests {
             use super::*;
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover automatic routing"
+            )]
             fn builder_routes_through_default_backend() {
                 let tls = TlsOptions::builder().build();
                 let backend = rustls_defaults().build_backend(tls).unwrap();
@@ -339,7 +355,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover shared option forwarding"
+            )]
             fn builder_propagates_shared_options_to_chosen_backend() {
                 let tls = TlsOptions::builder().supported_http_versions(&[Version::HTTP_2]).build();
                 let backend = TlsBackendBuilder::new().defaults_to_native_tls().build_backend(tls).unwrap();
@@ -347,14 +366,20 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover automatic promotion"
+            )]
             fn configure_rustls_auto_promotes_unselected_to_rustls() {
                 let backend = rustls_defaults().build_backend(TlsOptions::default()).unwrap();
                 assert!(matches!(backend, TlsBackend::Rustls(_)));
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "rustls backend construction initializes aws-lc-rs crypto FFI; native TLS tests cover explicit rustls defaults"
+            )]
             fn defaults_to_rustls_selects_rustls() {
                 let defaults = rustls_defaults().defaults_to_rustls();
                 let backend = defaults.build_backend(TlsOptions::default()).unwrap();
@@ -362,7 +387,6 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
             fn defaults_to_rustls_without_rustls_defaults_returns_crypto_provider_error() {
                 let defaults = TlsBackendBuilder::new().defaults_to_rustls();
                 let err = defaults.build_backend(TlsOptions::default()).unwrap_err();
@@ -371,7 +395,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover explicit native defaults"
+            )]
             fn defaults_to_native_tls_selects_native_tls() {
                 let defaults = TlsBackendBuilder::new().defaults_to_native_tls();
                 let backend = defaults.build_backend(TlsOptions::default()).unwrap();
@@ -379,7 +406,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover default override precedence"
+            )]
             fn defaults_to_native_tls_after_configure_rustls_overrides_promotion() {
                 let defaults = rustls_defaults().defaults_to_native_tls();
                 let backend = defaults.build_backend(TlsOptions::default()).unwrap();
@@ -387,7 +417,10 @@ mod tests {
             }
 
             #[test]
-            #[cfg_attr(miri, ignore)]
+            #[cfg_attr(
+                miri,
+                ignore = "native TLS connector construction calls Windows CertOpenStore; native TLS tests cover retained native defaults"
+            )]
             fn configure_rustls_after_defaults_to_native_tls_keeps_native_tls() {
                 let defaults = TlsBackendBuilder::new()
                     .defaults_to_native_tls()
