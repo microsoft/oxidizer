@@ -71,13 +71,12 @@ to name [`thread_aware`][__link18].
 ## Runtime authors: driving relocation
 
 Runtime authors create [`Thread`][__link19] values for their workers. After a runtime moves a value, the
-destination thread must call [`relocate`][__link20] on itself.
+destination thread calls [`relocate`][__link20] on itself.
 
-`destination` always describes the current thread running the callback. Calling
-[`relocate`][__link21] from a thread other than `destination` violates the trait
-contract and is a programming error that implementations may enforce with a panic. This order
-lets the callback release, create, or initialize state with the destination thread’s memory
-locality and thread-local resources.
+The caller must always provide a `destination` [`Thread`][__link21] describing the current thread and
+must not reuse the same [`Thread`][__link22] metadata on multiple threads. This order lets the callback
+release, create, or initialize state with the destination thread’s memory locality and
+thread-local resources.
 
 ## Performance, not correctness
 
@@ -91,17 +90,17 @@ coordinates cheap. They must also avoid contended synchronization and long block
 ## What the ids mean
 
 * A thread id identifies a live OS thread.
-* [`NumaNode`][__link22] identifies nearby memory. Runtimes can compare nodes only if they use the same
+* [`NumaNode`][__link23] identifies nearby memory. Runtimes can compare nodes only if they use the same
   numbering.
-* [`Owner`][__link23] identifies the runtime that owns a [`Thread`][__link24].
+* [`Owner`][__link24] identifies the runtime that owns a [`Thread`][__link25].
 
 These ids are opaque and do not have to be consecutive. Use only the coordinate that the state
 needs. Use a map instead of an indexed array for keyed state.
 
 ## Relation to `Send`
 
-[`ThreadAware`][__link25] requires [`Send`][__link26]. The runtime first sends the value to its destination thread.
-It then tells the value where it arrived. [`Send`][__link27] makes the move safe. [`ThreadAware`][__link28] adds
+[`ThreadAware`][__link26] requires [`Send`][__link27]. The runtime first sends the value to its destination thread.
+It then tells the value where it arrived. [`Send`][__link28] makes the move safe. [`ThreadAware`][__link29] adds
 only the adaptation callback.
 
 ## Provided implementations
@@ -111,13 +110,13 @@ to their values. Map keys stay unchanged.
 
 General references, sets, `Cow`, and `Arc` have no implementation. Their relocation policy is
 ambiguous or can break their invariants. The exception is `&'static str`, which cannot dangle
-and has no referent state to relocate. [`thread_aware`][__link29] provides wrappers for explicit policies.
-The `performables` crate provides a strategy-partitioned [`Arc`][__link30].
+and has no referent state to relocate. [`thread_aware`][__link30] provides wrappers for explicit policies.
+The `performables` crate provides a strategy-partitioned [`Arc`][__link31].
 
 ## Features
 
-* `std` (default): Adds runtime construction support and [`Thread::id`][__link31]. It also implements
-  [`ThreadAware`][__link32] for `HashMap`, `Path`, `PathBuf`, `SocketAddr`, `SocketAddrV4`, and
+* `std` (default): Adds runtime construction support and [`Thread::id`][__link32]. It also implements
+  [`ThreadAware`][__link33] for `HashMap`, `Path`, `PathBuf`, `SocketAddr`, `SocketAddrV4`, and
   `SocketAddrV6`.
 
 Without `std`, the crate needs `alloc` and pointer-width atomics.
@@ -128,7 +127,7 @@ Without `std`, the crate needs `alloc` and pointer-width atomics.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/thread_aware_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbAvTtGr3iGQcbEeH_dsCKbrEbhDTP5H-3r-obZ7f2v9Eyk1VhZIGCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbcUvg2BU-ME0bUHsBXIzoeE4bTaqWKtFb7SsbIftxniPQPmdhZIGCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS41
  [__link0]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
  [__link1]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
  [__link10]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
@@ -143,19 +142,20 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link19]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
  [__link2]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
  [__link20]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
- [__link21]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware::relocate
- [__link22]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=NumaNode
- [__link23]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Owner
- [__link24]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
- [__link25]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
- [__link26]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
+ [__link21]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
+ [__link22]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
+ [__link23]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=NumaNode
+ [__link24]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Owner
+ [__link25]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread
+ [__link26]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
  [__link27]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
- [__link28]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
- [__link29]: https://docs.rs/thread_aware
+ [__link28]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
+ [__link29]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
  [__link3]: https://doc.rust-lang.org/stable/std/?search=thread::Thread
- [__link30]: https://docs.rs/performables/latest/performables/arc/struct.Arc.html
- [__link31]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread::id
- [__link32]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
+ [__link30]: https://docs.rs/thread_aware
+ [__link31]: https://docs.rs/performables/latest/performables/arc/struct.Arc.html
+ [__link32]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=Thread::id
+ [__link33]: https://docs.rs/thread_aware_core/0.1.5/thread_aware_core/?search=ThreadAware
  [__link4]: https://docs.rs/thread_aware
  [__link5]: https://docs.rs/thread_aware/latest/thread_aware/derive.ThreadAware.html
  [__link6]: https://docs.rs/thread_aware/latest/thread_aware/documentation/index.html
