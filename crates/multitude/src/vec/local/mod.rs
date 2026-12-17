@@ -1,11 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(
-    clippy::return_self_not_must_use,
-    reason = "the LocalVec API mirrors the established Vec collection surface"
-)]
-
 //! LocalArena-backed growable vectors and the [`vec!`](macro@vec) macro.
 //!
 //! [`LocalVec`] is the vector entry point for [`LocalArena`](crate::LocalArena).

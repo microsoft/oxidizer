@@ -783,6 +783,7 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
     /// assert_eq!(values.as_slice(), &[1]);
     /// assert_eq!(tail.as_slice(), &[2, 3]);
     /// ```
+    #[must_use]
     pub fn split_off(&mut self, at: usize) -> Self {
         self.try_split_off(at).expect_alloc()
     }

@@ -292,7 +292,7 @@ mod utf8 {
         let arena = LocalArena::new();
         let mut text = arena.alloc_string();
         text.push_str("🦀");
-        text.split_off(1);
+        let _ = text.split_off(1);
     }
 
     #[test]

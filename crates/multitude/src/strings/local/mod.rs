@@ -3,7 +3,6 @@
 
 #![allow(
     clippy::renamed_function_params,
-    clippy::return_self_not_must_use,
     reason = "local string builders mirror the established String API"
 )]
 

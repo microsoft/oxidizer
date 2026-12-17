@@ -16,9 +16,9 @@ use crate::LocalArena;
 /// The arena borrow lasts for `'de`. This lets arena-local growable values,
 /// including `LocalString` and `LocalVec`, retain their storage directly.
 /// Consequently, `LocalDeserializeIn<'de, A>` ties `&'de LocalArena<A>` to the
-/// same lifetime as the deserializer input. When temporary input must not keep
-/// an arena-backed result alive, decode detached handles such as
-/// [`crate::LocalBox`] or [`crate::LocalRc`] instead.
+/// same lifetime as the deserializer input. When an arena-backed result must
+/// outlive temporary input, decode detached handles such as [`crate::LocalBox`]
+/// or [`crate::LocalRc`] instead.
 ///
 /// Local internally tagged, adjacently tagged, and untagged enums buffer their
 /// payloads in `LocalTaggedContent<'de>`. This capture uses global-heap `alloc`

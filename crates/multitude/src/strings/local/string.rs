@@ -599,6 +599,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// assert_eq!(value.as_str(), "hello");
     /// assert_eq!(tail.as_str(), " world");
     /// ```
+    #[must_use]
     pub fn split_off(&mut self, at: usize) -> Self {
         self.try_split_off(at).expect_alloc()
     }

@@ -95,8 +95,9 @@ fn builder_rejects_invalid_ranges_and_preserves_requested_capacity() {
 fn local_box_drops_release_tight_budget_for_multiple_refills() {
     let arena = LocalArena::builder().with_capacity(65_536).byte_budget(65_536).build();
 
-    for value in 0..20_000 {
-        drop(arena.try_alloc_box(value).unwrap());
+    // 24 x 8 KiB allocations (~192 KiB) cross three refills within the 64 KiB budget.
+    for _ in 0..24 {
+        drop(arena.try_alloc_box([0_u8; 8192]).unwrap());
     }
 }
 
@@ -901,16 +902,22 @@ fn exhaust_current_box_chunk(arena: &LocalArena<ReentrantZstAllocator>, chunk_by
     let probe = arena.alloc_box([0_u8; 3000]);
     let probe_end = probe.as_ptr().addr() + 3000;
     let chunk_base = probe.as_ptr().addr() & !(65_536 - 1);
-    let remaining = chunk_base + chunk_bytes - probe_end;
+    let mut remaining = chunk_base + chunk_bytes - probe_end;
     drop(probe);
 
-    // A ZST smart owner reserves its tag before probing a payload pointer, so
-    // leave one byte for a sized owner to consume without a final refill.
-    for _ in 1..remaining {
-        drop(arena.alloc_box(()));
+    // Drain with align-1 chunks so the remaining bytes are consumed without
+    // alignment padding or thousands of byte-at-a-time alloc/drop cycles.
+    while remaining >= 1024 {
+        drop(arena.alloc_box([0_u8; 1024]));
+        remaining -= 1024;
     }
-    if remaining != 0 {
+    while remaining >= 64 {
+        drop(arena.alloc_box([0_u8; 64]));
+        remaining -= 64;
+    }
+    while remaining > 0 {
         drop(arena.alloc_box(0_u8));
+        remaining -= 1;
     }
 }
 

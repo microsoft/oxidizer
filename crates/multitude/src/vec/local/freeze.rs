@@ -145,6 +145,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     /// let frozen = values.into_boxed_slice();
     /// assert_eq!(&*frozen, &[1, 2]);
     /// ```
+    #[must_use]
     pub fn into_boxed_slice(self) -> LocalBox<[T], A> {
         match self.try_freeze_in_place_box() {
             Ok(b) => b,
@@ -274,6 +275,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     /// let frozen = values.into_rc_slice();
     /// assert_eq!(&*frozen, &[1]);
     /// ```
+    #[must_use]
     pub fn into_rc_slice(self) -> LocalRc<[T], A> {
         match self.try_freeze_in_place_rc() {
             Ok(r) => r,
