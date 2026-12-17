@@ -55,7 +55,7 @@ impl ReadState {
             .scheduler()
             .block_on(async move |context| {
                 let connector = MioConnector::new(
-                    context.io().context::<MioContext>(&MioOptions::default()),
+                    context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
                     context.scheduler().clone(),
                     context.clock().clone(),
                     MioConnectorOptions::default(),

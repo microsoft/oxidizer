@@ -405,7 +405,7 @@ mod tests {
     #[arty::test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     async fn registration_failure_derives_recovery_from_io_source(context: arty::task::Context) {
-        let context = context.io().context::<MioContext>(&MioOptions::default());
+        let context = context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap();
         let error = context.register(FailingSource, Interest::READABLE).err().unwrap();
         let failure = AttemptFailure::from_registration("192.0.2.1:443".parse().unwrap(), error);
 

@@ -27,14 +27,16 @@
 //! use arty_mio::{MioContext, MioOptions};
 //! use fetch_mio::{MioConnector, MioConnectorOptions};
 //!
-//! fn worker_connector(context: &Context) -> MioConnector {
-//!     let io = context.io().context::<MioContext>(&MioOptions::default());
-//!     MioConnector::new(
+//! fn worker_connector(context: &Context) -> Result<MioConnector, arty::runtime::Error> {
+//!     let io = context
+//!         .io()
+//!         .context::<MioContext>(|| Ok(MioOptions::default()))?;
+//!     Ok(MioConnector::new(
 //!         io,
 //!         context.scheduler().clone(),
 //!         context.clock().clone(),
 //!         MioConnectorOptions::default(),
-//!     )
+//!     ))
 //! }
 //! ```
 //!

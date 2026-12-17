@@ -78,7 +78,9 @@ fn serve_one_request(listener: &TcpListener) -> io::Result<()> {
 /// Executes a `GET` request and returns its status and body.
 async fn request(cx: &Context, address: SocketAddr, tls: TlsBackend) -> Result<(StatusCode, String), AppError> {
     let connector = MioConnector::new(
-        cx.io().context::<MioContext>(&MioOptions::default()),
+        cx.io()
+            .context::<MioContext>(|| Ok(MioOptions::default()))
+            .into_app_err("failed to create the Mio I/O context")?,
         cx.scheduler().clone(),
         cx.clock().clone(),
         MioConnectorOptions::default(),

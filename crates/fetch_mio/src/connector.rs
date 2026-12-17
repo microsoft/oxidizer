@@ -90,13 +90,15 @@ impl MioConnector {
     /// use arty_mio::{MioContext, MioOptions};
     /// use fetch_mio::{MioConnector, MioConnectorOptions};
     ///
-    /// fn worker_connector(context: &Context) -> MioConnector {
-    ///     MioConnector::new(
-    ///         context.io().context::<MioContext>(&MioOptions::default()),
+    /// fn worker_connector(context: &Context) -> Result<MioConnector, arty::runtime::Error> {
+    ///     Ok(MioConnector::new(
+    ///         context
+    ///             .io()
+    ///             .context::<MioContext>(|| Ok(MioOptions::default()))?,
     ///         context.scheduler().clone(),
     ///         context.clock().clone(),
     ///         MioConnectorOptions::default(),
-    ///     )
+    ///     ))
     /// }
     /// ```
     #[must_use]
@@ -1557,7 +1559,7 @@ mod tests {
             .receive_buffer_size(32_768)
             .send_buffer_size(65_536);
         let connector = MioConnector::new(
-            context.io().context::<MioContext>(&MioOptions::default()),
+            context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
             context.scheduler().clone(),
             context.clock().clone(),
             MioConnectorOptions::default().socket(options),
