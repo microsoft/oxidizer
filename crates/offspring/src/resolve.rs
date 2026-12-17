@@ -136,23 +136,67 @@ fn split_windows_path(text: &str) -> Vec<String> {
 /// names the drive of `base`. For another drive, the working directory is not
 /// known, so the result is `None`.
 fn join_windows(base: &str, path: &str) -> Option<PathBuf> {
-    let is_separator = |c: char| c == '\\' || c == '/';
     let mut chars = path.chars();
     match (chars.next(), chars.next(), chars.next()) {
-        (Some(first), Some(second), _) if is_separator(first) && is_separator(second) => Some(PathBuf::from(path)),
-        (Some(first), _, _) if is_separator(first) => Some(PathBuf::from(format!("{}{path}", windows_drive(base)?))),
+        (Some(first), Some(second), _) if is_windows_separator(first) && is_windows_separator(second) => Some(PathBuf::from(path)),
+        (Some(first), _, _) if is_windows_separator(first) => {
+            let drive = windows_drive(base)?;
+            Some(if drive.starts_with(VERBATIM) {
+                join_verbatim(drive, path)
+            } else {
+                PathBuf::from(format!("{drive}{path}"))
+            })
+        }
         (Some(drive), Some(':'), third) if drive.is_ascii_alphabetic() => {
-            if third.is_some_and(is_separator) {
+            if third.is_some_and(is_windows_separator) {
                 return Some(PathBuf::from(path));
             }
             let (drive, rest) = path.split_at(2);
             let base_drive = windows_drive(base)?;
             base_drive[base_drive.len() - 2..]
                 .eq_ignore_ascii_case(drive)
-                .then(|| Path::new(base).join(rest))
+                .then(|| join_relative(base, rest))
         }
-        _ => Some(Path::new(base).join(path)),
+        _ => Some(join_relative(base, path)),
     }
+}
+
+/// The extended-length path prefix of Windows.
+const VERBATIM: &str = r"\\?\";
+
+/// Returns `true` for a path separator of Windows.
+fn is_windows_separator(c: char) -> bool {
+    c == '\\' || c == '/'
+}
+
+/// Joins a relative `path` to `base`.
+fn join_relative(base: &str, path: &str) -> PathBuf {
+    // #[gamma::skip(call.replace_with_default, call_result.default, tag = "equivalent", reason = "On a Windows host, std joins onto a verbatim base by the same rules; this branch keeps the other hosts equal, and their tests reject the mutant.")]
+    match windows_drive(base) {
+        // #[gamma::skip(match_guard.always_false, string.starts_with_to_ends_with, tag = "equivalent", reason = "On a Windows host, std joins onto a verbatim base by the same rules; this branch keeps the other hosts equal, and their tests reject the mutant.")]
+        Some(drive) if drive.starts_with(VERBATIM) => join_verbatim(base, path),
+        _ => Path::new(base).join(path),
+    }
+}
+
+/// Joins `path` to `base`, which starts with an extended-length drive such as
+/// `\\?\C:`.
+///
+/// Windows does not translate `/` or resolve `.` and `..` after this prefix,
+/// so this function does. A `..` at the root of the drive stays at the root.
+fn join_verbatim(base: &str, path: &str) -> PathBuf {
+    let (drive, rest) = base.split_at(VERBATIM.len() + 2);
+    let mut parts = Vec::new();
+    for part in rest.split(is_windows_separator).chain(path.split(is_windows_separator)) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    PathBuf::from(format!(r"{drive}\{}", parts.join(r"\")))
 }
 
 /// Returns the drive of `path`, such as `C:`, if it starts with one.
@@ -160,7 +204,7 @@ fn join_windows(base: &str, path: &str) -> Option<PathBuf> {
 /// An extended-length prefix stays with the drive, so `\\?\C:\work` gives
 /// `\\?\C:`.
 fn windows_drive(path: &str) -> Option<&str> {
-    let start = if path.starts_with(r"\\?\") { 4 } else { 0 };
+    let start = if path.starts_with(VERBATIM) { VERBATIM.len() } else { 0 };
     let bytes = path.as_bytes();
     (bytes.get(start).is_some_and(u8::is_ascii_alphabetic) && bytes.get(start + 1) == Some(&b':')).then(|| &path[..start + 2])
 }
@@ -367,11 +411,30 @@ mod tests {
             join_windows(base, r"\tools\tool.exe"),
             Some(PathBuf::from(r"\\?\C:\tools\tool.exe"))
         );
-        assert_eq!(join_windows(base, "c:tool.exe"), Some(Path::new(base).join("tool.exe")));
+        assert_eq!(join_windows(base, "c:tool.exe"), Some(PathBuf::from(r"\\?\C:\work\tool.exe")));
         assert_eq!(join_windows(base, "D:tool.exe"), None);
         // The prefix needs the backslashes and a drive after it.
         assert_eq!(windows_drive(r"\\?\UNC\srv\share"), None);
         assert_eq!(windows_drive("//?/C:/work"), None);
+    }
+
+    #[test]
+    fn windows_extended_length_base_resolves_separators_and_dots() {
+        // Windows takes the text after `\\?\` literally, so `/`, `.`, and `..`
+        // must be resolved before the path reaches it.
+        let base = r"\\?\C:\work\sub";
+        let join = |path| join_windows(base, path).map(|path| path.to_string_lossy().into_owned());
+        assert_eq!(join("/tools/./tool.exe").as_deref(), Some(r"\\?\C:\tools\tool.exe"));
+        assert_eq!(join(r"\tools\..\bin\tool.exe").as_deref(), Some(r"\\?\C:\bin\tool.exe"));
+        assert_eq!(join(r"\..\..\tool.exe").as_deref(), Some(r"\\?\C:\tool.exe"));
+        assert_eq!(join(r"\").as_deref(), Some(r"\\?\C:\"));
+        assert_eq!(join("../bin/tool.exe").as_deref(), Some(r"\\?\C:\work\bin\tool.exe"));
+        assert_eq!(join(r"C:..\tool.exe").as_deref(), Some(r"\\?\C:\work\tool.exe"));
+        // Without the prefix, Windows resolves these itself.
+        assert_eq!(
+            join_windows("C:/work", "/tools/./tool.exe"),
+            Some(PathBuf::from("C:/tools/./tool.exe"))
+        );
     }
 
     #[test]

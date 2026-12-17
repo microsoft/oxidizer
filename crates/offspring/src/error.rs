@@ -13,8 +13,9 @@ pub enum ErrorKind {
     WorkingDirectoryNotFound,
     /// The operating system did not start the child, or did not put it in a container.
     Spawn,
-    /// A wait or stop operation failed after the child started, or the rest
-    /// of the process tree could not be killed.
+    /// A thread for a stream did not start, a wait or stop operation failed
+    /// after the child started, or the rest of the process tree could not be
+    /// killed.
     Io,
     /// The timeout of the command passed before the child exited.
     TimedOut,
@@ -29,9 +30,11 @@ pub enum ErrorKind {
 /// An error from a run.
 ///
 /// The message contains the command line of the run. Secret arguments show as
-/// `***`. Errors of the kinds [`ErrorKind::TimedOut`],
-/// [`ErrorKind::Cancelled`], and [`ErrorKind::Failed`] hold the output that
-/// was captured. An [`ErrorKind::Io`] error holds no output, because the exit
+/// `***`. Errors of the kinds [`ErrorKind::TimedOut`] and
+/// [`ErrorKind::Failed`] hold the output that was captured, and so does an
+/// [`ErrorKind::Cancelled`] error when the child had started. A token that is
+/// already cancelled stops the run before the spawn, so that error holds no
+/// output. An [`ErrorKind::Io`] error holds no output, because the exit
 /// status is not known.
 #[ohno::error]
 #[display("{message}")]

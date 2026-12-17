@@ -84,8 +84,8 @@ The main types are:
   command. It has the builder methods of `Command`, which forward to them.
 - `Output` holds the exit status and the captured stdout and stderr.
 - `Captured` holds the bytes of one captured stream, inside its limits.
-- `Error` has an `ErrorKind`. A timeout, a cancellation, and a failed exit
-  also hold the partial `Output`.
+- `Error` has an `ErrorKind`. A timeout, a cancellation after the child
+  started, and a failed exit also hold the partial `Output`.
 - `CancelToken` stops a run from another thread.
 
 ## Run lifecycle
@@ -245,12 +245,15 @@ can be large or hold secrets. Read the bytes with the `Captured` accessors.
 | `Spawn` | The operating system did not start the child. |
 | `Io` | A thread for a stream did not start, a wait or stop operation failed after the spawn, or the rest of the tree could not be killed. |
 | `TimedOut` | The deadline passed. The error holds the partial `Output`. |
-| `Cancelled` | The token was cancelled. The error holds the partial `Output`. |
+| `Cancelled` | The token was cancelled. If the child had started, the error holds the partial `Output`. |
 | `Failed` | Returned by `Output::ensure_success` for a non-zero exit. |
 
 Every error message contains the redacted command line. A `Failed` error also
-contains the end of stderr. `TimedOut`, `Cancelled`, and `Failed` errors hold
-the `Output`. An `Io` error does not, because the exit status is not known.
+contains the end of stderr. `TimedOut` and `Failed` errors hold the `Output`,
+and so does a `Cancelled` error when the child had started. A token that is
+already cancelled stops the run before the spawn, and that error holds no
+`Output`. An `Io` error does not hold one either, because the exit status is
+not known.
 
 ## Testing
 
