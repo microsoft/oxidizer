@@ -1247,25 +1247,25 @@ fn every_local_multi_pool_fallible_entry_point_reports_capacity_exhaustion() {
 
     assert!(pool.try_alloc_box(1_u32).unwrap_err().is_capacity_exhausted());
     assert!(
-        pool.try_alloc_box_with(|| panic!("constructor must not run on capacity exhaustion"))
+        pool.try_alloc_box_with(|| -> u32 { panic!("constructor must not run on capacity exhaustion") })
             .unwrap_err()
             .is_capacity_exhausted()
     );
     assert!(pool.try_alloc(3_u32).unwrap_err().is_capacity_exhausted());
     assert!(
-        pool.try_alloc_with(|| panic!("constructor must not run on capacity exhaustion"))
+        pool.try_alloc_with(|| -> u32 { panic!("constructor must not run on capacity exhaustion") })
             .unwrap_err()
             .is_capacity_exhausted()
     );
     assert!(pool.try_alloc_rc(5_u32).unwrap_err().is_capacity_exhausted());
     assert!(
-        pool.try_alloc_rc_with(|| panic!("constructor must not run on capacity exhaustion"))
+        pool.try_alloc_rc_with(|| -> u32 { panic!("constructor must not run on capacity exhaustion") })
             .unwrap_err()
             .is_capacity_exhausted()
     );
     assert!(pool.try_alloc_rc_pin(7_u32).unwrap_err().is_capacity_exhausted());
     assert!(
-        pool.try_alloc_rc_pin_with(|| panic!("constructor must not run on capacity exhaustion"))
+        pool.try_alloc_rc_pin_with(|| -> u32 { panic!("constructor must not run on capacity exhaustion") })
             .unwrap_err()
             .is_capacity_exhausted()
     );
