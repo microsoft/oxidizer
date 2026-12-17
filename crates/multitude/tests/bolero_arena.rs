@@ -6,8 +6,6 @@
 //! Fixed scripts cover the unsafe lifecycle paths under Miri, while native
 //! Bolero campaigns retain corpus replay.
 
-use multitude_testing as common;
-
 mod bolero_lifecycle {
     #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
     #![allow(clippy::std_instead_of_alloc, reason = "test code uses std")]
@@ -31,9 +29,6 @@ mod bolero_lifecycle {
 
     use bolero::TypeGenerator;
     use multitude::{Arc, Arena, Box as ArenaBox};
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     /// Counter shared between the test driver and every [`Tracker`].
     /// A fresh pair is allocated per iteration so concurrent runs don't
@@ -1133,9 +1128,6 @@ mod bolero_panic_safety {
 
     use bolero::TypeGenerator;
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are feature-dependent")]
-    use crate::common;
 
     type Counter = StdArc<AtomicUsize>;
 

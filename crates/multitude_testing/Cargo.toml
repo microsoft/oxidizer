@@ -23,5 +23,7 @@ allowed_external_types = ["*"]
 [dependencies]
 allocator-api2 = { workspace = true, features = ["alloc"] }
 
+# >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
+# <<< anvil-managed: anvil-lints

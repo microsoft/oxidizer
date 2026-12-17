@@ -427,7 +427,6 @@ mod arc_borrow_coverage {
     #![allow(clippy::missing_panics_doc, reason = "test code")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::items_after_statements, reason = "test layout")]
-    #![allow(dead_code, reason = "test scaffolding may be conditionally used")]
     #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
     #![allow(clippy::collection_is_never_read, reason = "tests retain handles to keep chunks alive")]
     #![allow(clippy::cast_possible_truncation, reason = "test code: bounded test indices")]
@@ -462,7 +461,6 @@ mod arc_assume_init_slice_drops_each_element {
     #![allow(clippy::missing_panics_doc, reason = "test code")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
     #![allow(clippy::items_after_statements, reason = "test layout")]
-    #![allow(dead_code, reason = "test scaffolding may be conditionally used")]
     #![allow(clippy::large_stack_arrays, reason = "test allocations are intentional")]
     #![allow(clippy::collection_is_never_read, reason = "tests retain handles to keep chunks alive")]
     #![allow(clippy::cast_possible_truncation, reason = "test code: bounded test indices")]
@@ -483,24 +481,19 @@ mod arc_assume_init_slice_drops_each_element {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use multitude::Arena;
+    use multitude_testing::DropCounter;
 
     #[test]
     fn slice_assume_init_for_drop_type_drops_each_element() {
         // `assume_init` reinterprets the initialized slice; `Arc::drop`
         // runs each element's destructor.
-        struct D(StdArc<AtomicUsize>);
-        impl Drop for D {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         let counter = StdArc::new(AtomicUsize::new(0));
         {
             let arena = Arena::new();
-            let arc: multitude::Arc<[MaybeUninit<D>]> =
-                arena.alloc_slice_fill_with_arc(2, |_| MaybeUninit::new(D(StdArc::clone(&counter))));
+            let arc: multitude::Arc<[MaybeUninit<DropCounter>]> =
+                arena.alloc_slice_fill_with_arc(2, |_| MaybeUninit::new(DropCounter(StdArc::clone(&counter))));
             // SAFETY: both elements were initialized above.
-            let init: multitude::Arc<[D]> = unsafe { arc.assume_init() };
+            let init: multitude::Arc<[DropCounter]> = unsafe { arc.assume_init() };
             assert_eq!(init.len(), 2);
             drop(init);
         }
