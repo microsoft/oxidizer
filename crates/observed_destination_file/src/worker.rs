@@ -39,12 +39,7 @@ pub(crate) const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// a flush request.
 pub(crate) const DEFAULT_FLUSH_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
-#[cfg(not(miri))]
 const MAX_LOG_DRAIN_PER_TICK: usize = 256;
-// Miri retains the batch boundary and remaining-record behavior with a small
-// bound that keeps each interpreted worker test below the runtime-analysis budget.
-#[cfg(miri)]
-const MAX_LOG_DRAIN_PER_TICK: usize = 4;
 
 /// The automatic flush interval must be nonzero.
 #[ohno::error]

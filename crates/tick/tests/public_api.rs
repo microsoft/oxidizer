@@ -90,7 +90,7 @@ fn system_time_as_converts_to_a_supported_public_type() {
 
 #[cfg_attr(
     miri,
-    ignore = "Miri's monotonic Instant shim does not validate host wall-clock monotonicity; native and cargo careful cover the system clock"
+    ignore = "Miri's Instant::now() shim does not use the host's monotonic OS clock; native and cargo careful cover the system clock"
 )]
 #[test]
 fn simple_system_clock_is_monotonic() {
