@@ -29,7 +29,7 @@ use crate::error::{
     AttemptFailure, AttemptPhase, LABEL_DNS, LABEL_RUNTIME, LABEL_SCHEME_NOT_ALLOWED, NoSocketAddresses, SocketOptionFailure,
     UnsupportedScheme, connect_failures, io_error,
 };
-use crate::stream::registration_closed;
+use crate::stream::{readiness_error, registration_closed};
 
 /// Sets the RFC 8305 Connection Attempt Delay.
 ///
@@ -620,7 +620,7 @@ trait ConnectSocket {
 
 impl ConnectSocket for Registered<TcpStream> {
     fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Self::poll_write_ready(self, context).map(|result| result.map_err(registration_closed))
+        Self::poll_write_ready(self, context).map(|result| result.map_err(readiness_error))
     }
 
     fn check_connect(&self) -> ConnectStep {

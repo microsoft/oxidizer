@@ -9,7 +9,7 @@ use std::net::Shutdown;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use arty_mio::{Registered, RegistrationClosed};
+use arty_mio::{ReadinessError, Registered, RegistrationClosed};
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use mio::net::TcpStream;
@@ -53,9 +53,12 @@ pub(crate) unsafe trait StreamIo: Send + Unpin + 'static {
 /// half.
 ///
 /// Readiness is only a hint, and each direction is tracked independently. If an
-/// operation needs a closed registration, it reports
-/// [`io::ErrorKind::BrokenPipe`] with `RegistrationClosed` as the source. Flush
-/// and zero-capacity reads do not need registration state.
+/// operation borrows a closed registration, it reports
+/// [`io::ErrorKind::BrokenPipe`] with `RegistrationClosed` as its inner error
+/// ([`io::Error::get_ref`]). A readiness wait on a closed registration reports
+/// [`io::ErrorKind::BrokenPipe`] with `ReadinessError` as its inner error
+/// (retaining `RegistrationClosed` in its source chain). Flush and
+/// zero-capacity reads do not need registration state.
 pub struct MioStream {
     /// Drives the registered socket.
     core: StreamCore<RegisteredIo>,
@@ -253,21 +256,30 @@ unsafe impl StreamIo for RegisteredIo {
     fn poll_read_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.registration
             .poll_read_ready(context)
-            .map(|result| result.map_err(registration_closed))
+            .map(|result| result.map_err(readiness_error))
     }
 
     fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.registration
             .poll_write_ready(context)
-            .map(|result| result.map_err(registration_closed))
+            .map(|result| result.map_err(readiness_error))
     }
+}
+
+/// Maps a Mio readiness failure to `BrokenPipe`.
+///
+/// The mapped error retains the readiness failure and its source chain. Ref:
+/// `docs/implementation.md`, "Stream readiness loop, closure mapping, and
+/// buffer safety".
+pub(crate) fn readiness_error(error: ReadinessError) -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, error)
 }
 
 /// Maps a closed Mio registration to `BrokenPipe`.
 ///
-/// The mapped error retains `RegistrationClosed` as its source. Ref:
-/// `docs/implementation.md`, "Stream readiness loop, closure mapping, and
-/// buffer safety".
+/// The mapped error retains `RegistrationClosed` as its inner error
+/// (`io::Error::get_ref`). Ref: `docs/implementation.md`, "Stream readiness
+/// loop, closure mapping, and buffer safety".
 pub(crate) fn registration_closed(error: RegistrationClosed) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }
@@ -319,7 +331,14 @@ mod tests {
         arty_io_core::Driver::shutdown(driver).unwrap();
         let error = io.poll_write_ready(&mut context).unwrap_ready().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(error.get_ref().unwrap().downcast_ref::<arty_mio::RegistrationClosed>().is_some());
+        assert!(error.get_ref().unwrap().downcast_ref::<arty_mio::ReadinessError>().is_some());
+        let readiness_error = error.get_ref().unwrap().downcast_ref::<arty_mio::ReadinessError>().unwrap();
+        assert!(
+            std::error::Error::source(readiness_error)
+                .unwrap()
+                .downcast_ref::<arty_mio::RegistrationClosed>()
+                .is_some()
+        );
     }
 
     #[test]
