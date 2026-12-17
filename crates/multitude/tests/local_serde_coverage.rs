@@ -27,7 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use allocator_api2::alloc::{AllocError, Allocator};
-use common::FailingAllocator;
 use multitude::de::__local_private::LocalTaggedContent;
 use multitude::de::{
     DeserializationLimits, DeserializeIn, JsonEachError, LocalDeserializeIn, LocalDeserializeInSeed, LocalDeserializeSeed,
@@ -36,7 +35,7 @@ use multitude::de::{
 use multitude::strings::{LocalUtf16String, Utf16Str};
 use multitude::vec::LocalVec;
 use multitude::{Arena, Box as ArenaBox, LocalArena, LocalBox, LocalCow, LocalRc};
-use multitude_testing as common;
+use multitude_testing::FailingAllocator;
 use serde::Deserialize;
 use serde::de::value::{
     BoolDeserializer, BorrowedBytesDeserializer, BorrowedStrDeserializer, Error as ValueError, SeqDeserializer, StrDeserializer,

@@ -15,11 +15,9 @@ use core::cell::{Cell, RefCell};
 use core::marker::PhantomPinned;
 use core::ptr::{self, NonNull};
 use std::rc::Rc as StdRc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 use multitude::{LocalArena, LocalArenaBuilder, LocalBox, LocalRc};
-use multitude_testing as common;
 static_assertions::assert_impl_all!(LocalArenaBuilder<Global>: Unpin);
 static_assertions::assert_not_impl_any!(LocalBox<str>: Clone);
 static_assertions::assert_not_impl_any!(LocalBox<u64>: Clone);
@@ -141,25 +139,7 @@ fn over_cutover_aligned_zsts_use_oversized_chunks() {
 
 #[test]
 fn allocator_panic_rolls_back_byte_budget_reservation() {
-    #[derive(Clone)]
-    struct PanicOnceAllocator(StdRc<AtomicBool>);
-
-    // SAFETY: successful calls forward exactly to `Global`.
-    unsafe impl Allocator for PanicOnceAllocator {
-        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-            // This swap only consumes a one-shot test flag; it publishes no
-            // state that another allocation must observe.
-            assert!(!self.0.swap(false, Ordering::Relaxed), "planned allocator panic");
-            Global.allocate(layout)
-        }
-
-        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-            // SAFETY: successful allocations came from `Global` with this layout.
-            unsafe { Global.deallocate(ptr, layout) };
-        }
-    }
-
-    let allocator = PanicOnceAllocator(StdRc::new(AtomicBool::new(true)));
+    let allocator = multitude_testing::PanicOnceAllocator::new(0);
     let arena = LocalArena::builder_in(allocator).byte_budget(512).build();
     let result = std::panic::catch_unwind(|| arena.try_alloc_box(1_u8));
     _ = result.unwrap_err();
@@ -340,7 +320,7 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
         }
     }
 
-    let allocator = common::TrackingAllocator::new();
+    let allocator = multitude_testing::TrackingAllocator::new();
     let arena = LocalArena::new_in(allocator.clone());
     let count = core::cell::Cell::new(0);
     let allocation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -357,7 +337,7 @@ fn unwind_safely_releases_constructor_and_drop_paths() {
             panic!("drop");
         }
     }
-    let allocator = common::TrackingAllocator::new();
+    let allocator = multitude_testing::TrackingAllocator::new();
     let arena = LocalArena::new_in(allocator.clone());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(arena.alloc_box(Panics))));
     assert!(result.is_err());
