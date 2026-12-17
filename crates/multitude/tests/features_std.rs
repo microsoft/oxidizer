@@ -207,8 +207,11 @@ mod multitude_arena {
             "needs-drop arc fast path must install a real drop shim"
         );
     }
-    #[cfg(not(miri))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     fn alloc_slice_fill_with_arc_drop_long_succeeds() {
         #[derive(Clone)]
         struct D;

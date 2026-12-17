@@ -3,8 +3,6 @@
 
 //! Notification events use the outer object identity and live recording policy.
 
-#![cfg(not(miri))]
-
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
@@ -40,7 +38,15 @@ impl RecordingGuard {
         reason = "requires holding the recorder guard while mutating process-wide recording"
     )]
     fn enable(&self) {
-        seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(if cfg!(miri) {
+                    seismograph::recorder::EventBufferCapacity::new(64)
+                } else {
+                    seismograph::recorder::EventBufferCapacity::default()
+                }),
+        );
     }
 }
 

@@ -366,14 +366,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn from_trait_with_meta_creates_vtable_with_meta_fn() {
-        // Create a vtable using from_trait_with_meta at runtime to ensure we measure test coverage.
-        // We leak the Box to get a 'static reference, which is okay as long as Miri is not looking.
-        let vtable: &'static BlockRefVTable<TestBlock> = Box::leak(Box::new(BlockRefVTable::from_trait_with_meta()));
+        const VTABLE: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait_with_meta();
 
         // Verify that the vtable has a meta function pointer set
-        assert!(vtable.inner.meta.is_some());
+        assert!(VTABLE.inner.meta.is_some());
 
         // Create a test block with metadata
         let meta_ptr = NonNull::new(Box::into_raw(Box::new(TestBlockMeta {
@@ -389,7 +386,7 @@ mod tests {
 
         // SAFETY: block_ptr must remain valid for reads and writes until drop()
         // is called via the dynamic fns. It is - we clean it up at the end.
-        let block_ref = unsafe { BlockRef::new(block_ptr, vtable) };
+        let block_ref = unsafe { BlockRef::new(block_ptr, &VTABLE) };
 
         // Verify that meta() works correctly
         let meta = block_ref.meta().expect("Meta should be available");
@@ -405,14 +402,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn from_trait_creates_vtable_without_meta_fn() {
-        // Create a vtable using from_trait (without meta) at runtime to ensure we measure test coverage.
-        // We leak the Box to get a 'static reference, which is okay as long as Miri is not looking.
-        let vtable: &'static BlockRefVTable<TestBlock> = Box::leak(Box::new(BlockRefVTable::from_trait()));
+        const VTABLE: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait();
 
         // Verify that the vtable does NOT have a meta function pointer
-        assert!(vtable.inner.meta.is_none());
+        assert!(VTABLE.inner.meta.is_none());
 
         // Create a test block
         let block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
@@ -423,7 +417,7 @@ mod tests {
 
         // SAFETY: block_ptr must remain valid for reads and writes until drop()
         // is called via the dynamic fns. It is - we clean it up at the end.
-        let block_ref = unsafe { BlockRef::new(block_ptr, vtable) };
+        let block_ref = unsafe { BlockRef::new(block_ptr, &VTABLE) };
 
         // Verify that meta() returns None
         assert!(block_ref.meta().is_none());

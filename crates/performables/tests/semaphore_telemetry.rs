@@ -3,8 +3,6 @@
 
 //! Semaphore events use the semaphore's address and count the permits that go back.
 
-#![cfg(not(miri))]
-
 use std::pin::{Pin, pin};
 use std::sync::{Arc as StdArc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
@@ -39,7 +37,7 @@ fn record() -> RecordingGuard {
     seismograph::recorder(
         Configuration::default()
             .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
+            .event_capacity_per_thread(EventBufferCapacity::new(if cfg!(miri) { 64 } else { 1024 })),
     );
     guard
 }
