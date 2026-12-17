@@ -198,6 +198,13 @@ fn destination_registration_preserves_initialization_errors() {
     // The builder must preserve both the concrete error type and its payload.
     let error = error.downcast_ref::<InitializationError>().unwrap();
     assert_eq!(error.code, 42);
+
+    let processor_error = processor_builder()
+        .log(FailingLogDestination(InitializationError { code: 43 }))
+        .build()
+        .err()
+        .unwrap();
+    assert_eq!(processor_error.downcast_ref::<InitializationError>().unwrap().code, 43);
 }
 
 #[test]
@@ -1139,7 +1146,7 @@ fn default_seconds_histogram_view_applies_only_to_seconds_histograms() {
     built.sink().flush().unwrap();
 
     let metrics = exporter.get_finished_metrics().unwrap();
-    let find_bounds = |name: &str| -> Vec<f64> {
+    let find_histogram = |name: &str| {
         let metric = metrics
             .iter()
             .flat_map(ResourceMetrics::scope_metrics)
@@ -1149,12 +1156,21 @@ fn default_seconds_histogram_view_applies_only_to_seconds_histograms() {
         let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
             panic!("expected an f64 histogram for {name}");
         };
-        histogram.data_points().next().unwrap().bounds().collect()
+        histogram.data_points().next().unwrap()
     };
 
-    assert_eq!(find_bounds("observed.latency"), EXPECTED_SECONDS_BOUNDARIES);
-    assert_eq!(find_bounds("http.server.request.duration"), EXPECTED_SECONDS_BOUNDARIES);
-    assert_ne!(find_bounds("request.duration.ms"), EXPECTED_SECONDS_BOUNDARIES);
+    assert_eq!(
+        find_histogram("observed.latency").bounds().collect::<Vec<_>>(),
+        EXPECTED_SECONDS_BOUNDARIES
+    );
+    let http_point = find_histogram("http.server.request.duration");
+    assert_eq!(http_point.bounds().collect::<Vec<_>>(), EXPECTED_SECONDS_BOUNDARIES);
+    assert_eq!(http_point.min(), Some(0.012));
+    assert_eq!(http_point.max(), Some(0.012));
+    assert_ne!(
+        find_histogram("request.duration.ms").bounds().collect::<Vec<_>>(),
+        EXPECTED_SECONDS_BOUNDARIES
+    );
 
     let counter = metrics
         .iter()
@@ -1193,6 +1209,7 @@ fn metric_view_overrides_default_seconds_view_across_destinations() {
                 .build()
                 .ok(),
             "dropped.duration" => Stream::builder().with_aggregation(Aggregation::Drop).build().ok(),
+            "renamed.duration" => Stream::builder().with_name("renamed.duration.v2").build().ok(),
             _ => None,
         })
         .clock(tick::SimpleClock::new_frozen())
@@ -1203,6 +1220,7 @@ fn metric_view_overrides_default_seconds_view_across_destinations() {
         let meter = provider.meter("view.test");
         meter.f64_histogram("custom.duration").with_unit("s").build().record(0.5, &[]);
         meter.f64_histogram("dropped.duration").with_unit("s").build().record(0.5, &[]);
+        meter.f64_histogram("renamed.duration").with_unit("s").build().record(0.5, &[]);
         meter.f64_histogram("default.duration").with_unit("s").build().record(0.5, &[]);
     }
 
@@ -1219,6 +1237,14 @@ fn metric_view_overrides_default_seconds_view_across_destinations() {
         assert!(
             !all_metrics.iter().any(|metric| metric.name() == "dropped.duration"),
             "caller Aggregation::Drop must not be resurrected by default seconds view"
+        );
+        assert!(
+            all_metrics.iter().any(|metric| metric.name() == "renamed.duration.v2"),
+            "caller view rename must be exported"
+        );
+        assert!(
+            !all_metrics.iter().any(|metric| metric.name() == "renamed.duration"),
+            "default seconds view must not emit a duplicate unrenamed stream"
         );
 
         let bounds = |name: &str| -> Vec<f64> {

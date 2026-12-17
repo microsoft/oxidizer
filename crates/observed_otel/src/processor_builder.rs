@@ -217,7 +217,7 @@ fn assemble_processors(
     resource: Option<&Resource>,
 ) -> DestinationResult<AssembledProcessors> {
     let baseline = redaction.unwrap_or_default();
-    let mut processors: Vec<Arc<dyn EventProcessor>> = Vec::with_capacity(log_destinations.len() + metric_destinations.len());
+    let mut processors: Vec<Arc<dyn EventProcessor>> = Vec::new();
     let mut logger_providers = Vec::with_capacity(log_destinations.len());
     let mut meter_providers = Vec::with_capacity(metric_destinations.len());
 
