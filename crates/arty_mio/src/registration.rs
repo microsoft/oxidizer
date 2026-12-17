@@ -641,7 +641,6 @@ impl RegistrationEntry {
             let update = {
                 let mut inner = self.inner.lock();
                 let closed = inner.closed;
-                let owned = slot.stored_id();
                 match inner.direction_mut(direction) {
                     DirectionState::Ready => WaiterUpdate::Ready(replacement),
                     _ if closed => {
@@ -649,10 +648,10 @@ impl RegistrationEntry {
                         WaiterUpdate::Closed(replacement)
                     }
                     // #[gamma::skip(match_guard.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
-                    DirectionState::Waiting { id, waker: waiter } if *id == owned && waiter.will_wake(waker) => {
+                    DirectionState::Waiting { id, waker: waiter } if slot.owns(*id) && waiter.will_wake(waker) => {
                         WaiterUpdate::Unchanged(replacement)
                     }
-                    DirectionState::Waiting { id, waker: waiter } if *id == owned => {
+                    DirectionState::Waiting { id, waker: waiter } if slot.owns(*id) => {
                         WaiterUpdate::Replaced(Some(std::mem::replace(waiter, replacement)))
                     }
                     DirectionState::Waiting { .. } => {
@@ -708,16 +707,6 @@ impl WaiterSlot<'_> {
         match self {
             Self::Future(id) => id.is_some() && stored_id == **id,
             Self::Direct => stored_id.is_none(),
-        }
-    }
-
-    /// Returns the `DirectionState::Waiting::id` value owned by this caller,
-    /// using a sentinel `Some(0)` when an uninitialized [`ReadinessFuture`]
-    /// cannot own any existing waiter (`allocate_waiter_id` starts at `1`).
-    fn stored_id(&self) -> Option<u64> {
-        match self {
-            Self::Future(id) => Some(id.unwrap_or(0)),
-            Self::Direct => None,
         }
     }
 
@@ -1116,6 +1105,33 @@ mod tests {
 
         let result = state.poll_read(&waker);
         assert!(matches!(result, StdPoll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn overlapping_future_polls_during_waker_clone_do_not_overwrite_first_waiter() {
+        let state = StdArc::new(RegistrationEntry::default());
+        let first_woken = StdArc::new(WakeCount::default());
+        let first_waker = Waker::from(StdArc::clone(&first_woken));
+        let second_waker = clone_hook_waker({
+            let state = StdArc::clone(&state);
+            move |_| {
+                let mut first_id = None;
+                assert!(
+                    state
+                        .poll_direction(&first_waker, Direction::Read, WaiterSlot::Future(&mut first_id))
+                        .is_pending()
+                );
+            }
+        });
+
+        let mut second_id = None;
+        let result = state.poll_direction(&second_waker, Direction::Read, WaiterSlot::Future(&mut second_id));
+        assert!(matches!(result, StdPoll::Ready(Err(_))));
+        assert!(second_id.is_none());
+
+        // Readiness must still wake the first future's waiter.
+        state.notify_signals(READABLE);
+        assert_eq!(first_woken.count(), 1);
     }
 
     #[test]
