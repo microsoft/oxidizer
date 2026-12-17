@@ -388,11 +388,11 @@ unsafe impl StreamIo for ScriptedIo {
         Ok(())
     }
 
-    fn poll_read_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.readable.poll_ready(context)
     }
 
-    fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.writable.poll_ready(context)
     }
 }

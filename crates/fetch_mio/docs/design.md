@@ -83,10 +83,9 @@ closes the TCP write half.
 
 Readiness is a hint. Read and write readiness are tracked independently, and
 the stream retries a `WouldBlock` operation after readiness for that direction.
-An operation that borrows a closed registration returns `BrokenPipe` and retains
-the `RegistrationClosed` cause. A readiness wait that finds a closed
-registration returns `BrokenPipe` and retains `ReadinessError`, whose source is
-`RegistrationClosed`. Flush and a read with no destination capacity do not
+Source borrows and readiness waits that encounter a closed registration return
+`BrokenPipe` and retain `RegistrationClosed` as the inner error
+(`io::Error::get_ref`). Flush and a read with no destination capacity do not
 consult registration state, so they can still complete after driver shutdown.
 
 ## Using the connector

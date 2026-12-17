@@ -65,11 +65,11 @@ unsafe impl StreamIo for RawTcpIo {
         unreachable!()
     }
 
-    fn poll_read_ready(&self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_read_ready(&mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
         unreachable!()
     }
 
-    fn poll_write_ready(&self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_write_ready(&mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
         unreachable!()
     }
 }
