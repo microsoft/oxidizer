@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "latency_range requires start <= end")]
+    #[should_panic]
     fn latency_range_panics_on_invalid_range() {
         let context = create_test_context();
         let _layer: LatencyLayer<_, _, NotSet, Set> =

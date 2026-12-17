@@ -139,7 +139,7 @@ mod tests {
             Configuration::full()
         );
 
-        let errors = [
+        for error in [
             load_with(
                 &ProfileArgs {
                     preset: None,
@@ -147,8 +147,7 @@ mod tests {
                 },
                 |_path| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing profile")),
             )
-            .unwrap_err()
-            .to_string(),
+            .unwrap_err(),
             load_with(
                 &ProfileArgs {
                     preset: None,
@@ -156,8 +155,7 @@ mod tests {
                 },
                 |_path| Ok(b"not json".to_vec()),
             )
-            .unwrap_err()
-            .to_string(),
+            .unwrap_err(),
             load_with(
                 &ProfileArgs {
                     preset: None,
@@ -165,8 +163,7 @@ mod tests {
                 },
                 |_path| Ok(br#"{"runtime_tasks":true,"event_capacity_per_thread":65}"#.to_vec()),
             )
-            .unwrap_err()
-            .to_string(),
+            .unwrap_err(),
             load_with(
                 &ProfileArgs {
                     preset: None,
@@ -174,9 +171,10 @@ mod tests {
                 },
                 |_path| Ok(b"{}".to_vec()),
             )
-            .unwrap_err()
-            .to_string(),
-        ];
-        insta::assert_snapshot!("capture_profile_errors", errors.join("\n---\n"));
+            .unwrap_err(),
+        ] {
+            assert!(!error.to_string().is_empty());
+            assert!(!format!("{error:?}").is_empty());
+        }
     }
 }

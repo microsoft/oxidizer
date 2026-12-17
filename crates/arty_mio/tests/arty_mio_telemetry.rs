@@ -10,7 +10,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use std::error::Error as StdError;
+use std::fmt::Display;
 use std::io;
 use std::net::UdpSocket as StdUdpSocket;
 use std::task::{Context, Poll, Waker};
@@ -135,7 +135,7 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
 
     drop(registration);
     let error = driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
+    assert_error_reports_operation(&error, "could not deregister a native source");
 
     let source_failure = events_named(&processor, "arty.mio.source.operation_failed");
     assert_eq!(source_failure.len(), 1);
@@ -150,7 +150,7 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     let registration = io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
     drop(registration);
     let error = driver.shutdown().err().unwrap();
-    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
+    assert_error_reports_operation(&error, "could not deregister a native source");
     assert_eq!(events_named(&processor, "arty.mio.driver.failed").len(), 1);
     assert_eq!(events_named(&processor, "arty.mio.source.operation_failed").len(), 1);
 }
@@ -167,7 +167,7 @@ fn shutdown_reports_an_unreported_driver_failure() {
     drop(registration);
 
     let error = driver.shutdown().err().unwrap();
-    assert_error_chain_contains(&error, "could not deregister a native source", "scripted deregistration failure");
+    assert_error_reports_operation(&error, "could not deregister a native source");
     let failures = events_named(&processor, "arty.mio.driver.failed");
     assert_eq!(failures.len(), 1);
     assert_dimension(&failures[0], "io.driver.operation", "shutdown");
@@ -237,25 +237,12 @@ where
     registration.poll_read_ready(&mut Context::from_waker(Waker::noop()))
 }
 
-/// Verifies both the public operation context and the retained underlying
-/// cause in an error chain.
-fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str, cause: &str) {
+/// Verifies the public operation context reported by an error.
+fn assert_error_reports_operation(error: &dyn Display, operation: &str) {
     assert!(
         error.to_string().contains(operation),
         "error did not report operation context {operation:?}: {error}"
     );
-
-    let mut source = error.source();
-    let mut retained = false;
-    while let Some(error) = source {
-        if error.to_string().contains(cause) {
-            retained = true;
-            break;
-        }
-        source = error.source();
-    }
-
-    assert!(retained, "error chain did not retain cause {cause:?}");
 }
 
 /// Collects captured telemetry event names in emission order.

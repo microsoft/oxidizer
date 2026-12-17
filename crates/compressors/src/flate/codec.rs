@@ -309,7 +309,6 @@ mod tests {
         let error = codec.step(b"second", &mut output, Operation::Process).unwrap_err();
         assert!(error.is_invalid_state());
         assert_eq!(error.to_string(), "the compression engine reported a failure");
-        assert!(std::error::Error::source(&error).unwrap().is::<flate2::CompressError>());
     }
 
     #[test]

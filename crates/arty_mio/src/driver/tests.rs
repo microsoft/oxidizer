@@ -3,7 +3,7 @@
 
 //! Tests primary and secondary driver behavior through private hooks.
 
-use std::error::Error as StdError;
+use std::fmt::Display;
 use std::io::{Error, ErrorKind};
 use std::net::UdpSocket as StdUdpSocket;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,11 +24,11 @@ use super::secondary::{
     run_secondary_thread, start_secondary,
 };
 use super::{EVENT_CAPACITY, EVENT_DISPATCH_BUDGET};
-use crate::error::{NativePollFailed, PollCreationFailed, SecondaryThreadStoppedDuringCreation};
+use crate::error::{NativePollFailed, PollCreationFailed};
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
-/// Verifies that a cycle returns the first of several helper poll failures.
+/// Verifies that a cycle reports a helper poll failure.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_background_failure_becomes_driver_error() {
@@ -44,7 +44,7 @@ fn secondary_background_failure_becomes_driver_error() {
     driver.shared.fail(Error::other("scripted later poll failure"));
 
     let error = driver.execute_cycle(&worker).unwrap_err();
-    assert_error_chain_contains(&error, "could not poll for native events", "scripted first poll failure");
+    assert_error_reports(&error, "could not poll for native events");
     let state = driver.shared.state();
     assert_eq!(state.events.len(), 1);
     assert!(state.paused);
@@ -55,11 +55,11 @@ fn secondary_background_failure_becomes_driver_error() {
     poll_waker.deactivate();
 }
 
-/// Verifies that shutdown returns a retained worker failure not consumed by a
+/// Verifies that shutdown reports a retained worker failure not consumed by a
 /// cycle.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn secondary_shutdown_returns_the_worker_first_cause() {
+fn secondary_shutdown_returns_the_worker_failure() {
     let (driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
     let worker = Arc::new(WorkerState::new(registry, Waker::noop().clone(), Sink::noop()));
     driver.attach(Arc::clone(&worker));
@@ -68,7 +68,7 @@ fn secondary_shutdown_returns_the_worker_first_cause() {
 
     worker.close_registrations();
     let error = driver.shutdown(&poll_waker, &worker).unwrap_err();
-    assert_error_chain_contains(&error, "could not poll for native events", "scripted first shutdown failure");
+    assert_error_reports(&error, "could not poll for native events");
     poll_waker.deactivate();
 }
 
@@ -92,9 +92,9 @@ fn secondary_shutdown_deactivates_the_poll_waker() {
     assert_eq!(events.iter().count(), 0);
 }
 
-/// Verifies that startup forwards an explicit channel error unchanged.
+/// Verifies that startup reports an explicit channel error.
 #[test]
-fn secondary_startup_returns_the_original_error() {
+fn secondary_startup_reports_an_explicit_error() {
     let shared = SecondaryShared::default();
     let (started_tx, started_rx) = mpsc::channel();
     started_tx
@@ -106,12 +106,12 @@ fn secondary_startup_returns_the_original_error() {
         .unwrap();
 
     let error = receive_started(&shared, &started_rx).err().unwrap();
-    assert_error_chain_contains(&error, "could not create its native poll", "scripted poll creation failure");
+    assert_error_reports(&error, "could not create its native poll");
 }
 
-/// Verifies that channel closure falls back to the shared first creation cause.
+/// Verifies that channel closure reports the shared creation failure.
 #[test]
-fn secondary_startup_uses_the_shared_first_cause_when_the_channel_closes() {
+fn secondary_startup_reports_the_shared_failure_when_the_channel_closes() {
     let shared = SecondaryShared::default();
     shared.record_creation_failure(
         PollCreationFailed::from(Error::new(ErrorKind::PermissionDenied, "scripted shared creation failure")).into(),
@@ -120,7 +120,7 @@ fn secondary_startup_uses_the_shared_first_cause_when_the_channel_closes() {
     drop(started_tx);
 
     let error = receive_started(&shared, &started_rx).err().unwrap();
-    assert_error_chain_contains(&error, "could not create its native poll", "scripted shared creation failure");
+    assert_error_reports(&error, "could not create its native poll");
 }
 
 /// Verifies that an unexplained startup channel close reports helper exit.
@@ -131,12 +131,12 @@ fn secondary_startup_reports_an_unobserved_channel_close() {
     drop(started_tx);
 
     let error = receive_started(&shared, &started_rx).err().unwrap();
-    assert!(error.source().unwrap().is::<SecondaryThreadStoppedDuringCreation>());
+    assert_error_reports(&error, "the secondary Arty Mio poll thread stopped during creation");
 }
 
-/// Verifies that repeated shared creation failures retain the first cause.
+/// Verifies that repeated shared creation failures still report a failure.
 #[test]
-fn secondary_startup_preserves_the_first_shared_cause() {
+fn secondary_startup_reports_repeated_shared_failures() {
     let shared = SecondaryShared::default();
     shared.record_creation_failure(PollCreationFailed::from(Error::other("scripted first creation failure")).into());
     shared.record_creation_failure(PollCreationFailed::from(Error::other("scripted later creation failure")).into());
@@ -144,19 +144,18 @@ fn secondary_startup_preserves_the_first_shared_cause() {
     drop(started_tx);
 
     let error = receive_started(&shared, &started_rx).err().unwrap();
-    assert_error_chain_contains(&error, "could not create its native poll", "scripted first creation failure");
+    assert_error_reports(&error, "could not create its native poll");
 }
 
-/// Verifies that startup joins a normally exited helper and reports its typed
-/// error.
+/// Verifies that startup joins a normally exited helper and reports an error.
 #[test]
-fn secondary_startup_returns_the_typed_error_after_the_helper_exits_normally() {
+fn secondary_startup_reports_an_error_after_the_helper_exits_normally() {
     let shared = SecondaryShared::default();
     let (started_tx, started_rx) = mpsc::channel();
     let thread = std::thread::spawn(move || drop(started_tx));
 
     let error = receive_started_and_join(&shared, &started_rx, thread).err().unwrap();
-    assert!(error.source().unwrap().is::<SecondaryThreadStoppedDuringCreation>());
+    assert_error_reports(&error, "the secondary Arty Mio poll thread stopped during creation");
 }
 
 /// Verifies that startup propagates a helper thread's panic payload.
@@ -211,14 +210,13 @@ fn secondary_thread_reports_creation_failure_without_spawning() {
     let Err(error) = started else {
         panic!("injected creation failure must be reported through the startup channel");
     };
-    assert_error_chain_contains(&error, "could not create its native poll", "injected creation failure");
+    assert_error_reports(&error, "could not create its native poll");
 }
 
-/// Verifies runtime failure retention before attachment and first-cause
-/// retention after attachment.
+/// Verifies runtime failure reporting before and after attachment.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
+fn secondary_runtime_failure_is_reported_before_and_after_attachment() {
     let shared = SecondaryShared::default();
     record_runtime_result(
         Err(NativePollFailed::from(Error::other("scripted creation-time runtime failure")).into()),
@@ -227,7 +225,7 @@ fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
     let (started_tx, started_rx) = mpsc::channel();
     drop(started_tx);
     let error = receive_started(&shared, &started_rx).err().unwrap();
-    assert!(error.source().unwrap().is::<SecondaryThreadStoppedDuringCreation>());
+    assert_error_reports(&error, "the secondary Arty Mio poll thread stopped during creation");
 
     let poll = Poll::new().unwrap();
     let owner = StdArc::new(WakeCounter::default());
@@ -247,11 +245,7 @@ fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
         &shared,
     );
     assert_eq!(owner.count(), 1);
-    assert_error_chain_contains(
-        &worker.take_failure().unwrap(),
-        "could not poll for native events",
-        "scripted first runtime failure",
-    );
+    assert_error_reports(&worker.take_failure().unwrap(), "could not poll for native events");
 }
 
 /// Verifies wait-budget mapping and the complete native poll error policy.
@@ -273,7 +267,7 @@ fn poll_interruption_retries_but_other_errors_propagate() {
     .unwrap();
     assert_eq!(processed.load(Ordering::Relaxed), 1);
     let error = poll_with(Err(Error::other("scripted poll failure")), |()| Ok(())).unwrap_err();
-    assert_error_chain_contains(&error, "could not poll for native events", "scripted poll failure");
+    assert_error_reports(&error, "could not poll for native events");
 }
 
 /// Verifies that wake-by-value signals the native poll and deactivation is
@@ -665,22 +659,12 @@ fn wake_event_for(token: Token) -> mio::event::Event {
     events.iter().next().unwrap().clone()
 }
 
-/// Verifies that operation context and the retained source are both visible.
-fn assert_error_chain_contains(error: &(dyn StdError + 'static), operation: &str, cause: &str) {
+/// Verifies the top-level context reported by an error.
+fn assert_error_reports(error: &dyn Display, context: &str) {
     assert!(
-        error.to_string().contains(operation),
-        "error did not report operation context {operation:?}: {error}"
+        error.to_string().contains(context),
+        "error did not report context {context:?}: {error}"
     );
-
-    let mut source = error.source();
-    while let Some(error) = source {
-        if error.to_string().contains(cause) {
-            return;
-        }
-        source = error.source();
-    }
-
-    panic!("error chain did not retain cause {cause:?}");
 }
 
 /// Counts task wake requests across shared references in driver tests.

@@ -449,7 +449,7 @@ mod tests {
 
     #[cfg(any(test, feature = "serde"))]
     #[test]
-    fn threaded_deserialize_forwards_exact_entry_hint() {
+    fn threaded_deserialize_with_large_entry_hint_is_empty() {
         struct EmptyHint(usize);
 
         impl<'de> serde::de::SeqAccess<'de> for EmptyHint {
@@ -468,12 +468,7 @@ mod tests {
         let hint = NUM_SHARDS * per_shard;
         let deserializer = serde::de::value::SeqAccessDeserializer::new(EmptyHint(hint));
         let lexicon = <ThreadedLexicon as serde::Deserialize>::deserialize(deserializer).unwrap();
-        for shard in &lexicon.0.shards {
-            let (table, offsets, bytes) = shard.capacities();
-            assert!(table >= per_shard);
-            assert_eq!(offsets, per_shard + 1);
-            assert_eq!(bytes, 0);
-        }
+        assert!(lexicon.is_empty());
     }
 
     #[test]
@@ -561,26 +556,19 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "preallocation capacity is a safe allocation policy covered by native tests; Miri retains threaded interning and resolution"
-    )]
-    fn from_iter_preallocates_from_large_lower_size_hint() {
-        let strings = NUM_SHARDS * 8;
+    fn from_iter_deduplicates_with_large_size_hint() {
+        let strings = NUM_SHARDS * super::MIN_PREALLOCATED_STRINGS_PER_SHARD;
         let lexicon: ThreadedLexicon = (0..strings).map(|_| "same").collect();
 
-        for shard in &lexicon.0.shards {
-            let (dedup, offsets, _) = shard.capacities();
-            assert!(dedup >= 8);
-            assert!(offsets >= 9);
-        }
+        assert_eq!(lexicon.len(), 1);
+        assert!(lexicon.get("same").is_some());
     }
 
     #[test]
-    fn from_iter_does_not_preallocate_every_shard_for_small_hint() {
+    fn from_iter_resolves_with_small_size_hint() {
         let lexicon: ThreadedLexicon = core::iter::once("same").collect();
-        let allocated_shards = lexicon.0.shards.iter().filter(|shard| shard.capacities().0 != 0).count();
+        let symbol = lexicon.get("same").unwrap();
 
-        assert_eq!(allocated_shards, 1);
+        assert_eq!(lexicon.freeze().resolve(symbol), "same");
     }
 }

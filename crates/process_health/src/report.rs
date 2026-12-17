@@ -191,9 +191,21 @@ mod tests {
 
     #[test]
     fn display_summarizes_state_and_publisher_counts() {
-        let signals = [signal(Health::Unhealthy, "down"), signal(Health::Healthy, "ok")];
+        let signals = [
+            signal(Health::Healthy, "ok"),
+            signal(Health::Degraded, "slow"),
+            signal(Health::Degraded, "busy"),
+            signal(Health::Unhealthy, "down"),
+            signal(Health::Unhealthy, "unreachable"),
+            signal(Health::Unhealthy, "failed"),
+        ];
         let report = Report::new(Arc::from("db"), Arc::new(Snapshot::collect(&signals)));
 
-        assert_eq!(report.to_string(), "db: Unhealthy (healthy: 1, degraded: 0, unhealthy: 1)");
+        let display = report.to_string();
+        assert!(display.contains("db"));
+        assert!(display.contains("Unhealthy"));
+        assert!(display.contains("healthy: 1"));
+        assert!(display.contains("degraded: 2"));
+        assert!(display.contains("unhealthy: 3"));
     }
 }

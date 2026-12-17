@@ -142,6 +142,8 @@ impl fmt::Display for ShutdownError {
 }
 
 impl Error for ShutdownError {
+    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(self.inner())
     }

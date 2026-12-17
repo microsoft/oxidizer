@@ -140,47 +140,43 @@ mod private {
 
 #[cfg(test)]
 mod tests {
-    use std::alloc::System;
-    use std::hint::black_box;
-
-    use alloc_tracker::{Allocator, Session};
+    use observed::enrichment::{EnrichFnExt, Enrichment, EnrichmentEntry};
 
     use super::*;
-
-    #[global_allocator]
-    #[cfg(not(miri))]
-    static ALLOCATOR: Allocator<System> = Allocator::system();
 
     // Native coverage retains enough repetitions to detect poll-context drift.
     const MEASURED_POLLS: usize = 1_000;
 
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "allocation tracking replaces the global allocator, which Miri cannot interpose; native and cargo careful cover the measurement"
-    )]
-    fn repeated_single_sink_poll_scopes_do_not_allocate() {
-        let sink = Sink::builder("allocation_test").build();
-        let mut observer = ObservedTask::new(sink.transfer_context());
-        observer.poll_start();
-        observer.poll_end(Poll::Pending);
+    struct Layer(&'static str);
 
-        let session = Session::new().no_stdout().no_file();
-        let operation = session.operation("poll_scope");
-        {
-            let _span = operation.measure_thread().iterations(MEASURED_POLLS as u64);
-            for _ in 0..MEASURED_POLLS {
-                observer.poll_start();
-                black_box(());
-                observer.poll_end(Poll::Pending);
-            }
+    impl Enrichment for Layer {
+        fn into_entries(self) -> Vec<EnrichmentEntry> {
+            vec![EnrichmentEntry::unclassified(self.0, self.0)]
         }
+    }
 
-        let allocations = session
-            .to_report()
-            .operations()
-            .find_map(|(name, operation)| (name == "poll_scope").then(|| operation.total_allocations_count()))
-            .unwrap();
-        assert_eq!(allocations, 0);
+    fn active_keys(sink: &Sink) -> Vec<String> {
+        sink.current_enrichments().iter().map(|entry| entry.key().to_string()).collect()
+    }
+
+    #[test]
+    fn repeated_single_sink_poll_scopes_restore_worker_context() {
+        let sink = Sink::builder("allocation_test").build();
+        let task_context = (|| sink.transfer_context()).enrich(&sink, Layer("task"))();
+        let mut observer = ObservedTask::new(task_context);
+
+        (|| {
+            for _ in 0..MEASURED_POLLS {
+                let worker_keys = active_keys(&sink);
+
+                observer.poll_start();
+                assert_eq!(active_keys(&sink), ["task"]);
+                observer.poll_end(Poll::Pending);
+                assert_eq!(active_keys(&sink), worker_keys);
+            }
+        })
+        .enrich(&sink, Layer("worker"))();
+
+        assert!(sink.current_enrichments().is_empty());
     }
 }

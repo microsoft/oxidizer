@@ -36,7 +36,6 @@ observed = { workspace = true }
 thread_aware = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
-alloc_tracker = { workspace = true }
 arty = { path = "../arty", features = ["macros", "rt"] }
 criterion = { workspace = true }
 futures = { workspace = true, features = ["executor"] }

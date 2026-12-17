@@ -7,8 +7,27 @@ use uniflight::Merger;
 
 #[test]
 fn debug_names_inner_without_exposing_keys() {
+    use std::future::Future as _;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
     let merger = Merger::<String, String, _>::new_per_process();
-    assert_eq!(format!("{merger:?}"), "Merger { inner: DashMap<...> }");
+    let key = String::from("known-key");
+    let payload = String::from("known-payload");
+    let mut operation = pin!(merger.execute(key.as_str(), {
+        let payload = payload.clone();
+        move || async move {
+            std::future::pending::<()>().await;
+            payload
+        }
+    }));
+    let mut context = Context::from_waker(Waker::noop());
+    assert_eq!(operation.as_mut().poll(&mut context), Poll::Pending);
+
+    let rendered = format!("{merger:?}");
+    assert!(!rendered.is_empty());
+    assert!(!rendered.contains(&key));
+    assert!(!rendered.contains(&payload));
 }
 
 #[test]

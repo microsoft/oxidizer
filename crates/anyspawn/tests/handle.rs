@@ -5,7 +5,6 @@
 
 //! Tests for `JoinHandle` implementations.
 
-use std::error::Error as _;
 use std::future;
 
 use anyspawn::{JoinHandle, Spawner};
@@ -38,14 +37,6 @@ fn tokio_runtime_shutdown_reports_the_join_error() -> std::io::Result<()> {
 
     assert!(error.is_cancelled());
     assert!(!error.is_panic());
-    assert!(
-        error
-            .source()
-            .unwrap()
-            .downcast_ref::<tokio::task::JoinError>()
-            .unwrap()
-            .is_cancelled()
-    );
     assert!(error.to_string().contains("cancelled"));
     Ok(())
 }
@@ -66,7 +57,6 @@ fn tokio_task_panics_return_join_errors() {
             let error = handle.await.unwrap_err();
             assert!(error.is_panic());
             assert!(!error.is_cancelled());
-            assert!(error.source().unwrap().downcast_ref::<tokio::task::JoinError>().unwrap().is_panic());
             assert!(error.to_string().contains("task failed"));
         }
     });

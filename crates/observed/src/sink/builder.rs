@@ -212,11 +212,15 @@ impl<P, C, S> fmt::Debug for SinkBuilder<P, C, S> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
+    use std::sync::Mutex;
+
     use super::*;
-    use crate::FlushError;
+    use crate::enrichment::{EnrichFnExt, Enrichment, EnrichmentEntry};
     use crate::metadata::EventDescription;
     use crate::processing::EventView;
     use crate::sampling::{EventSamplingContext, EventSamplingDecision};
+    use crate::{FlushError, event};
 
     struct NoopProcessor;
 
@@ -240,20 +244,75 @@ mod tests {
         }
     }
 
-    #[test]
-    fn default_builder_debug_reports_defaults() {
-        let debug = format!("{:?}", Sink::builder("plain"));
+    #[event("sink_builder.settings")]
+    struct BuilderEvent;
 
-        assert!(debug.contains("SinkBuilder"), "{debug}");
-        assert!(debug.contains("\"plain\""), "{debug}");
-        assert!(debug.contains("SimpleClock(System)"), "{debug}");
-        assert!(debug.contains("processors: 0"), "{debug}");
-        assert!(debug.contains("isolated_enrichment: false"), "{debug}");
-        assert!(debug.contains("event_sampler: false"), "{debug}");
+    struct GlobalEnrichment;
+
+    impl Enrichment for GlobalEnrichment {
+        fn into_entries(self) -> Vec<EnrichmentEntry> {
+            vec![EnrichmentEntry::unclassified("global", 1_i64)]
+        }
+    }
+
+    #[derive(Default)]
+    struct Observation {
+        samples: usize,
+        events: usize,
+        enrichments: usize,
+    }
+
+    struct CountingSampler {
+        observation: Arc<Mutex<Observation>>,
+    }
+
+    impl EventSampler for CountingSampler {
+        fn sample(&self, _context: &EventSamplingContext<'_>) -> EventSamplingDecision {
+            self.observation.lock().unwrap().samples += 1;
+            EventSamplingDecision::Continue
+        }
+    }
+
+    struct ObservingProcessor {
+        observation: Arc<Mutex<Observation>>,
+    }
+
+    impl EventProcessor for ObservingProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, event: &EventView<'_>) {
+            let mut enrichments = 0;
+            let result = event.visit_enrichments(&mut |_descriptor, _getter| {
+                enrichments += 1;
+                ControlFlow::Continue(())
+            });
+            assert_eq!(result, ControlFlow::Continue(()));
+
+            let mut observation = self.observation.lock().unwrap();
+            observation.events += 1;
+            observation.enrichments += enrichments;
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
     }
 
     #[test]
-    fn configured_builder_debug_reports_every_setting() {
+    fn default_builder_builds_with_debug_output() {
+        let builder = Sink::builder("plain");
+        let debug = format!("{builder:?}");
+        let sink = builder.build();
+
+        assert!(!debug.is_empty());
+        assert_eq!(sink.id(), SinkId::new("plain"));
+        assert!(sink.is_noop());
+    }
+
+    #[test]
+    fn configured_builder_builds_with_debug_output() {
         let builder = Sink::builder("configured")
             .processors(vec![Arc::new(NoopProcessor)])
             .clock(SimpleClock::new_frozen())
@@ -261,11 +320,11 @@ mod tests {
             .event_sampler(KeepAll);
 
         let debug = format!("{builder:?}");
+        let sink = builder.build();
 
-        assert!(debug.contains("processors: 1"), "{debug}");
-        assert!(debug.contains("SimpleClock(Controlled"), "{debug}");
-        assert!(debug.contains("isolated_enrichment: true"), "{debug}");
-        assert!(debug.contains("event_sampler: true"), "{debug}");
+        assert!(!debug.is_empty());
+        assert_eq!(sink.id(), SinkId::new("configured"));
+        assert!(!sink.is_noop());
     }
 
     #[test]
@@ -285,18 +344,25 @@ mod tests {
 
     #[test]
     fn settings_before_processors_are_kept() {
-        let builder = Sink::builder("ordered")
+        let observation = Arc::new(Mutex::new(Observation::default()));
+        let sampler = CountingSampler {
+            observation: Arc::clone(&observation),
+        };
+        let processor = ObservingProcessor {
+            observation: Arc::clone(&observation),
+        };
+        let sink = Sink::builder("ordered")
             .clock(SimpleClock::new_frozen())
             .isolated_enrichment()
-            .event_sampler(KeepAll)
-            .processors(vec![Arc::new(NoopProcessor)]);
+            .event_sampler(sampler)
+            .processors(vec![Arc::new(processor)])
+            .build();
 
-        let debug = format!("{builder:?}");
+        (|| emit!(sink, BuilderEvent)).enrich(&sink, GlobalEnrichment)();
 
-        assert!(debug.contains("\"ordered\""), "{debug}");
-        assert!(debug.contains("SimpleClock(Controlled"), "{debug}");
-        assert!(debug.contains("processors: 1"), "{debug}");
-        assert!(debug.contains("isolated_enrichment: true"), "{debug}");
-        assert!(debug.contains("event_sampler: true"), "{debug}");
+        let observation = observation.lock().unwrap();
+        assert_eq!(observation.samples, 1);
+        assert_eq!(observation.events, 1);
+        assert_eq!(observation.enrichments, 0);
     }
 }

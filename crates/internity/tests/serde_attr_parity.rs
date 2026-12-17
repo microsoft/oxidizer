@@ -52,9 +52,13 @@ fn rename_and_rename_all_match_serde() {
     assert_eq!(plain.identifier, lex.resolve(interned.identifier));
     assert_eq!(plain.long_name, lex.resolve(interned.long_name));
 
-    assert!(de::<RenamePlain>(bad).is_err());
+    let Err(_) = de::<RenamePlain>(bad) else {
+        panic!("plain serde must reject an invalid rename input");
+    };
     let mut lex = LocalLexicon::new();
-    assert!(de_in::<RenameIn>(&mut lex, bad).is_err());
+    let Err(_) = de_in::<RenameIn>(&mut lex, bad) else {
+        panic!("DeserializeIn must reject an invalid rename input");
+    };
 }
 
 // ----- alias ----------------------------------------------------------------
@@ -84,11 +88,11 @@ fn aliases_match_serde() {
 #[test]
 fn duplicate_fields_and_aliases_match_serde() {
     for json in [r#"{"last":"a","last":"b"}"#, r#"{"last":"a","surname":"b"}"#] {
-        let plain_error = de::<AliasPlain>(json).err().unwrap().to_string();
+        let plain_error = de::<AliasPlain>(json).err().unwrap();
         let mut lex = LocalLexicon::new();
-        let interned_error = de_in::<AliasIn>(&mut lex, json).err().unwrap().to_string();
-        assert!(plain_error.contains("duplicate field `last`"), "{plain_error}");
-        assert!(interned_error.contains("duplicate field `last`"), "{interned_error}");
+        let interned_error = de_in::<AliasIn>(&mut lex, json).err().unwrap();
+        assert!(plain_error.is_data());
+        assert!(interned_error.is_data());
     }
 }
 
@@ -200,15 +204,11 @@ fn byte_alias_and_numeric_field_identifiers_decode_independently() {
     assert_eq!(decoded.second.map(|sym| lex.resolve(sym)), Some("given"));
     assert_eq!(decoded.last.map(|sym| lex.resolve(sym)), Some("family"));
 
-    for (identifier, message) in [
-        (FieldIdentifier::Bytes(b"unknown"), "unknown field `unknown`"),
-        (FieldIdentifier::Index(3), "a valid field index"),
-    ] {
-        let error = NonStringFields::deserialize_in(&mut LocalLexicon::new(), NonStringMap(vec![(identifier, "value")]))
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains(message), "{error}");
+    for identifier in [FieldIdentifier::Bytes(b"unknown"), FieldIdentifier::Index(3)] {
+        let result = NonStringFields::deserialize_in(&mut LocalLexicon::new(), NonStringMap(vec![(identifier, "value")]));
+        let Err(_) = result else {
+            panic!("unknown field identifier must be rejected");
+        };
     }
 }
 
@@ -225,14 +225,13 @@ fn invalid_utf8_field_identifiers_respect_unknown_field_policy() {
     let decoded = LenientByteFields::deserialize_in(&mut lex, NonStringMap(vec![(FieldIdentifier::Bytes(invalid), "value")])).unwrap();
     assert!(decoded.last.is_none());
 
-    let error = NonStringFields::deserialize_in(
+    let result = NonStringFields::deserialize_in(
         &mut LocalLexicon::new(),
         NonStringMap(vec![(FieldIdentifier::Bytes(invalid), "value")]),
-    )
-    .err()
-    .unwrap()
-    .to_string();
-    assert!(error.contains("unknown field"), "{error}");
+    );
+    let Err(_) = result else {
+        panic!("invalid UTF-8 field identifier must be rejected");
+    };
 }
 
 // ----- skip + field default -------------------------------------------------
@@ -357,13 +356,17 @@ fn deny_unknown_fields_matches_serde() {
 
     let plain: DenyPlain = de(ok).unwrap();
     assert_eq!(plain.a, "x");
-    assert!(de::<DenyPlain>(bad).is_err());
+    let Err(_) = de::<DenyPlain>(bad) else {
+        panic!("plain serde must reject unknown fields");
+    };
 
     let mut lex = LocalLexicon::new();
     let interned: DenyIn = de_in(&mut lex, ok).unwrap();
     assert_eq!(lex.resolve(interned.a), "x");
     let mut lex = LocalLexicon::new();
-    assert!(de_in::<DenyIn>(&mut lex, bad).is_err());
+    let Err(_) = de_in::<DenyIn>(&mut lex, bad) else {
+        panic!("DeserializeIn must reject unknown fields");
+    };
 }
 
 // ----- transparent ----------------------------------------------------------
