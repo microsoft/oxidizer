@@ -17,7 +17,7 @@
 //! ```
 //! # use std::task::Waker;
 //! # use arty::core::{Thread, ThreadAware};
-//! # use arty::io::Io;
+//! # use arty::io::{ContextHandle, Io};
 //! # use arty::runtime::Error;
 //! # use arty::task::Context;
 //! # use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
@@ -56,7 +56,7 @@
 //! #     }
 //! # }
 //! # struct ExampleEndpoint {
-//! #     context: ExampleIo,
+//! #     context: ContextHandle<ExampleIo>,
 //! # }
 //! # impl ExampleEndpoint {
 //! #     fn new(io: &Io) -> Result<Self, Error> {
@@ -123,4 +123,4 @@ mod driver_host;
 mod handle;
 
 pub(crate) use driver_host::RuntimeDriverHost;
-pub use handle::Io;
+pub use handle::{ContextHandle, Io};

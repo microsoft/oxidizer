@@ -11,7 +11,7 @@
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]
 #![expect(clippy::panic, reason = "benchmark fixture failures cannot continue")]
 
-use std::borrow::Borrow;
+use std::borrow::BorrowMut;
 use std::hint::black_box;
 use std::io;
 use std::net::UdpSocket as StdUdpSocket;
@@ -27,7 +27,6 @@ use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 type MioDriver = <MioContext as IoContext>::Driver;
 
@@ -127,7 +126,7 @@ impl UdpReadinessState {
     fn deliver_readable(&mut self) {
         let read = Arc::new(ReadinessWake::default());
         assert!(
-            poll_read(&self.registration, &Waker::from(Arc::clone(&read))).is_pending(),
+            poll_read(&mut self.registration, &Waker::from(Arc::clone(&read))).is_pending(),
             "read readiness must not be present before readable setup"
         );
         self.sender.send(&[1]).unwrap();
@@ -209,7 +208,7 @@ impl WriteReadyState {
 
         let write = Arc::new(ReadinessWake::default());
         assert!(
-            poll_write(self.registration.as_ref().unwrap(), &Waker::from(Arc::clone(&write))).is_pending(),
+            poll_write(self.registration.as_mut().unwrap(), &Waker::from(Arc::clone(&write))).is_pending(),
             "write readiness must not be present before writable setup"
         );
         // This is a last-chance setup guard; loopback readiness should arrive
@@ -270,11 +269,11 @@ impl IndependentReadyState {
         let read = Arc::new(ReadinessWake::default());
         let write = Arc::new(ReadinessWake::default());
         assert!(
-            poll_read(self.registration.as_ref().unwrap(), &Waker::from(Arc::clone(&read)),).is_pending(),
+            poll_read(self.registration.as_mut().unwrap(), &Waker::from(Arc::clone(&read)),).is_pending(),
             "read readiness must not be present before independent setup"
         );
         assert!(
-            poll_write(self.registration.as_ref().unwrap(), &Waker::from(Arc::clone(&write)),).is_pending(),
+            poll_write(self.registration.as_mut().unwrap(), &Waker::from(Arc::clone(&write)),).is_pending(),
             "write readiness must not be present before independent setup"
         );
         self.sender.send(&[1]).unwrap();
@@ -377,7 +376,7 @@ impl RepollState {
     /// `first` with an initial read poll.
     fn new() -> Self {
         let (io, driver) = context();
-        let registration = io.register(BenchSource, Interest::READABLE).unwrap();
+        let mut registration = io.register(BenchSource, Interest::READABLE).unwrap();
         let first = Waker::from(Arc::new(BenchWake));
         let second = Waker::from(Arc::new(BenchWake));
         let mut context = Context::from_waker(&first);
@@ -402,7 +401,6 @@ impl Drop for RepollState {
 fn context() -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let thread = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &thread);
     let driver = io
         .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
         .unwrap();
@@ -410,7 +408,7 @@ fn context() -> (MioContext, MioDriver) {
 }
 
 /// Wraps `Registered::poll_read_ready` with a task context for `waker`.
-fn poll_read<S>(registration: &Registered<S>, waker: &Waker) -> ReadinessPoll
+fn poll_read<S>(registration: &mut Registered<S>, waker: &Waker) -> ReadinessPoll
 where
     S: Source + Send + 'static,
 {
@@ -418,7 +416,7 @@ where
 }
 
 /// Wraps `Registered::poll_write_ready` with a task context for `waker`.
-fn poll_write<S>(registration: &Registered<S>, waker: &Waker) -> ReadinessPoll
+fn poll_write<S>(registration: &mut Registered<S>, waker: &Waker) -> ReadinessPoll
 where
     S: Source + Send + 'static,
 {
@@ -432,7 +430,7 @@ fn time_read_fast_path(state: &mut UdpReadinessState, iterations: u64) -> Durati
     for _ in 0..iterations {
         state.deliver_readable();
         let start = Instant::now();
-        let result = poll_read(&state.registration, Waker::noop());
+        let result = poll_read(&mut state.registration, Waker::noop());
         elapsed += start.elapsed();
         assert!(matches!(black_box(result), Poll::Ready(Ok(()))));
         state.drain_readable();
@@ -447,7 +445,7 @@ fn time_pending_install_waker(state: &mut PendingState, iterations: u64) -> Dura
     for _ in 0..iterations {
         state.prepare_fresh();
         let start = Instant::now();
-        let result = poll_read(state.registration.as_ref().unwrap(), &state.waker);
+        let result = poll_read(state.registration.as_mut().unwrap(), &state.waker);
         elapsed += start.elapsed();
         assert!(matches!(black_box(result), Poll::Pending));
         state.registration.take();
@@ -456,10 +454,10 @@ fn time_pending_install_waker(state: &mut PendingState, iterations: u64) -> Dura
 }
 
 /// Times pending read polls that keep the same stored waiter.
-fn time_repoll_same_waker(state: &RepollState, iterations: u64) -> Duration {
+fn time_repoll_same_waker(state: &mut RepollState, iterations: u64) -> Duration {
     let start = Instant::now();
     for _ in 0..iterations {
-        let result = poll_read(&state.registration, &state.first);
+        let result = poll_read(&mut state.registration, &state.first);
         assert!(matches!(black_box(result), Poll::Pending));
     }
     start.elapsed()
@@ -467,12 +465,12 @@ fn time_repoll_same_waker(state: &RepollState, iterations: u64) -> Duration {
 
 /// Times pending read polls that alternate wakers so every iteration replaces
 /// the stored waiter.
-fn time_repoll_different_waker(state: &RepollState, iterations: u64) -> Duration {
-    assert!(poll_read(&state.registration, &state.second).is_pending());
+fn time_repoll_different_waker(state: &mut RepollState, iterations: u64) -> Duration {
+    assert!(poll_read(&mut state.registration, &state.second).is_pending());
     let start = Instant::now();
     for i in 0..iterations {
         let waker = if i % 2 == 0 { &state.first } else { &state.second };
-        let result = poll_read(&state.registration, waker);
+        let result = poll_read(&mut state.registration, waker);
         assert!(matches!(black_box(result), Poll::Pending));
     }
     start.elapsed()
@@ -485,7 +483,7 @@ fn time_write_fast_path(state: &mut WriteReadyState, iterations: u64) -> Duratio
     for _ in 0..iterations {
         state.prepare_fresh();
         let start = Instant::now();
-        let result = poll_write(state.registration.as_ref().unwrap(), Waker::noop());
+        let result = poll_write(state.registration.as_mut().unwrap(), Waker::noop());
         elapsed += start.elapsed();
         assert!(matches!(black_box(result), Poll::Ready(Ok(()))));
         state.registration.take();
@@ -499,7 +497,7 @@ fn time_independent_read_write(state: &mut IndependentReadyState, iterations: u6
     let mut elapsed = Duration::ZERO;
     for _ in 0..iterations {
         state.prepare_fresh();
-        let registration = state.registration.as_ref().unwrap();
+        let registration = state.registration.as_mut().unwrap();
         let start = Instant::now();
         let read = poll_read(registration, Waker::noop());
         let write = poll_write(registration, Waker::noop());
@@ -514,47 +512,47 @@ fn time_independent_read_write(state: &mut IndependentReadyState, iterations: u6
 
 #[metabench::benchmark(READ_READY_FAST_PATH, READ_GROUP, "ready_fast_path")]
 #[bench::state(read_fast_path_state())]
-fn read_ready_fast_path<S: Borrow<UdpReadinessState>>(state: S) -> (ReadinessPoll, S) {
-    let result = poll_read(&state.borrow().registration, Waker::noop());
+fn read_ready_fast_path<S: BorrowMut<UdpReadinessState>>(mut state: S) -> (ReadinessPoll, S) {
+    let result = poll_read(&mut state.borrow_mut().registration, Waker::noop());
     (result, state)
 }
 
 #[metabench::benchmark(READ_PENDING_INSTALL_WAKER, READ_GROUP, "pending_install_waker")]
 #[bench::state(pending_install_state())]
-fn read_pending_install_waker<S: Borrow<PendingState>>(state: S) -> (ReadinessPoll, S) {
-    let state_ref = state.borrow();
-    let result = poll_read(state_ref.registration.as_ref().unwrap(), &state_ref.waker);
+fn read_pending_install_waker<S: BorrowMut<PendingState>>(mut state: S) -> (ReadinessPoll, S) {
+    let state_ref = state.borrow_mut();
+    let result = poll_read(state_ref.registration.as_mut().unwrap(), &state_ref.waker);
     (result, state)
 }
 
 #[metabench::benchmark(READ_REPOLL_SAME_WAKER, READ_GROUP, "repoll_same_waker")]
 #[bench::state(Box::new(RepollState::new()))]
-fn read_repoll_same_waker<S: Borrow<RepollState>>(state: S) -> (ReadinessPoll, S) {
-    let state_ref = state.borrow();
-    let result = poll_read(&state_ref.registration, &state_ref.first);
+fn read_repoll_same_waker<S: BorrowMut<RepollState>>(mut state: S) -> (ReadinessPoll, S) {
+    let state_ref = state.borrow_mut();
+    let result = poll_read(&mut state_ref.registration, &state_ref.first);
     (result, state)
 }
 
 #[metabench::benchmark(READ_REPOLL_DIFFERENT_WAKER, READ_GROUP, "repoll_different_waker")]
 #[bench::state(Box::new(different_waker_state()))]
-fn read_repoll_different_waker<S: Borrow<RepollState>>(state: S) -> (ReadinessPoll, S) {
-    let state_ref = state.borrow();
-    let result = poll_read(&state_ref.registration, &state_ref.second);
+fn read_repoll_different_waker<S: BorrowMut<RepollState>>(mut state: S) -> (ReadinessPoll, S) {
+    let state_ref = state.borrow_mut();
+    let result = poll_read(&mut state_ref.registration, &state_ref.second);
     (result, state)
 }
 
 #[metabench::benchmark(WRITE_READY_FAST_PATH, WRITE_GROUP, "ready_fast_path")]
 #[bench::state(write_fast_path_state())]
-fn write_ready_fast_path<S: Borrow<WriteReadyState>>(state: S) -> (ReadinessPoll, S) {
-    let result = poll_write(state.borrow().registration.as_ref().unwrap(), Waker::noop());
+fn write_ready_fast_path<S: BorrowMut<WriteReadyState>>(mut state: S) -> (ReadinessPoll, S) {
+    let result = poll_write(state.borrow_mut().registration.as_mut().unwrap(), Waker::noop());
     (result, state)
 }
 
 #[metabench::benchmark(INDEPENDENT_READ_WRITE, INDEPENDENT_GROUP, "poll_both")]
 #[bench::state(independent_state())]
-fn independent_read_write<S: Borrow<IndependentReadyState>>(state: S) -> (ReadinessPoll, ReadinessPoll, S) {
-    let state_ref = state.borrow();
-    let registration = state_ref.registration.as_ref().unwrap();
+fn independent_read_write<S: BorrowMut<IndependentReadyState>>(mut state: S) -> (ReadinessPoll, ReadinessPoll, S) {
+    let state_ref = state.borrow_mut();
+    let registration = state_ref.registration.as_mut().unwrap();
     let read = poll_read(registration, Waker::noop());
     let write = poll_write(registration, Waker::noop());
     (read, write, state)
@@ -583,7 +581,7 @@ fn pending_install_state() -> Box<PendingState> {
 
 /// Builds metabench state ready for a poll with a replacement waiter.
 fn different_waker_state() -> RepollState {
-    let state = RepollState::new();
+    let mut state = RepollState::new();
     let mut context = Context::from_waker(&state.first);
     assert!(state.registration.poll_read_ready(&mut context).is_pending());
     state
@@ -611,15 +609,15 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     });
     drop(pending);
 
-    let same = RepollState::new();
+    let mut same = RepollState::new();
     read.bench_function(BenchmarkId::new(READ_REPOLL_SAME_WAKER.benchmark_name(), "state"), |bencher| {
-        bencher.iter_custom(|iterations| time_repoll_same_waker(black_box(&same), iterations));
+        bencher.iter_custom(|iterations| time_repoll_same_waker(black_box(&mut same), iterations));
     });
     drop(same);
 
-    let different = RepollState::new();
+    let mut different = RepollState::new();
     read.bench_function(BenchmarkId::new(READ_REPOLL_DIFFERENT_WAKER.benchmark_name(), "state"), |bencher| {
-        bencher.iter_custom(|iterations| time_repoll_different_waker(black_box(&different), iterations));
+        bencher.iter_custom(|iterations| time_repoll_different_waker(black_box(&mut different), iterations));
     });
     drop(different);
     read.finish();

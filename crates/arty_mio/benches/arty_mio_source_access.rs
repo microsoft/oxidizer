@@ -21,7 +21,6 @@ use criterion::{BenchmarkId, Criterion};
 use mio::event::Source;
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 type MioDriver = <MioContext as IoContext>::Driver;
 
@@ -102,7 +101,6 @@ impl Source for BenchSource {
 fn context() -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let thread = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &thread);
     let driver = io
         .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
         .unwrap();

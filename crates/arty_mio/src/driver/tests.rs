@@ -9,7 +9,6 @@ use std::net::UdpSocket as StdUdpSocket;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc as StdArc, mpsc};
 use std::task::{Wake, Waker};
-use std::thread::current;
 use std::time::Duration;
 
 use mio::net::UdpSocket;
@@ -34,7 +33,7 @@ use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_background_failure_becomes_driver_error() {
     let (mut driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
-    let worker = Arc::new(WorkerState::new(current().id(), registry, Waker::noop().clone(), Sink::noop()));
+    let worker = Arc::new(WorkerState::new(registry, Waker::noop().clone(), Sink::noop()));
     driver.attach(Arc::clone(&worker));
     {
         let mut state = driver.shared.state();
@@ -62,7 +61,7 @@ fn secondary_background_failure_becomes_driver_error() {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_shutdown_returns_the_worker_first_cause() {
     let (driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
-    let worker = Arc::new(WorkerState::new(current().id(), registry, Waker::noop().clone(), Sink::noop()));
+    let worker = Arc::new(WorkerState::new(registry, Waker::noop().clone(), Sink::noop()));
     driver.attach(Arc::clone(&worker));
     driver.shared.fail(Error::other("scripted first shutdown failure"));
     driver.shared.fail(Error::other("scripted later shutdown failure"));
@@ -78,7 +77,7 @@ fn secondary_shutdown_returns_the_worker_first_cause() {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_shutdown_deactivates_the_poll_waker() {
     let (driver, _driver_poll_waker, registry) = SecondaryDriver::new().unwrap();
-    let worker = Arc::new(WorkerState::new(current().id(), registry, Waker::noop().clone(), Sink::noop()));
+    let worker = Arc::new(WorkerState::new(registry, Waker::noop().clone(), Sink::noop()));
     driver.attach(Arc::clone(&worker));
 
     let mut poll = Poll::new().unwrap();
@@ -233,7 +232,6 @@ fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
     let poll = Poll::new().unwrap();
     let owner = StdArc::new(WakeCounter::default());
     let worker = Arc::new(WorkerState::new(
-        current().id(),
         poll.registry().try_clone().unwrap(),
         Waker::from(StdArc::clone(&owner)),
         Sink::noop(),
@@ -339,7 +337,7 @@ fn secondary_helper_panic_resumes_during_shutdown() {
     let (panic_tx, panic_rx) = mpsc::channel();
     let owner_waker = Waker::from(StdArc::new(PanickingWake(panic_tx)));
     let (driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
-    let worker = Arc::new(WorkerState::new(current().id(), registry, owner_waker, Sink::noop()));
+    let worker = Arc::new(WorkerState::new(registry, owner_waker, Sink::noop()));
     driver.attach(Arc::clone(&worker));
 
     let mut source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -365,7 +363,6 @@ fn secondary_helper_panic_resumes_during_shutdown() {
 fn primary_idle_cycle_forwards_its_wait_budget() {
     let poll = Poll::new().unwrap();
     let worker = Arc::new(WorkerState::new(
-        current().id(),
         poll.registry().try_clone().unwrap(),
         Waker::noop().clone(),
         Sink::noop(),
@@ -389,7 +386,6 @@ fn primary_full_buffer_wakes_owner_and_dispatches_one_batch() {
     let poll = Poll::new().unwrap();
     let owner = StdArc::new(WakeCounter::default());
     let worker = Arc::new(WorkerState::new(
-        current().id(),
         poll.registry().try_clone().unwrap(),
         Waker::from(StdArc::clone(&owner)),
         Sink::noop(),
@@ -415,7 +411,6 @@ fn primary_full_buffer_wakes_owner_and_dispatches_one_batch() {
 fn primary_dispatch_clears_the_previous_batch() {
     let poll = Poll::new().unwrap();
     let worker = Arc::new(WorkerState::new(
-        current().id(),
         poll.registry().try_clone().unwrap(),
         Waker::noop().clone(),
         Sink::noop(),
@@ -531,7 +526,7 @@ fn secondary_idle_drain_does_not_request_resume() {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_last_batch_notifies_a_waiting_helper() {
     let (mut driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
-    let worker = Arc::new(WorkerState::new(current().id(), registry, Waker::noop().clone(), Sink::noop()));
+    let worker = Arc::new(WorkerState::new(registry, Waker::noop().clone(), Sink::noop()));
     driver.attach(Arc::clone(&worker));
     {
         let mut state = driver.shared.state();
@@ -594,7 +589,6 @@ fn secondary_worker_waits_for_attachment() {
     let shared = Arc::new(SecondaryShared::default());
     let poll = Poll::new().unwrap();
     let worker = Arc::new(WorkerState::new(
-        current().id(),
         poll.registry().try_clone().unwrap(),
         Waker::noop().clone(),
         Sink::noop(),
@@ -626,12 +620,7 @@ fn secondary_worker_waits_for_attachment() {
 fn secondary_cycle_resumes_and_wakes_owner_for_remaining_events() {
     let (mut driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
     let owner = StdArc::new(WakeCounter::default());
-    let worker = Arc::new(WorkerState::new(
-        current().id(),
-        registry,
-        Waker::from(StdArc::clone(&owner)),
-        Sink::noop(),
-    ));
+    let worker = Arc::new(WorkerState::new(registry, Waker::from(StdArc::clone(&owner)), Sink::noop()));
     driver.attach(Arc::clone(&worker));
     {
         let mut state = driver.shared.state();

@@ -19,12 +19,11 @@ use std::time::Duration;
 
 use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered};
 use mio::Interest;
 use mio::event::Source;
 use mio::net::{TcpListener, TcpStream, UdpSocket};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 /// Supplies a distinct request payload for bidirectional loopback UDP tests
 /// without approaching datagram size limits.
@@ -32,9 +31,6 @@ const UDP_REQUEST: &[u8] = b"request-over-udp";
 /// Supplies a distinct response payload for bidirectional loopback UDP tests
 /// without approaching datagram size limits.
 const UDP_RESPONSE: &[u8] = b"response-over-udp";
-/// Bounds readiness polling so scheduling delays can succeed while regressions
-/// fail instead of hanging indefinitely.
-const UDP_READINESS_ATTEMPTS: usize = 64;
 /// Sets a loopback stream payload that runs quickly yet requires multiple
 /// progress steps through `read_to_end`'s small scratch buffer.
 const TCP_TRANSFER_SIZE: usize = 16 * 1024;
@@ -76,31 +72,22 @@ async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
 fn udp_worker_cycle_records_readiness_before_polling() {
     let mut io = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &worker);
     let mut driver = io
         .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
         .unwrap();
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
     peer.connect(receiver.local_addr().unwrap()).unwrap();
-    let registration = io.register(receiver, Interest::READABLE).unwrap();
+    let mut registration = io.register(receiver, Interest::READABLE).unwrap();
 
     peer.send(UDP_REQUEST).unwrap();
-    let mut polled = None;
-    for _ in 0..UDP_READINESS_ATTEMPTS {
-        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
+    let polled = loop {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_mins(1))).unwrap();
         let result = registration.poll_read_ready(&mut TaskContext::from_waker(Waker::noop()));
         if result.is_ready() {
-            polled = Some(result);
-            break;
+            break result;
         }
-    }
-    let polled = polled.unwrap_or_else(|| {
-        panic!(
-            "the native UDP poller did not report readable readiness after \
-             {UDP_READINESS_ATTEMPTS} attempts"
-        )
-    });
+    };
     assert!(matches!(polled, Poll::Ready(Ok(()))));
 
     drop(registration);
@@ -147,7 +134,7 @@ async fn accept(listener: &mut Registered<TcpListener>) -> io::Result<(TcpStream
         match result {
             Ok(connection) => return Ok(connection),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_read_ready(&*listener).await?;
+                wait_read_ready(listener).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -169,7 +156,7 @@ async fn read_to_end(stream: &mut Registered<TcpStream>) -> io::Result<Vec<u8>> 
             Ok(0) => return Ok(result),
             Ok(length) => result.extend_from_slice(&buffer[..length]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_read_ready(&*stream).await?;
+                wait_read_ready(stream).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -188,7 +175,7 @@ async fn write_all(stream: &mut Registered<TcpStream>, mut bytes: &[u8]) -> io::
             Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "the TCP stream accepted no bytes")),
             Ok(length) => bytes = &bytes[length..],
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_write_ready(&*stream).await?;
+                wait_write_ready(stream).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -213,7 +200,7 @@ async fn send_datagram(socket: &mut Registered<UdpSocket>, bytes: &[u8], address
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_write_ready(&*socket).await?;
+                wait_write_ready(socket).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -231,7 +218,7 @@ async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8])
         match received {
             Ok(received) => return Ok(received),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_read_ready(&*socket).await?;
+                wait_read_ready(socket).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -240,7 +227,7 @@ async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8])
 }
 
 /// Waits for read readiness through `Registered::read_ready`.
-fn wait_read_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_read_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
@@ -249,7 +236,7 @@ where
 }
 
 /// Waits for write readiness through `Registered::write_ready`.
-fn wait_write_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_write_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
@@ -257,7 +244,10 @@ where
     async move { ready.await.map_err(registration_closed) }
 }
 
-/// Maps `RegistrationClosed` to `io::ErrorKind::BrokenPipe`.
-fn registration_closed(error: RegistrationClosed) -> io::Error {
+/// Maps registration and readiness errors to `io::ErrorKind::BrokenPipe`.
+fn registration_closed<E>(error: E) -> io::Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }

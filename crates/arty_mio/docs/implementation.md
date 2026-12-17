@@ -4,21 +4,16 @@ This guide explains how `arty_mio` implements the behavior in
 [`design.md`](design.md). It focuses on the choices that protect ownership,
 readiness, and shutdown across threads.
 
-## Worker lookup and attachment
+## Worker attachment
 
-All clones of a `MioContext` share a map from Arty worker thread IDs to worker
-drivers. The driver's `MioContext` retains one worker as a fallback.
+Each worker receives its own `MioContext` bound directly to that worker's
+`WorkerState` when `IoContext::driver` succeeds. Registration uses that
+retained `WorkerState` directly without any shared worker map or lookup lock.
 
-Registration first looks for a driver on the calling thread. This binds
-registration to the worker that will run the task. If the caller has no driver,
-registration uses the retained worker. A context relocation also tries to
-retain the destination worker's driver. That lookup is nonblocking: a contended
-lookup during worker handoff must not block the move, so the context keeps its
-old fallback when it cannot observe a destination driver.
-
-The worker map protects driver installation, lookup, and removal. Removal uses
-the worker's identity, so an old driver cannot remove a newer driver for the
-same thread.
+Because Arty initializes drivers lazily per worker, higher-level I/O libraries
+store the `arty::io::ContextHandle<MioContext>` returned by
+`Io::context::<MioContext>` so that `ThreadAware::relocate` initializes and
+switches to the destination worker's `MioContext` automatically.
 
 ## Driver roles, bounded dispatch, and backpressure
 
@@ -145,6 +140,12 @@ Each registration has a mutex-protected read state and write state. A direction
 holds either no state, one pending waiter, or one coalesced readiness signal.
 Read and write waiters do not replace or wake each other.
 
+Because `read_ready`, `write_ready`, `poll_read_ready`, and `poll_write_ready`
+take `&mut self`, concurrent waiters on the same `Registered<S>` are prevented
+at compile time without runtime waiter-ID tracking or drop-time cleanup. Re-polling
+a pending direction keeps the stored waker when `will_wake` is true and replaces
+it otherwise.
+
 Event dispatch marks a direction ready and extracts its waiter while holding
 the registration lock. It drops the lock before it invokes `wake`. The code
 also clones, compares, replaces, and drops wakers without holding that lock when
@@ -196,10 +197,10 @@ failure in shared state because the receiving channel may close before the
 constructor observes the result. Construction joins a helper that fails during
 startup.
 
-The helper exposes a public waker to Arty and retains a shared handle to the
-adapter's native waker. The shared handle remains usable for shutdown after
-the public waker is deactivated, including when the helper is blocked in
-`Poll::poll`.
+The helper exposes a public waker to Arty and retains an independent shutdown
+wake handle for the same poll. That shutdown handle remains usable to interrupt
+the poll after the public waker is deactivated, including when the helper is
+blocked in `Poll::poll`.
 
 Driver shutdown follows one cleanup path:
 

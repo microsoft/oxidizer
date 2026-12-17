@@ -28,7 +28,6 @@ use mio::{Interest, Registry, Token};
 use observed::Sink;
 use observed_testing::{TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 type MioDriver = <MioContext as IoContext>::Driver;
 
@@ -111,7 +110,6 @@ impl RegistrationState {
         let options = sink.map_or_else(MioOptions::default, |sink| MioOptions::default().sink(sink));
         let mut io = MioContext::new(options);
         let thread = ThreadBuilder::default().build(std::thread::current().id());
-        io.relocate(None, &thread);
         let driver = io.driver(DriverOptions::new(thread, Waker::noop().clone(), role)).unwrap();
         Self {
             io,
@@ -152,7 +150,6 @@ impl UdpRegistrationState {
     fn new() -> Self {
         let mut io = MioContext::new(MioOptions::default());
         let thread = ThreadBuilder::default().build(std::thread::current().id());
-        io.relocate(None, &thread);
         let driver = io
             .driver(DriverOptions::new(thread, Waker::noop().clone(), DriverRole::Primary))
             .unwrap();

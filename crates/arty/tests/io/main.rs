@@ -440,7 +440,7 @@ impl<M: Marker> IoContext for TestContext<M> {
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        assert_eq!(self.thread.as_ref(), Some(options.thread()));
+        self.thread = Some(options.thread().clone());
         let attempt = self.scenario.driver_attempts.fetch_add(1, Ordering::SeqCst) + 1;
         self.scenario.block_driver_if_configured(attempt);
         if self.scenario.fail_driver_at.load(Ordering::SeqCst) == attempt {
@@ -626,3 +626,6 @@ mod external;
 mod failures;
 #[cfg(not(miri))] // pure safe driver-registration matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
 mod registration;
+#[cfg(not(miri))]
+// pure safe ContextHandle relocation matrix is covered natively and under cargo careful; cycles keeps arty::io under Miri.
+mod relocation;

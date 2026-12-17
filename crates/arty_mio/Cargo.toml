@@ -19,6 +19,9 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio"
 [package.metadata.docs.rs]
 all-features = true
 
+[package.metadata.release-plan]
+private-api = true
+
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "arty_io_core::*",
@@ -27,8 +30,6 @@ allowed_external_types = [
     "observed::sink::core::Sink",
     "ohno::enrichable::Enrichable",
     "ohno::error_ext::ErrorExt",
-    "thread_aware_core::thread::Thread",
-    "thread_aware_core::thread_aware::ThreadAware",
 ]
 
 [features]
@@ -41,7 +42,6 @@ mio = { workspace = true, features = ["os-poll"] }
 observed = { workspace = true }
 ohno = { workspace = true }
 performables = { workspace = true }
-thread_aware_core = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 arty = { path = "../arty" }

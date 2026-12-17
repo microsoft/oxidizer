@@ -4,6 +4,7 @@
 //! Owns registered sources and delivers independent read and write readiness.
 
 use std::fmt;
+use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
@@ -182,16 +183,19 @@ where
     ///
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`. Canceling the wait does not unregister the source.
-    /// At most one read readiness wait may be pending on this registration at
-    /// a time.
     ///
     /// # Errors
     ///
-    /// Returns [`RegistrationClosed`] after the registration reports closure.
+    /// Returns [`RegistrationClosed`] once driver shutdown has closed this
+    /// registration.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "requiring `&mut self` statically prevents concurrent readiness waiters on the same registration"
+    )]
     #[inline]
-    pub fn read_ready(&self) -> impl Future<Output = Result<(), RegistrationClosed>> + Send + use<'_, S> {
+    pub fn read_ready(&mut self) -> impl Future<Output = Result<(), RegistrationClosed>> + Send + use<'_, S> {
         let entry = &self.entry;
-        std::future::poll_fn(move |context| entry.poll_read(context.waker()))
+        poll_fn(move |context| entry.poll_read(context.waker()))
     }
 
     /// Waits for a write readiness hint.
@@ -204,16 +208,19 @@ where
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`. Canceling the wait does not unregister the source. A
     /// writable socket can still contain a pending or failed connection.
-    /// At most one write readiness wait may be pending on this registration at
-    /// a time.
     ///
     /// # Errors
     ///
-    /// Returns [`RegistrationClosed`] after the registration reports closure.
+    /// Returns [`RegistrationClosed`] once driver shutdown has closed this
+    /// registration.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "requiring `&mut self` statically prevents concurrent readiness waiters on the same registration"
+    )]
     #[inline]
-    pub fn write_ready(&self) -> impl Future<Output = Result<(), RegistrationClosed>> + Send + use<'_, S> {
+    pub fn write_ready(&mut self) -> impl Future<Output = Result<(), RegistrationClosed>> + Send + use<'_, S> {
         let entry = &self.entry;
-        std::future::poll_fn(move |context| entry.poll_write(context.waker()))
+        poll_fn(move |context| entry.poll_write(context.waker()))
     }
 
     /// Polls for a read readiness hint.
@@ -225,23 +232,23 @@ where
     /// Readiness is only a progress hint. A retry can still return
     /// `WouldBlock`, and repeated notifications coalesce.
     ///
-    /// At most one read readiness wait may be pending on this registration at
-    /// a time. Replacing its waker does not change a pending write waiter.
-    /// Canceling the wait does not unregister the source.
+    /// Each direction stores at most one pending waiter; re-polling with a new
+    /// waker replaces the stored read waiter without disturbing a pending write
+    /// waiter. Canceling the wait does not unregister the source.
     ///
     /// Shutdown is eventually consistent. A poll may still complete with `Ok(())`
     /// during or shortly after shutdown.
     ///
     /// # Errors
     ///
-    /// Returns `Poll::Ready(Err(RegistrationClosed))` once the registration
-    /// reports closure.
+    /// Returns `Poll::Ready(Err(RegistrationClosed))` once driver shutdown has
+    /// closed this registration.
     #[expect(
         clippy::needless_pass_by_ref_mut,
-        reason = "the poll API follows Future::poll and accepts the caller's task context"
+        reason = "requiring `&mut self` statically enforces exclusive waiter access and matches Future::poll context handling"
     )]
     #[inline]
-    pub fn poll_read_ready(&self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
+    pub fn poll_read_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
         self.entry.poll_read(context.waker())
     }
 
@@ -254,23 +261,23 @@ where
     /// contain a pending or failed connection, so check its status.
     ///
     /// Readiness is only a progress hint. A retry can still return
-    /// `WouldBlock`, and repeated notifications coalesce. At most one write
-    /// readiness wait may be pending on this registration at a time. Replacing
-    /// its waker does not change a pending read waiter.
+    /// `WouldBlock`, and repeated notifications coalesce. Each direction stores
+    /// at most one pending waiter; re-polling with a new waker replaces the
+    /// stored write waiter without disturbing a pending read waiter.
     ///
     /// Shutdown is eventually consistent. A poll may still complete with `Ok(())`
     /// during or shortly after shutdown.
     ///
     /// # Errors
     ///
-    /// Returns `Poll::Ready(Err(RegistrationClosed))` once the registration
-    /// reports closure.
+    /// Returns `Poll::Ready(Err(RegistrationClosed))` once driver shutdown has
+    /// closed this registration.
     #[expect(
         clippy::needless_pass_by_ref_mut,
-        reason = "the poll API follows Future::poll and accepts the caller's task context"
+        reason = "requiring `&mut self` statically enforces exclusive waiter access and matches Future::poll context handling"
     )]
     #[inline]
-    pub fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
+    pub fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), RegistrationClosed>> {
         self.entry.poll_write(context.waker())
     }
 }
@@ -540,7 +547,8 @@ impl RegistrationEntry {
         self.poll_direction(waker, Direction::Write)
     }
 
-    /// Polls one readiness direction without exposing a partially set waiter.
+    /// Polls one readiness direction and installs or replaces its waiter when
+    /// pending.
     fn poll_direction(&self, waker: &Waker, direction: Direction) -> Poll<Result<(), RegistrationClosed>> {
         loop {
             let replace = {
@@ -567,14 +575,13 @@ impl RegistrationEntry {
             let update = {
                 let mut inner = self.inner.lock();
                 let closed = inner.closed;
-                let state = inner.direction_mut(direction);
-                match state {
+                match inner.direction_mut(direction) {
                     DirectionState::Ready => WaiterUpdate::Ready(replacement),
                     _ if closed => WaiterUpdate::Closed(replacement),
                     // #[gamma::skip(match_guard.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
                     DirectionState::Waiting(waiter) if waiter.will_wake(waker) => WaiterUpdate::Unchanged(replacement),
                     DirectionState::Waiting(waiter) => WaiterUpdate::Replaced(Some(std::mem::replace(waiter, replacement))),
-                    DirectionState::Idle => {
+                    state @ DirectionState::Idle => {
                         *state = DirectionState::Waiting(replacement);
                         WaiterUpdate::Replaced(None)
                     }
@@ -833,12 +840,7 @@ mod tests {
     fn token_exhaustion_reports_registration_failure_without_registering() {
         let (sink, processor) = test_emitter(TEST_ID);
         let poll = Poll::new().unwrap();
-        let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            sink,
-        ));
+        let worker = Arc::new(WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), sink));
         worker.exhaust_token_space();
 
         let error = register(PanickingDeregisterSource, Interest::READABLE, worker).err().unwrap();
@@ -1111,7 +1113,6 @@ mod tests {
     fn panicking_deregistration_still_closes_the_registration() {
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1134,7 +1135,6 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1180,7 +1180,6 @@ mod tests {
         let (deregister_tx, deregister_rx) = mpsc::channel();
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1233,7 +1232,6 @@ mod tests {
 
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1243,7 +1241,7 @@ mod tests {
         worker.begin_registration(token, Arc::clone(&entry)).unwrap();
         assert!(worker.finish_registration(token, &entry, true));
         worker.commit_registration();
-        let registration = super::Registered::new(NotSyncSource::default(), worker, token, entry);
+        let mut registration = super::Registered::new(NotSyncSource::default(), worker, token, entry);
 
         assert_send(registration.read_ready());
         assert_send(registration.write_ready());
@@ -1257,12 +1255,7 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let (deregister_tx, deregister_rx) = mpsc::channel();
         let poll = Poll::new().unwrap();
-        let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            sink,
-        ));
+        let worker = Arc::new(WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), sink));
         let registration_thread = std::thread::spawn({
             let worker = Arc::clone(&worker);
             move || {

@@ -4,6 +4,7 @@
 use std::any::type_name;
 use std::error::Error as StdError;
 use std::fmt;
+use std::ops::Deref;
 
 use arty_io_core::{DriverError, IoContext};
 use arty_io_host::IoRuntime;
@@ -120,7 +121,7 @@ impl Io {
     pub fn context<C>(
         &self,
         options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>> + Send + 'static,
-    ) -> Result<C, Error>
+    ) -> Result<ContextHandle<C>, Error>
     where
         C: IoContext,
     {
@@ -129,7 +130,7 @@ impl Io {
         }
 
         let options_provider = match RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options_provider) {
-            ContextLookup::Resolved(result) => return result,
+            ContextLookup::Resolved(result) => return result.map(|inner| ContextHandle { io: self.clone(), inner }),
             ContextLookup::NoMatchingHost(options_provider) => options_provider,
         };
         if LocalWorker::is_current() {
@@ -144,7 +145,8 @@ impl Io {
         else {
             return Err(Error::io_outside_worker());
         };
-        self.dispatch_context_to_worker(&worker, options_provider)
+        let inner = self.dispatch_context_to_worker::<C>(&worker, options_provider)?;
+        Ok(ContextHandle { io: self.clone(), inner })
     }
 
     /// Dispatches context resolution to an already selected worker.
@@ -193,6 +195,98 @@ impl ThreadAware for Io {
             self.thread = destination.clone();
         }
     }
+}
+
+/// A runtime-bound handle to an I/O context of type `C`.
+///
+/// Returned by [`Io::context`]. Dereferences to `C` for normal I/O operations
+/// and keeps the owning runtime's [`Io`] association so that
+/// [`ThreadAware::relocate`] automatically initializes `C`'s worker-local
+/// driver on the destination worker when this handle moves to another worker in
+/// the same runtime.
+///
+/// I/O libraries should store `ContextHandle<C>` inside their `ThreadAware`
+/// endpoints and clients instead of a bare `C` so that relocating an endpoint
+/// onto a worker that has not previously requested `C` installs that worker's
+/// driver automatically.
+#[derive(Clone)]
+pub struct ContextHandle<C> {
+    /// Retains the runtime and current worker assignment for relocation.
+    io: Io,
+    /// Holds the worker-local I/O context value.
+    inner: C,
+}
+
+impl<C> ContextHandle<C> {
+    /// Consumes this handle and returns the underlying context `C`.
+    ///
+    /// Relocating the returned bare `C` to another worker in the runtime does
+    /// not initialize that worker's I/O driver automatically.
+    #[must_use]
+    pub fn into_inner(self) -> C {
+        self.inner
+    }
+}
+
+impl<C> Deref for ContextHandle<C> {
+    type Target = C;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl<C> fmt::Debug for ContextHandle<C>
+where
+    C: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("io", &self.io)
+            .field("context", &self.inner)
+            .finish()
+    }
+}
+
+impl<C> ThreadAware for ContextHandle<C>
+where
+    C: IoContext,
+{
+    // #[gamma::skip(parameter.default_shadow, reason = "The source coordinate is unused because Io::relocate resolves ownership from destination alone.")]
+    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        assert_eq!(
+            destination.id(),
+            std::thread::current().id(),
+            "ThreadAware::relocate must be called on the destination thread"
+        );
+
+        // Relocation to a thread outside this runtime cannot initialize a driver in this runtime.
+        // #[gamma::skip(cond.always_false, reason = "Io::relocate and RuntimeDriverHost::try_context_current already enforce runtime and thread ownership, so skipping this early return is behaviorally equivalent.")]
+        if !self.io.dispatcher.owns(destination) {
+            return;
+        }
+
+        self.io.relocate(source, destination);
+        if runtime_error(&self.io.dispatcher).is_none()
+            && let ContextLookup::Resolved(Ok(context)) =
+                RuntimeDriverHost::try_context_current(&self.io.runtime, &self.io.thread, already_initialized_options::<C>)
+        {
+            self.inner = context;
+        }
+    }
+}
+
+/// Options provider used when relocating an existing [`ContextHandle`].
+///
+/// A [`ContextHandle`] is only constructed after `C` has been published as ready
+/// in the runtime, so `IoRuntime` reuses the registered prototype and never calls
+/// this provider.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn already_initialized_options<C>() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>
+where
+    C: IoContext,
+{
+    unreachable!("a ContextHandle only exists for a context type that is already initialized in its runtime")
 }
 
 fn receive_context<C>(receiver: &channel::Receiver<Result<C, Error>>, dispatcher: &DispatcherClient) -> Result<C, Error> {
@@ -244,10 +338,6 @@ mod tests {
 
     #[derive(Clone)]
     struct TestContext;
-
-    impl ThreadAware for TestContext {
-        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-    }
 
     impl IoContext for TestContext {
         type ContextOptions = ();

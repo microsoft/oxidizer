@@ -235,7 +235,6 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
 
     flush_workers(&workers);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
-    assert_eq!(scenario.relocations.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
 
     workers[0]

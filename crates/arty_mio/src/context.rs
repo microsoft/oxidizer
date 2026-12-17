@@ -10,35 +10,35 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use arty_io_core::{DriverError, DriverOptions, IoContext};
 use mio::Interest;
 use mio::event::Source;
+use observed::Sink;
 use performables::arc::Arc;
-use thread_aware_core::{Thread, ThreadAware};
 
 use crate::driver::MioDriver;
-use crate::error::ContextNotAttached;
+use crate::error::{ContextNotAttached, DuplicateWorkerDriver};
 use crate::registration::register;
-use crate::worker::{ContextState, WorkerState};
+use crate::worker::WorkerState;
 use crate::{MioOptions, RegisterError, Registered, telemetry};
 
 /// Registers Mio sources with an Arty worker driver.
 ///
-/// New registrations use the calling Arty worker when it has a driver. If the
-/// calling thread has no driver, the context uses its retained driver.
-///
-/// [`ThreadAware::relocate`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html#tymethod.relocate) makes a best-effort, nonblocking attempt to retain
-/// the destination worker's driver. If that worker has no driver, the context
-/// keeps its previous driver. Relocation affects later registrations only.
-/// Existing [`Registered`] values stay with their original driver.
-///
-/// Arty creates this context with the [`IoContext`](https://docs.rs/arty_io_core/latest/arty_io_core/trait.IoContext.html)
-/// interface and moves thread-local state through [`ThreadAware`](https://docs.rs/thread_aware_core/latest/thread_aware_core/trait.ThreadAware.html).
+/// Each worker receives its own `MioContext` bound directly to that worker's
+/// driver when Arty calls [`IoContext::driver`]. Store the
+/// `arty::io::ContextHandle<MioContext>` returned by `arty::io::Io::context`
+/// inside `ThreadAware` endpoints and clients so relocating them to another
+/// worker in the same runtime automatically initializes and attaches that
+/// worker's driver. Relocation affects later registrations only. Existing
+/// [`Registered`] values stay with their original driver.
 ///
 /// # Examples
 ///
 /// ```no_run
+/// use arty::io::ContextHandle;
 /// use arty::task::Context;
 /// use arty_mio::{MioContext, MioOptions};
 ///
-/// fn context_from_task(context: &Context) -> Result<MioContext, arty::runtime::Error> {
+/// fn context_from_task(
+///     context: &Context,
+/// ) -> Result<ContextHandle<MioContext>, arty::runtime::Error> {
 ///     context
 ///         .io()
 ///         .context::<MioContext>(|| Ok(MioOptions::default()))
@@ -46,9 +46,9 @@ use crate::{MioOptions, RegisterError, Registered, telemetry};
 /// ```
 #[derive(Clone)]
 pub struct MioContext {
-    /// Shares worker lookup and telemetry across context clones.
-    state: Arc<ContextState>,
-    /// Retains a driver for threads and relocations without an active driver.
+    /// Receives context and driver lifecycle events.
+    sink: Sink,
+    /// Retains this worker's driver once `IoContext::driver` succeeds.
     worker: Option<Arc<WorkerState>>,
 }
 
@@ -104,26 +104,13 @@ impl MioContext {
         register(source, interest, self.registration_worker()?)
     }
 
-    /// Resolves the calling worker's driver or the retained fallback driver.
+    /// Returns the worker driver bound to this context.
     fn registration_worker(&self) -> Result<Arc<WorkerState>, RegisterError> {
-        let current = std::thread::current().id();
-        self.state.worker(current).or_else(|| self.worker.clone()).ok_or_else(|| {
+        self.worker.clone().ok_or_else(|| {
             let error = RegisterError::from(ContextNotAttached::new());
-            self.state.report_attachment_failure(&error);
+            telemetry::report_context_attachment_failed(&self.sink, &error);
             error
         })
-    }
-}
-
-impl ThreadAware for MioContext {
-    // #[gamma::skip(parameter.default_shadow, reason = "The relocation source is intentionally unused because relocation depends only on the destination thread.")]
-    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
-        // A nonblocking lookup prevents relocation from stalling worker
-        // handoff and preserves the prior attachment on contention or absence.
-        // Ref: docs/implementation.md, "Worker lookup and attachment".
-        if let Some(worker) = self.state.try_worker(destination.id()) {
-            self.worker = Some(worker);
-        }
     }
 }
 
@@ -133,71 +120,23 @@ impl IoContext for MioContext {
 
     fn new(options: Self::ContextOptions) -> Self {
         Self {
-            state: Arc::new(ContextState::new(options.into_sink())),
+            sink: options.into_sink(),
             worker: None,
         }
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        // Successful creation makes this worker the retained registration
-        // fallback; creation failures are reported through the context sink.
-        // Ref: docs/implementation.md, "Worker lookup and attachment".
         let role = options.role();
         let thread_id = options.thread().id();
-        let (driver, worker) = MioDriver::new(Arc::clone(&self.state), &options).inspect_err(|error| {
-            telemetry::report_driver_failed(self.state.sink(), role, thread_id, telemetry::DriverOperation::Creation, error);
+        if self.worker.is_some() {
+            let error = DriverError::from_source(DuplicateWorkerDriver::new());
+            telemetry::report_driver_failed(&self.sink, role, thread_id, telemetry::DriverOperation::Creation, &error);
+            return Err(error);
+        }
+        let (driver, worker) = MioDriver::new(self.sink.clone(), &options).inspect_err(|error| {
+            telemetry::report_driver_failed(&self.sink, role, thread_id, telemetry::DriverOperation::Creation, error);
         })?;
         self.worker = Some(worker);
         Ok(driver)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::mpsc;
-    use std::task::Waker;
-
-    use mio::Poll;
-    use observed::Sink;
-    use performables::arc::Arc;
-
-    use super::MioContext;
-    use crate::worker::{ContextState, WorkerState};
-
-    #[test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn moved_context_prefers_the_destination_workers_driver() {
-        let (thread_id_tx, thread_id_rx) = mpsc::channel();
-        let (context_tx, context_rx) = mpsc::channel::<MioContext>();
-        let thread = std::thread::spawn(move || {
-            thread_id_tx.send(std::thread::current().id()).unwrap();
-            context_rx.recv().unwrap().registration_worker().unwrap()
-        });
-        let destination_id = thread_id_rx.recv().unwrap();
-
-        let first_poll = Poll::new().unwrap();
-        let destination_poll = Poll::new().unwrap();
-        let state = Arc::new(ContextState::new(Sink::noop()));
-        let retained = Arc::new(WorkerState::new(
-            std::thread::current().id(),
-            first_poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        ));
-        let destination = Arc::new(WorkerState::new(
-            destination_id,
-            destination_poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        ));
-        state.install(Arc::clone(&destination)).unwrap();
-        context_tx
-            .send(MioContext {
-                state,
-                worker: Some(retained),
-            })
-            .unwrap();
-
-        assert!(Arc::ptr_eq(&thread.join().unwrap(), &destination));
     }
 }

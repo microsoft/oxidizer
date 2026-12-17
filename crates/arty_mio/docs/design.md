@@ -30,21 +30,13 @@ async tasks to perform this await.
 
 Every Arty worker gets its own driver. One driver services registrations of one worker.
 
-## Context and Arty workers
-
-`MioContext` is a cloneable, `ThreadAware` handle with shared worker-driver
-lookup and a retained driver fallback. Registration checks the calling thread's
-active driver first. It uses the retained driver only when the calling thread
-has no initialized driver.
-
-Relocation uses a nonblocking lookup for the destination worker's driver. The
-context keeps its prior retained driver if the destination has no initialized
-driver or if the lookup is contended.
-
-Arty initializes each worker driver lazily when that worker first requests
-`Io::context::<MioContext>`. A `MioContext` relocated to another worker in the
-same runtime can therefore use its retained fallback until that destination
-worker requests `MioContext`.
+Arty initializes drivers lazily per worker. Libraries built on `arty_mio` should
+store the `arty::io::ContextHandle<MioContext>` returned by `arty::io::Io::context`
+inside their `ThreadAware` endpoints and clients rather than unwrapping a bare
+`MioContext`. When an endpoint relocates to another worker in the same runtime,
+`ContextHandle<MioContext>` initializes that worker's driver if needed and
+switches to it so subsequent registrations attach to the destination worker.
+Existing `Registered<S>` handles remain with their original driver.
 
 ## Source ownership
 
@@ -62,9 +54,15 @@ native source deregistration errors when the owner drops a `Registered<S>`.
 
 ## Readiness contract
 
-Read and write readiness are tracked independently. Each direction supports at
-most one pending waiter at a time, allowing full-duplex protocols to wait on
-read and write readiness concurrently without interfering with one another.
+Read and write readiness are tracked independently, and each direction stores
+at most one pending waiter at a time. Readiness methods (`read_ready`,
+`write_ready`, `poll_read_ready`, and `poll_write_ready`) require `&mut self`
+so the Rust borrow checker statically prevents concurrent waiters on the same
+`Registered<S>`. Callers that drive both directions simultaneously (for
+example, a custom full-duplex `Future` over one socket) can interleave
+`poll_read_ready` and `poll_write_ready` without one direction disturbing the
+other. Re-polling a direction with a new waker replaces the stored waker for
+that direction.
 
 Callers follow a try-then-wait loop:
 
@@ -80,10 +78,10 @@ readiness signals can occur and a retry may encounter `WouldBlock` again.
 
 Driver shutdown terminates all registrations.
 
-Once shutdown has started, new registrations fail with `RegisterError`
-and operations on existing registrations (e.g. `source_mut()` borrows)
-fail with `RegistrationClosed`. Source borrows already acquired before driver
-shutdown may continue to be used for their normal Rust lifetime.
+Once shutdown has started, new registrations fail with `RegisterError`, and
+source borrows (`source()` and `source_mut()`) and readiness waits fail with
+`RegistrationClosed`. Source borrows already acquired before driver shutdown
+may continue to be used for their normal Rust lifetime.
 
 Shutdown is eventually consistent. Ongoing awaits may still complete with `Ok(())`
 during or shortly after shutdown.

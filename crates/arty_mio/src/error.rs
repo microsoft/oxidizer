@@ -34,8 +34,8 @@ impl fmt::Debug for RegisterError {
 
 /// Reports that driver shutdown closed a registration.
 ///
-/// New source borrows fail after closure. A borrow acquired earlier remains
-/// valid for its Rust lifetime.
+/// New source borrows and readiness waits fail after closure. A borrow
+/// acquired earlier remains valid for its Rust lifetime.
 ///
 /// Shutdown is eventually consistent. Readiness polls may still complete with
 /// `Ok(())` during or shortly after shutdown.
@@ -68,9 +68,9 @@ pub(crate) struct DriverClosed;
 #[display("the Arty Mio driver closed while it registered the source")]
 pub(crate) struct DriverClosedDuringRegistration;
 
-/// Marks a second driver installation for one worker thread.
+/// Marks a second driver installation on one [`MioContext`](crate::MioContext).
 #[ohno::error]
-#[display("the current thread already has an Arty Mio driver")]
+#[display("this Arty Mio context already has a worker driver")]
 pub(crate) struct DuplicateWorkerDriver;
 
 /// Marks driver construction on a thread other than its worker.

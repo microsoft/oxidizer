@@ -27,7 +27,7 @@ impl Drop for IoOnDrop {
                 move || Ok(options)
             })
             .unwrap();
-        self.completed.send(context.thread.unwrap().id()).unwrap();
+        self.completed.send(context.thread.as_ref().unwrap().id()).unwrap();
     }
 }
 
@@ -56,7 +56,7 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
                 })
                 .unwrap();
             let first = first.unwrap();
-            (external, first.thread.unwrap().id(), second.thread.unwrap().id())
+            (external, first.thread.as_ref().unwrap().id(), second.thread.as_ref().unwrap().id())
         })
         .join()
         .unwrap()
@@ -283,6 +283,7 @@ fn concurrent_external_access_registers_one_context_and_driver() {
                     .context::<TestContext<ConcurrentExternal>>(move || Ok(scenario))
                     .unwrap()
                     .thread
+                    .as_ref()
                     .unwrap()
                     .id()
             })
@@ -549,7 +550,7 @@ fn context_clone_accesses_io_from_a_tokio_runtime_thread() {
         async move {
             let tokio_thread = thread::current().id();
             let context = cx.io().context::<TestContext<TokioExternalAccess>>(move || Ok(scenario)).unwrap();
-            (tokio_thread, context.thread.unwrap().id())
+            (tokio_thread, context.thread.as_ref().unwrap().id())
         }
     });
 

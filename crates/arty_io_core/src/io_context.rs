@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use thread_aware_core::ThreadAware;
-
 use crate::{Driver, DriverError, DriverOptions};
 
 /// An I/O library handle that creates worker-local drivers.
@@ -18,19 +16,14 @@ use crate::{Driver, DriverError, DriverOptions};
 ///
 /// # Initialization
 ///
-/// When an async worker first retrieves a context, the runtime clones the registered context.
-/// It calls [`ThreadAware::relocate`] with `None` as the source and the worker as the destination.
-/// The runtime then calls [`driver`](Self::driver). [`DriverOptions::thread`] identifies that same
+/// When an async worker first retrieves a context, the runtime clones the registered context
+/// and calls [`driver`](Self::driver) on that worker. [`DriverOptions::thread`] identifies that
 /// worker.
 ///
 /// Application operations require successful completion of this sequence. Implementations can
 /// reject these operations on contexts that did not complete it. Clones of an initialized context
 /// remain usable without another `driver` call.
-///
-/// This sequence applies only to the initial context and driver setup. After initialization,
-/// contexts and their clones follow the usual [`ThreadAware`] contract. They remain usable after
-/// movement without another `relocate` call. Later relocation affects performance only.
-pub trait IoContext: Clone + ThreadAware + 'static {
+pub trait IoContext: Clone + Send + 'static {
     /// Configuration that creates the context.
     ///
     /// An endpoint library should build this value from inputs to its own
@@ -49,7 +42,7 @@ pub trait IoContext: Clone + ThreadAware + 'static {
 
     /// Creates a driver for the async worker described by `options`.
     ///
-    /// The runtime calls this method on each async worker after it clones and relocates the
+    /// The runtime calls this method on each async worker after it clones the registered
     /// context. For each registration, it calls this method at most once per worker. It does not
     /// call this method for each context clone. Implementations can reject repeated calls for the
     /// same registration and worker.

@@ -6,17 +6,47 @@ worker. An I/O context connects application-facing library code to that driver.
 
 Call `Context::io()` to obtain the worker's `arty::io::Io`, then pass that value
 to an I/O library's endpoint builder. The library calls `Io::context`
-internally and exposes its endpoint or client instead of the concrete context.
-Additional application dependencies, such as a `bytesbuf` memory provider, can
-remain private to the builder. The builder supplies an options provider that
-returns either the context options or a boxed error implementing
-`Error + Send + Sync`.
+internally, receiving a runtime-bound `arty::io::ContextHandle<C>`, and exposes
+its endpoint or client instead of the concrete context. Additional application
+dependencies, such as a `bytesbuf` memory provider, can remain private to the
+builder. The builder supplies an options provider that returns either the
+context options or a boxed error implementing `Error + Send + Sync`.
 
 Each context type has at most one initialization attempt in a runtime. The
 request that starts that attempt runs its options provider. Successful
 initialization fixes the options used by every worker, and each worker creates
-its local driver when it first requests that context. Later requests for a
-ready context reuse it without running their options providers.
+its local driver when it first requests that context or when a
+`ContextHandle<C>` relocates onto that worker. Later requests for a ready
+context reuse it without running their options providers.
+
+## Relocating I/O contexts across workers
+
+Because Arty initializes drivers lazily per worker, storing a bare `C` inside a
+`ThreadAware` endpoint is not sufficient on its own: relocating a bare `C` onto
+a worker that has not yet requested `C` does not create a driver on that worker.
+
+`Io::context` returns `ContextHandle<C>` to solve this directly. `ContextHandle<C>`
+dereferences to `C` for normal I/O operations and retains its `Io` handle. I/O
+libraries should store `ContextHandle<C>` as a field of their `ThreadAware`
+endpoints and clients (deriving or delegating `ThreadAware::relocate`). When a
+task or endpoint containing `ContextHandle<C>` relocates to another worker in
+the same runtime:
+
+- `ContextHandle<C>` reuses the destination worker's driver if it is already
+  installed, or lazily creates and installs it using the already-registered
+  runtime options, and updates its inner `C` to the destination worker's context.
+- If driver creation fails on the destination worker, Arty treats the failure as
+  fatal and shuts down the runtime, matching `Io::context`.
+- If relocation targets a thread outside the owning runtime, `ContextHandle<C>`
+  leaves its inner `C` unchanged without creating a driver in the original
+  runtime.
+
+Application callers do not interact with `ContextHandle<C>` directly: they move
+the library's `ThreadAware` endpoint or client across workers (for example via
+`Scheduler::spawn_anywhere` or `Scheduler::spawn_at`), and Arty's relocation
+machinery ensures the destination worker's driver is ready automatically. Call
+`ContextHandle::into_inner` only when you intentionally want to detach the bare
+`C` from automatic runtime driver initialization on relocation.
 
 The first context type whose shared context is successfully published as ready
 receives the primary driver role and may wait for I/O. Starting initialization

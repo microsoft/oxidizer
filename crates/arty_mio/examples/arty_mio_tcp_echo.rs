@@ -19,7 +19,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::thread::Builder;
 
 use arty::task::Context;
-use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered};
 use mio::Interest;
 use mio::event::Source;
 use mio::net::TcpStream;
@@ -117,7 +117,7 @@ async fn read_exact(registration: &mut Registered<TcpStream>, mut destination: &
 }
 
 /// Waits for read readiness.
-fn wait_read_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_read_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
@@ -126,7 +126,7 @@ where
 }
 
 /// Waits for write readiness.
-fn wait_write_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_write_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
@@ -161,7 +161,10 @@ fn connect_is_pending(error: &io::Error) -> bool {
         || error.raw_os_error() == Some(CONNECT_IN_PROGRESS_OS_ERROR)
 }
 
-/// Converts registration closure into an I/O error for the example.
-fn registration_closed(error: RegistrationClosed) -> io::Error {
+/// Converts registration and readiness errors into an I/O error for the example.
+fn registration_closed<E>(error: E) -> io::Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }

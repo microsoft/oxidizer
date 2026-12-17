@@ -275,7 +275,7 @@ impl DriverHost {
     /// # Panics
     ///
     /// Panics from `options_provider`, the I/O library, context cloning,
-    /// context relocation, diagnostics, and violated host invariants propagate.
+    /// diagnostics, and violated host invariants propagate.
     pub fn context<C, E>(&self, options_provider: impl FnOnce() -> Result<C::ContextOptions, E>) -> Result<C, ContextError<E>>
     where
         C: IoContext,
@@ -314,12 +314,10 @@ impl DriverHost {
         }
         let _initialization = InitializationGuard(&self.initializing);
         let Resolution {
-            mut context,
+            context,
             role,
             initialization: _initialization,
         } = self.runtime.resolve_context::<C, E>(options_provider)?;
-        self.runtime.check_failed().map_err(ContextError::Driver)?;
-        context.relocate(None, &self.thread);
         self.runtime.check_failed().map_err(ContextError::Driver)?;
         let local = match self.create_local_driver::<C>(context, role) {
             Ok(local) => local,
@@ -587,43 +585,6 @@ mod tests {
         runtime: Arc<Mutex<Option<IoRuntime>>>,
     }
 
-    /// Records a fatal runtime failure during context relocation.
-    #[derive(Clone)]
-    struct RuntimeFailingRelocateContext {
-        runtime: Arc<RuntimeFailingRelocateState>,
-    }
-
-    /// Shares the runtime and driver-call observation with the relocation test.
-    struct RuntimeFailingRelocateState {
-        runtime: Weak<IoRuntime>,
-        driver_calls: AtomicBool,
-    }
-
-    impl ThreadAware for RuntimeFailingRelocateContext {
-        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {
-            let runtime = self
-                .runtime
-                .runtime
-                .upgrade()
-                .expect("the test retains the runtime through relocation");
-            _ = runtime.fail(DriverError::from_message("failure during relocation"));
-        }
-    }
-
-    impl IoContext for RuntimeFailingRelocateContext {
-        type ContextOptions = Arc<RuntimeFailingRelocateState>;
-        type Driver = TestDriver;
-
-        fn new(options: Self::ContextOptions) -> Self {
-            Self { runtime: options }
-        }
-
-        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-            self.runtime.driver_calls.store(true, Ordering::Release);
-            Ok(TestDriver)
-        }
-    }
-
     impl ThreadAware for RuntimeFailingDriverContext {
         fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
     }
@@ -775,26 +736,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(error.to_string(), "driver reported fatal failure");
-    }
-
-    #[test]
-    fn fatal_failure_during_relocation_prevents_local_driver_creation() {
-        let thread = ThreadBuilder::default().build(std::thread::current().id());
-        let runtime = Arc::new(IoRuntime::new(Sink::noop()));
-        let host = runtime.as_ref().clone().driver_host(thread, Waker::noop().clone()).unwrap();
-        let state = Arc::new(RuntimeFailingRelocateState {
-            runtime: Arc::downgrade(&runtime),
-            driver_calls: AtomicBool::new(false),
-        });
-
-        let error = host
-            .context::<RuntimeFailingRelocateContext, Infallible>(|| Ok(Arc::clone(&state)))
-            .err()
-            .unwrap();
-
-        assert!(matches!(error, ContextError::Driver(_)));
-        assert_eq!(error.to_string(), "failure during relocation");
-        assert!(!state.driver_calls.load(Ordering::Acquire));
     }
 
     #[test]
