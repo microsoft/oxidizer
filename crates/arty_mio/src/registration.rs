@@ -246,7 +246,9 @@ where
     /// # Errors
     ///
     /// Returns `Poll::Ready(Err(ReadinessError))` if the registration is closed
-    /// or another read readiness waiter is already pending.
+    /// or a [`read_ready`](Self::read_ready) future is already pending.
+    /// Consecutive direct `poll_read_ready` calls replace the stored direct
+    /// waker.
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "the poll API follows Future::poll and accepts the caller's task context"
@@ -275,7 +277,9 @@ where
     /// # Errors
     ///
     /// Returns `Poll::Ready(Err(ReadinessError))` if the registration is closed
-    /// or another write readiness waiter is already pending.
+    /// or a [`write_ready`](Self::write_ready) future is already pending.
+    /// Consecutive direct `poll_write_ready` calls replace the stored direct
+    /// waker.
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "the poll API follows Future::poll and accepts the caller's task context"

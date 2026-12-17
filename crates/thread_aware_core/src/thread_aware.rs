@@ -54,9 +54,9 @@ use crate::Thread;
 /// - Remain correct. If adaptation is not available, keep usable old state and accept lower
 ///   performance. The value must also work if the runtime never calls this method.
 ///
-/// - Do not panic or perform long blocking work. Do not take a contended lock, perform network or
-///   disk I/O, or wait for external progress. Brief in-memory coordination is allowed. Defer longer
-///   work and keep usable state.
+/// - Do not panic on valid calls or perform long blocking work. Do not take a contended lock,
+///   perform network or disk I/O, or wait for external progress. Brief in-memory coordination is
+///   allowed. Defer longer work and keep usable state.
 ///
 /// - Accept repeated calls. A call with equal relevant coordinates must be safe and cheap. Compare
 ///   the relevant ids and return early if they did not change.
