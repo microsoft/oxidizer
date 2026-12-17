@@ -1,0 +1,23 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "arty_io_slab"
+description = "Shared pinned-slab registry, exclusive slot locking, and intrusive receive pool for Arty I/O backends."
+version = "0.1.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+bytesbuf = { path = "../bytesbuf" }
+parking_lot = { workspace = true }
+rallocator = { path = "../rallocator" }
+smallvec = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,42 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "arty_rio"
+description = "Native Winsock RIO (TCP/UDP) and Windows 11 IoRing v3 (File) driver sharing one PinnedSlabPool on Arty."
+version = "0.1.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+arty = { path = "../arty", features = ["rt"] }
+arty_io_core = { path = "../arty_io_core" }
+arty_io_slab = { path = "../arty_io_slab" }
+bytesbuf = { path = "../bytesbuf" }
+bytesbuf_io = { path = "../bytesbuf_io" }
+parking_lot = { workspace = true }
+rallocator = { path = "../rallocator" }
+smallvec = { workspace = true }
+thread_aware = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

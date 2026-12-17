@@ -1,0 +1,30 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "arty_mio_io"
+description = "Readiness TCP, UDP, and File I/O on Arty Mio using native Allocator bytesbuf."
+version = "0.1.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+arty = { path = "../arty", features = ["rt"] }
+arty_io_slab = { path = "../arty_io_slab" }
+arty_mio = { path = "../arty_mio" }
+bytesbuf = { path = "../bytesbuf" }
+bytesbuf_io = { path = "../bytesbuf_io" }
+mio = { workspace = true, features = ["net", "os-poll"] }
+parking_lot = { workspace = true }
+rallocator = { path = "../rallocator" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
