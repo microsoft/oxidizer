@@ -16,9 +16,12 @@ use observed::processing::EventProcessor;
 use observed::{EventSampler, Sink, SinkId};
 use observed_destination_core::DestinationResult;
 use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
+use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
 use performables::arc::Arc;
 use tick::SimpleClock;
 
+use crate::processor_builder::AssembledProcessors;
 use crate::{ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, RedactionPolicy, processor_builder};
 
 /// The id of every sink built without [`Builder::id`].
@@ -122,6 +125,16 @@ impl Builder {
         self
     }
 
+    /// Adds an OpenTelemetry metric view (forwards to
+    /// [`ProcessorBuilder::metric_view`](ProcessorBuilder::metric_view)).
+    pub fn metric_view<T>(mut self, view: T) -> Self
+    where
+        T: Fn(&Instrument) -> Option<Stream> + Send + Sync + 'static,
+    {
+        self.pipeline = self.pipeline.metric_view(view);
+        self
+    }
+
     /// Sets the sink-level baseline [`RedactionPolicy`] (forwards to
     /// [`ProcessorBuilder::redaction`](ProcessorBuilder::redaction)).
     pub fn redaction(mut self, redaction: RedactionPolicy) -> Self {
@@ -162,6 +175,9 @@ impl Builder {
     /// [`event_sampler`](Self::event_sampler) to the [`Sink::builder`] when
     /// requested.
     ///
+    /// Use [`build_with_providers`](Self::build_with_providers) when callers
+    /// also need access to the underlying OpenTelemetry SDK providers.
+    ///
     /// # Errors
     ///
     /// Returns an error when destination setup fails, for example when a file
@@ -171,6 +187,27 @@ impl Builder {
     ///
     /// Panics if the assembled sink contains more than 64 processors.
     pub fn build(self) -> DestinationResult<Sink> {
+        self.build_with_providers().map(SinkWithProviders::into_sink)
+    }
+
+    /// Builds the [`Sink`] and returns it alongside cloned handles to the
+    /// OpenTelemetry SDK providers created for registered destinations.
+    ///
+    /// Each destination registered via [`metric`](Self::metric) or
+    /// [`log`](Self::log) produces one [`SdkMeterProvider`] or
+    /// [`SdkLoggerProvider`] in registration order. Callers can share these
+    /// providers with other telemetry consumers without constructing duplicate
+    /// pipelines or exporters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when destination setup fails, for example when a file
+    /// cannot be opened or an ETW provider cannot be connected.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the assembled sink contains more than 64 processors.
+    pub fn build_with_providers(self) -> DestinationResult<SinkWithProviders> {
         let Self {
             pipeline,
             id,
@@ -178,17 +215,88 @@ impl Builder {
             clock,
             event_sampler,
         } = self;
-        let processors = pipeline.build()?.into_iter().map(Arc::into_std_arc).collect();
+        let AssembledProcessors {
+            processors,
+            meter_providers,
+            logger_providers,
+        } = pipeline.build_with_providers()?;
+        let processors = processors.into_iter().map(Arc::into_std_arc).collect();
         let id = id.unwrap_or(FALLBACK_SINK_ID);
         let clock = clock.unwrap_or_else(SimpleClock::new_system);
         let mut builder = Sink::builder(id).processors(processors).clock(clock);
         if isolated_enrichment {
             builder = builder.isolated_enrichment();
         }
-        Ok(match event_sampler {
+        let sink = match event_sampler {
             Some(sampler) => builder.event_sampler(sampler).build(),
             None => builder.build(),
+        };
+        Ok(SinkWithProviders {
+            sink,
+            meter_providers,
+            logger_providers,
         })
+    }
+}
+
+/// The [`Sink`] and OpenTelemetry SDK providers assembled by
+/// [`Builder::build_with_providers`].
+///
+/// Each destination registered via [`Builder::metric`] or [`Builder::log`]
+/// produces its own [`SdkMeterProvider`] or [`SdkLoggerProvider`] in
+/// registration order so per-destination resource overlays, redaction
+/// policies, samplers, and instrumentation scopes remain isolated. Raw
+/// processors added via [`Builder::processor`] or [`Builder::processors`] do
+/// not contribute providers to these lists.
+///
+/// The returned providers are cloned handles to the exact same OpenTelemetry
+/// SDK pipelines owned by the sink's processors:
+///
+/// - Metrics and logs recorded through these providers flow to the same
+///   exporters and readers as events emitted through the [`Sink`].
+/// - Calling [`Sink::flush`] flushes both sink events and telemetry recorded
+///   directly through these providers.
+/// - Dropping the [`Sink`] does not shut down a provider while another handle
+///   is still retained; OpenTelemetry shuts down a provider when its last
+///   handle is dropped.
+#[derive(Clone, Debug)]
+pub struct SinkWithProviders {
+    sink: Sink,
+    meter_providers: Vec<SdkMeterProvider>,
+    logger_providers: Vec<SdkLoggerProvider>,
+}
+
+impl SinkWithProviders {
+    /// Returns a reference to the built [`Sink`].
+    #[must_use]
+    pub fn sink(&self) -> &Sink {
+        &self.sink
+    }
+
+    /// Returns the [`SdkMeterProvider`] instances created for registered
+    /// metric destinations, in registration order.
+    #[must_use]
+    pub fn meter_providers(&self) -> &[SdkMeterProvider] {
+        &self.meter_providers
+    }
+
+    /// Returns the [`SdkLoggerProvider`] instances created for registered
+    /// log destinations, in registration order.
+    #[must_use]
+    pub fn logger_providers(&self) -> &[SdkLoggerProvider] {
+        &self.logger_providers
+    }
+
+    /// Consumes this bundle and returns only the [`Sink`].
+    #[must_use]
+    pub fn into_sink(self) -> Sink {
+        self.sink
+    }
+
+    /// Consumes this bundle and returns `(sink, meter_providers, logger_providers)`.
+    #[must_use]
+    pub fn into_parts(self) -> (Sink, Vec<SdkMeterProvider>, Vec<SdkLoggerProvider>) {
+        (self.sink, self.meter_providers, self.logger_providers)
     }
 }
 

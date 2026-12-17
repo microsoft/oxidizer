@@ -123,7 +123,7 @@ mod redaction_policy;
 
 pub mod sampling;
 
-pub use builder::{Builder, builder};
+pub use builder::{Builder, SinkWithProviders, builder};
 pub use destination_ext::{LogDestinationExt, MetricDestinationExt};
 pub use destination_overlay::DestinationOverlay;
 pub use inst_scope_helpers::IntoInstrumentationScope;

@@ -875,3 +875,361 @@ fn log_processors_are_queried_with_log_name_and_empty_target() {
         }]
     );
 }
+
+#[test]
+fn build_with_providers_returns_empty_lists_without_destinations() {
+    use observed::FlushError;
+    use observed::metadata::EventDescription;
+    use observed::processing::{EventProcessor, EventView};
+
+    struct NoopProcessor;
+
+    impl EventProcessor for NoopProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            false
+        }
+
+        fn process(&self, _event: &EventView<'_>) {}
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
+    }
+
+    let built = observed_otel::builder()
+        .id("no-destinations")
+        .processor(NoopProcessor)
+        .clock(tick::SimpleClock::new_frozen())
+        .build_with_providers()
+        .unwrap();
+
+    assert_eq!(built.sink().id().label(), "no-destinations");
+    assert!(built.meter_providers().is_empty());
+    assert!(built.logger_providers().is_empty());
+    assert!(format!("{built:?}").contains("SinkWithProviders"));
+
+    let sink = built.into_sink();
+    assert_eq!(sink.id().label(), "no-destinations");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission and metric aggregation read the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn build_with_providers_shares_pipelines_with_sink_and_survives_sink_drop() {
+    use opentelemetry::logs::{AnyValue, LogRecord, Logger, LoggerProvider};
+    use opentelemetry::metrics::MeterProvider;
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
+
+    let log_exporter = InMemoryLogExporter::default();
+    let metric_exporter = InMemoryMetricExporter::default();
+    let resource = Resource::builder_empty()
+        .with_attribute(KeyValue::new("service.name", "shared-pipeline"))
+        .build();
+
+    let built = observed_otel::builder()
+        .id("shared")
+        .resource(resource)
+        .log(memory_logs(log_exporter.clone()))
+        .metric(FlushedMetrics(metric_exporter.clone()))
+        .clock(tick::SimpleClock::new_frozen())
+        .build_with_providers()
+        .unwrap();
+
+    assert_eq!(built.meter_providers().len(), 1);
+    assert_eq!(built.logger_providers().len(), 1);
+
+    // Emit through the Sink and directly through both returned providers.
+    emit!(
+        built.sink(),
+        TestRequest {
+            duration_ms: 5.0,
+            status: 200,
+            request_id: 1,
+        }
+    );
+
+    built.meter_providers()[0]
+        .meter("external.lib")
+        .u64_counter("external.calls")
+        .build()
+        .add(3, &[]);
+
+    let logger = built.logger_providers()[0].logger("external.lib");
+    let mut record = logger.create_log_record();
+    record.set_event_name("external.log");
+    record.set_body(AnyValue::String("direct log".into()));
+    logger.emit(record);
+
+    // Flushing the sink flushes both sink events and direct provider telemetry.
+    built.sink().flush().unwrap();
+
+    let logs = log_exporter.get_emitted_logs().unwrap();
+    let log_names: Vec<_> = logs.iter().map(|entry| entry.record.event_name().unwrap()).collect();
+    assert_eq!(log_names, ["test.request", "external.log"]);
+    for entry in &logs {
+        assert_eq!(
+            entry.resource.as_ref().get(&Key::from_static_str("service.name")),
+            Some("shared-pipeline".into())
+        );
+    }
+
+    let metrics = metric_exporter.get_finished_metrics().unwrap();
+    let external_counter = metrics
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .find(|metric| metric.name() == "external.calls")
+        .expect("expected external.calls counter");
+    let AggregatedMetrics::U64(MetricData::Sum(sum)) = external_counter.data() else {
+        panic!("expected u64 counter sum");
+    };
+    assert_eq!(sum.data_points().next().unwrap().value(), 3);
+    assert!(
+        metrics
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .any(|metric| metric.name() == "test.request.duration")
+    );
+
+    // Dropping the sink keeps the returned providers usable.
+    let (sink, meter_providers, logger_providers) = built.into_parts();
+    drop(sink);
+
+    meter_providers[0]
+        .meter("external.lib")
+        .u64_counter("after.sink.drop")
+        .build()
+        .add(7, &[]);
+    meter_providers[0].force_flush().unwrap();
+
+    let after_logger = logger_providers[0].logger("external.lib");
+    let mut after_record = after_logger.create_log_record();
+    after_record.set_event_name("after.sink.drop");
+    after_logger.emit(after_record);
+    logger_providers[0].force_flush().unwrap();
+
+    let logs = log_exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs.last().unwrap().record.event_name(), Some("after.sink.drop"));
+
+    let metrics = metric_exporter.get_finished_metrics().unwrap();
+    let after_counter = metrics
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .find(|metric| metric.name() == "after.sink.drop")
+        .expect("expected after.sink.drop counter");
+    let AggregatedMetrics::U64(MetricData::Sum(sum)) = after_counter.data() else {
+        panic!("expected u64 counter sum");
+    };
+    assert_eq!(sum.data_points().next().unwrap().value(), 7);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk log emission and metric aggregation read the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn build_with_providers_preserves_destination_registration_order() {
+    use opentelemetry::logs::{LogRecord, Logger, LoggerProvider};
+    use opentelemetry::metrics::MeterProvider;
+    use opentelemetry_sdk::metrics::data::{ResourceMetrics, ScopeMetrics};
+
+    let first_logs = InMemoryLogExporter::default();
+    let second_logs = InMemoryLogExporter::default();
+    let first_metrics = InMemoryMetricExporter::default();
+    let second_metrics = InMemoryMetricExporter::default();
+
+    let built = observed_otel::builder()
+        .log(memory_logs(first_logs.clone()))
+        .log(memory_logs(second_logs.clone()))
+        .metric(FlushedMetrics(first_metrics.clone()))
+        .metric(FlushedMetrics(second_metrics.clone()))
+        .clock(tick::SimpleClock::new_frozen())
+        .build_with_providers()
+        .unwrap();
+
+    assert_eq!(built.logger_providers().len(), 2);
+    assert_eq!(built.meter_providers().len(), 2);
+
+    for (index, name) in [(0, "first.log"), (1, "second.log")] {
+        let logger = built.logger_providers()[index].logger("order.test");
+        let mut record = logger.create_log_record();
+        record.set_event_name(name);
+        logger.emit(record);
+    }
+
+    for (index, name) in [(0, "first.metric"), (1, "second.metric")] {
+        built.meter_providers()[index]
+            .meter("order.test")
+            .u64_counter(name)
+            .build()
+            .add(1, &[]);
+    }
+
+    built.sink().flush().unwrap();
+
+    let first_log_names: Vec<_> = first_logs
+        .get_emitted_logs()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.record.event_name().unwrap())
+        .collect();
+    let second_log_names: Vec<_> = second_logs
+        .get_emitted_logs()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.record.event_name().unwrap())
+        .collect();
+    assert_eq!(first_log_names, ["first.log"]);
+    assert_eq!(second_log_names, ["second.log"]);
+
+    let metric_names = |exporter: &InMemoryMetricExporter| -> Vec<String> {
+        exporter
+            .get_finished_metrics()
+            .unwrap()
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .map(|metric| metric.name().to_owned())
+            .collect()
+    };
+    assert_eq!(metric_names(&first_metrics), ["first.metric"]);
+    assert_eq!(metric_names(&second_metrics), ["second.metric"]);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn default_seconds_histogram_view_applies_only_to_seconds_histograms() {
+    use opentelemetry::metrics::MeterProvider;
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
+
+    const EXPECTED_SECONDS_BOUNDARIES: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0];
+
+    #[event("test.seconds_latency")]
+    #[histogram(latency_s, name = "observed.latency", unit = "s")]
+    struct SecondsLatency {
+        #[unredacted]
+        latency_s: f64,
+    }
+
+    let exporter = InMemoryMetricExporter::default();
+    let built = observed_otel::builder()
+        .metric(FlushedMetrics(exporter.clone()))
+        .clock(tick::SimpleClock::new_frozen())
+        .build_with_providers()
+        .unwrap();
+
+    emit!(built.sink(), SecondsLatency { latency_s: 0.042 });
+
+    let meter = built.meter_providers()[0].meter("semconv.test");
+    meter
+        .f64_histogram("http.server.request.duration")
+        .with_unit("s")
+        .build()
+        .record(0.012, &[]);
+    meter.f64_histogram("request.duration.ms").with_unit("ms").build().record(12.0, &[]);
+    meter.u64_counter("request.count.s").with_unit("s").build().add(1, &[]);
+
+    built.sink().flush().unwrap();
+
+    let metrics = exporter.get_finished_metrics().unwrap();
+    let find_bounds = |name: &str| -> Vec<f64> {
+        let metric = metrics
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .find(|metric| metric.name() == name)
+            .unwrap();
+        let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+            panic!("expected an f64 histogram for {name}");
+        };
+        histogram.data_points().next().unwrap().bounds().collect()
+    };
+
+    assert_eq!(find_bounds("observed.latency"), EXPECTED_SECONDS_BOUNDARIES);
+    assert_eq!(find_bounds("http.server.request.duration"), EXPECTED_SECONDS_BOUNDARIES);
+    assert_ne!(find_bounds("request.duration.ms"), EXPECTED_SECONDS_BOUNDARIES);
+
+    let counter = metrics
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .find(|metric| metric.name() == "request.count.s")
+        .unwrap();
+    assert!(matches!(counter.data(), AggregatedMetrics::U64(MetricData::Sum(_))));
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn metric_view_overrides_default_seconds_view_across_destinations() {
+    use opentelemetry::metrics::MeterProvider;
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
+    use opentelemetry_sdk::metrics::{Aggregation, Instrument, Stream};
+
+    const EXPECTED_SECONDS_BOUNDARIES: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0];
+    const CUSTOM_BOUNDARIES: &[f64] = &[0.1, 1.0, 5.0];
+
+    let first_exporter = InMemoryMetricExporter::default();
+    let second_exporter = InMemoryMetricExporter::default();
+
+    let built = observed_otel::builder()
+        .metric(FlushedMetrics(first_exporter.clone()))
+        .metric(FlushedMetrics(second_exporter.clone()))
+        .metric_view(|inst: &Instrument| match inst.name() {
+            "custom.duration" => Stream::builder()
+                .with_aggregation(Aggregation::ExplicitBucketHistogram {
+                    boundaries: CUSTOM_BOUNDARIES.to_vec(),
+                    record_min_max: true,
+                })
+                .build()
+                .ok(),
+            "dropped.duration" => Stream::builder().with_aggregation(Aggregation::Drop).build().ok(),
+            _ => None,
+        })
+        .clock(tick::SimpleClock::new_frozen())
+        .build_with_providers()
+        .unwrap();
+
+    for provider in built.meter_providers() {
+        let meter = provider.meter("view.test");
+        meter.f64_histogram("custom.duration").with_unit("s").build().record(0.5, &[]);
+        meter.f64_histogram("dropped.duration").with_unit("s").build().record(0.5, &[]);
+        meter.f64_histogram("default.duration").with_unit("s").build().record(0.5, &[]);
+    }
+
+    built.sink().flush().unwrap();
+
+    for exporter in [&first_exporter, &second_exporter] {
+        let metrics = exporter.get_finished_metrics().unwrap();
+        let all_metrics: Vec<_> = metrics
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .collect();
+
+        assert!(
+            !all_metrics.iter().any(|metric| metric.name() == "dropped.duration"),
+            "caller Aggregation::Drop must not be resurrected by default seconds view"
+        );
+
+        let bounds = |name: &str| -> Vec<f64> {
+            let metric = all_metrics.iter().find(|metric| metric.name() == name).unwrap();
+            let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+                panic!("expected an f64 histogram for {name}");
+            };
+            histogram.data_points().next().unwrap().bounds().collect()
+        };
+
+        assert_eq!(bounds("custom.duration"), CUSTOM_BOUNDARIES);
+        assert_eq!(bounds("default.duration"), EXPECTED_SECONDS_BOUNDARIES);
+    }
+}
