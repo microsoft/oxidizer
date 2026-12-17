@@ -25,14 +25,6 @@ use crate::capture::CaptureSink;
 use crate::env::EnvVar;
 use crate::platform::{Pipe, Platform, Process, SpawnRequest, Stream};
 
-/// The signal number of `SIGTERM` on every supported Unix platform.
-#[cfg(unix)]
-const SIGTERM: i32 = 15;
-
-/// The error number of `ESRCH` (no such process) on every supported Unix platform.
-#[cfg(unix)]
-const ESRCH: i32 = 3;
-
 #[derive(Debug)]
 pub(crate) struct Native {
     clock: SimpleClock,
@@ -217,7 +209,7 @@ impl Process for NativeProcess {
         }
         #[cfg(unix)]
         {
-            self.child.signal(SIGTERM)
+            self.child.signal(nix::libc::SIGTERM)
         }
         // Windows has no graceful stop for a job object.
         #[cfg(not(unix))]
@@ -322,7 +314,7 @@ impl Drop for NativeProcess {
 // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real process tree can fail to be killed.")]
 fn tree_is_gone(error: io::Error) -> io::Result<()> {
     #[cfg(unix)]
-    if error.raw_os_error() == Some(ESRCH) {
+    if error.raw_os_error() == Some(nix::libc::ESRCH) {
         return Ok(());
     }
     // #[gamma::skip(result.err_to_ok, tag = "native-adapter", reason = "Only a real process tree can fail to be killed.")]

@@ -105,8 +105,9 @@ sequence:
 6. Wait for the child to exit. While it waits, the supervisor checks the
    deadline and the cancellation token every 10 ms, and wakes at the deadline
    and at the kill time, so that no stop comes late.
-7. If the deadline passes or the token is cancelled, ask the tree to stop. Wait
-   for the grace period. Then kill the tree.
+7. If the deadline passes or the token is cancelled, ask the tree to stop. On
+   Unix, this sends `SIGTERM`; wait for the grace period, then kill the tree.
+   On Windows, the request kills the tree at once (see "Containment").
 8. After the main child exits, kill the rest of the tree. If this kill fails,
    the run fails with `ErrorKind::Io`. A tree that is already empty is not a
    failure.
@@ -134,11 +135,13 @@ The native platform uses `process-wrap` 11.
   calls `setsid` leaves the group. Offspring does not stop such a process.
 - If the supervisor panics, the native process kills the tree when it drops.
 
-Offspring always stops the whole tree, including grandchildren. Only the end
-of the run depends on the main child: when the main child exits, Offspring
-kills the rest of the tree (step 8), and does not wait for the descendants to
-exit first. The job object wrapper of `process-wrap` reports an exit only when
-the job is empty, so on Windows Offspring asks the main child directly. A
+Offspring always stops the whole tree in its container, including
+grandchildren. A process that left the container is not part of the tree, so a
+successful run does not prove that no descendant still runs. Only the end of
+the run depends on the main child: when the main child exits, Offspring kills
+the rest of the tree (step 8), and does not wait for the descendants to exit
+first. The job object wrapper of `process-wrap` reports an exit only when the
+job is empty, so on Windows Offspring asks the main child directly. A
 descendant that keeps running then cannot hang the run.
 
 A process group ID can be reused after the group leader is reaped. If Offspring
@@ -197,9 +200,10 @@ the operating system. These rules apply:
   directory of the child. On Windows, a `;` inside double quotes is part of the
   entry, as in `std::env::split_paths`. It does not search the directory of the
   running executable or the working directory.
-- On Windows, a bare name gets the extensions `.exe` and `.com`. Scripts with
-  the extensions `.cmd` and `.bat` are found only if you call
-  `Command::allow_scripts`. The standard library escapes the arguments of
+- On Windows, a name without an extension gets the extensions `.exe` and
+  `.com`. It gets the script extensions `.cmd` and `.bat` only if you call
+  `Command::allow_scripts`. A name that already has an extension, such as
+  `az.cmd`, needs no opt-in. The standard library escapes the arguments of
   scripts. If an argument cannot be escaped safely, the spawn fails.
 - On Unix, a candidate must be a regular file that this process may execute.
   The check uses the effective user and group IDs, as `exec` does, so a file
@@ -252,8 +256,9 @@ Every error message contains the redacted command line. A `Failed` error also
 contains the end of stderr. `TimedOut` and `Failed` errors hold the `Output`,
 and so does a `Cancelled` error when the child had started. A token that is
 already cancelled stops the run before the spawn, and that error holds no
-`Output`. An `Io` error does not hold one either, because the exit status is
-not known.
+`Output`. An `Io` error does not hold one either: after a failed wait the exit
+status is not known, and a failed kill of the rest of the tree returns before
+the output is complete.
 
 ## Testing
 

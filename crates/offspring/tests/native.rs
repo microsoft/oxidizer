@@ -83,7 +83,7 @@ fn timeout_stops_a_hung_child() {
     // On Unix the graceful stop request is `SIGTERM`, and the child does not
     // handle it.
     #[cfg(unix)]
-    assert_eq!(output.status().signal(), Some(15));
+    assert_eq!(output.status().signal(), Some(nix::libc::SIGTERM));
 }
 
 #[test]

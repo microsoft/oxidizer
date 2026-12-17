@@ -34,8 +34,9 @@ pub enum ErrorKind {
 /// [`ErrorKind::Failed`] hold the output that was captured, and so does an
 /// [`ErrorKind::Cancelled`] error when the child had started. A token that is
 /// already cancelled stops the run before the spawn, so that error holds no
-/// output. An [`ErrorKind::Io`] error holds no output, because the exit
-/// status is not known.
+/// output. An [`ErrorKind::Io`] error holds no output either: a failed wait
+/// leaves the exit status unknown, and a failed kill of the rest of the tree
+/// returns before the output is complete.
 #[ohno::error]
 #[display("{message}")]
 pub struct Error {

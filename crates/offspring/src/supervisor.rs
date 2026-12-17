@@ -280,6 +280,7 @@ fn wait_for_streams(platform: &dyn Platform, sinks: &Sinks, grace_period: Durati
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::mpsc;
 
     use ohno::ErrorExt;
     use tick::{ClockControl, SimpleClock};
@@ -679,5 +680,124 @@ mod tests {
         let (result, elapsed) = fake_run(&fake, &command);
         assert!(!result.unwrap().stdout().is_complete());
         assert_eq!(elapsed, Duration::from_secs(1));
+    }
+
+    /// A platform whose child stops only on a stop request. Its first poll
+    /// waits until another thread has cancelled the token.
+    #[derive(Debug)]
+    struct CancelledElsewhere {
+        control: ClockControl,
+        clock: SimpleClock,
+        channels: std::sync::Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    }
+
+    impl Platform for CancelledElsewhere {
+        fn is_windows(&self) -> bool {
+            false
+        }
+
+        fn parent_env(&self) -> Vec<EnvVar> {
+            vec![("PATH".into(), "/bin".into())]
+        }
+
+        fn current_dir(&self) -> io::Result<PathBuf> {
+            Ok(PathBuf::from("/cwd"))
+        }
+
+        fn is_executable(&self, _path: &Path) -> bool {
+            true
+        }
+
+        fn is_dir(&self, _path: &Path) -> bool {
+            true
+        }
+
+        fn spawn(&self, _request: &SpawnRequest) -> io::Result<Box<dyn Process>> {
+            let (polled, cancelled) = self.channels.lock().unwrap().take().expect("one spawn");
+            Ok(Box::new(CancelledElsewhereProcess {
+                polled,
+                cancelled,
+                polls: 0,
+                terminated: false,
+            }))
+        }
+
+        fn clock(&self) -> &SimpleClock {
+            &self.clock
+        }
+
+        fn pause(&self, duration: Duration) {
+            self.control.advance(duration);
+        }
+    }
+
+    struct CancelledElsewhereProcess {
+        polled: mpsc::Sender<()>,
+        cancelled: mpsc::Receiver<()>,
+        polls: usize,
+        terminated: bool,
+    }
+
+    impl Process for CancelledElsewhereProcess {
+        fn start_stdin(&mut self, _bytes: Vec<u8>) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn start_capture(&mut self, _stream: Stream, sink: Arc<CaptureSink>) -> io::Result<()> {
+            sink.drain(io::empty());
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.polls += 1;
+            if self.polls == 1 {
+                self.polled.send(()).unwrap();
+                self.cancelled.recv().unwrap();
+            }
+            if self.terminated {
+                return Ok(Some(ExitStatus::from_signal(15)));
+            }
+            // A supervisor that misses the cancellation still ends, and the test fails.
+            Ok((self.polls > 100).then_some(ExitStatus::from_code(0)))
+        }
+
+        fn terminate(&mut self) -> io::Result<()> {
+            self.terminated = true;
+            Ok(())
+        }
+
+        fn kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn token_cancelled_on_another_thread_stops_a_running_child() {
+        let (polled_tx, polled_rx) = mpsc::channel();
+        let (cancelled_tx, cancelled_rx) = mpsc::channel();
+        let control = ClockControl::new();
+        let platform = CancelledElsewhere {
+            clock: control.to_simple_clock(),
+            control,
+            channels: std::sync::Mutex::new(Some((polled_tx, cancelled_rx))),
+        };
+        let token = crate::CancelToken::new();
+        let observer = token.clone();
+        let command = Command::new("tool").cancel_token(&token);
+
+        let result = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // Cancel only after the run has started to wait for the child.
+                polled_rx.recv().unwrap();
+                token.cancel();
+                cancelled_tx.send(()).unwrap();
+            });
+            run(&platform, &command)
+        });
+
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+        assert_eq!(error.output().unwrap().status().signal(), Some(15));
+        assert!(observer.is_cancelled());
     }
 }

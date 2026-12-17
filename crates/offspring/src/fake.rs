@@ -34,9 +34,12 @@ const KILLED_SIGNAL: i32 = 9;
 /// deterministic timing, run commands on one `FakeLauncher` one at a time, or
 /// give each thread its own `FakeLauncher`.
 ///
-/// The fake uses the Unix rules for names and paths. By default, the parent
-/// environment has `PATH=/fake/bin`, the parent working directory is
-/// `/fake/cwd`, and every program and directory exists.
+/// The fake uses the Unix rules for environment variable names, `PATH`
+/// splitting, and program extensions. It joins paths and reads file names with
+/// the `Path` rules of the host, so on Windows a `\` in a path is still a
+/// separator. By default, the parent environment has `PATH=/fake/bin`, the
+/// parent working directory is `/fake/cwd`, and every program and directory
+/// exists.
 ///
 /// # Examples
 ///

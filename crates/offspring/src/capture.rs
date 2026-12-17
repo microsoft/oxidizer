@@ -110,19 +110,27 @@ impl Captured {
         &self.tail
     }
 
-    /// Returns the number of bytes that the child wrote to the stream.
+    /// Returns the number of bytes that Offspring read from the stream.
+    ///
+    /// This includes the bytes that were not kept because of the
+    /// [`CaptureLimit`]. If the capture is not [complete](Self::is_complete),
+    /// the child may have written more.
     #[must_use]
     pub const fn total_len(&self) -> u64 {
         self.total
     }
 
-    /// Returns the number of bytes between the head and the tail that were not kept.
+    /// Returns the number of bytes between the head and the tail that were
+    /// read but not kept.
     #[must_use]
     pub fn omitted_len(&self) -> u64 {
         self.total.saturating_sub((self.head.len() + self.tail.len()) as u64)
     }
 
-    /// Returns `true` if some bytes of the stream were not kept.
+    /// Returns `true` if some bytes that were read were not kept.
+    ///
+    /// This describes the [`CaptureLimit`] only. Use
+    /// [`is_complete`](Self::is_complete) to know if the whole stream was read.
     #[must_use]
     pub fn is_truncated(&self) -> bool {
         self.omitted_len() > 0
@@ -132,13 +140,14 @@ impl Captured {
     ///
     /// This occurs when a process outside the container keeps the pipe open
     /// after the run, or when a read from the pipe fails. The result then
-    /// holds the bytes that arrived before that point.
+    /// holds the bytes that arrived before that point. A stream that was not
+    /// captured, such as an inherited one, is empty and complete.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.complete
     }
 
-    /// Returns `true` if the child wrote no bytes to the stream.
+    /// Returns `true` if Offspring read no bytes from the stream.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.total == 0
@@ -447,6 +456,45 @@ mod tests {
         let captured = Captured::not_captured();
         assert!(captured.is_empty());
         assert!(captured.is_complete());
+    }
+
+    /// A pipe whose reads come from a channel, so a test decides when each read returns.
+    struct ChannelReader(std::sync::mpsc::Receiver<io::Result<Vec<u8>>>);
+
+    impl Read for ChannelReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Ok(item) = self.0.recv() else {
+                return Ok(0);
+            };
+            let bytes = item?;
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    #[test]
+    fn open_stream_is_incomplete_and_a_later_read_error_keeps_it_incomplete() {
+        let sink = CaptureSink::new(CaptureLimit::default());
+        let (pipe, reads) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let reader = &sink;
+            let worker = scope.spawn(move || reader.drain(ChannelReader(reads)));
+            pipe.send(Ok(b"one".to_vec())).unwrap();
+            assert!(!sink.snapshot().is_complete());
+            assert!(!sink.is_done());
+
+            pipe.send(Err(io::Error::from(io::ErrorKind::BrokenPipe))).unwrap();
+            // Observe the end from this thread, as the supervisor does.
+            while !sink.is_done() {
+                if worker.is_finished() {
+                    assert!(sink.is_done(), "the reader ended without marking the stream done");
+                }
+                std::thread::yield_now();
+            }
+            let closed = sink.snapshot();
+            assert_eq!(closed.to_bytes(), b"one");
+            assert!(!closed.is_complete());
+        });
     }
 
     #[test]

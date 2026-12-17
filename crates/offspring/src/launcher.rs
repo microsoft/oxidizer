@@ -71,16 +71,20 @@ impl Launcher {
     ///
     /// `command` is a [`Command`] or a reference to one.
     ///
-    /// The child runs in a new process tree container. When the run completes,
-    /// no process of the tree is left running. A non-zero exit is not an error
-    /// of this method. Use [`Output::ensure_success`] when a non-zero exit is a
-    /// failure for you.
+    /// The child runs in a new process tree container. When the main child
+    /// exits, Offspring kills every process that is still in the container. A
+    /// process that left the container is not stopped. See "Containment" in
+    /// the design document. A non-zero exit is not an error of this method.
+    /// Use [`Output::ensure_success`] when a non-zero exit is a failure for
+    /// you.
     ///
     /// # Errors
     ///
     /// Returns an error with an [`ErrorKind`](crate::ErrorKind) if the program
     /// or the working directory is not found, the child does not start, the
-    /// timeout passes, or the cancellation token is cancelled.
+    /// timeout passes, or the cancellation token is cancelled. A failed wait,
+    /// or a failed kill of the rest of the tree, returns
+    /// [`ErrorKind::Io`](crate::ErrorKind::Io).
     pub fn run(&self, command: impl AsRef<Command>) -> Result<Output, Error> {
         supervisor::run(self.platform.as_ref(), command.as_ref())
     }

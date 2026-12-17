@@ -284,8 +284,11 @@ impl Command {
 
     /// Sets the time that the process tree gets to exit after a stop request.
     ///
-    /// After this time, Offspring kills the tree. Offspring also waits this
-    /// long for output streams to close after the child exits.
+    /// On Unix, a stop request sends `SIGTERM` to the tree, and Offspring
+    /// kills the tree after this time. Windows has no graceful stop for a job
+    /// object, so Offspring kills the tree at once. On every platform,
+    /// Offspring also waits this long for output streams to close after the
+    /// child exits.
     #[must_use]
     pub const fn grace_period(mut self, grace_period: Duration) -> Self {
         self.grace_period = grace_period;
@@ -301,11 +304,14 @@ impl Command {
         self
     }
 
-    /// Lets a bare program name resolve to a `.bat` or `.cmd` script on Windows.
+    /// Lets a program name without an extension resolve to a `.bat` or `.cmd`
+    /// script on Windows.
     ///
-    /// Use this for tools that install a script, such as `az` and `npm`. The
-    /// standard library escapes the arguments of scripts. If an argument cannot
-    /// be escaped safely, the run fails. On other platforms, this has no effect.
+    /// Use this for tools that install a script, such as `az` and `npm`. A
+    /// name that already has an extension, such as `az.cmd`, resolves without
+    /// this option. The standard library escapes the arguments of scripts. If
+    /// an argument cannot be escaped safely, the run fails. On other
+    /// platforms, this has no effect.
     #[must_use]
     pub const fn allow_scripts(mut self) -> Self {
         self.allow_scripts = true;

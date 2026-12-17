@@ -13,20 +13,25 @@
 //! - **The whole tree stops.** Each child runs in a new process tree container:
 //!   a job object on Windows and a process group on Unix. The child is in the
 //!   container before its program runs. When the run completes, Offspring
-//!   kills every process of the tree that is still running.
+//!   kills every process that is still in the container. A process that left
+//!   the container, such as a Unix process that called `setsid`, is not
+//!   stopped.
 //! - **Output stays bounded.** Offspring reads stdout and stderr at the same
 //!   time, so a full pipe cannot block the child. Each stream keeps its first
 //!   and last bytes within a [`CaptureLimit`].
 //! - **Timeouts and cancellation.** A [`Command`] can have a timeout and a
-//!   [`CancelToken`]. Offspring then asks the tree to stop, waits for a grace
-//!   period, and kills the tree.
+//!   [`CancelToken`]. On Unix, Offspring then sends `SIGTERM` to the tree,
+//!   waits for a grace period, and kills the tree. On Windows, it kills the
+//!   tree at once.
 //! - **Predictable programs.** Offspring resolves a bare program name in the
 //!   `PATH` of the child before the spawn. On Windows, it does not search the
-//!   directory of the running executable, and it finds `.cmd` and `.bat`
-//!   scripts only if you allow them.
+//!   directory of the running executable, and it tries the `.cmd` and `.bat`
+//!   extensions for a name without an extension only if you allow scripts.
 //! - **Explicit environment.** The child gets a complete environment that you
-//!   control. Messages never show environment values, stdin bytes, or
-//!   secret arguments.
+//!   control. The command lines in messages never show environment values,
+//!   stdin bytes, or secret arguments. A [`Output::ensure_success`] error also
+//!   holds the end of stderr as the child wrote it, which Offspring does not
+//!   redact.
 //! - **Clear errors.** An [`ErrorKind`] tells a missing program from a missing
 //!   working directory, a failed spawn, a timeout, and a non-zero exit.
 //! - **Testable.** With the `test-util` feature, `FakeLauncher` replaces the
