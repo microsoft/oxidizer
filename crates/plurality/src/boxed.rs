@@ -24,7 +24,7 @@ use crate::pool::{AtomicCore, ErasedSlot, drop_and_free_val};
 use crate::slot::SlotCell;
 use crate::{Coercion, coerce};
 
-/// A unique, owning handle to a value in a [`Pool`](crate::Pool).
+/// A unique, owning handle to a value in a [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// Dereferencing produces `&T`. It produces `&mut T` when `T: Unpin`;
 /// [`as_pin_mut`](Self::as_pin_mut) provides pinned mutable access and requires

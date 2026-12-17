@@ -202,12 +202,13 @@ A thread-confined pool accepts `!Send` state and detached handles can keep
 that state after the pool drops:
 
 ```rust
+use alloc::rc::Rc;
 use core::cell::RefCell;
 
 use plurality::LocalPool;
 
 let pool = LocalPool::new();
-let value = pool.alloc_rc(RefCell::new(1));
+let value = pool.alloc_rc(Rc::new(RefCell::new(1)));
 let surviving_clone = value.clone();
 drop(pool);
 *surviving_clone.borrow_mut() = 2;
@@ -228,7 +229,7 @@ Runnable programs covering larger scenarios:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/plurality">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbP_tryDiXiy0bysOv7_9mse4b4hPeXA0m7TobPscNw-0cHxBhZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbUF9DVH870-cbPKWBodtgtJkb-cdyEYWNw1Ybz7mp9feFnQRhZIKDbmFsbG9jYXRvci1hcGkyZTAuNC4wbmFsbG9jYXRvcl9hcGkygmlwbHVyYWxpdHllMC4yLjY
  [__link0]: https://docs.rs/plurality/0.2.6/plurality/?search=Pool
  [__link1]: https://docs.rs/plurality/0.2.6/plurality/?search=Box
  [__link10]: https://docs.rs/plurality/0.2.6/plurality/?search=MultiPool

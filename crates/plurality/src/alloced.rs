@@ -17,8 +17,7 @@ use crate::common::{impl_handle_common, impl_handle_mut};
 use crate::pool::{AtomicCore, Pool, drop_and_free_borrowed};
 use crate::slot::SlotCell;
 
-/// A unique, owning handle to a value in a [`Pool`](crate::Pool) that **borrows**
-/// the pool.
+/// A unique, owning handle to a value in a [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool) that **borrows** the pool.
 ///
 /// `Alloc` is the cheapest handle: because its `'pool` lifetime statically proves
 /// the pool outlives it, allocating and freeing skip the pool's reference count

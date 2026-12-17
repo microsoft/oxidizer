@@ -21,8 +21,7 @@ use crate::pool::{AtomicCore, ErasedSlot, drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
 use crate::{Coercion, coerce};
 
-/// A shared, atomically reference-counted handle to a value in a
-/// [`Pool`](crate::Pool).
+/// A shared, atomically reference-counted handle to a value in a [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// Derefs to `&T` (read-only — put a `Mutex`/`RefCell` inside `T` for interior
 /// mutability). Cloning bumps an atomic refcount; the value is dropped and the

@@ -28,16 +28,17 @@ router layers its matching handle families and construction forms over it.
 That primitive is reached through a **non-owning view**:
 
 ```rust
-#[derive(Clone, Copy)]
-pub(crate) struct LayoutPoolRef<A: Allocator, C: PoolCoreOps> {
+// Manual `Clone` and `Copy` impls avoid `A: Copy` / `C: Copy` bounds.
+pub(crate) struct LayoutPoolRef<'owner, A: Allocator, C: PoolCoreOps> {
     inner: NonNull<PoolInner<A, RuntimeGeometry<C::SlotLink>, C>>,
+    _owner: PhantomData<&'owner ()>,
 }
 
 impl<A: Allocator, C: PoolCoreOps> LayoutPool<A, C> {
-    pub(crate) fn as_ref(&self) -> LayoutPoolRef<A, C>;
+    pub(crate) fn as_ref(&self) -> LayoutPoolRef<'_, A, C>;
 }
 
-impl<A: Allocator, C: PoolCoreOps> LayoutPoolRef<A, C> {
+impl<A: Allocator, C: PoolCoreOps> LayoutPoolRef<'_, A, C> {
     pub(crate) fn core(&self) -> &PoolCore<C>;
 
     /// # Safety
@@ -46,10 +47,12 @@ impl<A: Allocator, C: PoolCoreOps> LayoutPoolRef<A, C> {
 }
 ```
 
-The view exists so that the router can drop its borrow of the directory before
-running any user code. It carries no lifetime and copies freely, which is what
-lets the allocation path hold nothing borrowed while a value's constructor —
-which may itself allocate into the same multi pool — runs.
+The view exists so that the router can release its borrow of the directory
+before running any user code. Its `'owner` lifetime binds the view to the
+router borrow that keeps the `LayoutPool` alive, and layout pools are never
+retired before the router drops. The view can therefore copy the pool pointer
+and let the allocation path drop the directory borrow while a value's
+constructor — which may itself allocate into the same multi pool — runs.
 
 `alloc_slot` is `unsafe` with the precondition that the element type routes to
 this pool. The precondition exists because it is the invariant

@@ -5,10 +5,8 @@
 // checklist in `docs/IMPLEMENTATION.md`, "Parallel-family parity matrix &
 // maintenance checklist".
 
-use alloc::boxed::Box as AllocBox;
-use alloc::vec::Vec;
 use core::any::type_name;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -19,13 +17,10 @@ use allocator_api2::alloc::{Allocator, Global};
 
 #[cfg(any(test, feature = "stats"))]
 use crate::PoolStats;
-use crate::builder::DEFAULT_CHUNK_SIZE;
-use crate::chunk::chunk_layout;
+use crate::builder::{DEFAULT_CHUNK_SIZE, build_typed_pool_inner};
 use crate::geometry::TypedGeometry;
-use crate::pool::{
-    LocalCore, PoolCore, PoolCoreOps, PoolInner, allocation_failed, occupy_borrowed, publish_address, teardown, teardown_erased,
-};
-use crate::slot::{MAX_CHUNK_SIZE_SLOTS, MAX_POOL_SLOTS, SlotCell};
+use crate::pool::{LocalCore, PoolCoreOps, PoolInner, allocation_failed, occupy_borrowed, teardown};
+use crate::slot::{MAX_POOL_SLOTS, SlotCell};
 use crate::{AllocError, LocalAlloc, LocalBox, LocalRc};
 
 /// A single-threaded growable pool for values of one type.
@@ -454,6 +449,8 @@ impl<T, A: Allocator> Drop for LocalPool<T, A> {
 /// Exercises the private local-growth ceiling without changing other pools.
 #[cfg(all(test, not(loom)))]
 mod local_growth_tests {
+    use alloc::vec::Vec;
+
     use super::*;
 
     #[test]
@@ -603,57 +600,8 @@ impl<T, A: Allocator> LocalPoolBuilder<T, A> {
     /// the supported pool slot ceiling.
     #[must_use]
     #[cold]
-    #[expect(
-        clippy::panic,
-        reason = "build's documented configuration failures panic, and the layout diagnostic requires runtime formatting"
-    )]
     pub fn build(self) -> LocalPool<T, A> {
-        assert!(self.chunk_size >= 1, "chunk_size must be >= 1");
-        assert!(
-            self.chunk_size <= MAX_CHUNK_SIZE_SLOTS,
-            "chunk_size exceeds the largest slot count with a representable next power of two"
-        );
-        let chunk_size = self.chunk_size.next_power_of_two();
-        if let Some(max) = self.max_chunks {
-            let total = u64::from(chunk_size) * u64::from(max);
-            assert!(
-                total <= MAX_POOL_SLOTS,
-                "chunk_size * max_chunks exceeds the addressable slot/refcount ceiling: requested chunk_size \
-                 {requested}, rounded chunk_size {rounded}, max_chunks {max}, effective product {total}, slot ceiling \
-                 {MAX_POOL_SLOTS}",
-                requested = self.chunk_size,
-                rounded = chunk_size,
-                max = max,
-            );
-        }
-        let chunk_layout = chunk_layout::<T, Cell<u32>>(chunk_size as usize).unwrap_or_else(|| {
-            panic!(
-                "chunk layout overflow for payload type {payload_type}: effective slot stride {slot_stride} bytes, \
-                 effective chunk size {chunk_size} slots",
-                payload_type = core::any::type_name::<T>(),
-                slot_stride = crate::geometry::stride::<Cell<u32>>(core::mem::size_of::<T>(), core::mem::align_of::<T>()),
-            )
-        });
-        let geometry = TypedGeometry::<T, Cell<u32>>::new();
-        let inner = PoolInner {
-            core: PoolCore {
-                ops: LocalCore::new(),
-                teardown: teardown_erased::<A, TypedGeometry<T, Cell<u32>>, LocalCore>,
-            },
-            me: NonNull::dangling(),
-            chunk_size,
-            shift: chunk_size.trailing_zeros(),
-            mask: chunk_size - 1,
-            max_chunks: self.max_chunks,
-            chunk_layout,
-            directory: UnsafeCell::new(Vec::new()),
-            allocator: self.allocator,
-            geometry,
-        };
-        let inner = AllocBox::into_raw(AllocBox::new(inner));
-        let inner = NonNull::new(inner).expect("Box::into_raw never returns null");
-        // SAFETY: the fresh pool has not escaped and this pointer owns its allocation.
-        unsafe { publish_address(inner) };
+        let inner = build_typed_pool_inner::<T, A, LocalCore>(self.chunk_size, self.max_chunks, self.allocator);
         LocalPool {
             inner,
             _not_send_sync: PhantomData,

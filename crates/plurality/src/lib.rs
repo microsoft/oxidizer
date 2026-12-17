@@ -206,12 +206,14 @@
 //! that state after the pool drops:
 //!
 //! ```
+//! # extern crate alloc;
+//! use alloc::rc::Rc;
 //! use core::cell::RefCell;
 //!
 //! use plurality::LocalPool;
 //!
 //! let pool = LocalPool::new();
-//! let value = pool.alloc_rc(RefCell::new(1));
+//! let value = pool.alloc_rc(Rc::new(RefCell::new(1)));
 //! let surviving_clone = value.clone();
 //! drop(pool);
 //! *surviving_clone.borrow_mut() = 2;

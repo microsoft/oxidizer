@@ -24,8 +24,7 @@ use crate::pool::{AtomicCore, ErasedSlot, drop_and_free_val, refcount_ptr};
 use crate::slot::{SlotCell, check_refcount_overflow};
 use crate::{Coercion, coerce};
 
-/// A shared, **non-atomically** reference-counted handle to a value in a
-/// [`Pool`](crate::Pool).
+/// A shared, **non-atomically** reference-counted handle to a value in a [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// `Rc` is `Arc` without the atomic refcount: cloning and dropping use plain
 /// integer increments/decrements instead of locked atomics, which is cheaper for

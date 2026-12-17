@@ -178,11 +178,13 @@ impl<T, A: Allocator> LocalRc<MaybeUninit<T>, A> {
 
     /// Converts an initialized slot from `MaybeUninit<T>` to `T`.
     ///
+    /// If an unconverted `LocalRc<MaybeUninit<T>>` clone is the last handle to
+    /// drop, `T`'s destructor does not run.
+    ///
     /// # Safety
-    /// The value must be initialized, and `self` must be the sole owner of the
-    /// allocation, including any type-erased handles. Unique ownership ensures
-    /// no other handle can later reclaim the slot as an uninitialized value
-    /// without running `T::drop`.
+    /// The value must have been fully initialized before calling. If other
+    /// `LocalRc` clones to this slot exist, they must observe an initialized
+    /// value.
     #[must_use]
     pub unsafe fn assume_init(self) -> LocalRc<T, A> {
         let value = self.slot.as_non_null().cast();
