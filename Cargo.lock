@@ -1811,12 +1811,12 @@ dependencies = [
 
 [[package]]
 name = "fast_time"
-version = "0.1.35"
+version = "0.1.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b54557588376b896ffabb279611830b5327c52d090c14d26225564bff690a744"
+checksum = "cfba41565bc5b6189078359721d210c2b7c294f82116ca493e4cea03c481c44f"
 dependencies = [
  "libc",
- "windows 0.62.2",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -3664,18 +3664,18 @@ dependencies = [
 
 [[package]]
 name = "nm"
-version = "0.1.55"
+version = "0.1.61"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "401f67618cea3e8fc92617a06efe276912e9dbdde13ab279756ad49c9127fbeb"
+checksum = "a34459c6f08808b7d03337ce4e4b8a2655467b8e45adbf38fa71a8eb8c35c0cc"
 dependencies = [
  "nm_impl",
 ]
 
 [[package]]
 name = "nm_impl"
-version = "0.1.55"
+version = "0.1.61"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f54a4bad1d885cb6ca6b781ae131ce6aff025e1ea05144234450795ead8b14ee"
+checksum = "2b39e336c30506e2a1b86bcd382a11f1c51a79ec08217b5561c2ba66f646453b"
 dependencies = [
  "fast_time",
  "num-traits",
@@ -6842,7 +6842,7 @@ checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
 dependencies = [
  "windows-core 0.62.2",
  "windows-link 0.2.1",
- "windows-threading",
+ "windows-threading 0.2.1",
 ]
 
 [[package]]
@@ -6853,6 +6853,7 @@ checksum = "6c1de418ec955682054a08c9a2925719c76af9408397fd89fc7c2418bd3b2551"
 dependencies = [
  "windows-core 0.101.0",
  "windows-link 0.101.0",
+ "windows-threading 0.101.0",
 ]
 
 [[package]]
@@ -7004,6 +7005,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-threading"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
