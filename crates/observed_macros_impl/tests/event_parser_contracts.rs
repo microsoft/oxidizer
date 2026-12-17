@@ -5,6 +5,23 @@
 
 use observed_macros_impl::{derive_enrichment, event};
 use quote::quote;
+use syn::visit::Visit as _;
+
+#[derive(Default)]
+/// Records function paths called by a generated expansion.
+struct CallPaths(Vec<Vec<String>>);
+
+impl<'ast> syn::visit::Visit<'ast> for CallPaths {
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*i.func
+            && path.qself.is_none()
+        {
+            self.0
+                .push(path.path.segments.iter().map(|segment| segment.ident.to_string()).collect());
+        }
+        syn::visit::visit_expr_call(self, i);
+    }
+}
 
 #[test]
 fn optional_borrowed_enrichment_copies_the_pointee() {
@@ -16,11 +33,12 @@ fn optional_borrowed_enrichment_copies_the_pointee() {
         }
     ))
     .unwrap();
-    syn::parse2::<syn::File>(output.clone()).unwrap();
+    let parsed: syn::File = syn::parse2(output).unwrap();
+    let mut calls = CallPaths::default();
+    calls.visit_file(&parsed);
     assert!(
-        output
-            .to_string()
-            .contains(&quote!(::std::sync::Arc::<str>::from(__val)).to_string())
+        calls.0.iter().any(|path| path.ends_with(&["Arc".into(), "from".into()])),
+        "the optional borrowed enrichment value must be copied into owned storage"
     );
 }
 

@@ -3626,6 +3626,7 @@ dependencies = [
 name = "multitude_macros_impl"
 version = "0.16.1"
 dependencies = [
+ "insta",
  "prettyplease 0.3.0",
  "proc-macro2",
  "quote",

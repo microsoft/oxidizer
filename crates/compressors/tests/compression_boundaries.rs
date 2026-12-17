@@ -239,6 +239,11 @@ fn brotli_window_conversion_keeps_nondefault_value() {
     for exponent in 10..=24 {
         assert_eq!(u8::from(compressors::brotli::WindowSize::new(exponent).unwrap()), exponent);
     }
+}
+
+#[cfg(feature = "brotli")]
+#[test]
+fn brotli_rejects_corrupt_stream() {
     let error = compressors::format::decompress(Format::Brotli, [255; 16].as_slice(), &RESOURCES).unwrap_err();
     assert!(error.is_corrupt_data());
     assert_eq!(error.to_string(), "the compressed data is not a valid brotli stream");

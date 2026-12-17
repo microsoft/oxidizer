@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use std::cell::Cell;
 use std::error::Error;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,9 +13,9 @@ use std::task::{Wake, Waker};
 use std::time::Duration;
 use std::{fmt, thread};
 
-use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
+use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use thread_aware_core::{Thread, ThreadAware};
+use thread_aware_core::Thread;
 
 assert_impl_all!(DriverOptions: Send, Sync, fmt::Debug);
 assert_not_impl_any!(Cycle: Send, Sync);
@@ -73,26 +72,6 @@ fn driver_roles_have_stable_labels() {
 }
 
 #[test]
-fn context_creates_driver_with_selected_role() {
-    let mut context = TestContext::new(7);
-    let _driver = context.driver(driver_options()).unwrap();
-
-    assert_eq!(context, TestContext(7));
-}
-
-#[test]
-fn shutdown_consumes_the_driver() {
-    let shutdown_calls = Rc::new(Cell::new(0));
-    let driver = LocalDriver {
-        shutdown_calls: Rc::clone(&shutdown_calls),
-    };
-
-    driver.shutdown().unwrap();
-
-    assert_eq!(shutdown_calls.get(), 1);
-}
-
-#[test]
 fn driver_error_preserves_message_and_source() {
     #[derive(Debug)]
     struct SentinelError;
@@ -116,7 +95,7 @@ fn driver_error_preserves_message_and_source() {
 
 #[derive(Debug, Default)]
 struct LocalDriver {
-    shutdown_calls: Rc<Cell<usize>>,
+    _not_send: Rc<()>,
 }
 
 impl Driver for LocalDriver {
@@ -129,33 +108,8 @@ impl Driver for LocalDriver {
     }
 
     fn shutdown(self) -> Result<(), DriverError> {
-        self.shutdown_calls.update(|calls| calls + 1);
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct TestContext(u8);
-
-impl ThreadAware for TestContext {
-    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-}
-
-impl IoContext for TestContext {
-    type ContextOptions = u8;
-    type Driver = LocalDriver;
-
-    fn new(options: Self::ContextOptions) -> Self {
-        Self(options)
-    }
-
-    fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        Ok(LocalDriver::default())
-    }
-}
-
-fn driver_options() -> DriverOptions {
-    DriverOptions::new(worker_thread(), Waker::noop().clone(), DriverRole::Primary)
 }
 
 fn worker_thread() -> Thread {

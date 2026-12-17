@@ -61,6 +61,10 @@ required-features = ["retry", "hedging"]
 name = "retry_routing"
 required-features = ["retry"]
 
+[[test]]
+name = "timeout"
+required-features = ["timeout"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
