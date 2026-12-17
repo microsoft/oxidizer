@@ -56,6 +56,7 @@ layered = { workspace = true }
 ohno = { workspace = true }
 seatbelt = { workspace = true }
 templated_uri = { workspace = true }
+thread_aware = { workspace = true, features = ["derive"] }
 tick = { workspace = true }
 
 # external

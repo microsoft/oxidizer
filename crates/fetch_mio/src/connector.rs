@@ -11,7 +11,6 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use arty::core::{Thread, ThreadAware};
 use arty::io::ContextHandle;
 use arty::task::{JoinError, Scheduler};
 use arty_mio::{MioContext, Registered};
@@ -24,6 +23,7 @@ use mio::net::TcpStream;
 use seatbelt::RecoveryInfo;
 use socket2::SockRef;
 use templated_uri::BaseUri;
+use thread_aware::ThreadAware;
 use tick::Clock;
 
 use crate::MioStream;
@@ -67,7 +67,7 @@ const MAX_INTERRUPT_RETRIES: u8 = 64;
 ///
 /// [`Service`]: https://docs.rs/layered/latest/layered/trait.Service.html
 /// [`BaseUri`]: https://docs.rs/templated_uri/latest/templated_uri/struct.BaseUri.html
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, ThreadAware)]
 pub struct MioConnector {
     /// Retains the worker driver used for new TCP registrations.
     context: ContextHandle<MioContext>,
@@ -76,6 +76,8 @@ pub struct MioConnector {
     /// Schedules delays between connection attempts.
     clock: Clock,
     /// Supplies settings for outbound sockets.
+    // Options are plain configuration and have no thread affinity.
+    #[thread_aware(skip)]
     options: MioConnectorOptions,
 }
 
@@ -114,14 +116,6 @@ impl MioConnector {
             clock,
             options,
         }
-    }
-}
-
-impl ThreadAware for MioConnector {
-    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        self.context.relocate(source, destination);
-        self.scheduler.relocate(source, destination);
-        self.clock.relocate(source, destination);
     }
 }
 
