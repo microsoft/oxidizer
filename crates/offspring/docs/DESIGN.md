@@ -190,7 +190,9 @@ the operating system. These rules apply:
   of that working directory. A drive-relative path, such as `C:tool.exe`, is
   relative to that working directory if it names the same drive. For another
   drive, the working directory of the child on that drive is not known, so
-  Offspring does not use the path. The same rules apply to `PATH` entries. An
+  Offspring does not use the path. Offspring also does not use a
+  drive-relative path when the path or the working directory is not valid
+  Unicode. The same rules apply to `PATH` entries. An
   extended-length working directory, such as `\\?\C:\work`, keeps its prefix.
 - On Windows, the standard library starts `<file>.exe` instead of a file
   without the `.exe` extension when both exist. Offspring does not select

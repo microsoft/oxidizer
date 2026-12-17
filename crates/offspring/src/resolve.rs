@@ -63,13 +63,15 @@ impl Resolution<'_> {
     }
 
     /// Joins `path` to the base directory, or returns `None` if the working
-    /// directory that `path` is relative to is not known.
+    /// directory that `path` is relative to is not known, or if `path` is
+    /// drive-relative and it or the base directory is not valid Unicode.
     fn join_to_base(&self, path: &OsStr) -> Option<PathBuf> {
         match (self.windows, path.to_str(), self.base_dir.to_str()) {
             (true, Some(path), Some(base)) => join_windows(base, path),
-            // The host join would replace the base with the drive, so the path
-            // would be relative to the working directory of this process.
-            (true, Some(path), None) if is_windows_drive_relative(path) => None,
+            // A value that is not valid Unicode cannot be joined by the Windows
+            // rules, and the host join would replace the base with the drive, so
+            // the path would be relative to the working directory of this process.
+            (true, _, _) if is_windows_drive_relative(path) => None,
             // Only a host value can be invalid Unicode, so the host rule applies.
             _ => Some(self.base_dir.join(path)),
         }
@@ -165,8 +167,8 @@ fn join_windows(base: &str, path: &str) -> Option<PathBuf> {
 }
 
 /// Returns `true` for a drive-relative Windows path, such as `C:tool.exe`.
-fn is_windows_drive_relative(path: &str) -> bool {
-    let bytes = path.as_bytes();
+fn is_windows_drive_relative(path: &OsStr) -> bool {
+    let bytes = path.as_encoded_bytes();
     bytes.first().is_some_and(u8::is_ascii_alphabetic)
         && bytes.get(1) == Some(&b':')
         && !bytes.get(2).is_some_and(|byte| matches!(byte, b'\\' | b'/'))
@@ -538,45 +540,69 @@ mod tests {
         assert_eq!(resolve(&resolution, &["C:\\bin\\git.exe"]).as_deref(), Some("C:/bin/git.exe"));
     }
 
+    /// Returns `prefix` followed by a code unit that is not valid Unicode.
     #[cfg(unix)]
-    fn invalid_unicode_base() -> PathBuf {
-        use std::os::unix::ffi::OsStrExt;
+    fn invalid_unicode(prefix: &str) -> OsString {
+        use std::os::unix::ffi::OsStringExt;
 
-        PathBuf::from(OsStr::from_bytes(b"C:/bad\xff"))
+        let mut bytes = prefix.as_bytes().to_vec();
+        bytes.push(0xFF);
+        OsString::from_vec(bytes)
     }
 
+    /// Returns `prefix` followed by a code unit that is not valid Unicode.
     #[cfg(windows)]
-    fn invalid_unicode_base() -> PathBuf {
+    fn invalid_unicode(prefix: &str) -> OsString {
         use std::os::windows::ffi::OsStringExt;
 
-        let mut wide: Vec<u16> = "C:\\bad".encode_utf16().collect();
+        let mut wide: Vec<u16> = prefix.encode_utf16().collect();
         wide.push(0xD800);
-        PathBuf::from(OsString::from_wide(&wide))
+        OsString::from_wide(&wide)
+    }
+
+    /// Returns the `.exe` candidate that the host join of `path` to `base_dir` gives.
+    fn host_join_exe(base_dir: &Path, path: &OsStr) -> PathBuf {
+        let mut joined = base_dir.join(path).into_os_string();
+        joined.push(".exe");
+        PathBuf::from(joined)
     }
 
     #[test]
     fn windows_drive_relative_path_with_invalid_unicode_base_dir_is_not_resolved() {
-        let base_dir = invalid_unicode_base();
+        let base_dir = PathBuf::from(invalid_unicode("C:/bad"));
         let resolution = |program| Resolution {
             base_dir: &base_dir,
             ..windows(program, None, false)
         };
         // The host join would drop the base and find the file in the working
         // directory of this process.
-        assert_eq!(resolve(&resolution("C:tool"), &["C:tool.exe"]), None);
+        let fallback = host_join_exe(&base_dir, OsStr::new("C:tool"));
+        assert_eq!(resolution("C:tool").resolve(|candidate| candidate == fallback), None);
         // Other relative paths still join to the base.
         let joined = base_dir.join(".\\tool.exe");
         assert_eq!(resolution(".\\tool").resolve(|candidate| candidate == joined), Some(joined));
     }
 
     #[test]
+    fn windows_drive_relative_program_with_invalid_unicode_is_not_resolved() {
+        let program = invalid_unicode("D:tool");
+        let resolution = Resolution {
+            program: &program,
+            ..windows("unused", None, false)
+        };
+        let fallback = host_join_exe(resolution.base_dir, &program);
+        assert_eq!(resolution.resolve(|candidate| candidate == fallback), None);
+    }
+
+    #[test]
     fn windows_drive_relative_paths_are_recognized() {
-        assert!(is_windows_drive_relative("C:tool"));
-        assert!(is_windows_drive_relative("c:"));
-        assert!(!is_windows_drive_relative("C:\\tool"));
-        assert!(!is_windows_drive_relative("C:/tool"));
-        assert!(!is_windows_drive_relative("1:tool"));
-        assert!(!is_windows_drive_relative("tool"));
-        assert!(!is_windows_drive_relative("\\tool"));
+        let is_drive_relative = |path: &str| is_windows_drive_relative(OsStr::new(path));
+        assert!(is_drive_relative("C:tool"));
+        assert!(is_drive_relative("c:"));
+        assert!(!is_drive_relative("C:\\tool"));
+        assert!(!is_drive_relative("C:/tool"));
+        assert!(!is_drive_relative("1:tool"));
+        assert!(!is_drive_relative("tool"));
+        assert!(!is_drive_relative("\\tool"));
     }
 }
