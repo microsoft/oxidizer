@@ -3,7 +3,7 @@
 
 //! Native Unix registry, descriptor, and socket security.
 
-#![cfg(all(unix, feature = "test-util", not(miri)))]
+#![cfg(all(unix, feature = "test-util"))]
 
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -15,6 +15,10 @@ use seismograph_protocol::monitor::{MonitorDescriptor, MonitorOwner};
 use seismograph_protocol::transport::Listener;
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "secure registry creation and discovery inspect native filesystem permissions; native and cargo careful retain this coverage"
+)]
 fn scoped_native_registry_uses_secure_creation_and_exact_discovery() {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -36,6 +40,10 @@ fn scoped_native_registry_uses_secure_creation_and_exact_discovery() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "socket permissions and native listener binding require kernel Unix sockets and filesystem metadata; native and cargo careful retain this coverage"
+)]
 fn native_registry_and_socket_permissions_are_private() {
     let directory = seismograph_protocol::testing::Directory::new();
     assert_eq!(fs::metadata(directory.path()).unwrap().permissions().mode() & 0o777, 0o700);
@@ -47,6 +55,10 @@ fn native_registry_and_socket_permissions_are_private() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "nonblocking accept behavior requires a native Unix listener; native and cargo careful retain this coverage"
+)]
 fn native_listener_nonblocking_mode_round_trips() {
     let directory = seismograph_protocol::testing::Directory::new();
     let listener = Listener::bind(&MonitorIo::new_native(), &directory.descriptor()).unwrap();
@@ -56,6 +68,10 @@ fn native_listener_nonblocking_mode_round_trips() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "descriptor redirection, permissions, symlinks, and FIFOs require native filesystem APIs; native and cargo careful retain this coverage"
+)]
 fn native_descriptor_redirection_and_permissions_are_rejected() {
     let directory = seismograph_protocol::testing::Directory::new();
     let io = MonitorIo::new_native();
@@ -100,6 +116,10 @@ fn native_descriptor_redirection_and_permissions_are_rejected() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "symlink and regular-file rejection requires native filesystem metadata and open flags; native and cargo careful retain this coverage"
+)]
 fn native_directory_open_rejects_symlinks_and_regular_files() {
     let directory = seismograph_protocol::testing::Directory::new();
     let owner = directory.descriptor().owner;

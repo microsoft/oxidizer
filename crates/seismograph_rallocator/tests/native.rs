@@ -110,7 +110,10 @@ fn idle_observations_reject_each_inconsistent_provenance_field() {
 }
 
 #[test]
-#[cfg(not(miri))]
+#[cfg_attr(
+    miri,
+    ignore = "the maximum inventory exercises the production owner limit and native chunk allocation; native and cargo careful retain the maximum boundary while compact round trips run under Miri"
+)]
 fn maximum_valid_inventory_round_trips() {
     let snapshot = Snapshot {
         owner_count: seismograph_rallocator::MAX_OWNERS as u64,
@@ -125,6 +128,18 @@ fn maximum_valid_inventory_round_trips() {
     };
     assert_eq!(decode(&bytes(&snapshot)).unwrap(), snapshot);
 }
+
+#[test]
+fn compact_inventory_round_trips() {
+    let snapshot = Snapshot {
+        owner_count: 2,
+        owners_complete: true,
+        owners: (1..=2).map(|id| Owner { id, ..Owner::default() }).collect(),
+        ..Snapshot::default()
+    };
+    assert_eq!(decode(&bytes(&snapshot)).unwrap(), snapshot);
+}
+
 fn fixture() -> Snapshot {
     let ranges = Ranges {
         counts: core::array::from_fn(|index| index as u64 + 1),

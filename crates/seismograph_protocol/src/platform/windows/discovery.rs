@@ -977,7 +977,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native known-folder and profile APIs")]
+    #[cfg_attr(
+        miri,
+        ignore = "known-folder and profile lookup require native Windows APIs; native and cargo careful retain discovery coverage"
+    )]
     fn current_user_discovery_does_not_require_registry_provisioning() {
         let path = local_app_data().unwrap();
         assert!(path.is_absolute());
@@ -992,7 +995,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "native profile enumeration is exercised by native and careful tests")]
+    #[cfg_attr(
+        miri,
+        ignore = "profile enumeration and known-folder lookup require native Windows APIs; native and cargo careful retain the error paths"
+    )]
     fn profile_discovery_preserves_current_user_lookup_failures() {
         let owner = current_owner().unwrap();
         let entries = registry_directories_for(owner.clone(), Err(io::Error::other("current folder unavailable")), true).unwrap();

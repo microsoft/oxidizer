@@ -3,7 +3,7 @@
 
 //! Native Windows registry ACL and reparse-point security.
 
-#![cfg(all(windows, feature = "test-util", not(miri)))]
+#![cfg(all(windows, feature = "test-util"))]
 #![expect(clippy::unwrap_used, reason = "native integration fixtures panic with test setup diagnostics")]
 
 use std::fs;
@@ -23,6 +23,10 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "registry creation validates native Windows ACLs and profile paths; native and cargo careful retain this coverage"
+)]
 fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
     let temporary = tempfile::tempdir().unwrap();
     let io = MonitorIo::new_native_in(temporary.path().to_owned());
@@ -39,6 +43,10 @@ fn scoped_native_registry_uses_production_acl_creation_and_exact_discovery() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "junction rejection uses Windows reparse-point and junction APIs; native and cargo careful retain this coverage"
+)]
 fn native_directory_open_rejects_a_junction_in_the_path() {
     let temporary = tempfile::tempdir().unwrap();
     let target = temporary.path().join("target");
