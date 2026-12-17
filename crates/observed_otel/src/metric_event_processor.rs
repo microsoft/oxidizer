@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use observed::FlushError;
 use observed::metadata::EventDescription;
-use observed::processing::{EventProcessor, EventView};
+use observed::processing::{EventProcessor, EventView, Interest};
 use observed_destination_core::FlushableMetricsProvider;
 use smallvec::SmallVec;
 
@@ -17,6 +17,11 @@ const DEFAULT_METER_NAME: &str = "observed_meter";
 ///
 /// Instruments are created lazily on first use per thread and cached in an
 /// internal lock-free `thread_local` cache.
+///
+/// It wants exactly the events that carry a metric and are not disabled.
+/// [`interest`](EventProcessor::interest) therefore answers
+/// [`Interest::Always`] for these event types and [`Interest::Never`] for all
+/// others.
 ///
 /// Retains a full [`FlushableMetricsProvider`] independently of its instrument
 /// cache. [`flush`](Self::flush) delegates to the provider's `force_flush`, and
@@ -75,6 +80,19 @@ impl std::fmt::Debug for MetricEventProcessor {
 impl EventProcessor for MetricEventProcessor {
     fn is_interested(&self, description: &EventDescription) -> bool {
         !description.is_disabled() && description.contains_metrics()
+    }
+
+    fn answers_interest(&self) -> bool {
+        true
+    }
+
+    fn interest(&self, description: &EventDescription) -> Interest {
+        // The answer depends only on the description, so it never changes.
+        if self.is_interested(description) {
+            Interest::Always
+        } else {
+            Interest::Never
+        }
     }
 
     fn process(&self, event: &EventView<'_>) {

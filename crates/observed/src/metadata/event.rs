@@ -58,6 +58,11 @@ impl EventDescription {
     ///
     /// Present for all compile-time events (`#[event(...)]`).
     /// `None` for dynamic events (e.g. from the tracing bridge).
+    ///
+    /// Sinks remember the [`Interest`](crate::processing::Interest) of their
+    /// processors per type id. A hand-written [`Event`](crate::Event)
+    /// implementation must therefore use the type id of its own type, or
+    /// `None`.
     #[must_use]
     #[inline]
     pub const fn type_id(&self) -> Option<TypeId> {
