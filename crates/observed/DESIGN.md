@@ -409,20 +409,52 @@ In v1, processing will be done on the same thread that calls `emit!`.
 
 A thread-wide recursion guard is held while a sink's event sampler and
 processors run. Any nested emission made during `EventSampler::sample`,
-`EventProcessor::is_interested`, or `EventProcessor::process` is silently
-dropped, even if it targets a different sink; processors should report their
-own failures through a non-`observed` diagnostics channel. Each loaded crate
-version owns a separate thread-local guard flag.
+`EventProcessor::interest`, `EventProcessor::is_interested`, or
+`EventProcessor::process` is silently dropped, even if it targets a different
+sink; processors should report their own failures through a non-`observed`
+diagnostics channel. Each loaded crate version owns a separate thread-local
+guard flag.
+
+Before a sink asks its processors about a typed event, it looks up how they
+answered `EventProcessor::interest` for the event type. Only a sink with a
+processor whose `answers_interest` returns `true` does this. It decides that
+once, when it is built, and every other sink asks its processors as before.
+Such a sink owns a table that keeps the answers by event type id, and all
+threads share it. A lookup takes no lock, writes no shared memory, and uses no
+thread-local storage, so a thread-local destructor can still emit while its
+thread exits. A sequence counter in each entry lets a lookup detect a
+concurrent change, and a mutex orders the writers, which run only after a
+miss. The table has room for 256 event types. A type can take one of the 8
+entries that start at the entry its hash selects. If all 8 hold other types,
+the sink asks every processor about each event of the type, as a sink without
+answering processors does. The table drops with the sink, and no interest
+state lives in statics. `Never` processors are
+skipped, `Always` processors receive the event without a call to
+`is_interested`, and `Sometimes` processors are asked as before. An event that
+no processor can want costs one lookup and returns before the reentrancy guard
+and the sampler. A miss asks the answering processors once for their
+`Interest`, under the reentrancy guard.
+
+A processor whose answers can change owns an `InterestGeneration` and returns
+it from `interest_generation`. The sink collects these when it is built, and a
+remembered answer counts only while the sum of the generations is unchanged.
+An answer given while a generation changes is not kept. Dynamic events and
+`Sink::is_interested` do not use the cache, and a sink with a sampler asks its
+processors for every event.
 
 :::mermaid
 flowchart TD
     emit["<b>Emit Site</b><br/>emit!(sink, HttpRequest { method, url, status, duration_ms })"]
 
-    emit --> sample
+    emit --> remembered
+    remembered{"<b>Remembered interest</b><br/>The EventProcessor::interest answers that the sink remembers for this event type"}
+    dropped["<b>Drop the event</b><br/>Run no processor"]
+    remembered -- "No processor can want it" --> dropped
+    remembered -- "Otherwise" --> sample
 
     subgraph decide ["For each sink with processors"]
         sample{"<b>EventSampler::sample</b><br/>Skipped when no sampler is attached"}
-        interest{"<b>EventProcessor::is_interested</b><br/>Each processor asked once, unless the sampler already asked"}
+        interest{"<b>EventProcessor::is_interested</b><br/>Each Sometimes processor asked once, unless the sampler already asked"}
         skipped["<b>Skip this sink</b><br/>Run no processor"]
 
         sample -- "Drop" --> skipped

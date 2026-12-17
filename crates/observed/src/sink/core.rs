@@ -3,7 +3,7 @@
 
 //! Core sink type and lifecycle.
 
-use std::any::type_name;
+use std::any::{TypeId, type_name};
 use std::slice;
 use std::sync::Arc;
 
@@ -14,8 +14,9 @@ use crate::context::Transfer;
 use crate::enrichment::{EnrichmentEntry, EnrichmentTransfer, Guard, PushState, Slot};
 use crate::interop::DynEvent;
 use crate::metadata::{EventDescription, SourceLocation};
-use crate::processing::{EventProcessor, EventView, IntermediateEvent};
+use crate::processing::{EventProcessor, EventView, Interest, IntermediateEvent};
 use crate::sampling::{EventSampler, EventSamplingContext, EventSamplingDecision};
+use crate::sink::interest_cache::{Classification, InterestCache, Miss};
 use crate::{Event, FlushError, SinkBuilder, SinkFlushError, SinkId};
 
 /// The no-op sink's id returned by [`Sink::noop`]'s `id()` accessor
@@ -65,7 +66,7 @@ impl std::fmt::Debug for Sink {
                 .field("processors", &state.processors.len())
                 .field("isolated_enrichment", &state.isolated_enrichment)
                 .finish(),
-            SinkInner::Composite { children } => f
+            SinkInner::Composite { children, .. } => f
                 .debug_struct(type_name::<Self>())
                 .field("variant", &"Composite")
                 .field("children", &children.len())
@@ -109,15 +110,18 @@ impl Sink {
         sampler: Option<PerformableArc<dyn EventSampler>>,
     ) -> Self {
         assert_within_processor_limit(processors.len());
+        let mut state = SingleSinkState {
+            interest: None,
+            id,
+            processors: processors.into_iter().map(PerformableArc::from_std).collect(),
+            isolated_enrichment,
+            enrichment: Slot::new(),
+            clock,
+            sampler,
+        };
+        state.interest = interest_cache_for(slice::from_ref(&state));
         Self {
-            inner: PerformableArc::from_unaware(SinkInner::Single(SingleSinkState {
-                id,
-                processors: processors.into_iter().map(PerformableArc::from_std).collect(),
-                isolated_enrichment,
-                enrichment: Slot::new(),
-                clock,
-                sampler,
-            })),
+            inner: PerformableArc::from_unaware(SinkInner::Single(state)),
         }
     }
 
@@ -162,13 +166,16 @@ impl Sink {
     /// Also panics if the leaves hold more than 64 processors in total.
     #[must_use]
     pub fn composite(children: impl IntoIterator<Item = Self>) -> Self {
-        fn push(states: &mut Vec<SingleSinkState>, state: SingleSinkState) {
+        fn push(states: &mut Vec<SingleSinkState>, mut state: SingleSinkState) {
             assert!(
                 !states.iter().any(|known| known.enrichment.ptr_eq(&state.enrichment)),
                 "Sink::composite received the same leaf twice (id {}); \
                  remove the duplicate or the overlap between nested composites",
                 state.id,
             );
+            // The composite answers from its own interest cache, so the copy drops
+            // the cache of the leaf. A leaf that the caller keeps holds its own.
+            state.interest = None;
             states.push(state);
         }
 
@@ -177,7 +184,7 @@ impl Sink {
             match &*child.inner {
                 // #[gamma::skip(call_result.default, reason = "push returns unit; default_after retains the insertion and its unit result.")]
                 SinkInner::Single(state) => push(&mut states, state.clone()),
-                SinkInner::Composite { children } => {
+                SinkInner::Composite { children, .. } => {
                     for child in children {
                         // #[gamma::skip(call_result.default, reason = "push returns unit; default_after retains the insertion and its unit result.")]
                         push(&mut states, child.clone());
@@ -191,7 +198,10 @@ impl Sink {
         // growth slack so the flattened child list doesn't over-retain.
         states.shrink_to_fit();
         Self {
-            inner: PerformableArc::from_unaware(SinkInner::Composite { children: states }),
+            inner: PerformableArc::from_unaware(SinkInner::Composite {
+                interest: interest_cache_for(&states),
+                children: states,
+            }),
         }
     }
 
@@ -227,7 +237,7 @@ impl Sink {
     pub fn is_noop(&self) -> bool {
         match &*self.inner {
             SinkInner::Single(state) => state.processors.is_empty(),
-            SinkInner::Composite { children } => children.iter().all(|c| c.processors.is_empty()),
+            SinkInner::Composite { children, .. } => children.iter().all(|c| c.processors.is_empty()),
             SinkInner::Noop => true,
         }
     }
@@ -246,8 +256,12 @@ impl Sink {
     /// Use this before collecting fields from an external event source.
     /// This is an independent probe, not a delivery guarantee or a recipient
     /// reservation. Emission performs its own sampling and interest checks.
-    /// Query each candidate event rather than caching an answer for the sink's
-    /// lifetime; processor answers may change between the query and emission.
+    ///
+    /// This query always calls `is_interested`. It does not use the
+    /// [`Interest`] answers that emission remembers per event type, see
+    /// [`EventProcessor::interest`]. Query each candidate event and do not
+    /// keep the result: the answer of a processor can change between the
+    /// query and emission.
     ///
     /// # Examples
     ///
@@ -282,7 +296,7 @@ impl Sink {
     pub fn flush(&self) -> Result<(), SinkFlushError> {
         let failures = match &*self.inner {
             SinkInner::Single(state) => flush_failures(state.processors.iter()),
-            SinkInner::Composite { children } => flush_failures(children.iter().flat_map(|c| c.processors.iter())),
+            SinkInner::Composite { children, .. } => flush_failures(children.iter().flat_map(|c| c.processors.iter())),
             SinkInner::Noop => Vec::new(),
         };
 
@@ -306,7 +320,7 @@ impl Sink {
         match &*self.inner {
             SinkInner::Single(state) => transfer.add_slot(&state.enrichment),
             SinkInner::Noop => {}
-            SinkInner::Composite { children } => {
+            SinkInner::Composite { children, .. } => {
                 for child in children {
                     transfer.add_slot(&child.enrichment);
                 }
@@ -332,7 +346,9 @@ impl Sink {
     pub(crate) fn push_enrichment(&self, entries: PerformableArc<[EnrichmentEntry]>) -> Guard {
         Self::push_enrichment_with(entries, |entries| match &*self.inner {
             SinkInner::Single(state) => state.enrichment.push(entries),
-            SinkInner::Composite { children } => Guard::merge(children.iter().map(|c| c.enrichment.push(PerformableArc::clone(&entries)))),
+            SinkInner::Composite { children, .. } => {
+                Guard::merge(children.iter().map(|c| c.enrichment.push(PerformableArc::clone(&entries))))
+            }
             SinkInner::Noop => Guard::empty(),
         })
     }
@@ -350,7 +366,7 @@ impl Sink {
     pub(crate) fn enrichment_push_state(&self, entries: PerformableArc<[EnrichmentEntry]>) -> PushState {
         match &*self.inner {
             SinkInner::Single(state) => PushState::new(entries, [state.enrichment.clone()]),
-            SinkInner::Composite { children } => PushState::new(entries, children.iter().map(|child| child.enrichment.clone())),
+            SinkInner::Composite { children, .. } => PushState::new(entries, children.iter().map(|child| child.enrichment.clone())),
             SinkInner::Noop => PushState::new(entries, std::iter::empty()),
         }
     }
@@ -370,54 +386,45 @@ impl Sink {
     ///
     /// It's automatically called by the `emit!` macro expansion, and can be called directly for
     /// [`DynEvent`s](DynEvent)
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "sink construction limits the processor count to the 64-bit dispatch mask"
-    )]
     pub(crate) fn emit_impl<'a, T: Event, F: FnOnce() -> T + 'a>(&self, state: IntermediateEvent<'a, F>) {
-        if self.is_noop() {
+        let (interest, sinks) = match &*self.inner {
+            SinkInner::Single(state) => (&state.interest, slice::from_ref(state)),
+            SinkInner::Composite { interest, children } => (interest, children.as_slice()),
+            SinkInner::Noop => return,
+        };
+        let classification = match (interest, state.interest_type_id()) {
+            (Some(interest), Some(type_id)) => match interest.find(type_id) {
+                Ok(classification) => classification,
+                Err(miss) => match classify(sinks, interest, type_id, &T::DESCRIPTION, miss) {
+                    Some(classification) => classification,
+                    None => return,
+                },
+            },
+            _ if sinks.iter().all(|sink| sink.processors.is_empty()) => return,
+            _ => Classification::ASK_ALL,
+        };
+        // Reading a remembered classification runs no processor code, so an
+        // event that no processor can want returns before the reentrancy guard.
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "An empty classification asks no processor and delivers to none, because a Sink with a sampler has no cache. The early return only saves the description copy and the reentrancy guard.")]
+        if classification.is_empty() {
             return;
         }
-        let sinks = self.sinks();
-
         let description = state.description();
         let bitmask = {
             let Some(_guard) = super::try_acquire_reentrancy_guard() else {
                 return;
             };
-            let mut bitmask = 0;
-            let mut shift = 0;
-            for sink in sinks {
-                if sink.processors.is_empty() {
-                    continue;
-                }
-                bitmask |= sink.sample_and_ask_processors(&description) << shift;
-                shift += sink.processors.len();
-            }
-            bitmask
+            ask_processors(sinks, &description, classification)
         };
-        if bitmask == 0 {
-            return;
-        }
-
-        let event = state.evaluate();
-
-        let _guard = super::try_acquire_reentrancy_guard().expect("the reentrancy slot should be free again once the event is built");
-        let mut remaining_bitmask = bitmask;
-        for sink in sinks {
-            if sink.processors.is_empty() {
-                continue;
-            }
-            sink.dispatch(&event, remaining_bitmask);
-            // #[gamma::skip(literal.int_increment, reason = "A failed shift requires 64 processors in this sink; the total limit is 64, so no later processor reads the fallback.")]
-            remaining_bitmask = remaining_bitmask.checked_shr(sink.processors.len() as u32).unwrap_or(0);
+        if bitmask != 0 {
+            deliver(sinks, state, bitmask);
         }
     }
 
     fn sinks(&self) -> &[SingleSinkState] {
         match &*self.inner {
             SinkInner::Single(state) => slice::from_ref(state),
-            SinkInner::Composite { children } => children,
+            SinkInner::Composite { children, .. } => children,
             SinkInner::Noop => &[],
         }
     }
@@ -478,8 +485,12 @@ enum SinkInner {
     /// Routes one `emit!` call through each leaf in turn. Children are the
     /// flattened leaf states of every sink passed to [`Sink::composite`],
     /// each sharing its enrichment slot (`Arc`-backed) with the originating
-    /// sink.
-    Composite { children: Vec<SingleSinkState> },
+    /// sink. `interest` remembers the interest answers of all children
+    /// together.
+    Composite {
+        interest: Option<InterestCache>,
+        children: Vec<SingleSinkState>,
+    },
     /// A sink that drops every event and ignores enrichment.
     Noop,
 }
@@ -497,11 +508,125 @@ fn assert_within_processor_limit(processor_count: usize) {
     );
 }
 
+/// Asks the answering processors of `sinks` for their [`Interest`] in the
+/// event type, and remembers the result in `interest`.
+///
+/// A processor that does not answer counts as [`Interest::Sometimes`]. Returns
+/// `None` if this thread runs processor code already, where emissions are
+/// dropped.
+///
+/// This runs about once per Sink and event type, and again after a processor
+/// invalidates its answers, so it stays out of line and does not grow the code
+/// of every emission.
+#[cold]
+#[inline(never)]
+fn classify(
+    sinks: &[SingleSinkState],
+    interest: &InterestCache,
+    type_id: TypeId,
+    description: &EventDescription,
+    miss: Miss,
+) -> Option<Classification> {
+    let _guard = super::try_acquire_reentrancy_guard()?;
+    let answering = interest.answering();
+    let mut classification = Classification { always: 0, ask: 0 };
+    let mut shift = 0;
+    for sink in sinks {
+        for (index, processor) in sink.processors.iter().enumerate() {
+            let bit = 1 << (shift + index);
+            let answer = if answering & bit == 0 {
+                Interest::Sometimes
+            } else {
+                processor.interest(description)
+            };
+            match answer {
+                Interest::Never => {}
+                Interest::Sometimes => classification.ask |= bit,
+                Interest::Always => classification.always |= bit,
+            }
+        }
+        shift += sink.processors.len();
+    }
+    interest.remember(type_id, miss, classification);
+    Some(classification)
+}
+
+/// Returns the cache for the [`Interest`] answers of the processors of
+/// `sinks`, or `None` if no processor answers.
+///
+/// The processors of a Sink with a sampler count as not answering, because
+/// the sampler can ask them itself, and it sees every event. Without a cache,
+/// the Sink asks every processor for each event, as if all answered
+/// [`Interest::Sometimes`].
+fn interest_cache_for(sinks: &[SingleSinkState]) -> Option<InterestCache> {
+    let mut answering = 0;
+    let mut generations = Vec::new();
+    let mut shift = 0;
+    for sink in sinks {
+        if sink.sampler.is_none() {
+            for (index, processor) in sink.processors.iter().enumerate() {
+                if processor.answers_interest() {
+                    answering |= 1 << (shift + index);
+                    generations.extend(processor.interest_generation());
+                }
+            }
+        }
+        shift += sink.processors.len();
+    }
+    (answering != 0).then(|| InterestCache::new(answering, generations))
+}
+
+/// Returns the processors that receive the event, counted across `sinks`.
+///
+/// These are the processors that `classification` delivers to without a
+/// question, and the processors that it names to ask and that want the event.
+#[inline]
+fn ask_processors(sinks: &[SingleSinkState], description: &EventDescription, classification: Classification) -> u64 {
+    let mut bitmask = classification.always;
+    let mut shift = 0;
+    for sink in sinks {
+        if sink.processors.is_empty() {
+            continue;
+        }
+        bitmask |= sink.sample_and_ask_processors(description, classification.ask >> shift) << shift;
+        shift += sink.processors.len();
+    }
+    bitmask
+}
+
+/// Builds the event and hands it to the processors in `bitmask`, counted
+/// across `sinks`.
+///
+/// Callers skip this for an empty `bitmask`, so that an event that no
+/// processor receives is neither built nor moved.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "sink construction limits the processor count to the 64-bit dispatch mask"
+)]
+fn deliver<'a, T: Event, F: FnOnce() -> T + 'a>(sinks: &[SingleSinkState], state: IntermediateEvent<'a, F>, bitmask: u64) {
+    let event = state.evaluate();
+
+    let _guard = super::try_acquire_reentrancy_guard().expect("the reentrancy slot should be free again once the event is built");
+    let mut remaining_bitmask = bitmask;
+    for sink in sinks {
+        if sink.processors.is_empty() {
+            continue;
+        }
+        sink.dispatch(&event, remaining_bitmask);
+        // #[gamma::skip(literal.int_increment, reason = "A failed shift requires 64 processors in this sink; the total limit is 64, so no later processor reads the fallback.")]
+        remaining_bitmask = remaining_bitmask.checked_shr(sink.processors.len() as u32).unwrap_or(0);
+    }
+}
+
 /// The full state of a single leaf sink. Shared (via `Arc`/`Slot` internals)
 /// between a `Single` sink and any `Composite` it is folded into, so
 /// enrichment pushed on either is visible to the other.
 #[derive(Clone)]
 struct SingleSinkState {
+    /// Remembers the interest answers of the processors when this Sink is used
+    /// alone. `None` if no processor answers.
+    interest: Option<InterestCache>,
     id: SinkId,
     processors: PerformableArc<[PerformableArc<dyn EventProcessor>]>,
     isolated_enrichment: bool,
@@ -511,14 +636,27 @@ struct SingleSinkState {
 }
 
 impl SingleSinkState {
-    fn sample_and_ask_processors(&self, description: &EventDescription) -> u64 {
-        let context = EventSamplingContext::new(description, &self.processors);
-        if let Some(sampler) = &self.sampler
-            && sampler.sample(&context) == EventSamplingDecision::Drop
-        {
-            return 0;
+    /// Returns the processors that want the event among those whose bit is set
+    /// in `ask`.
+    ///
+    /// A Sink with a sampler lets the sampler decide first, and then asks
+    /// every processor.
+    #[inline]
+    fn sample_and_ask_processors(&self, description: &EventDescription, ask: u64) -> u64 {
+        if let Some(sampler) = &self.sampler {
+            let context = EventSamplingContext::new(description, &self.processors);
+            if sampler.sample(&context) == EventSamplingDecision::Drop {
+                return 0;
+            }
+            return context.ask_all_processors();
         }
-        context.ask_all_processors()
+        let mut bitmask = 0;
+        for (index, processor) in self.processors.iter().enumerate() {
+            if ask & (1 << index) != 0 && processor.is_interested(description) {
+                bitmask |= 1 << index;
+            }
+        }
+        bitmask
     }
 
     fn dispatch(&self, event: &dyn DynEvent, bitmask: u64) {
@@ -598,7 +736,7 @@ mod tests {
             Sink::builder("first").clock(SimpleClock::new_frozen()).build(),
             Sink::builder("second").clock(SimpleClock::new_frozen()).build(),
         ]);
-        let SinkInner::Composite { children } = &*sink.inner else {
+        let SinkInner::Composite { children, .. } = &*sink.inner else {
             panic!("two distinct sinks must remain composite");
         };
         assert_eq!(children.len(), 2);
@@ -607,6 +745,47 @@ mod tests {
             children.iter().map(|child| child.id.label()).collect::<Vec<_>>(),
             ["first", "second"]
         );
+    }
+
+    /// Answers `interest` with the default `Sometimes`, and wants every event.
+    struct AnsweringProcessor;
+
+    impl EventProcessor for AnsweringProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
+        }
+
+        fn process(&self, _event: &EventView<'_>) {}
+
+        fn flush(&self) -> Result<(), FlushError> {
+            Ok(())
+        }
+
+        fn answers_interest(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn composite_children_hold_no_interest_cache_of_their_own() {
+        let leaf = |id| {
+            Sink::builder(id)
+                .clock(SimpleClock::new_frozen())
+                .processors(vec![Arc::new(AnsweringProcessor) as Arc<dyn EventProcessor>])
+                .build()
+        };
+        let kept = leaf("kept");
+        let sink = Sink::composite([kept.clone(), leaf("consumed")]);
+        let SinkInner::Composite { interest, children } = &*sink.inner else {
+            panic!("two distinct sinks must remain composite");
+        };
+        // The composite answers from its own cache, so its copies of the leaves drop theirs.
+        assert!(interest.is_some());
+        assert!(children.iter().all(|child| child.interest.is_none()));
+        let SinkInner::Single(state) = &*kept.inner else {
+            panic!("a leaf stays a single sink");
+        };
+        assert!(state.interest.is_some());
     }
 
     #[test]

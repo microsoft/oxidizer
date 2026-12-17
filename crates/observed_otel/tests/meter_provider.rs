@@ -339,6 +339,32 @@ fn metric_processor_declines_events_without_metrics() {
 }
 
 #[test]
+fn metric_processor_interest_follows_the_metric_signal() {
+    use observed::Event;
+    use observed::processing::{EventProcessor, Interest};
+
+    #[event("test.interest.log_only")]
+    #[info]
+    struct LogOnly;
+
+    #[event("test.interest.counted")]
+    #[counter]
+    struct Counted;
+
+    #[event("test.interest.disabled", disabled)]
+    #[counter]
+    struct Disabled;
+
+    let processor = MetricEventProcessor::new(SdkMeterProvider::builder().build(), RedactionEngine::builder().build(), None);
+
+    assert!(processor.answers_interest());
+    assert!(processor.interest_generation().is_none());
+    assert_eq!(processor.interest(&Counted::DESCRIPTION), Interest::Always);
+    assert_eq!(processor.interest(&LogOnly::DESCRIPTION), Interest::Never);
+    assert_eq!(processor.interest(&Disabled::DESCRIPTION), Interest::Never);
+}
+
+#[test]
 fn enrichment_dimensions_are_redacted_once_per_recorded_event() {
     use std::fmt;
     use std::ops::ControlFlow;

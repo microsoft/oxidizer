@@ -41,6 +41,7 @@
 - **Lazy event views** - each processor receives an `EventView` and pulls only the fields it needs; skipped getters do not evaluate, convert, or redact their values, but field enumeration and visitor work still occur. Laziness past construction is per field, not per signal - see `emit!`'s "What emitting costs"
 - **Allocation-free static keys** - all field, enrichment, and interop keys are `&'static str`, so `Key`/`FieldDescriptor`/`LogFieldEntry`/`MetricFieldEntry` are `Copy` and snapshotting consumers (e.g. snapshotting/replay processors) retain keys with zero allocation. The `tracing` bridge forwards `tracing`'s `&'static` field/target/file names directly instead of cloning them.
 - **Interest-based lazy construction** - processors implement the required `is_interested(&EventDescription)`, asked at most once per emission for each Sink; if every processor returns `false`, the event closure is never called
+- **Per-type interest** - a processor that declares `EventProcessor::answers_interest` can answer `EventProcessor::interest` with `Never` or `Always` for an event type; each Sink remembers these answers per event type in one table that all threads share without locks or thread-local storage, skips `Never` processors, delivers to `Always` processors without asking, and drops an event that no processor can want after one lookup; a processor whose answers can change invalidates them through its `InterestGeneration`, and a Sink whose processors do not answer does no lookup at all
 - **Per-processor filtering** - a processor that answers `false` from `is_interested` never receives the event, even when a peer accepted it
 - **OpenTelemetry integration** - built on `opentelemetry_sdk` log and metric providers (value-layer only; no OTel Context dependency)
 - **Foreign event interoperability** - the `interop` module exposes the type-erased `DynEvent` trait and `emit_dyn_event` entry point for bridging events from other telemetry crates (e.g. `tracing`, `log`) that cannot implement the typed `Event` trait. These adapted events flow through the sink's normal pipeline (enrichment, interest checks, processors). `interop` types are **not** re-exported at the crate root; reach them via `observed::interop::{DynEvent, emit_dyn_event}`.
@@ -60,10 +61,13 @@ emit!(sink, MyEvent { a: expensive() })
   │
   ├── noop check: if sink.is_noop() -> early exit (no processors)
   │
+  ├── remembered interest: the EventProcessor::interest answers that the sink remembers for this thread and MyEvent
+  │     -> if no processor can want it, early exit (event closure NOT called)
+  │
   ├── sampler check: an attached EventSampler returns Continue or Drop
   │     -> if Drop, early exit (event closure NOT called)
   │
-  ├── interest check: any processor interested in MyEvent::DESCRIPTION?
+  ├── interest check: Always processors, plus Sometimes processors interested in MyEvent::DESCRIPTION
   │     -> if none interested, early exit (event closure NOT called)
   │
   ├── construct event: let event = closure()

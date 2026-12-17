@@ -3880,6 +3880,7 @@ version = "0.32.2"
 dependencies = [
  "criterion",
  "data_privacy",
+ "loom",
  "metabench",
  "observed_macros",
  "ohno 0.5.4",
@@ -3887,6 +3888,7 @@ dependencies = [
  "opentelemetry_sdk",
  "performables",
  "pin-project",
+ "rustc-hash",
  "smallvec",
  "static_assertions",
  "thread_aware",
