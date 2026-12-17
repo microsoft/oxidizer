@@ -58,6 +58,11 @@ impl ChunkProviderConfig {
     pub(crate) fn max_normal_alloc(&self) -> usize {
         self.max_normal_alloc
     }
+
+    /// Maximum outstanding allocation footprint.
+    pub(crate) fn byte_budget(&self) -> usize {
+        self.byte_budget
+    }
 }
 
 impl Default for ChunkProviderConfig {
@@ -722,7 +727,7 @@ impl<A: Allocator + Clone> Drop for ChunkProvider<A> {
 }
 
 /// Convenience: cache lookup by total allocation size.
-fn is_cacheable_size(total: usize) -> bool {
+pub(crate) fn is_cacheable_size(total: usize) -> bool {
     (MIN_CHUNK_BYTES..=MAX_CHUNK_BYTES).contains(&total) && total.is_power_of_two()
 }
 
@@ -730,7 +735,7 @@ fn is_cacheable_size(total: usize) -> bool {
 /// alignment (`align_of::<usize>()`). Returns `Err(AllocError)` on overflow.
 /// Keeps the usable capacity from falling below `min_payload` after the bump
 /// cursor pays any payload-start alignment skew.
-fn round_up_to_word_align(min_payload: usize) -> Result<usize, AllocError> {
+pub(crate) fn round_up_to_word_align(min_payload: usize) -> Result<usize, AllocError> {
     let mask = mem::align_of::<usize>() - 1;
     min_payload
         .checked_add(mask)

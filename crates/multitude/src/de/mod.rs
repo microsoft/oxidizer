@@ -7,6 +7,19 @@
 //! [`Arena`] method. The trait method and Serde seed APIs are for custom
 //! implementations.
 //!
+//! Single-threaded values use [`LocalDeserializeIn`](derive@LocalDeserializeIn)
+//! with [`LocalArena`](crate::LocalArena). The local derive uses the same
+//! field attributes as [`DeserializeIn`](derive@DeserializeIn), but its arena
+//! borrow is tied to the deserializer input lifetime so local growable values
+//! can retain the supplied storage directly. Local internally tagged,
+//! adjacently tagged, and untagged enums first capture replay data in
+//! `LocalTaggedContent<'de>`. Its `alloc`-based `String`, `Vec`, and `Box`
+//! containers use the global heap, bypassing the [`LocalArena`](crate::LocalArena)'s custom
+//! allocator and `byte_budget`. Borrowed values can remain in the input.
+//! Untagged replay may clone the capture while another attempt remains and
+//! requires a self-describing input that supports
+//! [`serde::de::Deserializer::deserialize_any`].
+//!
 //! ```
 //! # #[cfg(feature = "serde_json")]
 //! # fn main() -> Result<(), serde_json::Error> {
@@ -132,11 +145,14 @@
 //! - `#[multitude(crate = "path")]` when `multitude` is renamed in
 //!   `Cargo.toml`.
 //!
-//! `flatten`, internally or adjacently tagged enums, untagged enums, and
-//! `remote` are rejected with compile-time diagnostics. Buffering those
-//! representations cannot currently preserve the caller's `'de` borrowing
-//! contract soundly, and `remote` would require a separate adapter API rather
-//! than a foreign trait implementation.
+//! `DeserializeIn` rejects `flatten`, internally or adjacently tagged enums,
+//! and untagged enums with compile-time diagnostics. It remains buffer-free
+//! and does not replay a captured payload. The `LocalDeserializeIn` derive
+//! instead buffers internally tagged, adjacently tagged, and untagged payloads
+//! in `LocalTaggedContent<'de>` using global-heap `alloc` containers. Those
+//! containers do not use the local arena's custom allocator or `byte_budget`.
+//! Both derives reject `remote`, which would require a separate adapter API
+//! rather than a foreign trait implementation.
 //!
 //! # Dynamic values and replay
 //!
@@ -184,6 +200,13 @@
 //! unsound because a custom implementation can let escape-capable smart
 //! pointers outlive the failed operation.
 //!
+//! During untagged local-enum replay, Serde type-erases a [`crate::AllocError`] into
+//! the deserializer's error type through [`serde::de::Error::custom`].
+//! Replay therefore treats an allocation or `byte_budget` failure like a
+//! variant mismatch. The error can be masked or ignored while a later
+//! non-allocating variant succeeds. Prefer a tagged enum representation when
+//! allocation or `byte_budget` errors must propagate.
+//!
 //! # JSON and `no_std`
 //!
 //! The base `serde` feature is format-independent and supports `no_std` with
@@ -216,6 +239,15 @@ mod json_each_error;
 mod json_error;
 mod limit_exceeded;
 mod limits;
+mod local;
+mod local_containers;
+mod local_deserialize_in;
+mod local_deserialize_in_seed;
+mod local_deserialize_seed;
+#[cfg(any(test, feature = "serde_json"))]
+mod local_json;
+mod local_reuse;
+mod local_tagged;
 mod reuse;
 mod slice_visitor;
 mod str_visitor;
@@ -246,6 +278,10 @@ pub use json_error::JsonError;
 pub use limit_exceeded::{DeserializationResource, LimitExceeded};
 pub use limits::DeserializationLimits;
 use limits::deserialize_seed_with_limits;
+pub use local_deserialize_in::LocalDeserializeIn;
+pub use local_deserialize_in_seed::LocalDeserializeInSeed;
+#[doc(hidden)]
+pub use local_deserialize_seed::LocalDeserializeSeed;
 use slice_visitor::SliceVisitor;
 use str_visitor::StrVisitor;
 pub use value::{Entry, EnumValue, Map, Number, Value};
@@ -254,6 +290,21 @@ pub use value::{Entry, EnumValue, Map, Number, Value};
 pub mod __private {
     pub use allocator_api2;
     pub use serde;
+}
+
+/// Supplies the shared generator's expected names for local derive expansion.
+#[doc(hidden)]
+pub mod __local_private {
+    pub use crate::LocalArena as Arena;
+    pub use crate::de::local_tagged::LocalTaggedContent;
+    pub use crate::de::{
+        LocalDeserializeIn as DeserializeIn, LocalDeserializeInSeed as DeserializeInSeed, LocalDeserializeSeed as DeserializeSeed,
+    };
+
+    pub mod __private {
+        pub use allocator_api2;
+        pub use serde;
+    }
 }
 
 /// Derive arena-aware deserialization for a type.
@@ -277,6 +328,12 @@ pub mod __private {
 /// # }
 /// ```
 pub use multitude_macros::DeserializeIn;
+/// Derive [`LocalDeserializeIn`] for types stored in a single-threaded arena.
+///
+/// See the [`LocalDeserializeIn` derive example](LocalDeserializeIn#derive-example).
+/// Untagged enums require a self-describing input that supports
+/// [`serde::de::Deserializer::deserialize_any`].
+pub use multitude_macros::LocalDeserializeIn;
 
 impl<'de, A: Allocator + Clone> DeserializeIn<'de, A> for Cow<'de, str, A> {
     fn deserialize_in<D>(arena: &Arena<A>, deserializer: D) -> Result<Self, D::Error>

@@ -13,7 +13,7 @@ use core::mem::MaybeUninit;
 use core::ptr;
 
 use allocator_api2::alloc::Allocator;
-use multitude::{Arc, Arena, Box, Rc};
+use multitude::{Arc, Arena, Box, LocalArena, LocalBox, LocalRc, Rc};
 
 pub const N: usize = 1_000;
 // Arc/Rc slices reserve at most 80 bytes (16-byte prefix + 64-byte payload).
@@ -49,6 +49,15 @@ fn touch_bump_pages(bump: &bumpalo::Bump) {
     }
 }
 
+fn touch_local_arena_pages(arena: &LocalArena) {
+    let mut remaining = PAGE_TOUCH_BYTES;
+    while remaining != 0 {
+        let len = remaining.min(PAGE_TOUCH_BLOCK_BYTES);
+        let _ = black_box(arena.alloc_slice_fill_with(len, |_| 0_u8));
+        remaining -= len;
+    }
+}
+
 /// Primes arena-bound allocation after setup so measured `alloc` calls do not
 /// include first-use work.
 pub fn warm_arena_local() -> Arena {
@@ -66,6 +75,26 @@ pub fn warm_arena_shared() -> Arena {
     touch_arena_pages(&arena);
     arena.reset();
     let _ = arena.alloc_arc(0_u64);
+    arena
+}
+
+/// Primes the arena-lifetime `LocalArena::alloc` path without requiring a
+/// detached owner.
+pub fn warm_local_arena_with_alloc() -> LocalArena {
+    let mut arena = LocalArena::builder().with_capacity(PREALLOC_BYTES).build();
+    touch_local_arena_pages(&arena);
+    arena.reset();
+    let _ = arena.alloc(0_u64);
+    arena
+}
+
+/// Primes the detached-owner `LocalArena::alloc_rc` path. "Shared" here would
+/// incorrectly imply thread sharing, so the helper names the actual operation.
+pub fn warm_local_arena_with_alloc_rc() -> LocalArena {
+    let mut arena = LocalArena::builder().with_capacity(PREALLOC_BYTES).build();
+    touch_local_arena_pages(&arena);
+    arena.reset();
+    let _ = arena.alloc_rc(0_u64);
     arena
 }
 
@@ -120,6 +149,13 @@ pub fn setup_arena_words_out<T>() -> (Arena, Vec<String>, Vec<T>) {
     (arena, words, out)
 }
 
+pub fn setup_local_arena_words_out<T>() -> (LocalArena, Vec<String>, Vec<T>) {
+    let words = word_inputs();
+    let out = Vec::with_capacity(N);
+    let arena = warm_local_arena_with_alloc_rc();
+    (arena, words, out)
+}
+
 pub fn setup_arena_ints() -> (Arena, Vec<i32>) {
     let ints = int_inputs();
     let arena = warm_arena_local();
@@ -136,6 +172,13 @@ pub fn setup_arena_slices_out<T>(count: usize) -> (Arena, Vec<[u64; SLICE_LEN]>,
     let slices = slice_inputs(count);
     let out = Vec::with_capacity(count);
     let arena = warm_arena_shared();
+    (arena, slices, out)
+}
+
+pub fn setup_local_arena_slices_out<T>(count: usize) -> (LocalArena, Vec<[u64; SLICE_LEN]>, Vec<T>) {
+    let slices = slice_inputs(count);
+    let out = Vec::with_capacity(count);
+    let arena = warm_local_arena_with_alloc_rc();
     (arena, slices, out)
 }
 
@@ -254,9 +297,9 @@ pub fn bumpalo_alloc_str(bump: &bumpalo::Bump, words: &[String]) {
 }
 
 macro_rules! str_collect {
-    ($name:ident, $ty:ty, $allocate:ident) => {
+    ($name:ident, $arena:ty, $ty:ty, $allocate:ident) => {
         #[inline(never)]
-        pub fn $name(arena: &Arena, words: &[String], out: &mut Vec<$ty>) {
+        pub fn $name(arena: &$arena, words: &[String], out: &mut Vec<$ty>) {
             for word in words {
                 out.push(arena.$allocate(black_box(word.as_str())));
             }
@@ -264,9 +307,11 @@ macro_rules! str_collect {
     };
 }
 
-str_collect!(alloc_str_box, Box<str>, alloc_str_box);
-str_collect!(alloc_str_arc, Arc<str>, alloc_str_arc);
-str_collect!(alloc_str_rc, Rc<str>, alloc_str_rc);
+str_collect!(alloc_str_box, Arena, Box<str>, alloc_str_box);
+str_collect!(alloc_str_arc, Arena, Arc<str>, alloc_str_arc);
+str_collect!(alloc_str_rc, Arena, Rc<str>, alloc_str_rc);
+str_collect!(local_alloc_str_box, LocalArena, LocalBox<str>, alloc_str_box);
+str_collect!(local_alloc_str_rc, LocalArena, LocalRc<str>, alloc_str_rc);
 
 #[inline(never)]
 pub fn alloc_slice_copy(arena: &Arena, slices: &[[u64; SLICE_LEN]]) {
@@ -325,9 +370,9 @@ pub fn bumpalo_alloc_slice_fill_iter(bump: &bumpalo::Bump) {
 }
 
 macro_rules! slice_copy_collect {
-    ($name:ident, $ty:ty, $allocate:ident) => {
+    ($name:ident, $arena:ty, $ty:ty, $allocate:ident) => {
         #[inline(never)]
-        pub fn $name(arena: &Arena, slices: &[[u64; SLICE_LEN]], out: &mut Vec<$ty>) {
+        pub fn $name(arena: &$arena, slices: &[[u64; SLICE_LEN]], out: &mut Vec<$ty>) {
             for slice in slices {
                 out.push(arena.$allocate(black_box(slice.as_slice())));
             }
@@ -336,9 +381,9 @@ macro_rules! slice_copy_collect {
 }
 
 macro_rules! slice_generated_collect {
-    ($name:ident, $ty:ty, $count:expr, $allocate:expr) => {
+    ($name:ident, $arena:ty, $ty:ty, $count:expr, $allocate:expr) => {
         #[inline(never)]
-        pub fn $name(arena: &Arena, out: &mut Vec<$ty>) {
+        pub fn $name(arena: &$arena, out: &mut Vec<$ty>) {
             for _ in 0..$count {
                 out.push(($allocate)(arena));
             }
@@ -346,52 +391,136 @@ macro_rules! slice_generated_collect {
     };
 }
 
-slice_copy_collect!(alloc_slice_copy_box, Box<[u64]>, alloc_slice_copy_box);
-slice_copy_collect!(alloc_slice_clone_box, Box<[u64]>, alloc_slice_clone_box);
-slice_generated_collect!(alloc_slice_fill_with_box, Box<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
+slice_copy_collect!(alloc_slice_copy_box, Arena, Box<[u64]>, alloc_slice_copy_box);
+slice_copy_collect!(alloc_slice_clone_box, Arena, Box<[u64]>, alloc_slice_clone_box);
+slice_generated_collect!(alloc_slice_fill_with_box, Arena, Box<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
     arena.alloc_slice_fill_with_box::<u64, _>(SLICE_LEN, |i| i as u64)
 });
-slice_generated_collect!(alloc_slice_fill_iter_box, Box<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
+slice_generated_collect!(alloc_slice_fill_iter_box, Arena, Box<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
     arena.alloc_slice_fill_iter_box((0..SLICE_LEN).map(|i| i as u64))
 });
-slice_generated_collect!(alloc_uninit_slice_box, Box<[MaybeUninit<u64>]>, OWNED_SLICE_N, |arena: &Arena| {
-    arena.alloc_uninit_slice_box::<u64>(SLICE_LEN)
-});
-slice_generated_collect!(alloc_zeroed_slice_box, Box<[MaybeUninit<u64>]>, OWNED_SLICE_N, |arena: &Arena| {
-    arena.alloc_zeroed_slice_box::<u64>(SLICE_LEN)
-});
+slice_generated_collect!(
+    alloc_uninit_slice_box,
+    Arena,
+    Box<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &Arena| { arena.alloc_uninit_slice_box::<u64>(SLICE_LEN) }
+);
+slice_generated_collect!(
+    alloc_zeroed_slice_box,
+    Arena,
+    Box<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &Arena| { arena.alloc_zeroed_slice_box::<u64>(SLICE_LEN) }
+);
 
-slice_copy_collect!(alloc_slice_copy_arc, Arc<[u64]>, alloc_slice_copy_arc);
-slice_copy_collect!(alloc_slice_clone_arc, Arc<[u64]>, alloc_slice_clone_arc);
-slice_generated_collect!(alloc_slice_fill_with_arc, Arc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
+slice_copy_collect!(alloc_slice_copy_arc, Arena, Arc<[u64]>, alloc_slice_copy_arc);
+slice_copy_collect!(alloc_slice_clone_arc, Arena, Arc<[u64]>, alloc_slice_clone_arc);
+slice_generated_collect!(alloc_slice_fill_with_arc, Arena, Arc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
     arena.alloc_slice_fill_with_arc::<u64, _>(SLICE_LEN, |i| i as u64)
 });
-slice_generated_collect!(alloc_slice_fill_iter_arc, Arc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
+slice_generated_collect!(alloc_slice_fill_iter_arc, Arena, Arc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
     arena.alloc_slice_fill_iter_arc((0..SLICE_LEN).map(|i| i as u64))
 });
-slice_generated_collect!(alloc_uninit_slice_arc, Arc<[MaybeUninit<u64>]>, OWNED_SLICE_N, |arena: &Arena| {
-    arena.alloc_uninit_slice_arc::<u64>(SLICE_LEN)
-});
-slice_generated_collect!(alloc_zeroed_slice_arc, Arc<[MaybeUninit<u64>]>, OWNED_SLICE_N, |arena: &Arena| {
-    arena.alloc_zeroed_slice_arc::<u64>(SLICE_LEN)
-});
+slice_generated_collect!(
+    alloc_uninit_slice_arc,
+    Arena,
+    Arc<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &Arena| { arena.alloc_uninit_slice_arc::<u64>(SLICE_LEN) }
+);
+slice_generated_collect!(
+    alloc_zeroed_slice_arc,
+    Arena,
+    Arc<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &Arena| { arena.alloc_zeroed_slice_arc::<u64>(SLICE_LEN) }
+);
 
-slice_copy_collect!(alloc_slice_copy_rc, Rc<[u64]>, alloc_slice_copy_rc);
-slice_copy_collect!(alloc_slice_clone_rc, Rc<[u64]>, alloc_slice_clone_rc);
-slice_generated_collect!(alloc_slice_fill_with_rc, Rc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
+slice_copy_collect!(alloc_slice_copy_rc, Arena, Rc<[u64]>, alloc_slice_copy_rc);
+slice_copy_collect!(alloc_slice_clone_rc, Arena, Rc<[u64]>, alloc_slice_clone_rc);
+slice_generated_collect!(alloc_slice_fill_with_rc, Arena, Rc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
     arena.alloc_slice_fill_with_rc::<u64, _>(SLICE_LEN, |i| i as u64)
 });
-slice_generated_collect!(alloc_slice_fill_iter_rc, Rc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
+slice_generated_collect!(alloc_slice_fill_iter_rc, Arena, Rc<[u64]>, OWNED_SLICE_N, |arena: &Arena| {
     arena.alloc_slice_fill_iter_rc((0..SLICE_LEN).map(|i| i as u64))
 });
-slice_generated_collect!(alloc_uninit_slice_rc, Rc<[MaybeUninit<u64>]>, OWNED_SLICE_N, |arena: &Arena| arena
-    .alloc_uninit_slice_rc::<u64>(
-    SLICE_LEN
-));
-slice_generated_collect!(alloc_zeroed_slice_rc, Rc<[MaybeUninit<u64>]>, OWNED_SLICE_N, |arena: &Arena| arena
-    .alloc_zeroed_slice_rc::<u64>(
-    SLICE_LEN
-));
+slice_generated_collect!(
+    alloc_uninit_slice_rc,
+    Arena,
+    Rc<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &Arena| arena.alloc_uninit_slice_rc::<u64>(SLICE_LEN)
+);
+slice_generated_collect!(
+    alloc_zeroed_slice_rc,
+    Arena,
+    Rc<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &Arena| arena.alloc_zeroed_slice_rc::<u64>(SLICE_LEN)
+);
+
+slice_copy_collect!(local_alloc_slice_copy_box, LocalArena, LocalBox<[u64]>, alloc_slice_copy_box);
+slice_copy_collect!(local_alloc_slice_clone_box, LocalArena, LocalBox<[u64]>, alloc_slice_clone_box);
+slice_generated_collect!(
+    local_alloc_slice_fill_with_box,
+    LocalArena,
+    LocalBox<[u64]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| arena.alloc_slice_fill_with_box::<u64, _>(SLICE_LEN, |i| i as u64)
+);
+slice_generated_collect!(
+    local_alloc_slice_fill_iter_box,
+    LocalArena,
+    LocalBox<[u64]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| arena.alloc_slice_fill_iter_box((0..SLICE_LEN).map(|i| i as u64))
+);
+slice_generated_collect!(
+    local_alloc_uninit_slice_box,
+    LocalArena,
+    LocalBox<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| { arena.alloc_uninit_slice_box::<u64>(SLICE_LEN) }
+);
+slice_generated_collect!(
+    local_alloc_zeroed_slice_box,
+    LocalArena,
+    LocalBox<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| { arena.alloc_zeroed_slice_box::<u64>(SLICE_LEN) }
+);
+
+slice_copy_collect!(local_alloc_slice_copy_rc, LocalArena, LocalRc<[u64]>, alloc_slice_copy_rc);
+slice_copy_collect!(local_alloc_slice_clone_rc, LocalArena, LocalRc<[u64]>, alloc_slice_clone_rc);
+slice_generated_collect!(
+    local_alloc_slice_fill_with_rc,
+    LocalArena,
+    LocalRc<[u64]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| arena.alloc_slice_fill_with_rc::<u64, _>(SLICE_LEN, |i| i as u64)
+);
+slice_generated_collect!(
+    local_alloc_slice_fill_iter_rc,
+    LocalArena,
+    LocalRc<[u64]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| arena.alloc_slice_fill_iter_rc((0..SLICE_LEN).map(|i| i as u64))
+);
+slice_generated_collect!(
+    local_alloc_uninit_slice_rc,
+    LocalArena,
+    LocalRc<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| arena.alloc_uninit_slice_rc::<u64>(SLICE_LEN)
+);
+slice_generated_collect!(
+    local_alloc_zeroed_slice_rc,
+    LocalArena,
+    LocalRc<[MaybeUninit<u64>]>,
+    OWNED_SLICE_N,
+    |arena: &LocalArena| arena.alloc_zeroed_slice_rc::<u64>(SLICE_LEN)
+);
 
 #[inline(never)]
 pub fn alloc_string(arena: &Arena, words: &[String]) -> *const str {

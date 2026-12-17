@@ -2,10 +2,15 @@
 // Licensed under the MIT License.
 
 /// `format!`-style macro that writes into a fresh arena-backed
-/// [`String`](crate::strings::String).
+/// string builder.
 ///
-/// Freeze the result with [`String::into_boxed_str`](crate::strings::String::into_boxed_str)
-/// if you want an immutable [`Box<str>`](crate::Box).
+/// An [`Arena`](crate::Arena) produces a [`String`](crate::strings::String);
+/// a [`LocalArena`](crate::LocalArena) produces a
+/// [`LocalString`](crate::strings::LocalString). Freeze the result with
+/// [`String::into_boxed_str`](crate::strings::String::into_boxed_str) or
+/// [`LocalString::into_boxed_str`](crate::strings::LocalString::into_boxed_str).
+/// These methods return [`Box<str>`](crate::Box) and
+/// [`LocalBox<str, A>`](crate::LocalBox), respectively.
 ///
 /// # Panics
 ///
@@ -23,7 +28,7 @@
 #[macro_export]
 macro_rules! __multitude_format {
     (in $arena:expr, $($arg:tt)*) => {{
-        let mut __multitude_buf = $crate::Arena::alloc_string($arena);
+        let mut __multitude_buf = $crate::__private::MacroArena::alloc_string($arena);
         ::core::fmt::Write::write_fmt(
             &mut __multitude_buf,
             ::core::format_args!($($arg)*),

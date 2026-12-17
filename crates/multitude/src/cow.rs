@@ -1,6 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Shared-arena borrowed-or-owned value. See [`LocalCow`](crate::LocalCow) for
+//! the local parallel family and `docs/IMPLEMENTATION.md` for parity work.
+
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};

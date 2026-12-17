@@ -5,7 +5,9 @@
 //!
 //! [`String`] and [`Utf16String`] are arena-backed builders for UTF-8 and
 //! UTF-16 text. [`String`] mirrors the common mutation operations of
-//! [`std::string::String`]. Create a UTF-8 builder through
+//! [`std::string::String`]. [`LocalString`] and [`LocalUtf16String`] provide
+//! the parallel builders for [`LocalArena`](crate::LocalArena).
+//! Create a UTF-8 builder through
 //! [`Arena::alloc_string`](crate::Arena::alloc_string),
 //! [`Arena::alloc_string_with_capacity`](crate::Arena::alloc_string_with_capacity),
 //! or [`format!`]. The optional
@@ -57,6 +59,7 @@ mod string_common;
 
 #[cfg(any(test, feature = "utf16"))]
 mod format_utf16_macro;
+mod local;
 #[cfg(any(test, feature = "utf16"))]
 mod utf16_str;
 #[cfg(any(test, feature = "utf16"))]
@@ -65,6 +68,9 @@ mod utf16_str_impls;
 mod utf16_string;
 
 pub use from_utf16_error::FromUtf16Error;
+pub use local::{LocalDrain, LocalString};
+#[cfg(any(test, feature = "utf16"))]
+pub use local::{LocalUtf16Drain, LocalUtf16String};
 pub use string::{Drain, String};
 #[cfg(any(test, feature = "utf16"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "utf16")))]

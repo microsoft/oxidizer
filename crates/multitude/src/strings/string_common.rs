@@ -1,26 +1,46 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Shared builder-shell boilerplate for arena-backed `String` (UTF-8) and
-//! `Utf16String` (UTF-16). Both types are thin wrappers around
-//! `crate::vec::Vec<'a, $Elem, A>` with identical lifecycle / capacity /
-//! pointer-access surface. Validation, push/insert/remove, freeze, and
-//! formatting are encoding-specific and stay hand-written in the per-type
-//! modules.
-//!
-//! Element type (`u8` for UTF-8, `u16` for UTF-16) is threaded through the
-//! macro because `as_ptr`/`as_mut_ptr` types differ.
+//! Shared builder-shell boilerplate for arena-backed UTF-8 and UTF-16
+//! strings. Each invocation selects the shared or local arena and vector
+//! family. Validation, push/insert/remove, freeze, and formatting remain
+//! encoding-specific and stay in the per-type modules.
+
+use core::ops::{Bound, Range, RangeBounds};
+
+/// Normalizes public range spellings and validates their numeric bounds.
+#[expect(
+    clippy::panic,
+    reason = "invalid caller range bounds violate the collection operation's API contract"
+)]
+pub(in crate::strings) fn normalize_range<R: RangeBounds<usize>>(range: R, len: usize, operation: &str) -> Range<usize> {
+    let start = match range.start_bound() {
+        Bound::Included(&i) => i,
+        Bound::Excluded(&i) => i
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("{operation}: start bound overflows usize")),
+        Bound::Unbounded => 0,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(&i) => i.checked_add(1).unwrap_or_else(|| panic!("{operation}: end bound overflows usize")),
+        Bound::Excluded(&i) => i,
+        Bound::Unbounded => len,
+    };
+    assert!(start <= end, "{operation}: start > end");
+    assert!(end <= len, "{operation}: end > len");
+    start..end
+}
 
 macro_rules! impl_arena_string_common {
-    ($Ty:ident, $Elem:ty, $units:literal) => {
+    ($Ty:ident, $units:literal, $arena:ident, $vec:ident) => {
         impl<'a, A: allocator_api2::alloc::Allocator + Clone> $Ty<'a, A> {
             /// Create a new, empty arena-backed string.
             ///
             /// No allocation is performed until the first push.
             #[must_use]
-            pub(crate) const fn new_in(arena: &'a $crate::Arena<A>) -> Self {
+            pub(crate) const fn new_in(arena: &'a $crate::$arena<A>) -> Self {
                 Self {
-                    inner: $crate::vec::Vec::new_in(arena),
+                    inner: $crate::vec::$vec::new_in(arena),
                 }
             }
 
@@ -31,9 +51,9 @@ macro_rules! impl_arena_string_common {
             /// Panics if the backing allocator fails. Use
             /// [`Self::try_with_capacity_in`] for a fallible variant.
             #[must_use]
-            pub(crate) fn with_capacity_in(cap: usize, arena: &'a $crate::Arena<A>) -> Self {
+            pub(crate) fn with_capacity_in(cap: usize, arena: &'a $crate::$arena<A>) -> Self {
                 Self {
-                    inner: $crate::vec::Vec::with_capacity_in(cap, arena),
+                    inner: $crate::vec::$vec::with_capacity_in(cap, arena),
                 }
             }
 
@@ -45,9 +65,9 @@ macro_rules! impl_arena_string_common {
             /// or if computing the required capacity overflows `usize`. Use
             /// [`$crate::AllocError::is_allocator_failure`] and
             /// [`$crate::AllocError::is_capacity_overflow`] to tell the two apart.
-            pub(crate) fn try_with_capacity_in(cap: usize, arena: &'a $crate::Arena<A>) -> Result<Self, $crate::AllocError> {
+            pub(crate) fn try_with_capacity_in(cap: usize, arena: &'a $crate::$arena<A>) -> Result<Self, $crate::AllocError> {
                 Ok(Self {
-                    inner: $crate::vec::Vec::try_with_capacity_in(cap, arena)?,
+                    inner: $crate::vec::$vec::try_with_capacity_in(cap, arena)?,
                 })
             }
 
@@ -122,14 +142,13 @@ macro_rules! impl_arena_string_common {
             /// Release any unused capacity back to the chunk's bump cursor.
             ///
             /// O(1) when the backing buffer is at the chunk's bump cursor;
-            /// otherwise a no-op. See [`crate::vec::Vec::shrink_to_fit`].
+            #[doc = concat!("otherwise a no-op. See [`crate::vec::", stringify!($vec), "::shrink_to_fit`].")]
             pub fn shrink_to_fit(&mut self) {
                 self.inner.shrink_to_fit();
             }
 
             #[doc = concat!("Shrink the capacity with a lower bound in ", $units, ".")]
-            ///
-            /// See [`crate::vec::Vec::shrink_to`].
+            #[doc = concat!("See [`crate::vec::", stringify!($vec), "::shrink_to`].")]
             pub fn shrink_to(&mut self, min_capacity: usize) {
                 self.inner.shrink_to(min_capacity);
             }

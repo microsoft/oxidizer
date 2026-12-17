@@ -112,7 +112,8 @@ fn chunk_exact_layout_header_counts_links_and_cleanup() {
         // SAFETY: chunk remains live and initialized.
         let value = unsafe { Chunk::<LayoutTrace>::payload_ptr(chunk) };
         assert_eq!(value.as_ptr() as usize, chunk.cast::<u8>().as_ptr() as usize + header);
-        assert_eq!(Chunk::<LayoutTrace>::header_from_value_ptr(value), chunk.cast::<u8>());
+        // SAFETY: `value` is the payload start of the live test chunk.
+        assert_eq!(unsafe { Chunk::<LayoutTrace>::header_from_value_ptr(value) }, chunk.cast::<u8>());
         // SAFETY: this is the initialized chunk's original allocation base.
         let projected = unsafe { Chunk::<LayoutTrace>::header_to_fat(chunk.cast::<u8>().as_ptr()) };
         assert_eq!(projected, chunk.as_ptr());

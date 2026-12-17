@@ -3,6 +3,12 @@
 
 //! Arena-backed growable vectors and the [`vec!`](macro@vec) macro.
 //!
+//! [`Vec`] stores elements through an [`Arena`](crate::Arena). [`LocalVec`] is
+//! the vector entry point for a single-threaded [`LocalArena`](crate::LocalArena).
+//
+// Keep both vector families aligned with the parity checklist in
+// `docs/IMPLEMENTATION.md`.
+//!
 //! [`Vec`] provides the familiar growable-array operations while obtaining its
 //! storage from an [`Arena`](crate::Arena). Create one with
 //! [`Arena::alloc_vec`](crate::Arena::alloc_vec), collect an iterator with
@@ -134,16 +140,18 @@ mod freeze;
 mod from_in;
 mod from_iterator_in;
 mod into_iter;
+mod local;
 mod mutate;
 mod splice;
 mod storage;
 mod traits;
 mod vec_macro;
 
-pub use collect_in::CollectIn;
+pub use collect_in::{CollectIn, LocalCollectIn};
 pub use drain::Drain;
-pub use from_iterator_in::FromIteratorIn;
+pub use from_iterator_in::{FromIteratorIn, LocalFromIteratorIn};
 pub use into_iter::IntoIter;
+pub use local::{LocalDrain, LocalIntoIter, LocalSplice, LocalVec};
 pub use splice::Splice;
 pub use storage::Vec;
 

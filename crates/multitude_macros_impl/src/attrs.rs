@@ -120,6 +120,18 @@ pub(crate) struct ContainerAttrs {
     pub(crate) enum_representation: EnumRepresentation,
 }
 
+impl ContainerAttrs {
+    /// Returns the representation configuration when enum input must be buffered.
+    pub(crate) fn buffered_representation(&self) -> Option<BufferedEnumRepresentation<'_>> {
+        match &self.enum_representation {
+            EnumRepresentation::External => None,
+            EnumRepresentation::Internal { tag } => Some(BufferedEnumRepresentation::Internal { tag }),
+            EnumRepresentation::Adjacent { tag, content } => Some(BufferedEnumRepresentation::Adjacent { tag, content }),
+            EnumRepresentation::Untagged => Some(BufferedEnumRepresentation::Untagged),
+        }
+    }
+}
+
 /// Validates the mutually exclusive Serde enum representation selected by container attributes.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum EnumRepresentation {
@@ -132,6 +144,14 @@ pub(crate) enum EnumRepresentation {
         tag: String,
         content: String,
     },
+    Untagged,
+}
+
+/// Describes an enum representation that replays buffered Serde input.
+#[derive(Clone, Copy)]
+pub(crate) enum BufferedEnumRepresentation<'a> {
+    Internal { tag: &'a str },
+    Adjacent { tag: &'a str, content: &'a str },
     Untagged,
 }
 

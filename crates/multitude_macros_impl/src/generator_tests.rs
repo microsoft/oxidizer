@@ -1,14 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use syn::{File, parse_str, parse2 as parse_syn};
+use syn::{File, parse_str};
 
 use super::*;
 
 fn generated(source: &str) -> TokenStream2 {
     let input = parse_str::<DeriveInput>(source).unwrap();
     let output = expand(&input, &parse_quote!(::multitude::de)).unwrap();
-    parse_syn::<File>(output.clone()).unwrap();
+    parse2::<File>(output.clone()).unwrap();
+    output
+}
+
+fn generated_local(source: &str) -> TokenStream2 {
+    let input = parse_str::<DeriveInput>(source).unwrap();
+    let output = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap();
+    parse2::<File>(output.clone()).unwrap();
     output
 }
 
@@ -47,6 +54,76 @@ fn identifiers_and_lifetimes_do_not_collide() {
         struct Lifetime<'de, 'de_, '__arena>(&'de str, &'de_ str, &'__arena str);
     );
     assert_eq!(fresh_lifetime(&input, "de").to_string(), "'de__");
+}
+
+#[test]
+fn local_derive_uses_local_arena_in_the_shared_generator() {
+    let output = generated_local(
+        r#"
+        struct Input<T> {
+            #[serde(rename = "renamed")]
+            value: T,
+            #[multitude(via_serde)]
+            ordinary: u64,
+        }
+        "#,
+    );
+
+    contains(
+        &output,
+        quote! {
+            impl<'de, T, __A>
+                ::multitude::de::__local_private::DeserializeIn<'de, __A>
+                for Input<T>
+        },
+    );
+    contains(
+        &output,
+        quote! {
+            arena: &'de ::multitude::de::__local_private::Arena<__A>
+        },
+    );
+    contains(&output, quote! { T: ::multitude::de::__local_private::DeserializeIn<'de, __A> });
+    contains(
+        &output,
+        quote! { u64: ::multitude::de::__local_private::__private::serde::Deserialize<'de> },
+    );
+}
+
+#[test]
+fn local_derive_reports_its_trait_name() {
+    let input: DeriveInput = parse_quote!(union Input { value: u64 });
+    let error = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap_err();
+    assert!(error.to_string().contains("#[derive(LocalDeserializeIn)]"));
+
+    let input: DeriveInput = parse_quote!(
+        struct Input<__MultitudeValue>(__MultitudeValue);
+    );
+    let error = expand_for(&input, &parse_quote!(::multitude::de), DeriveTarget::LocalArena).unwrap_err();
+    assert!(error.to_string().contains("`LocalDeserializeIn` reserves"));
+}
+
+#[test]
+fn local_adjacent_derive_uses_container_deserialization_name() {
+    let output = generated_local(
+        r#"
+        #[serde(rename = "WireInput", tag = "kind", content = "data")]
+        enum Input {
+            Value(u32),
+        }
+        "#,
+    );
+
+    contains(
+        &output,
+        quote! {
+            ::multitude::de::__local_private::LocalTaggedContent::deserialize_struct(
+                deserializer,
+                "WireInput",
+                &["kind", "data"],
+            )?
+        },
+    );
 }
 
 #[test]
@@ -98,7 +175,10 @@ fn bounds_preserve_order_flavor_and_defaults() {
             .to_string(),
         "'de , '__arena , T , __A"
     );
-    assert_eq!(arena_path(&root).to_token_stream().to_string(), ":: multitude :: Arena");
+    assert_eq!(
+        DeriveTarget::Arena.arena_path(&root).to_token_stream().to_string(),
+        ":: multitude :: Arena"
+    );
     let container = ContainerAttrs {
         deserialize_bounds: Some(vec![parse_quote!(T: Send)]),
         default: Some(DefaultValue::Trait),
@@ -165,6 +245,7 @@ fn seed_modes_and_indices() {
             info,
             index,
             &root,
+            DeriveTarget::Arena,
             &parse_quote!('de),
             &parse_quote!('__arena),
             &bounded,

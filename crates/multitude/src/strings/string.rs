@@ -9,7 +9,7 @@ use core::borrow::{Borrow, BorrowMut};
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
-use core::ops::{Add, AddAssign, Bound, Deref, DerefMut, Index, IndexMut, Range, RangeBounds};
+use core::ops::{Add, AddAssign, Deref, DerefMut, Index, IndexMut, RangeBounds};
 use core::slice::SliceIndex;
 use core::str;
 #[cfg(any(test, feature = "std"))]
@@ -22,7 +22,7 @@ use allocator_api2::alloc::{Allocator, Global};
 use serde::ser::{Serialize, Serializer};
 
 use crate::arena::ExpectAlloc;
-use crate::strings::string_common::impl_arena_string_common;
+use crate::strings::string_common::{impl_arena_string_common, normalize_range};
 use crate::vec::{FromIteratorIn, Vec};
 use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
 
@@ -47,29 +47,6 @@ use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
 /// ```
 pub struct String<'a, A: Allocator + Clone = Global> {
     inner: Vec<'a, u8, A>,
-}
-
-/// Normalizes public range spellings and validates their numeric bounds.
-#[expect(
-    clippy::panic,
-    reason = "invalid caller range bounds violate the collection operation's API contract"
-)]
-fn normalize_range<R: RangeBounds<usize>>(range: R, len: usize, operation: &str) -> Range<usize> {
-    let start = match range.start_bound() {
-        Bound::Included(&i) => i,
-        Bound::Excluded(&i) => i
-            .checked_add(1)
-            .unwrap_or_else(|| panic!("{operation}: start bound overflows usize")),
-        Bound::Unbounded => 0,
-    };
-    let end = match range.end_bound() {
-        Bound::Included(&i) => i.checked_add(1).unwrap_or_else(|| panic!("{operation}: end bound overflows usize")),
-        Bound::Excluded(&i) => i,
-        Bound::Unbounded => len,
-    };
-    assert!(start <= end, "{operation}: start > end");
-    assert!(end <= len, "{operation}: end > len");
-    start..end
 }
 
 impl<'a, A: Allocator + Clone> String<'a, A> {
@@ -1063,7 +1040,7 @@ impl<A: Allocator + Clone> PartialEq for String<'_, A> {
     }
 }
 
-impl_arena_string_common!(String, u8, "UTF-8 bytes");
+impl_arena_string_common!(String, "UTF-8 bytes", Arena, Vec);
 
 impl<A: Allocator + Clone> Ord for String<'_, A> {
     fn cmp(&self, other: &Self) -> Ordering {

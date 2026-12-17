@@ -13,7 +13,7 @@ use allocator_api2::alloc::Allocator;
 
 use crate::arena::ExpectAlloc;
 use crate::arena::reserve::SmartReservation;
-use crate::internal::chunk_ref::ChunkRef;
+use crate::internal::chunk_ref::{ChunkRef, SmartSlotReservation, initialize_smart_slot};
 use crate::internal::thin_dst::{AtomicStrong, LocalStrong, Strong};
 use crate::internal::uninit::Uninit;
 use crate::internal::{Chunk, thin_dst};
@@ -911,7 +911,7 @@ impl<A: Allocator + Clone> Arena<A> {
         loop {
             if let Some(reservation) = self.try_reserve_strong_prefixed_value::<S, T>() {
                 let f = f.take().expect("closure taken twice");
-                let ptr = init_smart_slot::<T, A, _>(reservation, f);
+                let ptr = initialize_smart_slot(reservation, f);
                 // The strong prefix was written (count = 1) and the chunk holds
                 // a fresh +1 for this smart-pointer family.
                 return Ok(ptr.cast::<u8>());
@@ -954,7 +954,7 @@ impl<A: Allocator + Clone> Arena<A> {
             // bounding per-chunk handouts to the chunk capacity.
             let can_reserve_payload = const { mem::size_of::<T>() != 0 } || self.current().try_alloc(1, 1).is_some();
             if can_reserve_payload && let Some(reservation) = self.try_reserve_shared::<T>() {
-                return Ok(init_smart_slot::<T, A, F>(reservation, f));
+                return Ok(initialize_smart_slot(reservation, f));
             }
             let wcp = worst_case_payload::<T>();
             if self.is_oversized(wcp) {
@@ -973,7 +973,7 @@ impl<A: Allocator + Clone> Arena<A> {
             .try_alloc_uninit::<T>()
             .expect("dedicated oversized chunk sized to fit one value");
         let reservation = SmartReservation::from_oversized(ticket, &mutator);
-        let ptr = init_smart_slot::<T, A, F>(reservation, f);
+        let ptr = initialize_smart_slot(reservation, f);
         // `mutator` drops here, releasing its `+1`. The smart-pointer
         // `chunk_ref` taken above owns the surviving `+1`.
         drop(mutator);
@@ -989,7 +989,7 @@ impl<A: Allocator + Clone> Arena<A> {
             .try_alloc_strong_prefixed_value::<S, T>()
             .expect("dedicated oversized chunk sized to fit one smart value + strong prefix");
         let reservation = SmartReservation::from_oversized(ticket, &mutator);
-        let ptr = init_smart_slot::<T, A, F>(reservation, f);
+        let ptr = initialize_smart_slot(reservation, f);
         drop(mutator);
         // The strong prefix was written (count = 1) and the chunk holds a fresh
         // +1 for this smart-pointer family.
@@ -997,15 +997,16 @@ impl<A: Allocator + Clone> Arena<A> {
     }
 }
 
-/// Writes the value produced by `f` into a `Box`, `Arc`, or `Rc` reservation.
-/// Factored out of the normal and oversized allocation paths so every
-/// closure-panic path runs the chunk-reference release guard.
-#[inline(always)]
-fn init_smart_slot<T, A: Allocator + Clone, F: FnOnce() -> T>(reservation: SmartReservation<Uninit<'_, T>, A>, f: F) -> NonNull<T> {
-    reservation.init_with(|uninit| {
-        let value = f();
-        uninit.init_raw(value)
-    })
+impl<T, A: Allocator + Clone> SmartSlotReservation<T, A, Chunk<A>> for SmartReservation<Uninit<'_, T>, A> {
+    type Output = NonNull<T>;
+
+    #[inline(always)]
+    fn initialize<F: FnOnce() -> T>(self, initialize: F) -> Self::Output {
+        self.init_with(|uninit| {
+            let value = initialize();
+            uninit.init_raw(value)
+        })
+    }
 }
 
 /// Acquires one strong reference on a caller-owned live chunk and guards it.
@@ -1036,7 +1037,7 @@ pub(crate) fn acquire_chunk_ref<A: Allocator + Clone>(chunk_ptr: NonNull<Chunk<A
     // successful initialization.
     unsafe {
         chunk_ptr.as_ref().inc_ref();
-        ChunkRef::<A>::adopt(chunk_ptr)
+        ChunkRef::<A, Chunk<A>>::adopt(chunk_ptr)
     }
 }
 
