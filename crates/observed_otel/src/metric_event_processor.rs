@@ -96,9 +96,12 @@ impl EventProcessor for MetricEventProcessor {
     }
 
     fn process(&self, event: &EventView<'_>) {
-        // Events typically carry few instruments and dimensions; reserve stack space to avoid heap alloc in the common case.
+        // Events typically carry few instruments; reserve stack space to avoid heap alloc in the common case.
         const EXPECTED_FIELD_METRICS_COUNT: usize = 4;
-        const EXPECTED_DIMENSIONS_COUNT: usize = 8;
+        // Field and enrichment dimensions of one record share this list. Services attach about ten process
+        // dimensions to every record as enrichment, so 8 entries spilled to the heap on every such record.
+        // 16 entries take 16 `KeyValue`s (56 bytes each with opentelemetry 0.33) of stack while `process` runs.
+        const EXPECTED_DIMENSIONS_COUNT: usize = 16;
 
         let engine = &self.redaction_engine;
         let description = event.description();
