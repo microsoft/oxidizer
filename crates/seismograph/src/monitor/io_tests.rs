@@ -405,12 +405,10 @@ fn a_failed_fallback_reports_both_errors_without_retrying_again() {
         .unwrap_err();
         let message = error.to_string();
         assert!(message.contains(&io::Error::from_raw_os_error(libc::EROFS).to_string()));
-        let cause = std::error::Error::source(&error).unwrap().to_string();
-        assert!(message.contains(&cause));
         if fail_setup {
-            assert!(cause.contains("temporary directory refused"));
+            assert!(message.contains("temporary directory refused"));
         } else {
-            assert!(cause.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
+            assert!(message.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
         }
     }
 }

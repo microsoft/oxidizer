@@ -10,10 +10,34 @@ use futures::StreamExt as _;
 use futures::executor::block_on;
 use rest_over_grpc::transcoding::{HttpResponse, Transcode, TranscodeResponse};
 use rest_over_grpc_tests::tonic_bridge::greeter::__rest_over_grpc_bridge_Greeter::GreeterRestBridge;
+use rest_over_grpc_tests::tonic_bridge::greeter::{HelloReply, HelloRequest, greeter_server};
 use rest_over_grpc_tests::tonic_bridge::{GreeterService, Transcoder};
 
 // Both the protobuf message and the generated adapter must remain addressable.
 const _: Option<rest_over_grpc_tests::tonic_bridge::greeter::GreeterRestBridge> = None;
+
+/// Provides a service with secret state for testing bridge redaction.
+#[derive(Debug)]
+struct SecretGreeterService {
+    /// Distinguishes accidental service-state disclosure in bridge output.
+    secret: &'static str,
+}
+
+#[tonic::async_trait]
+impl greeter_server::Greeter for SecretGreeterService {
+    type StreamGreetingsStream = futures::stream::Empty<Result<HelloReply, tonic::Status>>;
+
+    async fn say_hello(&self, _request: tonic::Request<HelloRequest>) -> Result<tonic::Response<HelloReply>, tonic::Status> {
+        Err(tonic::Status::internal(self.secret))
+    }
+
+    async fn stream_greetings(
+        &self,
+        _request: tonic::Request<HelloRequest>,
+    ) -> Result<tonic::Response<Self::StreamGreetingsStream>, tonic::Status> {
+        Err(tonic::Status::internal(self.secret))
+    }
+}
 
 fn authenticated(name: &tonic::metadata::MetadataMap) -> Result<(), tonic::Status> {
     if name.get("authorization").is_some_and(|value| value == "Bearer trusted") {
@@ -71,8 +95,11 @@ fn tonic_bridge_transcodes_unary() {
 
 #[test]
 fn tonic_bridge_debug_output_is_redacted() {
-    let bridge = GreeterRestBridge::with_guard(GreeterService, authenticated);
-    assert_eq!(format!("{bridge:?}"), "GreeterRestBridge { .. }");
+    let secret = "bridge-service-secret-sentinel";
+    let bridge = GreeterRestBridge::with_guard(SecretGreeterService { secret }, authenticated);
+    let debug_output = format!("{bridge:?}");
+    assert!(!debug_output.is_empty());
+    assert!(!debug_output.contains(secret));
 }
 
 #[test]
@@ -471,13 +498,30 @@ fn tonic_bridge_explicitly_acknowledges_external_authentication() {
 
 #[test]
 fn generated_bridge_rejects_oversized_query_before_decoding() {
-    let target = format!("/v1/greet/World?{}", vec!["name=World"; 129].join("&"));
-    let response = unary(block_on(
-        Transcoder::new(GreeterRestBridge::with_guard(GreeterService, authenticated)).transcode("GET", &target, authorized_headers(), b""),
-    ));
+    use rest_over_grpc_tests::custom::{InMemoryLibrary, Transcoder as CustomTranscoder};
+
+    let target = format!("/v1/shelves:search?{}", vec!["tags=value"; 128].join("&"));
+    let response = unary(block_on(CustomTranscoder::new(InMemoryLibrary).transcode(
+        "GET",
+        &target,
+        http::HeaderMap::new(),
+        b"",
+    )));
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    assert_eq!(body["tags"].as_array().unwrap().len(), 128);
+
+    let target = format!("/v1/shelves:search?{}", vec!["tags=value"; 129].join("&"));
+    let response = unary(block_on(CustomTranscoder::new(InMemoryLibrary).transcode(
+        "GET",
+        &target,
+        http::HeaderMap::new(),
+        b"",
+    )));
     assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
     let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
-    assert!(body["message"].as_str().unwrap().contains("query exceeds"), "{body}");
+    assert_eq!(body["code"], 3);
+    assert!(!body["message"].as_str().unwrap().is_empty());
 }
 
 #[test]

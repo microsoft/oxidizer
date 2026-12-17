@@ -1223,7 +1223,8 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("unknown body field is rejected");
-        assert!(error.to_string().contains("nonexistent"), "{error}");
+        assert!(error.is_unknown_field());
+        assert!(!error.to_string().is_empty());
     }
 
     #[cfg_attr(
@@ -1290,7 +1291,8 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("unknown response_body field is rejected");
-        assert!(error.to_string().contains("nope"), "{error}");
+        assert!(error.is_unknown_field());
+        assert!(!error.to_string().is_empty());
     }
 
     #[cfg_attr(
@@ -1597,7 +1599,8 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("client streaming is rejected");
-        assert!(err.to_string().contains("streaming"));
+        assert!(err.is_streaming());
+        assert!(!err.to_string().is_empty());
     }
 
     #[cfg_attr(

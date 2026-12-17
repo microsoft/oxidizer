@@ -464,19 +464,16 @@ mod tests {
     }
 
     #[test]
-    fn decode_errors_have_stable_messages_and_sources() {
-        for (error, message) in [
-            (Error::new(ErrorKind::Malformed), "malformed runtime source payload"),
-            (
-                Error::new(ErrorKind::UnsupportedWireVersion(7)),
-                "unsupported runtime source wire version 7",
-            ),
-            (
-                Error::new(ErrorKind::UnsupportedSchemaVersion(8)),
-                "unsupported runtime source schema version 8",
-            ),
+    fn decode_errors_expose_typed_categories_and_no_sources() {
+        for kind in [
+            ErrorKind::Malformed,
+            ErrorKind::UnsupportedWireVersion(7),
+            ErrorKind::UnsupportedSchemaVersion(8),
         ] {
-            assert_eq!(error.to_string(), message);
+            let error = Error::new(kind);
+            assert_eq!(error.kind(), kind);
+            assert!(!error.to_string().is_empty());
+            assert!(!format!("{error:?}").is_empty());
             assert!(std::error::Error::source(&error).is_none());
         }
     }

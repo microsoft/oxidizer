@@ -184,18 +184,23 @@ fn leader_panic_returns_error_to_all() {
 #[test]
 fn debug_impl() {
     let group: Merger<String, String> = Merger::new();
-    assert!(format!("{group:?}").contains("Merger"));
+    assert!(!format!("{group:?}").is_empty());
 
+    let key = "known-key";
+    let payload = "known-payload";
     let (release, gate) = tokio::sync::oneshot::channel();
-    let mut future = pin!(group.execute("key", || async move {
+    let mut future = pin!(group.execute(key, || async move {
         gate.await.unwrap();
-        "Result".to_string()
+        payload.to_string()
     }));
     future.as_mut().unwrap_pending();
 
-    assert!(format!("{group:?}").contains("DashMap"));
+    let rendered = format!("{group:?}");
+    assert!(!rendered.is_empty());
+    assert!(!rendered.contains(key));
+    assert!(!rendered.contains(payload));
     release.send(()).unwrap();
-    assert_eq!(future.as_mut().unwrap_ready(), Ok("Result".to_string()));
+    assert_eq!(future.as_mut().unwrap_ready(), Ok(payload.to_string()));
 }
 
 #[test]

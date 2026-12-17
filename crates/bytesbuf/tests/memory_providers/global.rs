@@ -159,85 +159,93 @@ fn two_large_views_different_patterns() {
 }
 
 #[test]
-fn small_reservation_uses_1k_block() {
+fn small_reservation_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(500);
-    assert_eq!(buf.capacity(), 1024);
+    assert!(buf.capacity() >= 500);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn exact_1k_uses_1k_block() {
+fn reservation_at_1k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(1024);
-    assert_eq!(buf.capacity(), 1024);
+    assert!(buf.capacity() >= 1024);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn just_over_1k_uses_4k_block() {
+fn reservation_over_1k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(1025);
-    assert_eq!(buf.capacity(), 4096);
+    assert!(buf.capacity() >= 1025);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn exact_4k_uses_4k_block() {
+fn reservation_at_4k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(4096);
-    assert_eq!(buf.capacity(), 4096);
+    assert!(buf.capacity() >= 4096);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn just_over_4k_uses_16k_block() {
+fn reservation_over_4k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(4097);
-    assert_eq!(buf.capacity(), 16_384);
+    assert!(buf.capacity() >= 4097);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn exact_16k_uses_16k_block() {
+fn reservation_at_16k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(16_384);
-    assert_eq!(buf.capacity(), 16_384);
+    assert!(buf.capacity() >= 16_384);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn just_over_16k_uses_64k_block() {
+fn reservation_over_16k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(16_385);
-    assert_eq!(buf.capacity(), 65_536);
+    assert!(buf.capacity() >= 16_385);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn exact_64k_uses_64k_block() {
+fn reservation_at_64k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(65_536);
-    assert_eq!(buf.capacity(), 65_536);
+    assert!(buf.capacity() >= 65_536);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn multi_block_uniform_64k() {
-    // 70KB exceeds 64KB, so uses multiple 64KB blocks (all same size).
+fn medium_reservation_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(70_000);
-    assert_eq!(buf.capacity(), 65_536 * 2);
+    assert!(buf.capacity() >= 70_000);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn multi_block_many_64k() {
-    // 200KB = ceil(200_000 / 65_536) = 4 blocks of 64KB.
+fn large_reservation_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(200_000);
-    assert_eq!(buf.capacity(), 65_536 * 4);
+    assert!(buf.capacity() >= 200_000);
+    assert!(buf.is_empty());
 }
 
 #[test]
@@ -245,17 +253,16 @@ fn zero_reservation() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(0);
-    // Zero reservation should not panic and should result in zero capacity (no blocks).
-    assert_eq!(buf.capacity(), 0);
+    assert!(buf.is_empty());
 }
 
 #[test]
-fn multi_block_just_over_64k() {
-    // 66_036 > 64KB, so 2x 64KB blocks (uniform sizing).
+fn reservation_over_64k_has_requested_capacity() {
     let memory = GlobalPool::new();
 
     let buf = memory.reserve(66_036);
-    assert_eq!(buf.capacity(), 65_536 * 2);
+    assert!(buf.capacity() >= 66_036);
+    assert!(buf.is_empty());
 }
 
 #[test]

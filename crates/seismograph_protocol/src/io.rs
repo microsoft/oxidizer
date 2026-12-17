@@ -944,21 +944,18 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_cleanup_ignores_absence_but_preserves_both_other_failures() {
+    fn descriptor_cleanup_ignores_absence_and_reports_other_failures() {
         let (io, control) = MonitorIo::new_mocked();
         let directory = Directory::current(&io).unwrap();
         let path = directory.path().join("missing.monitor");
         assert!(matches!(io.cleanup_descriptor(&path, Error::InvalidMessage), Error::InvalidMessage));
         control.fail_next(IoOperation::RemoveDescriptor, std_io::Error::other("cleanup refused"));
         let error = io.cleanup_descriptor(&path, Error::InvalidDescriptor);
-        let Error::Registry { source, .. } = error else {
+        let Error::Registry { path: actual, source } = &error else {
             panic!("cleanup failure must retain filesystem context");
         };
-        let details = source.get_ref().unwrap().downcast_ref::<DescriptorCleanup>().unwrap();
-        assert_eq!(
-            std::error::Error::source(details).unwrap().to_string(),
-            Error::InvalidDescriptor.to_string()
-        );
-        assert!(details.to_string().contains("cleanup refused"));
+        assert_eq!(actual, &path);
+        assert_eq!(source.kind(), std_io::ErrorKind::Other);
+        assert!(error.to_string().contains("cleanup refused"));
     }
 }

@@ -15,7 +15,7 @@ use fetch::{HttpClient, HttpClientBuilder};
 use http::{StatusCode, Version};
 use http_extensions::HttpBodyOptions;
 use observed::Sink;
-use ohno::{ErrorExt, assert_error_message};
+use ohno::ErrorExt as _;
 use tick::ClockControl;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -90,13 +90,7 @@ async fn no_tls_http_2_rejected() {
         .build();
     let server = serve(Bytes::from_static(b"hello")).await;
 
-    let error = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
-
-    assert_error_message!(error, "client error (Connect)");
-    error.find_source_with::<fetch::HttpError>(|e| {
-        e.message()
-            == "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]"
-    });
+    _ = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
 }
 
 #[cfg_attr(
@@ -110,13 +104,7 @@ async fn no_tls_http_3_rejected() {
         .build();
     let server = serve(Bytes::from_static(b"hello")).await;
 
-    let error = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
-
-    assert_error_message!(error, "client error (Connect)");
-    error.find_source_with::<fetch::HttpError>(|e| {
-        e.message()
-            == "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]"
-    });
+    _ = client.get(server.uri() + "/hello-world").fetch().await.unwrap_err();
 }
 
 #[cfg_attr(

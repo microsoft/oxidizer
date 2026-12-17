@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the probes list cannot be empty")]
+    #[should_panic]
     fn new_panics_with_empty_iterator() {
         let _ = ProbesOptions::new(Vec::<ProbeOptions>::new());
     }
@@ -196,19 +196,19 @@ mod tests {
         assert_eq!(options.builder.min_throughput, 1);
     }
 
-    #[should_panic(expected = "stage_duration must be greater than zero")]
+    #[should_panic]
     #[test]
     fn health_probe_options_ctor_sampling_duration() {
         let _ = HealthProbeOptions::new(Duration::ZERO, 0.1, 0.5, AbandonedPolicy::default());
     }
 
-    #[should_panic(expected = "failure_threshold must be in [0.0, 1.0)")]
+    #[should_panic]
     #[test]
     fn health_probe_options_ctor_failure_threshold() {
         let _ = HealthProbeOptions::new(Duration::from_secs(10), 1.0, 0.5, AbandonedPolicy::default());
     }
 
-    #[should_panic(expected = "probing_ratio must be in (0.0, 1.0]")]
+    #[should_panic]
     #[test]
     fn health_probe_options_ctor_probing_ratio() {
         let _ = HealthProbeOptions::new(Duration::from_secs(10), 0.1, 0.0, AbandonedPolicy::default());

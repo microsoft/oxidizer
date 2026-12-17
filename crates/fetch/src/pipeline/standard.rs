@@ -303,41 +303,79 @@ impl Debug for ConfigureStandardPipeline {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::future::pending;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
+    use http_extensions::FakeHandler;
+    use layered::{Execute, Service, Stack};
+    use observed::Value;
+    use observed_testing::{TEST_ID, test_emitter};
+    use tick::{Clock, ClockControl};
+
     use super::*;
+    use crate::fake::FakeDeps;
+    use crate::{HttpClient, HttpRequest, HttpRequestBuilder};
 
-    #[test]
-    fn test_new_with_clock_creates_pipeline() {
-        let pipeline = StandardRequestPipeline::new(&PipelineContext::for_test());
+    /// Builds the standard pipeline with a controlled clock through the public client constructor.
+    fn controlled_pipeline(clock: &Clock, sink: observed::Sink) -> StandardRequestPipeline {
+        let captured = Arc::new(Mutex::new(None));
+        let pipeline_context = HttpClient::builder_fake(FakeHandler::never_completes(), FakeDeps::with_clock(clock, sink))
+            .standard_pipeline({
+                let captured = Arc::clone(&captured);
+                move |pipeline, context| {
+                    *captured.lock().unwrap() = Some(context);
+                    pipeline
+                }
+            })
+            .build();
 
-        assert!(format!("{:?}", pipeline.total_timeout).contains("timeout: Some(30s)"));
-        assert!(format!("{:?}", pipeline.total_timeout).contains("standard.total_timeout"));
-
-        assert!(format!("{:?}", pipeline.retry).contains("max_attempts: 4"));
-        assert!(format!("{:?}", pipeline.attempt_timeout).contains("timeout: Some(10s)"));
-        assert!(format!("{:?}", pipeline.attempt_timeout).contains("standard.attempt_timeout"));
+        drop(pipeline_context);
+        let context = captured.lock().unwrap().take().unwrap();
+        StandardRequestPipeline::new(&context)
     }
 
     #[test]
-    fn test_default_timeout_constants() {
-        assert_eq!(TOTAL_TIMEOUT_DURATION, Duration::from_secs(30));
-        assert_eq!(ATTEMPT_TIMEOUT_DURATION, Duration::from_secs(10));
-        assert!(TOTAL_TIMEOUT_DURATION > ATTEMPT_TIMEOUT_DURATION);
-    }
+    fn default_timeout_layers_apply_documented_boundaries_and_names() {
+        for (attempt, duration, name) in [
+            (true, Duration::from_secs(10), "standard.attempt_timeout"),
+            (false, Duration::from_secs(30), "standard.total_timeout"),
+        ] {
+            let control = ClockControl::new();
+            let (sink, processor) = test_emitter(TEST_ID);
+            let pipeline = controlled_pipeline(&control.to_clock(), sink);
+            let timeout = if attempt {
+                pipeline.attempt_timeout
+            } else {
+                pipeline.total_timeout
+            };
+            let service = (
+                timeout,
+                Execute::new(|_request: HttpRequest| pending::<crate::Result<HttpResponse>>()),
+            )
+                .into_service();
+            let request = HttpRequestBuilder::new_fake().get("https://example.com").build().unwrap();
+            let mut future = Box::pin(service.execute(request));
+            let mut context = Context::from_waker(Waker::noop());
 
-    #[test]
-    fn test_multiple_pipelines_are_independent() {
-        let pipeline1 = StandardRequestPipeline::new(&PipelineContext::for_test());
-        let pipeline2 = StandardRequestPipeline::new(&PipelineContext::for_test());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            control.advance(duration.checked_sub(Duration::from_millis(1)).unwrap());
+            assert!(future.as_mut().poll(&mut context).is_pending());
+            assert!(processor.events().iter().all(|event| event.name() != "seatbelt.timeout"));
 
-        // Format two separately created pipelines.
-        let debug1 = format!("{pipeline1:?}");
-        let debug2 = format!("{pipeline2:?}");
+            control.advance(Duration::from_millis(1));
+            assert!(matches!(future.as_mut().poll(&mut context), Poll::Ready(Err(_))));
 
-        // Both pipelines contain the standard structure.
-        assert!(debug1.contains("StandardRequestPipeline"));
-        assert!(debug2.contains("StandardRequestPipeline"));
+            let events = processor.events();
+            let event = events.iter().find(|event| event.name() == "seatbelt.timeout").unwrap();
+            let dimensions: Vec<_> = event.dimensions().into_iter().collect();
+            assert!(dimensions.contains(&(String::from("resilience.strategy.name"), Value::from(name))));
+            assert!(dimensions.contains(&(
+                String::from("resilience.timeout.ms"),
+                Value::from(u64::try_from(duration.as_millis()).unwrap())
+            )));
+        }
     }
 
     #[test]
@@ -371,9 +409,10 @@ mod tests {
     }
 
     #[test]
-    fn test_configure_standard_pipeline_debug() {
-        let configure = ConfigureStandardPipeline::default();
+    fn test_configure_standard_pipeline_applies_configuration() {
+        let configure = ConfigureStandardPipeline::default().combine(|pipeline, _context| pipeline.recovery_mode(RecoveryMode::Hedging));
+        let pipeline = configure.create(PipelineContext::for_test());
 
-        _ = format!("{configure:?}");
+        assert_eq!(pipeline.recovery_mode, RecoveryMode::Hedging);
     }
 }

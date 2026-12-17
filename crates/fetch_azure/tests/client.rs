@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use azure_core::Bytes;
+use azure_core::error::ErrorKind;
 use azure_core::http::headers::HeaderName;
 use azure_core::http::request::{Body, Request};
 use azure_core::http::{HttpClient as HttpClientTrait, Method, Url};
@@ -144,10 +145,9 @@ fn execute_request_maps_transport_error() {
 
         let error = client.execute_request(&request(Method::Get)).await.unwrap_err();
 
-        assert!(
-            error.to_string().contains("the fetch HTTP client failed to execute the request"),
-            "unexpected error: {error}"
-        );
+        assert_eq!(error.kind(), &ErrorKind::Io);
+        let cause = error.downcast_ref::<fetch::HttpError>().unwrap();
+        assert!(cause.to_string().contains("simulated transport failure"));
     });
 }
 
@@ -174,12 +174,8 @@ fn execute_request_maps_request_build_failure() {
 
         let error = client.execute_request(&request).await.unwrap_err();
 
-        assert!(
-            error
-                .to_string()
-                .contains("failed to convert the Azure request into a fetch request"),
-            "unexpected error: {error}"
-        );
+        assert_eq!(error.kind(), &ErrorKind::DataConversion);
+        assert!(error.downcast_ref::<fetch::HttpError>().is_some());
     });
 }
 
@@ -218,10 +214,8 @@ fn execute_request_maps_seekable_stream_read_error() {
 
         let error = client.execute_request(&request).await.unwrap_err();
 
-        assert!(
-            error_chain(&error).contains("failed to read the Azure request body"),
-            "unexpected error: {error}"
-        );
+        assert_eq!(error.kind(), &ErrorKind::Io);
+        assert!(error.downcast_ref::<fetch::HttpError>().is_some());
     });
 }
 
@@ -237,10 +231,9 @@ fn execute_request_maps_response_body_read_error() {
         let response = client.execute_request(&request(Method::Get)).await.unwrap();
         let error = response.into_body().collect().await.unwrap_err();
 
-        assert!(
-            error.to_string().contains("failed to read the response body"),
-            "unexpected error: {error}"
-        );
+        assert_eq!(error.kind(), &ErrorKind::Io);
+        let cause = error.downcast_ref::<fetch::HttpError>().unwrap();
+        assert!(cause.to_string().contains("boom"));
     });
 }
 
@@ -263,16 +256,4 @@ impl SeekableStream for ErroringStream {
     fn len(&self) -> Option<u64> {
         None
     }
-}
-
-/// Joins an error and its `source` chain for assertions.
-fn error_chain(error: &dyn std::error::Error) -> String {
-    let mut chain = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        chain.push_str(" | ");
-        chain.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    chain
 }

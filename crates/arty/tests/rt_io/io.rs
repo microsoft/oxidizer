@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::error::Error as StdError;
-use std::io::{Error as StdIoError, ErrorKind};
+use std::io::Error as StdIoError;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};

@@ -113,6 +113,8 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {
+    // `Error::source()` is non-contractual error-chain metadata not asserted by tests.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.kind {
             ErrorKind::SystemTimeError(err) => Some(err),

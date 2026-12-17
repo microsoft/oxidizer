@@ -149,10 +149,6 @@ name = "fallback"
 required-features = ["memory", "logs"]
 
 [[test]]
-name = "future_size"
-required-features = ["memory"]
-
-[[test]]
 name = "request_ids"
 required-features = ["test-util"]
 

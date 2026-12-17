@@ -501,6 +501,10 @@ fn tokio_join_handles_keep_native_panic_semantics() {
 
 #[test]
 fn tokio_handle_debug_is_opaque() {
-    let tokio = Builder::new_multi_thread().build().unwrap();
-    assert_eq!(format!("{:?}", arty_tokio::TokioHandle::from(tokio.handle())), "TokioHandle { .. }");
+    let first = Builder::new_current_thread().build().unwrap();
+    let second = Builder::new_current_thread().build().unwrap();
+    let debug = format!("{:?}", arty_tokio::TokioHandle::from(first.handle()));
+
+    assert!(!debug.is_empty());
+    assert_eq!(debug, format!("{:?}", arty_tokio::TokioHandle::from(second.handle())));
 }

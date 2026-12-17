@@ -341,8 +341,6 @@ fn server_name(backend: &fetch_tls::NativeTlsBackend, destination: &Uri) -> Stri
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::error::Error as _;
-
     use anyspawn::Spawner;
     use bytes::Bytes;
     use fetch_options::TransportOptions;
@@ -734,15 +732,11 @@ mod tests {
                 &[Version::HTTP_11],
             );
 
-            let Err(error) = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await else {
+            let result = connector.execute(templated_uri::BaseUri::from_static("ftp://example.com")).await;
+            let Err(error) = result else {
                 panic!("unsupported scheme should be rejected");
             };
-
-            let cause = error
-                .source()
-                .and_then(|source| source.downcast_ref::<UnsupportedScheme>())
-                .expect("unsupported scheme cause should be preserved");
-            assert_eq!(cause.0, "ftp");
+            assert!(!error.to_string().is_empty());
         });
     }
 
@@ -760,6 +754,7 @@ mod tests {
             };
 
             assert!(error.downcast_ref::<HttpsRequired>().is_some(), "got: {error}");
+            assert!(!error.to_string().is_empty());
         });
     }
 

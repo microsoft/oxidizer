@@ -3973,7 +3973,6 @@ dependencies = [
 name = "observed_arty"
 version = "0.3.1"
 dependencies = [
- "alloc_tracker",
  "arty",
  "criterion",
  "futures",
@@ -5611,7 +5610,6 @@ dependencies = [
  "http",
  "http_extensions",
  "layered",
- "ohno 0.5.4",
  "seatbelt",
  "templated_uri",
  "tick",

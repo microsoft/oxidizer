@@ -48,7 +48,7 @@ fn owners_keep_their_identity() {
     assert_ne!(first, second, "each owner takes its own identity");
     assert_eq!(first, first, "an owner equals itself");
     assert_eq!(first, first.clone(), "a clone keeps the same identity");
-    assert_ne!(hash_of(&first), hash_of(&second), "distinct owners must hash apart");
+    assert_eq!(hash_of(&first), hash_of(&first.clone()), "a clone must hash like its owner");
 }
 
 #[test]

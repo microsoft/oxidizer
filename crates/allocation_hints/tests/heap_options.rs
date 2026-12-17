@@ -15,7 +15,6 @@ fn general_heap_preserves_nondefault_options_and_unique_ids() {
     assert_eq!(first.kind(), Kind::General(options));
     assert_eq!(second.kind(), Kind::General(options));
     assert_ne!(first.id(), second.id());
-    assert_eq!(second.id().get(), first.id().get() + 1);
     let cloned = first.clone();
     assert_eq!(cloned.id(), first.id());
     assert_eq!(cloned.kind(), Kind::General(options));

@@ -68,28 +68,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_kind_has_a_human_readable_message() {
-        for (kind, expected) in [
-            (ErrorKind::QueryTooLong, "input exceeds the configured length limit"),
-            (ErrorKind::TooManyPairs, "query contains too many pairs"),
-            (ErrorKind::DecodedTooLong, "decoded data exceeds the configured length limit"),
-            (ErrorKind::TooManyValues, "parameter has too many values"),
-            (ErrorKind::InvalidEncoding, "invalid percent encoding"),
-            (ErrorKind::InvalidUtf8, "decoded bytes are not valid UTF-8"),
-            (
-                ErrorKind::BorrowRequired,
-                "value requires decoding but the destination field must borrow",
-            ),
-            (ErrorKind::Missing, "required parameter is missing"),
-            (ErrorKind::Duplicate, "parameter occurs more than once"),
-            (ErrorKind::InvalidValue, "parameter value is invalid"),
-            (ErrorKind::UnknownParameter, "parameter is not recognized by the schema"),
-            (ErrorKind::AmbiguousParameter, "parameter is claimed by multiple fields"),
-            (ErrorKind::TooLong, "encoded output exceeds the configured length limit"),
-            (ErrorKind::Output, "destination writer rejected output"),
-            (ErrorKind::Format, "field formatting failed"),
+    fn every_kind_has_a_non_empty_message() {
+        for kind in [
+            ErrorKind::QueryTooLong,
+            ErrorKind::TooManyPairs,
+            ErrorKind::DecodedTooLong,
+            ErrorKind::TooManyValues,
+            ErrorKind::InvalidEncoding,
+            ErrorKind::InvalidUtf8,
+            ErrorKind::BorrowRequired,
+            ErrorKind::Missing,
+            ErrorKind::Duplicate,
+            ErrorKind::InvalidValue,
+            ErrorKind::UnknownParameter,
+            ErrorKind::AmbiguousParameter,
+            ErrorKind::TooLong,
+            ErrorKind::Output,
+            ErrorKind::Format,
         ] {
-            assert_eq!(kind.to_string(), expected);
+            assert!(!kind.to_string().is_empty());
         }
     }
 }

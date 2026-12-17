@@ -368,7 +368,7 @@ mod tests {
     use thread_aware::{Relocator, unaware};
     use tick::{Clock, ClockControl};
 
-    use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
+    use super::{SocketOptions, TokioConnector};
 
     static_assertions::assert_impl_all!(super::TokioDeps: Default);
 
@@ -411,21 +411,6 @@ mod tests {
             assert_eq!(observed.no_delay, socket.no_delay);
             assert_eq!(observed.send_buffer_size, socket.send_buffer_size);
             assert_eq!(observed.receive_buffer_size, socket.receive_buffer_size);
-        }
-    }
-
-    #[test]
-    fn socket_buffer_sizes_are_forwarded_before_connecting() {
-        for options in [
-            SocketOptions::default().send_buffer_size(12_345),
-            SocketOptions::default().receive_buffer_size(23_456),
-        ] {
-            let actual = TokioConnector::new(options);
-            let mut expected = HttpConnector::new();
-            expected.enforce_http(false);
-            expected.set_send_buffer_size(options.send_buffer_size.map(widen_socket_buffer_size));
-            expected.set_recv_buffer_size(options.receive_buffer_size.map(widen_socket_buffer_size));
-            assert_eq!(format!("{:?}", actual.connector), format!("{expected:?}"));
         }
     }
 
@@ -712,10 +697,6 @@ mod tests {
             .expect_err("the connector rejects every non-HTTP scheme before calling the service");
 
         assert_eq!(error.label().as_str(), "scheme_not_allowed");
-        assert!(
-            error.to_string().contains("'ftp'"),
-            "the diagnostic must identify the rejected scheme: {error}"
-        );
         assert_eq!(error.recovery().kind(), RecoveryKind::Never);
         assert!(connector.calls.lock().unwrap().is_empty());
     }

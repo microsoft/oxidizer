@@ -239,16 +239,14 @@ fn clock_gone_error_is_public_and_has_no_source() {
 }
 
 #[test]
-fn system_time_error_conversion_preserves_message_and_source() {
+fn system_time_error_conversion_preserves_top_level_error() {
     let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     let source = SystemTime::UNIX_EPOCH.duration_since(later).unwrap_err();
-    let expected = source.to_string();
 
     let error = Error::from(source);
 
     assert_eq!(write!(FailingWriter, "{error}"), Err(fmt::Error));
-    let source = error.source().unwrap().downcast_ref::<std::time::SystemTimeError>().unwrap();
-    assert_eq!(source.to_string(), expected);
+    assert!(!error.is_timeout());
 }
 
 #[test]

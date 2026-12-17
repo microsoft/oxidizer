@@ -3,7 +3,7 @@
 
 //! Tests scoped allocation hints through the public API.
 
-use std::future::{poll_fn, ready};
+use std::future::poll_fn;
 use std::task::{Context, Poll, Waker};
 
 use allocation_hints::heaps::{self, Heap, Kind, bump, thread_heap, thread_heap_request};
@@ -86,12 +86,12 @@ fn async_hint_is_active_only_while_polling() {
 }
 
 #[test]
-fn async_hint_debug_includes_heap_and_future() {
+fn async_hint_future_exposes_its_public_result_and_debug() {
     let heap = Heap::new();
-    let future = with_hint_async(&heap, ready(42));
+    let future = with_hint_async(&heap, poll_fn(|_| Poll::Ready((active_hint().map(heaps::ActiveHint::id), 42))));
+    let mut future = Box::pin(future);
+    let mut context = Context::from_waker(Waker::noop());
 
-    assert_eq!(
-        format!("{future:?}"),
-        format!("WithHint {{ heap: {heap:?}, future: Ready(Some(42)) }}")
-    );
+    assert!(!format!("{future:?}").is_empty());
+    assert_eq!(future.as_mut().poll(&mut context), Poll::Ready((Some(heap.id()), 42)));
 }

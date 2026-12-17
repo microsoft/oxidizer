@@ -192,7 +192,21 @@ impl From<crate::ClockControl> for InactiveClock<Isolated> {
 
 #[cfg(test)]
 mod relocation_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
+
     use super::*;
+
+    /// Counts driver notifications without sharing any state with another driver.
+    #[derive(Debug)]
+    struct CountingWake(AtomicUsize);
+
+    impl Wake for CountingWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     #[test]
     fn inactive_clock_relocation_preserves_original_isolated_registration() {
@@ -200,10 +214,21 @@ mod relocation_tests {
         let source = builder.build(std::thread::spawn(|| std::thread::current().id()).join().unwrap());
         let destination = builder.build(std::thread::current().id());
         let mut clock = InactiveClock::new_isolated();
-        assert_eq!(format!("{:?}", clock.state.register_driver(Waker::noop().clone())), "Some(0)");
+        let source_wake = Arc::new(CountingWake(AtomicUsize::new(0)));
+        _ = clock.state.register_driver(Waker::from(Arc::clone(&source_wake)));
+        drop(Clock::new(clock.state.clone()));
+        assert_eq!(source_wake.0.load(Ordering::Relaxed), 1);
+
         clock.relocate(Some(&source), &destination);
-        assert_eq!(format!("{:?}", clock.state.register_driver(Waker::noop().clone())), "Some(0)");
+        let destination_wake = Arc::new(CountingWake(AtomicUsize::new(0)));
+        _ = clock.state.register_driver(Waker::from(Arc::clone(&destination_wake)));
+        drop(Clock::new(clock.state.clone()));
+        assert_eq!(source_wake.0.load(Ordering::Relaxed), 1);
+        assert_eq!(destination_wake.0.load(Ordering::Relaxed), 1);
+
         clock.relocate(Some(&destination), &source);
-        assert_eq!(format!("{:?}", clock.state.register_driver(Waker::noop().clone())), "Some(1)");
+        drop(Clock::new(clock.state.clone()));
+        assert_eq!(source_wake.0.load(Ordering::Relaxed), 2);
+        assert_eq!(destination_wake.0.load(Ordering::Relaxed), 1);
     }
 }
