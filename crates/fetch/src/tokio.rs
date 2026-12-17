@@ -503,6 +503,11 @@ mod tests {
     use crate::pipeline::Pipeline;
     use crate::{HttpClient, HttpResponseBuilder};
 
+    fn run_tokio(future: impl Future<Output = ()>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(future);
+    }
+
     #[test]
     fn tokio_builder_factory_receives_the_nondefault_transport_options() {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -578,28 +583,34 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [(time, SinkId::new("tokio_with_clock"))]);
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn test_builder_tokio() {
-        let clock = Clock::new_tokio();
-        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
-            .minimal_pipeline()
-            .build();
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; pure Tokio builder factory tests and native transport tests retain coverage"
+    )]
+    fn test_builder_tokio() {
+        run_tokio(async {
+            let clock = Clock::new_tokio();
+            let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
+                .minimal_pipeline()
+                .build();
 
-        assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
+            assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
 
-        if let Pipeline::Minimal(dispatch) = client.pipeline() {
-            assert!(matches!(dispatch.mode, crate::handlers::DispatchMode::Single(_)));
-        }
+            if let Pipeline::Minimal(dispatch) = client.pipeline() {
+                assert!(matches!(dispatch.mode, crate::handlers::DispatchMode::Single(_)));
+            }
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn tokio_transport_options_default() {
-        insta::assert_debug_snapshot!(super::TokioTransportOptions::default());
+        assert_eq!(
+            super::TokioTransportOptions::default().socket,
+            fetch_options::SocketOptions::default()
+        );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn configure_tokio_transport_options() {
         let options = super::TokioTransportOptions::default().socket(fetch_options::SocketOptions::default().no_delay(true));
@@ -607,7 +618,6 @@ mod tests {
         assert_eq!(options.socket.no_delay, Some(true));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn socket_buffer_sizes_are_widened_verbatim() {
         assert_eq!(super::widen_socket_buffer_size(0), 0);
@@ -615,7 +625,6 @@ mod tests {
         assert_eq!(super::widen_socket_buffer_size(u32::MAX), u32::MAX as usize);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn assert_tokio_transport_options_type() {
         static_assertions::assert_impl_all!(
@@ -627,47 +636,67 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn test_new_tokio() {
-        let clock = Clock::new_tokio();
-        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop())).build();
-
-        assert!(client.pipeline().is_standard());
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn new_tokio_uses_default_deps() {
-        // new_tokio uses TokioDeps::new, Clock::new_tokio, and the standard pipeline.
-        let client = HttpClient::new_tokio();
-
-        assert!(client.pipeline().is_standard());
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn tokio_client_works_after_relocation() {
-        let clock = Clock::new_tokio();
-
-        let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
-            .custom_pipeline(|_root, _ctx| FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build()))
-            .build();
-
-        // Send a request before relocation.
-        let response = client.get("https://example.com").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
-        // Move the client to another thread coordinate.
-        _ = Relocator::between_threads().source(false).relocate(&mut client);
-
-        // Send a request after relocation.
-        let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; pure Tokio builder factory tests and native transport tests retain coverage"
+    )]
+    fn test_new_tokio() {
+        run_tokio(async {
+            let clock = Clock::new_tokio();
+            let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop())).build();
+
+            assert!(client.pipeline().is_standard());
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; pure Tokio builder factory tests and native transport tests retain coverage"
+    )]
+    fn new_tokio_uses_default_deps() {
+        run_tokio(async {
+            // new_tokio uses TokioDeps::new, Clock::new_tokio, and the standard pipeline.
+            let client = HttpClient::new_tokio();
+
+            assert!(client.pipeline().is_standard());
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; native relocation tests retain transport coverage"
+    )]
+    fn tokio_client_works_after_relocation() {
+        run_tokio(async {
+            let clock = Clock::new_tokio();
+
+            let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
+                .custom_pipeline(|_root, _ctx| {
+                    FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
+                })
+                .build();
+
+            // Send a request before relocation.
+            let response = client.get("https://example.com").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+
+            // Move the client to another thread coordinate.
+            _ = Relocator::between_threads().source(false).relocate(&mut client);
+
+            // Send a request after relocation.
+            let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls backend construction initializes the aws-lc-rs crypto FFI; native transport tests cover empty HTTP-version handling"
+    )]
     fn build_tls_backend_skips_empty_supported_http_versions() {
         use fetch_options::TransportOptions;
 
@@ -707,69 +736,75 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn connector_forwards_http_and_https_effective_ports() {
-        let mut connector = ScriptedConnector::default();
-        for uri in [
-            "http://example.test/path/",
-            "https://example.test/path/",
-            "http://example.test:8123/path/",
-            "https://example.test:9443/path/",
-        ] {
-            super::execute_with_connector(&mut connector, uri.parse().unwrap()).await.unwrap();
-        }
-
-        assert_eq!(
-            connector.calls.lock().unwrap().iter().map(ToString::to_string).collect::<Vec<_>>(),
-            [
-                "http://example.test:80/path/",
-                "https://example.test:443/path/",
+    #[test]
+    fn connector_forwards_http_and_https_effective_ports() {
+        futures::executor::block_on(async {
+            let mut connector = ScriptedConnector::default();
+            for uri in [
+                "http://example.test/path/",
+                "https://example.test/path/",
                 "http://example.test:8123/path/",
                 "https://example.test:9443/path/",
-            ]
-        );
+            ] {
+                super::execute_with_connector(&mut connector, uri.parse().unwrap()).await.unwrap();
+            }
+
+            assert_eq!(
+                connector.calls.lock().unwrap().iter().map(ToString::to_string).collect::<Vec<_>>(),
+                [
+                    "http://example.test:80/path/",
+                    "https://example.test:443/path/",
+                    "http://example.test:8123/path/",
+                    "https://example.test:9443/path/",
+                ]
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn connector_rejects_non_http_schemes_without_calling_the_service() {
-        use ohno::Labeled as _;
-        use seatbelt::{Recovery as _, RecoveryKind};
+    #[test]
+    fn connector_rejects_non_http_schemes_without_calling_the_service() {
+        futures::executor::block_on(async {
+            use ohno::Labeled as _;
+            use seatbelt::{Recovery as _, RecoveryKind};
 
-        let mut connector = ScriptedConnector::default();
-        let error = super::execute_with_connector(&mut connector, "ftp://example.test:21".parse().unwrap())
-            .await
-            .expect_err("the connector rejects every non-HTTP scheme before calling the service");
+            let mut connector = ScriptedConnector::default();
+            let error = super::execute_with_connector(&mut connector, "ftp://example.test:21".parse().unwrap())
+                .await
+                .expect_err("the connector rejects every non-HTTP scheme before calling the service");
 
-        assert_eq!(error.label().as_str(), "scheme_not_allowed");
-        assert!(
-            error.to_string().contains("'ftp'"),
-            "the diagnostic must identify the rejected scheme: {error}"
-        );
-        assert_eq!(error.recovery().kind(), RecoveryKind::Never);
-        assert!(connector.calls.lock().unwrap().is_empty());
+            assert_eq!(error.label().as_str(), "scheme_not_allowed");
+            assert!(
+                error.to_string().contains("'ftp'"),
+                "the diagnostic must identify the rejected scheme: {error}"
+            );
+            assert_eq!(error.recovery().kind(), RecoveryKind::Never);
+            assert!(connector.calls.lock().unwrap().is_empty());
+        });
     }
 
-    #[tokio::test]
-    async fn connector_maps_injected_connection_refused_without_losing_its_cause() {
-        use seatbelt::{Recovery as _, RecoveryInfo};
+    #[test]
+    fn connector_maps_injected_connection_refused_without_losing_its_cause() {
+        futures::executor::block_on(async {
+            use seatbelt::{Recovery as _, RecoveryInfo};
 
-        let mut connector = ScriptedConnector {
-            failure: Some(std::io::ErrorKind::ConnectionRefused),
-            ..ScriptedConnector::default()
-        };
-        let error = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap())
-            .await
-            .expect_err("the scripted connector refuses the connection");
+            let mut connector = ScriptedConnector {
+                failure: Some(std::io::ErrorKind::ConnectionRefused),
+                ..ScriptedConnector::default()
+            };
+            let error = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap())
+                .await
+                .expect_err("the scripted connector refuses the connection");
 
-        assert!(
-            std::error::Error::source(&error).is_some(),
-            "the underlying I/O cause must be preserved, got: {error}"
-        );
-        assert_eq!(
-            error.recovery().kind(),
-            RecoveryInfo::from(std::io::ErrorKind::ConnectionRefused).kind(),
-            "the refused connection must keep the recovery classification of a plain I/O error"
-        );
+            assert!(
+                std::error::Error::source(&error).is_some(),
+                "the underlying I/O cause must be preserved, got: {error}"
+            );
+            assert_eq!(
+                error.recovery().kind(),
+                RecoveryInfo::from(std::io::ErrorKind::ConnectionRefused).kind(),
+                "the refused connection must keep the recovery classification of a plain I/O error"
+            );
+        });
     }
 
     /// An error that is not itself an [`std::io::Error`] but wraps one, mirroring the shape of
@@ -789,7 +824,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn io_error_kind_walks_the_source_chain() {
         // hyper's connect error is not an `io::Error` and only carries a static message, so the

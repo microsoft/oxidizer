@@ -88,27 +88,29 @@ impl Http2Options {
 
 #[cfg(test)]
 mod tests {
-    use insta::assert_debug_snapshot;
-
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn http2_options_default() {
-        assert_debug_snapshot!(Http2Options::default());
+        let options = Http2Options::default();
+
+        assert_eq!(options.initial_max_send_streams, None);
+        assert!(!options.adaptive_window);
+        assert_eq!(options.initial_stream_window_size, None);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn configure_http2_options() {
         let options = Http2Options::default()
             .initial_max_send_streams(100)
             .adaptive_window(true)
             .initial_stream_window_size(1024 * 1024);
-        assert_debug_snapshot!(options);
+
+        assert_eq!(options.initial_max_send_streams, Some(100));
+        assert!(options.adaptive_window);
+        assert_eq!(options.initial_stream_window_size, Some(1024 * 1024));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn stream_window_size_preserves_requested_value() {
         let configured = Http2Options::default().initial_stream_window_size(u32::MAX);

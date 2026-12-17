@@ -324,34 +324,39 @@ mod tests {
         Vec::new()
     }
 
-    #[tokio::test]
+    #[test]
     #[cfg_attr(miri, ignore = "native tests cover ClientHello negotiation through native cryptography")]
-    async fn rustls_client_hello_alpn_matches_supported_versions() {
-        let cases = [
-            (vec![Version::HTTP_11, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
-            (vec![Version::HTTP_10, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
-            (vec![Version::HTTP_2], vec![b"h2".to_vec()]),
-            (vec![Version::HTTP_11], vec![]),
-            (vec![Version::HTTP_10], vec![]),
-        ];
-        for (versions, expected) in cases {
-            let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let connector = CapturingConnector {
-                inner: fake_connector(),
-                written: std::sync::Arc::clone(&written),
-            };
-            let tls = TlsConnector::new(rustls_backend(), connector, RequestFilter::Https, &versions);
-            assert!(
-                tls.execute(templated_uri::BaseUri::from_static("https://example.invalid"))
-                    .await
-                    .is_err()
-            );
-            assert_eq!(client_hello_alpn(&written.lock().unwrap()), expected, "{versions:?}");
-        }
+    fn rustls_client_hello_alpn_matches_supported_versions() {
+        crate::testing::run_async(async {
+            let cases = [
+                (vec![Version::HTTP_11, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
+                (vec![Version::HTTP_10, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
+                (vec![Version::HTTP_2], vec![b"h2".to_vec()]),
+                (vec![Version::HTTP_11], vec![]),
+                (vec![Version::HTTP_10], vec![]),
+            ];
+            for (versions, expected) in cases {
+                let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let connector = CapturingConnector {
+                    inner: fake_connector(),
+                    written: std::sync::Arc::clone(&written),
+                };
+                let tls = TlsConnector::new(rustls_backend(), connector, RequestFilter::Https, &versions);
+                assert!(
+                    tls.execute(templated_uri::BaseUri::from_static("https://example.invalid"))
+                        .await
+                        .is_err()
+                );
+                assert_eq!(client_hello_alpn(&written.lock().unwrap()), expected, "{versions:?}");
+            }
+        });
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector-selection tests retain HTTPS filtering"
+    )]
     fn new_with_rustls_https_only_filter_and_both_versions() {
         let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
             rustls_backend(),
@@ -363,7 +368,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector-selection tests retain HTTP/2 filtering"
+    )]
     fn new_with_rustls_http_and_https_filter_h2_only() {
         let c: TlsConnector<FakeConnector, FakeStream> =
             TlsConnector::new(rustls_backend(), fake_connector(), RequestFilter::HttpAndHttps, &[Version::HTTP_2]);
@@ -371,7 +379,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector-selection tests retain HTTP/1 alias handling"
+    )]
     fn new_with_rustls_http1_only_with_http10_alias() {
         let c: TlsConnector<FakeConnector, FakeStream> =
             TlsConnector::new(rustls_backend(), fake_connector(), RequestFilter::Https, &[Version::HTTP_10]);
@@ -379,7 +390,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector tests retain clone coverage"
+    )]
     fn clone_rustls_variant() {
         let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
             rustls_backend(),
@@ -392,35 +406,45 @@ mod tests {
         assert!(matches!(c2, TlsConnector::Rustls(_, _)));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn execute_rustls_with_plain_http_returns_stream() {
-        let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-            rustls_backend(),
-            fake_connector(),
-            RequestFilter::HttpAndHttps,
-            &[Version::HTTP_11, Version::HTTP_2],
-        );
-        let result = c.execute(templated_uri::BaseUri::from_static("http://example.com")).await;
-        result.unwrap();
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector tests retain plaintext passthrough coverage"
+    )]
+    fn execute_rustls_with_plain_http_returns_stream() {
+        crate::testing::run_async(async {
+            let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                rustls_backend(),
+                fake_connector(),
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11, Version::HTTP_2],
+            );
+            let result = c.execute(templated_uri::BaseUri::from_static("http://example.com")).await;
+            result.unwrap();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn execute_rustls_propagates_connector_error() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let connector = FakeConnector::new_connect_failure(TestError::new("fail-rustls"), clock);
-        let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
-            rustls_backend(),
-            connector,
-            RequestFilter::HttpAndHttps,
-            &[Version::HTTP_11, Version::HTTP_2],
-        );
-        let result = c.execute(templated_uri::BaseUri::from_static("http://example.com")).await;
-        let Err(err) = result else {
-            panic!("connector error should propagate");
-        };
-        assert!(err.to_string().contains("fail-rustls"), "got: {err}");
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "hyper-rustls connector construction initializes aws-lc-rs crypto FFI; native connector tests retain error propagation"
+    )]
+    fn execute_rustls_propagates_connector_error() {
+        crate::testing::run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let connector = FakeConnector::new_connect_failure(TestError::new("fail-rustls"), clock);
+            let c: TlsConnector<FakeConnector, FakeStream> = TlsConnector::new(
+                rustls_backend(),
+                connector,
+                RequestFilter::HttpAndHttps,
+                &[Version::HTTP_11, Version::HTTP_2],
+            );
+            let result = c.execute(templated_uri::BaseUri::from_static("http://example.com")).await;
+            let Err(err) = result else {
+                panic!("connector error should propagate");
+            };
+            assert!(err.to_string().contains("fail-rustls"), "got: {err}");
+        });
     }
 
     #[test]
