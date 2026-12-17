@@ -125,28 +125,15 @@ impl Io {
     where
         C: IoContext,
     {
-        let inner = self.resolve_context::<C>(options_provider, true)?;
-        Ok(ContextHandle { io: self.clone(), inner })
-    }
-
-    /// Resolves the raw context `C` on the assigned worker without wrapping it in [`ContextHandle`].
-    fn resolve_context<C>(
-        &self,
-        options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>> + Send + 'static,
-        reject_other_worker: bool,
-    ) -> Result<C, Error>
-    where
-        C: IoContext,
-    {
         if let Some(error) = runtime_error(&self.dispatcher) {
             return Err(error);
         }
 
         let options_provider = match RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options_provider) {
-            ContextLookup::Resolved(result) => return result,
+            ContextLookup::Resolved(result) => return result.map(|inner| ContextHandle { io: self.clone(), inner }),
             ContextLookup::NoMatchingHost(options_provider) => options_provider,
         };
-        if reject_other_worker && LocalWorker::is_current() {
+        if LocalWorker::is_current() {
             return Err(Error::io_outside_worker());
         }
         // A thread that attached again on another NUMA node is another `Thread`, and its worker
@@ -158,7 +145,8 @@ impl Io {
         else {
             return Err(Error::io_outside_worker());
         };
-        self.dispatch_context_to_worker(&worker, options_provider)
+        let inner = self.dispatch_context_to_worker::<C>(&worker, options_provider)?;
+        Ok(ContextHandle { io: self.clone(), inner })
     }
 
     /// Dispatches context resolution to an already selected worker.
@@ -265,13 +253,22 @@ where
     C: IoContext,
 {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        assert_eq!(
+            destination.id(),
+            std::thread::current().id(),
+            "ThreadAware::relocate must be called on the destination thread"
+        );
+
         // Relocation to a thread outside this runtime cannot initialize a driver in this runtime.
         if !self.io.dispatcher.owns(destination) {
             return;
         }
 
         self.io.relocate(source, destination);
-        if let Ok(context) = self.io.resolve_context::<C>(already_initialized_options::<C>, false) {
+        if runtime_error(&self.io.dispatcher).is_none()
+            && let ContextLookup::Resolved(Ok(context)) =
+                RuntimeDriverHost::try_context_current(&self.io.runtime, &self.io.thread, already_initialized_options::<C>)
+        {
             self.inner = context;
         }
     }

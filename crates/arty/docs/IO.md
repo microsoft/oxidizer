@@ -32,15 +32,9 @@ endpoints and clients (deriving or delegating `ThreadAware::relocate`). When a
 task or endpoint containing `ContextHandle<C>` relocates to another worker in
 the same runtime:
 
-- If relocation runs on the destination worker (the standard Arty task delivery
-  path), `ContextHandle<C>` reuses the destination worker's driver if it is
-  already installed, or lazily creates and installs it using the already-registered
+- `ContextHandle<C>` reuses the destination worker's driver if it is already
+  installed, or lazily creates and installs it using the already-registered
   runtime options, and updates its inner `C` to the destination worker's context.
-- If relocation runs on a thread other than the destination worker,
-  `ContextHandle<C>` dispatches the initialization to the destination worker and
-  waits for the destination context. Do not relocate a `ContextHandle<C>` to
-  another worker while running on a different Arty worker; move it through Arty
-  task scheduling so relocation executes on the destination worker.
 - If driver creation fails on the destination worker, Arty treats the failure as
   fatal and shuts down the runtime, matching `Io::context`.
 - If relocation targets a thread outside the owning runtime, `ContextHandle<C>`

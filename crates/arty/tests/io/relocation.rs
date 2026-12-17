@@ -61,35 +61,23 @@ fn relocating_context_handle_to_uninitialized_worker_initializes_destination_dri
 }
 
 #[test]
-fn relocating_context_handle_from_non_worker_thread_initializes_destination_driver() {
+#[should_panic(expected = "ThreadAware::relocate must be called on the destination thread")]
+fn relocating_context_handle_on_wrong_thread_panics() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
 
     let (origin, mut handle) = workers[0]
-        .spawn({
-            let scenario = scenario.clone();
-            async move |cx| {
-                let handle = cx.io().context::<TestContext<CacheContext>>(move || Ok(scenario)).unwrap();
-                (cx.thread().clone(), handle)
-            }
+        .spawn(async move |cx| {
+            let handle = cx.io().context::<TestContext<CacheContext>>(move || Ok(scenario)).unwrap();
+            (cx.thread().clone(), handle)
         })
         .join()
         .unwrap();
     let target = workers[1].spawn(async |cx| cx.thread().clone()).join().unwrap();
 
-    assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
-
-    // Relocating on a non-worker thread dispatches driver initialization to worker 1 synchronously.
+    // Violating the `ThreadAware::relocate` contract by calling it from a non-destination thread panics.
     handle.relocate(Some(&origin), &target);
-
-    assert_eq!(handle.thread.as_ref().unwrap().id(), target.id());
-    assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
-    assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(scenario.initialized.load(Ordering::SeqCst), 2);
-
-    runtime.stop().unwrap();
-    assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -98,7 +86,7 @@ fn relocating_context_handle_to_foreign_runtime_leaves_handle_unchanged() {
     let foreign_runtime = runtime(1);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
 
-    let (source_thread, mut handle) = source_runtime
+    let (source_thread, handle) = source_runtime
         .scheduler()
         .block_on({
             let scenario = scenario.clone();
@@ -108,11 +96,20 @@ fn relocating_context_handle_to_foreign_runtime_leaves_handle_unchanged() {
             }
         })
         .unwrap();
-    let foreign_thread = foreign_runtime.scheduler().block_on(async |cx| cx.thread().clone()).unwrap();
 
-    handle.relocate(Some(&source_thread), &foreign_thread);
+    let relocated = foreign_runtime
+        .scheduler()
+        .block_on({
+            let source_thread = source_thread.clone();
+            async move |cx| {
+                let mut handle = handle;
+                handle.relocate(Some(&source_thread), cx.thread());
+                handle
+            }
+        })
+        .unwrap();
 
-    assert_eq!(handle.into_inner().thread.unwrap().id(), source_thread.id());
+    assert_eq!(relocated.into_inner().thread.unwrap().id(), source_thread.id());
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
 
     source_runtime.stop().unwrap();
