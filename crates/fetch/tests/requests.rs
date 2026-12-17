@@ -22,7 +22,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn response_ok() {
     let client = create_builder().build();
@@ -33,7 +36,10 @@ async fn response_ok() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn response_buffering_limit() {
     let client = create_builder()
@@ -47,7 +53,10 @@ async fn response_buffering_limit() {
     assert_eq!(error.message(), "body size exceeds the limit of 1024 bytes");
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn no_tls_http_1_selected() {
     let client = create_builder().build();
@@ -58,7 +67,10 @@ async fn no_tls_http_1_selected() {
     assert_eq!(version, Version::HTTP_11);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn no_tls_http_2_accepted() {
     let client = create_builder().supported_http_versions(&[Version::HTTP_2]).build();
@@ -67,7 +79,10 @@ async fn no_tls_http_2_accepted() {
     let _response = client.get(server.uri() + "/hello-world").fetch().await.unwrap();
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn no_tls_http_2_rejected() {
     let client = create_builder()
@@ -84,7 +99,10 @@ async fn no_tls_http_2_rejected() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn no_tls_http_3_rejected() {
     let client = create_builder()
@@ -101,7 +119,10 @@ async fn no_tls_http_3_rejected() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 #[cfg(feature = "json")]
 async fn json_owned() {
@@ -127,7 +148,10 @@ async fn json_owned() {
     assert_eq!(person.surname, "Doe");
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 #[cfg(feature = "json")]
 async fn json_borrowed() {
@@ -162,7 +186,10 @@ async fn json_borrowed() {
 ///    and a new connection serves later requests.
 ///
 /// [`ClockControl`] advances time without a wall-clock delay.
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover requests."
+)]
 #[tokio::test]
 async fn connection_info_attached_and_recreated_after_max_lifetime() {
     let control = ClockControl::new();

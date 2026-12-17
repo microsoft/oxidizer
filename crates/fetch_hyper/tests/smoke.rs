@@ -84,7 +84,10 @@ async fn serve_with(response: impl wiremock::Respond + 'static) -> MockServer {
     mock_server
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[test]
 fn real_http_request_succeeds() {
     run_smoke_test(async {
@@ -113,7 +116,10 @@ fn real_http_request_succeeds() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[test]
 fn https_only_filter_rejects_http_request() {
     run_smoke_test(async {
@@ -145,7 +151,10 @@ fn https_only_filter_rejects_http_request() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[test]
 fn http2_only_rejected_when_server_negotiates_http1() {
     run_smoke_test(async {
@@ -185,7 +194,10 @@ fn http2_only_rejected_when_server_negotiates_http1() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[test]
 fn http2_only_with_single_supported_version_uses_prior_knowledge() {
     run_smoke_test(async {
@@ -221,7 +233,10 @@ fn http2_only_with_single_supported_version_uses_prior_knowledge() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[test]
 fn single_http1_version_does_not_enable_http2_only() {
     run_smoke_test(async {
@@ -255,7 +270,10 @@ fn single_http1_version_does_not_enable_http2_only() {
     });
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover the smoke paths."
+)]
 #[test]
 fn zero_lifetime_poisons_connection_after_request() {
     run_smoke_test(async {

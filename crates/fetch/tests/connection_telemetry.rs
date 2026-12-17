@@ -11,7 +11,10 @@ use tick::Clock;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover connection telemetry."
+)]
 #[tokio::test]
 async fn tokio_transport_emits_connection_events() {
     let server = MockServer::start().await;
