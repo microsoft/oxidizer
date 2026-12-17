@@ -355,6 +355,25 @@ mod tests {
     }
 
     #[test]
+    fn dropping_init_sender_counts_buffered_event_as_dropped() {
+        static KEY: SinkId = SinkId::new("delayed-drop-init");
+        let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
+        let processor = Arc::new(processor);
+        let sink = Sink::builder(KEY)
+            .processors(vec![Arc::into_std_arc(
+                Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc),
+            )])
+            .clock(tick::SimpleClock::new_frozen())
+            .build();
+
+        emit!(sink, BufferedEvent { value: 1 });
+        drop(init);
+
+        assert!(lock_or_recover(&processor.shared.buffer).is_empty());
+        assert_eq!(processor.shared.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn flush_observes_contention_before_waiting_for_replay() {
         let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
         let mock = MockProcessor::new();

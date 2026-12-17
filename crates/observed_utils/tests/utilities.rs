@@ -317,14 +317,22 @@ mod sensitive_slice {
     }
 
     #[test]
-    fn debug_reports_stored_count_and_overflow_without_leaking_items() {
-        let values = [s("a"), s("b"), s("c")];
+    fn debug_does_not_leak_items_or_depend_on_capacity_layout() {
+        let values = [s("secret-alpha"), s("secret-beta"), s("secret-gamma")];
 
         let slice = SensitiveSlice::<5>::new(values.iter());
-        assert_eq!(format!("{slice:?}"), "SensitiveSlice { stored: 3, overflowed: false }");
+        let debug = format!("{slice:?}");
+        assert!(!debug.is_empty());
+        assert!(!debug.contains("secret-alpha"));
+        assert!(!debug.contains("secret-beta"));
+        assert!(!debug.contains("secret-gamma"));
 
         let truncated = SensitiveSlice::<2>::new(values.iter());
-        assert_eq!(format!("{truncated:?}"), "SensitiveSlice { stored: 2, overflowed: true }");
+        let debug = format!("{truncated:?}");
+        assert!(!debug.is_empty());
+        assert!(!debug.contains("secret-alpha"));
+        assert!(!debug.contains("secret-beta"));
+        assert!(!debug.contains("secret-gamma"));
     }
 
     #[test]

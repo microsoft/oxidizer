@@ -499,9 +499,18 @@ mod tests {
     }
 
     #[test]
-    fn debug_for_server_cert_verifier_factory() {
-        let factory = ServerCertVerifierFactory::new(|_| Arc::new(AcceptAll));
+    fn server_cert_verifier_factory_returns_verifier_and_invokes_closure() {
+        use std::sync::atomic::{AtomicBool, Ordering};
 
-        assert!(format!("{factory:?}").contains("custom verifier factory"));
+        let called = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&called);
+        let factory = ServerCertVerifierFactory::new(move |_| {
+            observed.store(true, Ordering::SeqCst);
+            Arc::new(AcceptAll)
+        });
+        let verifier = factory.invoke(provider());
+
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(verifier.supported_verify_schemes(), AcceptAll.supported_verify_schemes());
     }
 }
