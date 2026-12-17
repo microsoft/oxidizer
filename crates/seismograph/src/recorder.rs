@@ -3828,7 +3828,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "monitor"))]
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_reports_busy_statistics_and_recovers_on_the_same_connection() {
         use seismograph_protocol::message::{Request, Response};
@@ -3856,7 +3855,6 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "monitor"))]
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_rejects_configuration_changes_while_locked_without_changing_policies() {
         use seismograph_protocol::message::{RecordingConfiguration, Request, Response};
@@ -4178,7 +4176,10 @@ mod tests {
         configure(Configuration::default());
     }
 
-    #[cfg(not(miri))]
+    #[cfg_attr(
+        miri,
+        ignore = "native platform stack capture supplies the real frames; native and cargo careful retain this backtrace override check"
+    )]
     #[test]
     fn runtime_events_can_override_global_backtrace_capture() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -4246,7 +4247,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "statistical sampling stress test requires native execution")]
     fn object_sampling_selects_approximately_one_in_x_objects() {
         let sampling = EventSampling::one_in(100).unwrap();
         let population = if cfg!(miri) { 4_096 } else { 65_536 };
@@ -4886,7 +4886,11 @@ mod tests {
         configure(Configuration::default());
     }
 
-    #[cfg(all(any(target_os = "windows", target_os = "linux", target_os = "macos"), not(miri)))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[cfg_attr(
+        miri,
+        ignore = "native platform stack-capture APIs supply real frames; native and cargo careful retain the integration check"
+    )]
     #[test]
     fn stack_capture_returns_real_frames_within_the_fixed_capacity() {
         let (frames, count) = capture_stack();

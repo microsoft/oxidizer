@@ -3,7 +3,7 @@
 
 //! Cross-user authorization using isolated Linux subprocess identities.
 
-#![cfg(all(target_os = "linux", feature = "test-util", not(miri)))]
+#![cfg(all(target_os = "linux", feature = "test-util"))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -74,11 +74,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "cross-user authorization switches native process UIDs and uses kernel Unix sockets; native and cargo careful retain authorization coverage"
+    )]
     fn owner_and_root_connect_but_another_user_cannot() {
         verify_authorization(true);
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "cross-user authorization switches native process UIDs and uses filesystem permissions and Unix sockets; native and cargo careful retain setup-independent authorization coverage"
+    )]
     fn private_temporary_registry_allows_owner_and_root_without_runtime_setup() {
         verify_authorization(false);
     }
