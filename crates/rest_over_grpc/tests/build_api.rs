@@ -5,7 +5,6 @@
 //! service definitions, generating/writing code, the descriptor pipeline, and
 //! the smaller building blocks.
 
-#![cfg(not(miri))] // filesystem I/O is unsupported under Miri.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -162,6 +161,10 @@ fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
     )
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_renders_and_inspects_services() {
     let mut library = ServiceDefinition::new("Library", None);
@@ -186,6 +189,10 @@ fn generator_renders_and_inspects_services() {
     assert!(library.service_trait().to_string().contains("pub trait Library"));
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_rejects_invalid_service_identifiers_and_escapes_keywords() {
     for name in ["", "Bad-Name", "Name ", "r#type", "__"] {
@@ -216,6 +223,10 @@ fn generator_writes_one_file_per_module() {
     assert!(written.contains("trait Library"));
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_concatenates_services_sharing_a_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -288,6 +299,10 @@ mod descriptor {
     "#;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "proto compilation requires temporary filesystem access unavailable under Miri; native and cargo careful retain descriptor decoding"
+    )]
     fn from_fds_decodes_annotated_services() {
         let descriptor = descriptor_set(PROTO);
         let options = DescriptorOptions::new()
@@ -298,6 +313,10 @@ mod descriptor {
         assert_eq!(services[0].trait_name(), "ThingService");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn dotted_json_names_are_rejected_in_query_reachable_messages() {
         let decode = |extra_field: &str| {

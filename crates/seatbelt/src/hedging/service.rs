@@ -402,7 +402,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn layer_ensure_defaults() {
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen()).name("test_pipeline");
         let layer: HedgingLayer<String, String, NotSet, NotSet> = Hedging::layer("test_hedging", &context);
@@ -421,7 +420,6 @@ mod tests {
     // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
     // feature unification (tokio `net`), which is unsupported under Miri.
     #[tokio::test]
-    #[cfg_attr(miri, ignore)]
     async fn hedging_emits_events() {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
@@ -447,7 +445,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn hedging_future_debug_contains_struct_name() {
         let future = HedgingFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
@@ -457,7 +454,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(miri, ignore)]
     async fn poll_ready_propagates_inner_error() {
         let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).name("test");
         let layer = Hedging::layer("test_hedging", &context)
@@ -472,7 +468,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn execute_future_size_is_bounded() {
         let context = ResilienceContext::<String, String>::new(Clock::new_frozen());
         let service = Hedging::layer("bench", &context)
@@ -500,7 +495,6 @@ mod tests {
     /// - abandoned (dropped) attempts emit telemetry with recovery kind "abandoned"
     /// - successful (non-recoverable) attempts do NOT emit telemetry
     #[tokio::test]
-    #[cfg_attr(miri, ignore)]
     async fn telemetry_reports_recoverable_and_abandoned_not_successful() {
         use std::sync::atomic::AtomicU32;
 

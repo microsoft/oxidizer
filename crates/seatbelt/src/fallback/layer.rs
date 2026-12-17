@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+#[cfg(test)]
+use futures::executor::block_on;
 use layered::Layer;
 
 use crate::ResilienceContext;
@@ -212,16 +214,16 @@ mod tests {
 
         assert!(layer.fallback_action.is_some());
     }
+    #[test]
+    fn fallback_async_ensure_set_correctly() {
+        block_on(async {
+            let context = create_test_context();
+            let layer: FallbackLayer<_, _, NotSet, Set> =
+                FallbackLayer::new("test".into(), &context).fallback_async(|_output: String, _args| async { "replaced".to_string() });
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fallback_async_ensure_set_correctly() {
-        let context = create_test_context();
-        let layer: FallbackLayer<_, _, NotSet, Set> =
-            FallbackLayer::new("test".into(), &context).fallback_async(|_output: String, _args| async { "replaced".to_string() });
-
-        let result = layer.fallback_action.unwrap().call("bad".to_string(), FallbackActionArgs {}).await;
-        assert_eq!(result, "replaced");
+            let result = layer.fallback_action.unwrap().call("bad".to_string(), FallbackActionArgs {}).await;
+            assert_eq!(result, "replaced");
+        });
     }
 
     #[test]

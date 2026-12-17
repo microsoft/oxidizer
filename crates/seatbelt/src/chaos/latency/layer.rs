@@ -234,12 +234,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn new_needs_rate_and_latency() {
         let context = create_test_context();
         let layer: LatencyLayer<_, _, NotSet, NotSet> = LatencyLayer::new("test_latency".into(), &context);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(layer.rate.is_none());
+        assert!(layer.latency_duration.is_none());
     }
 
     #[test]
@@ -341,7 +341,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn config_applies_all_settings() {
         let context = create_test_context();
         let config = LatencyConfig {
@@ -352,7 +351,12 @@ mod tests {
         };
         let layer: LatencyLayer<_, _, Set, Set> = LatencyLayer::new("test".into(), &context).config(&config);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(!layer.enable_if.call(&"input".to_owned()));
+        assert_eq!(layer.rate.unwrap().call(&"input".to_owned(), LatencyRateArgs {}), 0.75);
+        assert_eq!(
+            layer.latency_duration.unwrap().call(&"input".to_owned(), LatencyDurationArgs {}),
+            Duration::from_millis(200)
+        );
     }
 
     #[test]

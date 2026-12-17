@@ -79,7 +79,7 @@ impl DescriptorOptions {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -105,7 +105,7 @@ impl Generator {
     }
 
     /// The configured OpenAPI document metadata, if any.
-    #[cfg(all(test, not(miri), any(test, feature = "build-openapi")))]
+    #[cfg(test)]
     pub(crate) fn openapi_info(&self) -> Option<&OpenApiInfo> {
         self.openapi.as_ref()
     }
@@ -360,7 +360,7 @@ pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) 
     write_files(files, out_dir.as_ref(), &mut |path, bytes| std::fs::write(path, bytes)).map_err(DescriptorError::io)
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
@@ -483,7 +483,7 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(miri, ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation")]
     #[test]
     fn new_and_default_builder_share_the_defaults() {
         for generator in [Generator::new(), Generator::builder().build()] {
@@ -494,7 +494,7 @@ mod tests {
         }
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(miri, ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation")]
     #[test]
     fn emit_tonic_bridge_toggles_the_tonic_option() {
         assert!(Generator::builder().emit_tonic_bridge(true).build().codegen_options().emit_tonic);
@@ -502,7 +502,7 @@ mod tests {
     }
 
     #[cfg(any(test, feature = "build-openapi"))]
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(miri, ignore = "full descriptor-to-code generation exceeds the Miri budget; native and cargo careful cover generation")]
     #[test]
     fn emit_openapi_spec_stores_the_optional_info() {
         let none = Generator::builder().emit_openapi_spec(None).build();

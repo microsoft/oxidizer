@@ -279,7 +279,7 @@ impl HttpRule {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use http_path_template::Grammar;
 
