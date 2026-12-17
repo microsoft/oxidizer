@@ -43,6 +43,10 @@ new_zealand = { workspace = true }
 testing_aids = { path = "../testing_aids" }
 
 [[test]]
+name = "dyn_io"
+required-features = ["test-util"]
+
+[[test]]
 name = "fake_read"
 required-features = ["test-util"]
 
@@ -53,10 +57,6 @@ required-features = ["test-util"]
 [[test]]
 name = "read_boundaries"
 required-features = ["test-util", "futures-stream"]
-
-[[test]]
-name = "memory"
-required-features = ["test-util"]
 
 [[test]]
 name = "null_io"

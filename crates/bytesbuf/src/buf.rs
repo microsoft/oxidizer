@@ -279,6 +279,37 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         &self.alloc
     }
 
+    /// Replaces this buffer's allocator with `new_alloc`, returning the updated buffer
+    /// and the previous allocator with zero copies, zero allocations, and zero atomics.
+    ///
+    /// Existing filled spans and unfilled capacity remain intact because individual spans
+    /// carry their own type-erased block handles.
+    #[must_use]
+    #[inline]
+    pub fn swap_allocator<B: Allocator + Clone + Send + 'static>(self, new_alloc: B) -> (BytesBuf<B>, A) {
+        let Self {
+            identity,
+            frozen_spans,
+            span_builders_reversed,
+            len,
+            frozen,
+            available,
+            alloc,
+        } = self;
+        (
+            BytesBuf {
+                identity,
+                frozen_spans,
+                span_builders_reversed,
+                len,
+                frozen,
+                available,
+                alloc: new_alloc,
+            },
+            alloc,
+        )
+    }
+
     /// Ensures [`remaining_capacity()`](Self::remaining_capacity) is at least `additional` bytes,
     /// allocating from this buffer's own allocator if needed.
     ///

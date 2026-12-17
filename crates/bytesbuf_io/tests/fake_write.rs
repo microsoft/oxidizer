@@ -10,8 +10,6 @@ mod testing_fake_write {
     use std::convert::Infallible;
 
     use bytesbuf::BytesView;
-    use bytesbuf::mem::testing::TransparentMemory;
-    use bytesbuf::mem::{CallbackMemory, Memory, OpaqueMemory};
     use bytesbuf_io::WriteExt;
     use bytesbuf_io::testing::FakeWrite;
     use testing_aids::async_test;
@@ -61,28 +59,5 @@ mod testing_fake_write {
             let mut contents = write_stream.into_contents();
             assert_eq!(contents.get_byte(), 42);
         });
-    }
-
-    #[test]
-    fn memory_returns_configured_provider() {
-        // The configured provider adds a distinctive marker offset to every reservation, so we can
-        // confirm the stream returns this provider rather than a default one.
-        const MARKER_OFFSET: usize = 7;
-
-        let custom_memory = OpaqueMemory::new(CallbackMemory::new(TransparentMemory::new(), |inner, min_bytes| {
-            inner.reserve(min_bytes + MARKER_OFFSET)
-        }));
-
-        let write_stream = FakeWrite::builder().memory(custom_memory).build();
-
-        // Get memory from stream and use it
-        let stream_memory = write_stream.memory();
-        let buf = stream_memory.reserve(10);
-
-        assert_eq!(
-            buf.capacity(),
-            10 + MARKER_OFFSET,
-            "stream should return the configured provider, which applies a marker offset"
-        );
     }
 }

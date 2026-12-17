@@ -49,14 +49,14 @@ pub trait WriteExt: Write {
 
 impl<T> WriteExt for T
 where
-    T: Write,
+    T: Write + ?Sized,
 {
     async fn prepare_and_write<F, E>(&mut self, min_capacity: usize, prepare_fn: F) -> Result<(), crate::Error>
     where
         F: FnOnce(BytesBuf) -> Result<BytesView, E> + Send,
         E: std::error::Error + Send + Sync + 'static,
     {
-        self.write(prepare_fn(self.reserve(min_capacity)).map_err(crate::Error::caused_by)?)
+        self.write(prepare_fn(BytesBuf::with_capacity(min_capacity)).map_err(crate::Error::caused_by)?)
             .await
             .map_err(crate::Error::caused_by)
     }

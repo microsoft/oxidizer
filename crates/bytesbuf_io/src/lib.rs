@@ -28,6 +28,7 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf_io/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf_io/favicon.ico")]
 
+mod dyn_io;
 mod error;
 mod read;
 mod read_ext;
@@ -36,6 +37,7 @@ mod read_futures;
 mod write;
 mod write_ext;
 
+pub use dyn_io::{BoxFuture, DynRead, DynReadWrite, DynReader, DynStream, DynWrite, DynWriter, SlotFuture};
 pub use error::{Error, Result};
 pub use read::Read;
 pub use read_ext::{ReadExt, ReadInspectDecision};

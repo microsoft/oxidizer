@@ -3,9 +3,7 @@
 
 use std::convert::Infallible;
 
-use bytesbuf::mem::testing::TransparentMemory;
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
-use bytesbuf::{BytesBuf, BytesView};
+use bytesbuf::BytesView;
 use bytesbuf_io::Write;
 
 #[derive(Debug)]
@@ -25,23 +23,11 @@ impl FakeWrite {
     }
 }
 
-impl Memory for FakeWrite {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        TransparentMemory::new().reserve(min_bytes)
-    }
-}
-
-impl HasMemory for FakeWrite {
-    fn memory(&self) -> impl MemoryShared {
-        TransparentMemory::new()
-    }
-}
-
 impl Write for FakeWrite {
     type Error = Infallible;
 
-    async fn write(&mut self, data: BytesView) -> Result<(), Self::Error> {
+    fn write(&mut self, data: BytesView) -> impl Future<Output = Result<(), Self::Error>> {
         self.contents.append(data);
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
