@@ -68,9 +68,9 @@ pub(crate) struct DriverClosed;
 #[display("the Arty Mio driver closed while it registered the source")]
 pub(crate) struct DriverClosedDuringRegistration;
 
-/// Marks a second driver installation for one worker thread.
+/// Marks a second driver installation on one [`MioContext`](crate::MioContext).
 #[ohno::error]
-#[display("the current thread already has an Arty Mio driver")]
+#[display("this Arty Mio context already has a worker driver")]
 pub(crate) struct DuplicateWorkerDriver;
 
 /// Marks driver construction on a thread other than its worker.

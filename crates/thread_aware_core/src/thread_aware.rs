@@ -147,8 +147,7 @@ pub trait ThreadAware: Send {
     /// # Panics
     ///
     /// Implementations may panic if they detect a mismatch between the [`Thread`] metadata and the
-    /// actual thread (for example, the same [`Thread`] used for multiple real threads, or the same
-    /// real thread described by multiple different [`Thread`] instances from the same
-    /// [`Owner`](crate::Owner)).
+    /// actual thread (for example, `destination` not describing the current thread, or the same
+    /// [`Thread`] used for multiple real threads).
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread);
 }

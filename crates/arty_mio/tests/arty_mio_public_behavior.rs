@@ -103,7 +103,7 @@ fn duplicate_driver_creation_rejects_second_driver_on_initialized_context() {
         let worker = ThreadBuilder::default().build(std::thread::current().id());
 
         let error = io.driver(DriverOptions::new(worker, Waker::noop().clone(), role)).err().unwrap();
-        assert!(error.to_string().contains("already has an Arty Mio driver"));
+        assert!(error.to_string().contains("already has a worker driver"));
 
         first.shutdown().unwrap();
     }
