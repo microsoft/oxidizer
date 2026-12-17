@@ -1222,7 +1222,6 @@ mod tests {
         bytes
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connected_activity_reports_live_threads_without_snapshot_capture() {
         use crate::recorder::event::{EventClass, EventKind, ObjectId, Record};
@@ -1379,7 +1378,6 @@ mod tests {
         assert_eq!(response, Response::Error("activity unavailable".into()));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn expired_frame_deadline_does_not_consume_a_buffered_request() {
         let (io, _control, mut client, mut server) = controlled_connected_pair();
@@ -1413,7 +1411,6 @@ mod tests {
         ));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn client_spawn_failure_releases_registration_and_reports_error() {
         let clients = Arc::new(ActiveClients::new());
@@ -1467,7 +1464,6 @@ mod tests {
         control.advance_time(duration);
     }
 
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     #[test]
     fn connected_connection_reports_the_seismograph_crate_version_before_capture() {
         let descriptor = test_descriptor();
@@ -1490,20 +1486,22 @@ mod tests {
     }
 
     fn test_descriptor() -> MonitorDescriptor {
+        let io = MonitorIo::new_mocked().0;
+        let owner = io.current_owner().unwrap();
+        let process_id = io.process_id();
+        let instance_id = io.instance_id().unwrap();
         MonitorDescriptor {
             name: "test".into(),
             instance: None,
-            process_id: 1,
-            instance_id: InstanceId::from_bytes([1; 16]),
-
-            owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
+            process_id,
+            instance_id,
             endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                &std::env::temp_dir(),
-                &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                1,
-                InstanceId::from_bytes([1; 16]),
+                std::path::Path::new("mock-registry"),
+                &owner,
+                process_id,
+                instance_id,
             ),
+            owner,
         }
     }
 
@@ -1533,7 +1531,6 @@ mod tests {
         });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connection_check_does_not_mistake_pending_data_or_would_block_for_disconnect() {
         let (_io, control, mut client, mut server) = controlled_connected_pair();
@@ -1562,7 +1559,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "uses native monitor IPC; recorder unit tests cover configuration under Miri")]
     #[expect(
         clippy::useless_let_if_seq,
         reason = "default initialization keeps impossible response-shape branches out of line coverage"
@@ -1676,7 +1672,6 @@ mod tests {
         assert_eq!(actual_cache_configuration, expected_cache_configuration);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn builder_identity_debug_and_last_error_are_exposed() {
         const BUILDER: Builder = Monitor::builder();
@@ -1709,7 +1704,6 @@ mod tests {
         assert_eq!(monitor.last_error().as_deref(), Some("monitor handshake is required"));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn handshakes_require_no_authentication_secret() {
         use crate::recorder::{Configuration, EventBufferCapacity, EventSampling, Policy};
@@ -1816,10 +1810,6 @@ mod tests {
         ));
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "native tests cover the local IPC handshake path; Miri retains the socket-free lifecycle tests"
-    )]
     #[test]
     fn lifecycle_commands_require_a_completed_handshake() {
         for request in [
@@ -1865,7 +1855,6 @@ mod tests {
         crate::recorder::configure(Configuration::default());
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn stopped_client_and_protocol_failures_are_reported() {
         let (io, control, mut client, mut server) = controlled_connected_pair();
@@ -1892,7 +1881,6 @@ mod tests {
         ));
     }
 
-    #[cfg_attr(miri, ignore = "requires native local IPC; native and careful suites cover response deadlines")]
     #[test]
     fn response_write_deadline_is_absolute() {
         let (io, _control, _client, mut server) = controlled_connected_pair();
@@ -1946,7 +1934,6 @@ mod tests {
         assert_eq!(writer.flush().unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn partial_handshake_frame_timeout_closes_connection() {
         let descriptor = test_descriptor();
@@ -1975,7 +1962,6 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connected_idle_timeout_closes_connection() {
         let descriptor = test_descriptor();
@@ -2036,7 +2022,6 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn blocked_client_does_not_block_another_client() {
         let io = MonitorIo::new_mocked().0;
@@ -2270,24 +2255,9 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn connected_client_stops_after_handshake_and_propagates_bad_frames() {
-        let descriptor = MonitorDescriptor {
-            name: "test".into(),
-            instance: None,
-            process_id: 1,
-            instance_id: InstanceId::from_bytes([1; 16]),
-
-            owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-            endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                &std::env::temp_dir(),
-                &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                1,
-                InstanceId::from_bytes([1; 16]),
-            ),
-        };
+        let descriptor = test_descriptor();
 
         let (mut client, server) = connected_pair();
         seismograph_protocol::write_request(&mut client, 1, &Request::Hello).unwrap();

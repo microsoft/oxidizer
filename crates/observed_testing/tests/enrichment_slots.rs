@@ -85,7 +85,6 @@ struct LibCtx {
     version: Sensitive<&'static str>,
 }
 
-#[cfg(not(miri))] // only used by the tokio multi-thread test below, which is disabled under miri
 #[derive(Enrichment)]
 struct AsyncCtx {
     async_key: Sensitive<&'static str>,
@@ -286,7 +285,10 @@ fn enrich_for_targets_specific_emitter() {
 
 /// Async test: enrichment entries set via `.enrich().attach()` are
 /// visible on a different thread when propagated through `Transfer`.
-#[cfg(not(miri))] // miri error: can't call foreign function `CreateIoCompletionPort` on OS `windows`
+#[cfg_attr(
+    miri,
+    ignore = "Tokio's multithread runtime requires the native Windows IOCP implementation; native and cargo careful retain the cross-thread handoff"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn async_enriched_context_transfer_cross_thread() {
     use observed::enrichment::EnrichFutureExt;
