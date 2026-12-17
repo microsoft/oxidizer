@@ -135,6 +135,16 @@ fn a_child_that_does_not_read_stdin_does_not_block_the_run() {
     assert!(output.status().success());
 }
 
+/// The group that Offspring waits on is empty once the child leaves it, so
+/// only the child itself can report the exit.
+#[cfg(unix)]
+#[test]
+fn a_child_that_leaves_its_process_group_is_still_seen_to_exit() {
+    let output = Launcher::new().run(child("leave-group").timeout(LIFETIME)).unwrap();
+
+    assert_eq!(output.status().code(), Some(3));
+}
+
 #[test]
 fn missing_program_is_not_found() {
     let error = Launcher::new()
@@ -197,6 +207,14 @@ fn helper() {
             }
         }
         "exit" => {}
+        #[cfg(unix)]
+        "leave-group" => {
+            use nix::unistd::{Pid, getpgid, getppid, setpgid};
+
+            let parent_group = getpgid(Some(getppid())).expect("the parent has a process group");
+            setpgid(Pid::from_raw(0), parent_group).expect("a child can join the group of its parent");
+            std::process::exit(3);
+        }
         other => panic!("unknown role {other}"),
     }
 }

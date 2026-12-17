@@ -141,8 +141,11 @@ successful run does not prove that no descendant still runs. Only the end of
 the run depends on the main child: when the main child exits, Offspring kills
 the rest of the tree (step 8), and does not wait for the descendants to exit
 first. The job object wrapper of `process-wrap` reports an exit only when the
-job is empty, so on Windows Offspring asks the main child directly. A
-descendant that keeps running then cannot hang the run.
+job is empty, and its process group wrapper reports nothing once the group has
+no member, for example after the main child joins another group. So on Windows
+and on Unix platforms other than Linux, Android, and FreeBSD, Offspring asks
+the main child directly. A descendant that keeps running, or a main child that
+leaves its group, then cannot hang the run.
 
 A process group ID can be reused after the group leader is reaped. If Offspring
 sent the final kill after that point, the kill could reach an unrelated group.
@@ -227,7 +230,8 @@ has a base and a list of changes:
 The changes apply in the sequence that you add them. On Windows, variable names
 are not case sensitive. Offspring compares them with a one-to-one Unicode
 uppercase mapping, so `ä_token` matches `Ä_TOKEN` and `ᾀ_TOKEN` matches
-`ᾈ_TOKEN`, but `straße` does not match `STRASSE`.
+`ᾈ_TOKEN`, but `straße` does not match `STRASSE`. A part of a name that is
+not valid Unicode, such as an unpaired surrogate, matches only itself.
 
 ## Stdin and secrets
 

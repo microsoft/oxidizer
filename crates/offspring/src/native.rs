@@ -236,22 +236,30 @@ impl Process for NativeProcess {
 }
 
 impl NativeProcess {
-    /// Returns the exit status of the leader without waiting for the rest of the tree.
-    #[cfg(windows)]
-    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child exits.")]
-    fn poll_leader(&mut self) -> io::Result<Option<ExitStatus>> {
-        // The job wrapper reports an exit only when the whole job is empty,
-        // and `KillOnDrop` wraps the job wrapper, so ask the native child at
-        // the end of the chain. Its handle stays open, so the process ID
-        // cannot be reused.
+    /// Returns the native child at the end of the wrapper chain.
+    ///
+    /// The wrappers wait for their whole container, so ask this child when
+    /// only the leader matters.
+    #[cfg(not(any(target_os = "android", target_os = "freebsd", target_os = "linux")))]
+    fn native_child(&mut self) -> &mut dyn ChildWrapper {
         let mut child: &mut dyn ChildWrapper = self.child.as_mut();
         // #[gamma::skip(cond.negate, unary.remove_not, tag = "native-adapter", reason = "Only a real child exits.")]
         while !(&*child as &dyn std::any::Any).is::<std::process::Child>() {
             // #[gamma::skip(stmt.delete_assign, tag = "native-adapter", reason = "Only a real child exits.")]
             child = child.inner_mut();
         }
+        child
+    }
+
+    /// Returns the exit status of the leader without waiting for the rest of the tree.
+    #[cfg(windows)]
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child exits.")]
+    fn poll_leader(&mut self) -> io::Result<Option<ExitStatus>> {
+        // The job wrapper reports an exit only when the whole job is empty,
+        // and `KillOnDrop` wraps the job wrapper. The handle of the native
+        // child stays open, so the process ID cannot be reused.
         // #[gamma::skip(try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child exits.")]
-        Ok(child.try_wait()?.map(exit_status))
+        Ok(self.native_child().try_wait()?.map(exit_status))
     }
 
     /// Returns the exit status of the leader and leaves it not reaped.
@@ -275,7 +283,9 @@ impl NativeProcess {
     /// free from here until the kill that follows at once.
     #[cfg(all(unix, not(any(target_os = "android", target_os = "freebsd", target_os = "linux"))))]
     fn poll_leader(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?.map(exit_status);
+        // The group wrapper reports nothing once the group has no member, so
+        // a leader that moved to another group would never be reported.
+        let status = self.native_child().try_wait()?.map(exit_status);
         if status.is_some() {
             self.reaped = true;
             // Kill the rest of the group now, while the window is shortest.
