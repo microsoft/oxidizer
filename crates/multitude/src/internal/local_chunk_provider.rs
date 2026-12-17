@@ -303,6 +303,19 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
         // #[gamma::skip(literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating passes")]
         let mut repeat_passes = 0_usize;
         loop {
+            #[cfg(debug_assertions)]
+            {
+                // #[gamma::skip(assign.add_to_sub, stmt.delete_assign, literal.int_decrement, literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating passes")]
+                repeat_passes += 1;
+                // Bound repeat passes at the top of the loop so any
+                // non-terminating path (including `continue`) fails
+                // deterministically rather than hanging. The cap exceeds the
+                // total number of distinct chunk size classes.
+                debug_assert!(
+                    repeat_passes <= 32,
+                    "cache-floor advancement exceeded maximum repeat passes without converging"
+                );
+            }
             let mut evicted = false;
             let mut survivors = LocalSurvivorGuard {
                 provider: self,
@@ -337,18 +350,6 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             // detached. Restoring them does not recheck that new floor.
             if !evicted {
                 break;
-            }
-            #[cfg(debug_assertions)]
-            {
-                // #[gamma::skip(assign.add_to_sub, stmt.delete_assign, literal.int_decrement, literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating passes")]
-                repeat_passes += 1;
-                // Bound repeat passes in debug builds so a non-terminating
-                // loop fails deterministically rather than hanging. The cap
-                // exceeds the total number of distinct chunk size classes.
-                debug_assert!(
-                    repeat_passes <= 32,
-                    "cache-floor advancement exceeded maximum repeat passes without converging"
-                );
             }
         }
     }

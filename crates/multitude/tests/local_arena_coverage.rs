@@ -891,18 +891,17 @@ fn alloc_slice_clone_refills_normal_chunk_and_retries() {
     assert_eq!(&*cloned, &source);
 }
 
-/// Fills the current 4 KiB-class chunk with dropped owners.
+/// Fills the current `chunk_bytes`-class chunk with dropped owners.
 ///
 /// The class total includes the chunk header. Recovering the 64 KiB-aligned
 /// base from the probe lets the test consume the remaining payload without
 /// depending on that private header size.
-fn exhaust_current_box_chunk(arena: &LocalArena<ReentrantZstAllocator>) {
-    // 3000 bytes leaves space in a 4096-byte class after the private header.
+fn exhaust_current_box_chunk(arena: &LocalArena<ReentrantZstAllocator>, chunk_bytes: usize) {
+    // 3000 bytes leaves space in any >= 4096-byte class after the private header.
     let probe = arena.alloc_box([0_u8; 3000]);
     let probe_end = probe.as_ptr().addr() + 3000;
     let chunk_base = probe.as_ptr().addr() & !(65_536 - 1);
-    // Chunks in this test use the 4096-byte class selected by `with_capacity`.
-    let remaining = chunk_base + 4096 - probe_end;
+    let remaining = chunk_base + chunk_bytes - probe_end;
     drop(probe);
 
     // A ZST smart owner reserves its tag before probing a payload pointer, so
@@ -924,56 +923,89 @@ struct ReentrantZstAllocator {
 /// Controls the single callback and records that it completed.
 struct ReentrantZstState {
     arena: *const LocalArena<ReentrantZstAllocator>,
-    armed: bool,
+    armed_allocate: bool,
+    armed_deallocate: bool,
     reentered: bool,
+    allocations: usize,
+    installed_chunk_bytes: usize,
 }
 
 // SAFETY: allocation and deallocation forward unchanged to `Global`. The
 // callback re-enters only through the live arena pointer installed by the test.
 unsafe impl Allocator for ReentrantZstAllocator {
     fn allocate(&self, layout: Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        let reenter = {
+            let mut state = self.state.borrow_mut();
+            state.allocations += 1;
+            state.armed_allocate.then(|| {
+                state.armed_allocate = false;
+                state.installed_chunk_bytes = layout.size();
+                state.arena
+            })
+        };
+        if let Some(arena) = reenter {
+            // Install a smaller reentrant chunk while `refill` is acquiring the
+            // larger chunk for `AlignedZst`. When `refill` installs the larger
+            // chunk and drops this smaller reentrant chunk, `deallocate` runs
+            // with the newly installed chunk active in `arena.current`.
+            // SAFETY: the test installs the pointer while `arena` remains live.
+            let arena = unsafe { &*arena };
+            drop(arena.alloc_box(0_u8));
+            self.state.borrow_mut().armed_deallocate = true;
+        }
         Global.allocate(layout)
     }
 
     unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, layout: Layout) {
         // SAFETY: `ptr` and `layout` satisfy the forwarding allocator contract.
         unsafe { Global.deallocate(ptr, layout) };
-        let arena = {
+        let reenter = {
             let mut state = self.state.borrow_mut();
-            if !state.armed {
-                return;
-            }
-            state.armed = false;
-            state.reentered = true;
-            state.arena
+            state.armed_deallocate.then(|| {
+                state.armed_deallocate = false;
+                state.reentered = true;
+                (state.arena, state.installed_chunk_bytes)
+            })
         };
-        // SAFETY: the test installs the pointer while `arena` remains live.
-        let arena = unsafe { &*arena };
-        exhaust_current_box_chunk(arena);
+        if let Some((arena, chunk_bytes)) = reenter {
+            // SAFETY: the test installs the pointer while `arena` remains live.
+            let arena = unsafe { &*arena };
+            exhaust_current_box_chunk(arena, chunk_bytes);
+        }
     }
 }
 
 #[test]
 fn reentrant_deallocator_can_exhaust_new_chunk_during_zst_box_refill() {
+    #[repr(align(8192))]
+    struct AlignedZst;
+
     let allocator = ReentrantZstAllocator {
         state: Rc::new(RefCell::new(ReentrantZstState {
             arena: core::ptr::null(),
-            armed: false,
+            armed_allocate: false,
+            armed_deallocate: false,
             reentered: false,
+            allocations: 0,
+            installed_chunk_bytes: 0,
         })),
     };
     let arena = LocalArena::builder_in(allocator.clone())
         .with_capacity(4096)
-        .max_normal_alloc(4096)
+        .max_normal_alloc(32_768)
         .build();
     allocator.state.borrow_mut().arena = &raw const arena;
-    exhaust_current_box_chunk(&arena);
-    allocator.state.borrow_mut().armed = true;
+    exhaust_current_box_chunk(&arena, 4096);
+    allocator.state.borrow_mut().armed_allocate = true;
 
-    let value = arena.try_alloc_box(()).unwrap();
+    let value = arena.try_alloc_box(AlignedZst).unwrap();
 
     assert_eq!(core::mem::size_of_val(&*value), 0);
-    assert!(allocator.state.borrow().reentered);
+    let state = allocator.state.borrow();
+    assert!(state.reentered);
+    // 1: initial 4 KiB chunk, 2: 16 KiB chunk for `AlignedZst`, 3: 8 KiB
+    // reentrant chunk, 4: second 16 KiB refill after `deallocate` exhausted #2.
+    assert_eq!(state.allocations, 4);
 }
 
 /// Allocator that performs one reentrant allocation on the arena during `allocate`.

@@ -696,7 +696,21 @@ impl<A: Allocator + Clone> LocalArena<A> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
+        #[cfg(debug_assertions)]
+        // #[gamma::skip(literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating refill loops")]
+        let mut attempts = 0_usize;
         loop {
+            #[cfg(debug_assertions)]
+            {
+                // #[gamma::skip(assign.add_to_sub, stmt.delete_assign, literal.int_decrement, literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating refill loops")]
+                attempts += 1;
+                // Bound retry iterations in debug builds so any non-progressing
+                // refill loop fails deterministically instead of hanging.
+                debug_assert!(
+                    attempts <= 8,
+                    "smart allocation refill loop exceeded maximum retries without reserving payload"
+                );
+            }
             // A non-drop ZST allocation does not advance the bump cursor
             // (`try_alloc(0, _)` is a no-op), so back-to-back handouts would
             // never refill the chunk. Pre-reserve a byte tag so each handout
