@@ -46,10 +46,6 @@ pub trait MacroArena<'a>: sealed::Sealed {
     where
         T: 'a;
 
-    /// Allocates a vector filled with repeated elements through the selected family.
-    #[doc(hidden)]
-    fn alloc_vec_from_elem<T: Clone + 'a>(&'a self, element: T, count: usize) -> Self::Vec<T>;
-
     /// Allocates an empty UTF-8 string through the selected arena family.
     #[doc(hidden)]
     fn alloc_string(&'a self) -> Self::String;
@@ -84,13 +80,6 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for Arena<A> {
         self.alloc_vec_with_capacity(capacity)
     }
 
-    fn alloc_vec_from_elem<T: Clone + 'a>(&'a self, element: T, count: usize) -> Self::Vec<T> {
-        // #[gamma::skip(expr.decrement, expr.increment, reason = "The initial capacity is only a performance hint; resize establishes the exact contracted length")]
-        let mut values = self.alloc_vec_with_capacity(count);
-        values.resize(count, element);
-        values
-    }
-
     fn alloc_string(&'a self) -> Self::String {
         self.alloc_string()
     }
@@ -123,13 +112,6 @@ impl<'a, A: Allocator + Clone + 'a> MacroArena<'a> for LocalArena<A> {
     {
         // #[gamma::skip(expr.increment, reason = "alloc_vec_with_capacity promises at least the requested capacity")]
         self.alloc_vec_with_capacity(capacity)
-    }
-
-    fn alloc_vec_from_elem<T: Clone + 'a>(&'a self, element: T, count: usize) -> Self::Vec<T> {
-        // #[gamma::skip(expr.increment, reason = "The initial capacity is only a performance hint; resize establishes the exact contracted length")]
-        let mut values = self.alloc_vec_with_capacity(count);
-        values.resize(count, element);
-        values
     }
 
     fn alloc_string(&'a self) -> Self::String {
@@ -172,10 +154,6 @@ where
     {
         // #[gamma::skip(expr.increment, reason = "alloc_vec_with_capacity promises at least the requested capacity")]
         <T::Target as MacroArena<'a>>::alloc_vec_with_capacity(&**self, capacity)
-    }
-
-    fn alloc_vec_from_elem<U: Clone + 'a>(&'a self, element: U, count: usize) -> Self::Vec<U> {
-        <T::Target as MacroArena<'a>>::alloc_vec_from_elem(&**self, element, count)
     }
 
     fn alloc_string(&'a self) -> Self::String {

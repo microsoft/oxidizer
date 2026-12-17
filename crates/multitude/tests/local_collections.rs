@@ -43,11 +43,6 @@ impl<T> ConflictingArenaWrapper<T> {
         panic!("macro expansion called the wrapper's inherent alloc_vec_with_capacity")
     }
 
-    /// Detects accidental repeated-vector allocation through the wrapper.
-    fn alloc_vec_from_elem<U: Clone>(&self, _element: U, _count: usize) -> std::vec::Vec<U> {
-        panic!("macro expansion called the wrapper's inherent alloc_vec_from_elem")
-    }
-
     /// Detects accidental UTF-8 string allocation through the wrapper.
     fn alloc_string(&self) -> String {
         panic!("macro expansion called the wrapper's inherent alloc_string")

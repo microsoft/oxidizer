@@ -34,16 +34,14 @@ use multitude::LocalArena;
 use crate::common::{FailingAllocator, TrackingAllocator};
 
 #[test]
-fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
+fn macro_dispatch_supports_shared_local_and_dereferencing_arenas() {
     use multitude::__private::MacroArena;
 
     let shared = multitude::Arena::new();
-    let shared_values = MacroArena::alloc_vec_from_elem(&shared, 3_u32, 4);
-    assert_eq!(&*shared_values, &[3, 3, 3, 3]);
+    let shared_reserved = MacroArena::alloc_vec_with_capacity::<u32>(&shared, 4);
+    assert!(shared_reserved.capacity() >= 4);
 
     let local = LocalArena::new();
-    let local_values = MacroArena::alloc_vec_from_elem(&local, 5_u32, 3);
-    assert_eq!(&*local_values, &[5, 5, 5]);
 
     struct ArenaRef<'a>(&'a LocalArena);
 
@@ -56,13 +54,9 @@ fn macro_repeat_dispatch_supports_shared_local_and_dereferencing_arenas() {
     }
 
     let wrapped = ArenaRef(&local);
-    let wrapped_values = MacroArena::alloc_vec_from_elem(&wrapped, 7_u32, 2);
-    assert_eq!(&*wrapped_values, &[7, 7]);
     let wrapped_reserved = MacroArena::alloc_vec_with_capacity::<u8>(&wrapped, 11);
     assert!(wrapped_reserved.capacity() >= 11);
 
-    let empty = MacroArena::alloc_vec_from_elem(&local, 9_u32, 0);
-    assert!(empty.is_empty());
     let reserved = MacroArena::alloc_vec_with_capacity::<u16>(&local, 7);
     assert!(reserved.capacity() >= 7);
     let default_vec = MacroArena::alloc_vec::<u8>(&local);
