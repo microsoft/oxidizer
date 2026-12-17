@@ -252,6 +252,7 @@ impl<C> ThreadAware for ContextHandle<C>
 where
     C: IoContext,
 {
+    // #[gamma::skip(parameter.default_shadow, reason = "The source coordinate is unused because Io::relocate resolves ownership from destination alone.")]
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         assert_eq!(
             destination.id(),
@@ -260,6 +261,7 @@ where
         );
 
         // Relocation to a thread outside this runtime cannot initialize a driver in this runtime.
+        // #[gamma::skip(cond.always_false, reason = "Io::relocate and RuntimeDriverHost::try_context_current already enforce runtime and thread ownership, so skipping this early return is behaviorally equivalent.")]
         if !self.io.dispatcher.owns(destination) {
             return;
         }

@@ -146,3 +146,66 @@ fn relocating_context_handle_when_destination_driver_fails_shuts_down_runtime() 
     let error = runtime.stop().unwrap_err();
     assert!(error.to_string().contains("driver construction failed"));
 }
+
+#[test]
+fn relocating_context_handle_during_shutdown_does_not_initialize_driver() {
+    struct RelocateOnDrop {
+        origin: Thread,
+        target: Thread,
+        handle: ContextHandle<TestContext<CacheContext>>,
+        relocated: Arc<AtomicBool>,
+    }
+
+    impl Drop for RelocateOnDrop {
+        fn drop(&mut self) {
+            self.handle.relocate(Some(&self.origin), &self.target);
+            self.relocated.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let runtime = runtime(WORKERS);
+    let workers = worker_schedulers(&runtime, WORKERS);
+    let scenario = Scenario::options(RolePlan::PreferPrimary);
+
+    // Initialize only worker 0's driver.
+    let (origin, handle) = workers[0]
+        .spawn({
+            let scenario = scenario.clone();
+            async move |cx| {
+                let handle = cx.io().context::<TestContext<CacheContext>>(move || Ok(scenario)).unwrap();
+                (cx.thread().clone(), handle)
+            }
+        })
+        .join()
+        .unwrap();
+    assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let relocated = Arc::new(AtomicBool::new(false));
+    let handle = thread_aware::Unaware(handle);
+
+    // Park a task on worker 1 without relocating `handle`; when `runtime.stop()` cancels
+    // the task on worker 1, its drop guard relocates `handle` onto worker 1 during shutdown.
+    let task = workers[1].spawn({
+        let relocated = Arc::clone(&relocated);
+        async move |cx| {
+            let _guard = RelocateOnDrop {
+                origin,
+                target: cx.thread().clone(),
+                handle: handle.0,
+                relocated,
+            };
+            ready_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }
+    });
+    ready_rx.recv().unwrap();
+
+    runtime.stop().unwrap();
+    _ = task.join();
+
+    // Relocating during shutdown must not initialize a new driver on worker 1.
+    assert!(relocated.load(Ordering::SeqCst));
+    assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
+}

@@ -54,7 +54,7 @@ fn lifecycle_events_emit_once_per_driver() {
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
     let (sink, processor) = test_emitter(TEST_ID);
-    let mut io = MioContext::new(MioOptions::default().sink(sink));
+    let mut io = MioContext::new(MioOptions::default().sink(sink.clone()));
     let current = ThreadBuilder::default().build(std::thread::current().id());
     let driver = io
         .driver(DriverOptions::new(current, Waker::noop().clone(), DriverRole::Primary))
@@ -64,10 +64,12 @@ fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
     _ = io
         .driver(DriverOptions::new(duplicate, Waker::noop().clone(), DriverRole::Primary))
         .unwrap_err();
+
+    let mut fresh_io = MioContext::new(MioOptions::default().sink(sink));
     let foreign = std::thread::spawn(|| ThreadBuilder::default().build(std::thread::current().id()))
         .join()
         .unwrap();
-    _ = io
+    _ = fresh_io
         .driver(DriverOptions::new(foreign, Waker::noop().clone(), DriverRole::Primary))
         .unwrap_err();
 
