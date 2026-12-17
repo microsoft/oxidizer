@@ -47,7 +47,7 @@ async fn main(cx: Context) -> Result<(), ohno::AppError> {
         Ok(())
     })?;
 
-    let io = cx.io().context::<MioContext>(&MioOptions::default());
+    let io = cx.io().context::<MioContext>(|| Ok(MioOptions::default()))?;
     let stream = connect(address)?;
     let mut registration = io.register(stream, Interest::READABLE | Interest::WRITABLE)?;
     wait_connected(&mut registration).await?;

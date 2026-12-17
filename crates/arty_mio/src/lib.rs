@@ -53,7 +53,10 @@
 //! use mio::net::UdpSocket;
 //!
 //! async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
-//!     let mio = context.io().context::<MioContext>(&MioOptions::default());
+//!     let mio = context
+//!         .io()
+//!         .context::<MioContext>(|| Ok(MioOptions::default()))
+//!         .map_err(io::Error::other)?;
 //!     let mut registration = mio
 //!         .register(socket, Interest::READABLE)
 //!         .map_err(io::Error::other)?;
