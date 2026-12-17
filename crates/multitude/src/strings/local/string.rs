@@ -22,8 +22,8 @@ use allocator_api2::alloc::{Allocator, Global};
 use serde::ser::{Serialize, Serializer};
 
 use crate::arena::ExpectAlloc;
-use crate::strings::local::string_common::{impl_arena_string_common, normalize_range};
 use crate::strings::string::{next_back_utf8_char, next_utf8_char};
+use crate::strings::string_common::{impl_arena_string_common, normalize_range};
 use crate::vec::{LocalFromIteratorIn, LocalVec};
 use crate::{AllocError, LocalArena, LocalBox, LocalFromIn, LocalRc};
 
@@ -929,7 +929,7 @@ impl<A: Allocator + Clone> PartialEq for LocalString<'_, A> {
     }
 }
 
-impl_arena_string_common!(LocalString, u8, "UTF-8 bytes");
+impl_arena_string_common!(LocalString, "UTF-8 bytes", LocalArena, LocalVec);
 
 impl<A: Allocator + Clone> Ord for LocalString<'_, A> {
     fn cmp(&self, other: &Self) -> Ordering {

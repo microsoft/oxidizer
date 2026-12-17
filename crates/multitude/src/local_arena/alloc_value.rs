@@ -649,12 +649,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // SAFETY: `alloc_smart_prefixed_with_raw` returns a thin pointer to a
         // freshly-written `T` whose allocation prefix holds a strong count of 1 and
         // whose hosting chunk it took a `+1` on; the pointer lies in the chunk's
-        // first tile. That is exactly `S::adopt`'s contract.
+        // first tile. That is exactly `LocalRc::from_raw`'s contract.
         Ok(unsafe { LocalRc::from_raw(payload) })
     }
 
     /// Raw scalar smart allocation returning the thin payload pointer (before
-    /// adoption). Split out so the single `S::adopt` lives in
+    /// adoption). Split out so the single `LocalRc::from_raw` call lives in
     /// [`Self::impl_alloc_smart_prefixed_with`].
     #[inline(always)]
     fn alloc_smart_prefixed_with_raw<T, F: FnOnce() -> T>(&self, f: F) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {
@@ -696,7 +696,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
         if self.rejects_smart_ptr_align(mem::align_of::<T>()) {
             return Err(AllocError::ALIGNMENT_TOO_LARGE);
         }
-        let mut refilled = false;
         loop {
             // A non-drop ZST allocation does not advance the bump cursor
             // (`try_alloc(0, _)` is a no-op), so back-to-back handouts would
@@ -705,10 +704,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
             // chunk to its capacity.
             // #[gamma::skip(literal.int_increment, reason = "An adjacent extra tag byte still advances the cursor once and preserves the zero-sized owner contract")]
             let can_reserve_payload = const { mem::size_of::<T>() != 0 } || self.current().try_alloc(1, 1).is_some();
-            debug_assert!(
-                !refilled || can_reserve_payload,
-                "a refill for a zero-sized smart owner did not provide space for its payload tag"
-            );
             if can_reserve_payload && let Some(reservation) = self.try_reserve_shared::<T>() {
                 return Ok(initialize_smart_slot(reservation, f));
             }
@@ -721,8 +716,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
                 }
                 // #[gamma::skip(expr.decrement, expr.increment, reason = "Adjacent conservative tag hints preserve the refill needed for a zero-sized owner")]
                 self.refill(hint)?;
-                // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, reason = "Debug-only progress tracking flag read solely by debug_assert! to detect infinite refill loops")]
-                refilled = true;
                 continue;
             }
             let wcp = worst_case_payload::<T>();
@@ -733,8 +726,6 @@ impl<A: Allocator + Clone> LocalArena<A> {
             }
             // #[gamma::skip(expr.decrement, expr.increment, reason = "The normal refill hint is a conservative placement request, so adjacent values preserve the allocation result.")]
             self.refill(wcp)?;
-            // #[gamma::skip(stmt.delete_assign, assign_value.default, literal.bool_flip, reason = "Debug-only progress tracking flag read solely by debug_assert! to detect infinite refill loops")]
-            refilled = true;
         }
     }
 

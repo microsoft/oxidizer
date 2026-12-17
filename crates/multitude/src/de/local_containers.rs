@@ -13,15 +13,15 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::cmp::Reverse;
+use core::fmt;
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
-use core::{fmt, ptr};
 
 use allocator_api2::alloc::Allocator;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, EnumAccess, Error as _, MapAccess, SeqAccess, VariantAccess, Visitor};
 
 use crate::LocalArena;
+use crate::de::containers::InitGuard;
 use crate::de::{LocalDeserializeIn, LocalDeserializeInSeed};
 
 const fn overlong_array_length(length: usize) -> usize {
@@ -336,62 +336,6 @@ where
         struct ArrayVisitor<'de, T, A: Allocator + Clone, const N: usize> {
             arena: &'de LocalArena<A>,
             marker: PhantomData<fn() -> T>,
-        }
-
-        /// Owns the initialized prefix of fixed array storage during decoding.
-        struct InitGuard<T, const N: usize> {
-            /// Backing slots whose initialized prefix is owned by this guard.
-            values: [MaybeUninit<T>; N],
-            /// Length of the initialized prefix and the next append index.
-            initialized: usize,
-        }
-
-        impl<T, const N: usize> InitGuard<T, N> {
-            const fn new() -> Self {
-                Self {
-                    values: [const { MaybeUninit::uninit() }; N],
-                    initialized: 0,
-                }
-            }
-
-            const fn is_full(&self) -> bool {
-                self.initialized == N
-            }
-
-            const fn len(&self) -> usize {
-                self.initialized
-            }
-
-            fn append(&mut self, value: T) {
-                self.values[self.initialized].write(value);
-                self.initialized += 1;
-            }
-
-            fn finish(mut self) -> [T; N] {
-                assert_eq!(
-                    self.initialized, N,
-                    "the array visitor reaches finish only after filling every slot"
-                );
-                let values = (&raw const self.values).cast::<[T; N]>();
-                // Disarm the guard before the returned array takes ownership.
-                // The guard must not drop copied elements after `finish` transfers
-                // exclusive ownership to the caller.
-                self.initialized = 0;
-                // SAFETY: The fullness check and append protocol initialized every
-                // element. `MaybeUninit<T>` has the layout required by the array cast.
-                unsafe { values.read() }
-            }
-        }
-
-        impl<T, const N: usize> Drop for InitGuard<T, N> {
-            fn drop(&mut self) {
-                let initialized = ptr::slice_from_raw_parts_mut(self.values.as_mut_ptr().cast::<T>(), self.initialized);
-                // SAFETY: `MaybeUninit<T>` has the same size and alignment as
-                // `T`, so the cast preserves the array element layout. Only
-                // the prefix counted by `initialized` was written.
-                // Slice drop glue continues dropping later elements if one panics.
-                unsafe { ptr::drop_in_place(initialized) };
-            }
         }
 
         impl<'de, T, A, const N: usize> Visitor<'de> for ArrayVisitor<'de, T, A, N>

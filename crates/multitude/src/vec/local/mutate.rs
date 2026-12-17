@@ -593,8 +593,8 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails, the data alignment is at least
-    /// 32 KiB, or the required capacity cannot be represented. Use
+    /// Panics if the backing allocator fails or the required capacity cannot
+    /// be represented. Use
     /// [`Self::try_reserve_exact`] for a fallible variant.
     /// ```
     /// use multitude::LocalArena;
@@ -612,10 +612,9 @@ impl<T, A: Allocator + Clone> LocalVec<'_, T, A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails, the data
-    /// alignment is at least 32 KiB, or the required capacity cannot be
-    /// represented. Use [`AllocError::is_capacity_overflow`] to distinguish
-    /// that last case.
+    /// Returns [`AllocError`] if the backing allocator fails or the required
+    /// capacity cannot be represented. Use
+    /// [`AllocError::is_capacity_overflow`] to distinguish that last case.
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
     /// use multitude::LocalArena;

@@ -882,6 +882,91 @@ fn alloc_slice_clone_refills_normal_chunk_and_retries() {
     assert_eq!(&*cloned, &source);
 }
 
+/// Fills the current 4 KiB-class chunk with dropped owners.
+///
+/// The class total includes the chunk header. Recovering the 64 KiB-aligned
+/// base from the probe lets the test consume the remaining payload without
+/// depending on that private header size.
+fn exhaust_current_box_chunk(arena: &LocalArena<ReentrantZstAllocator>) {
+    // 3000 bytes leaves space in a 4096-byte class after the private header.
+    let probe = arena.alloc_box([0_u8; 3000]);
+    let probe_end = probe.as_ptr().addr() + 3000;
+    let chunk_base = probe.as_ptr().addr() & !(65_536 - 1);
+    // Chunks in this test use the 4096-byte class selected by `with_capacity`.
+    let remaining = chunk_base + 4096 - probe_end;
+    drop(probe);
+
+    // A ZST smart owner reserves its tag before probing a payload pointer, so
+    // leave one byte for a sized owner to consume without a final refill.
+    for _ in 1..remaining {
+        drop(arena.alloc_box(()));
+    }
+    if remaining != 0 {
+        drop(arena.alloc_box(0_u8));
+    }
+}
+
+/// Gives a deallocator one reentrant ZST-fill allocation through a live arena.
+#[derive(Clone)]
+struct ReentrantZstAllocator {
+    state: Rc<RefCell<ReentrantZstState>>,
+}
+
+/// Controls the single callback and records that it completed.
+struct ReentrantZstState {
+    arena: *const LocalArena<ReentrantZstAllocator>,
+    armed: bool,
+    reentered: bool,
+}
+
+// SAFETY: allocation and deallocation forward unchanged to `Global`. The
+// callback re-enters only through the live arena pointer installed by the test.
+unsafe impl Allocator for ReentrantZstAllocator {
+    fn allocate(&self, layout: Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, layout: Layout) {
+        // SAFETY: `ptr` and `layout` satisfy the forwarding allocator contract.
+        unsafe { Global.deallocate(ptr, layout) };
+        let arena = {
+            let mut state = self.state.borrow_mut();
+            if !state.armed {
+                return;
+            }
+            state.armed = false;
+            state.reentered = true;
+            state.arena
+        };
+        // SAFETY: the test installs the pointer while `arena` remains live.
+        let arena = unsafe { &*arena };
+        exhaust_current_box_chunk(arena);
+    }
+}
+
+#[test]
+fn reentrant_deallocator_can_exhaust_new_chunk_during_zst_box_refill() {
+    let allocator = ReentrantZstAllocator {
+        state: Rc::new(RefCell::new(ReentrantZstState {
+            arena: core::ptr::null(),
+            armed: false,
+            reentered: false,
+        })),
+    };
+    let arena = LocalArena::builder_in(allocator.clone())
+        .with_capacity(4096)
+        .max_normal_alloc(4096)
+        .build();
+    allocator.state.borrow_mut().arena = &raw const arena;
+    exhaust_current_box_chunk(&arena);
+    allocator.state.borrow_mut().armed = true;
+
+    let value = arena.try_alloc_box(()).unwrap();
+
+    assert_eq!(core::mem::size_of_val(&*value), 0);
+    assert!(allocator.state.borrow().reentered);
+}
+
 /// Gives a deallocator one reentrant allocation through a live local arena.
 #[derive(Clone)]
 struct ReentrantSliceAllocator {

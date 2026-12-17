@@ -57,7 +57,6 @@
 
 mod str_impls;
 mod string;
-mod string_common;
 
 #[cfg(any(test, feature = "utf16"))]
 mod utf16_str_impls;

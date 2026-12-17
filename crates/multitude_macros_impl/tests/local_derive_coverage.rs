@@ -115,6 +115,32 @@ fn local_internal_enum_generates_unit_and_named_payload_decoders() {
     assert_contains(&output, quote! { decode_custom_unit(deserializer) });
 }
 
+#[test]
+fn local_internal_enum_generates_skipped_singleton_unit_decoder() {
+    let output = local_expansion(
+        r#"
+        #[serde(tag = "kind", deny_unknown_fields)]
+        enum Input {
+            Skipped(#[serde(skip)] u32),
+            CustomSkipped(#[serde(skip, default = "make_default")] u32),
+        }
+        "#,
+    );
+
+    assert_occurrences(
+        &output,
+        quote! {
+            ::multitude::de::__local_private::LocalTaggedContent::into_internally_tagged_unit::<__D::Error>(
+                __payload,
+                true,
+            )?
+        },
+        2,
+    );
+    assert_contains(&output, quote! { Input::Skipped(::core::default::Default::default()) });
+    assert_contains(&output, quote! { Input::CustomSkipped(make_default()) });
+}
+
 fn local_adjacent_enum_expansion() -> TokenStream {
     local_expansion(
         r#"

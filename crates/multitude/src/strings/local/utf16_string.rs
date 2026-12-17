@@ -20,7 +20,7 @@ use widestring::Utf16Str;
 
 use crate::arena::ExpectAlloc;
 use crate::strings::Utf16Str as ArenaUtf16Str;
-use crate::strings::local::string_common::{impl_arena_string_common, normalize_range};
+use crate::strings::string_common::{impl_arena_string_common, normalize_range};
 use crate::vec::{LocalFromIteratorIn, LocalVec};
 use crate::{AllocError, LocalArena, LocalBox, LocalFromIn, LocalRc};
 
@@ -1224,7 +1224,7 @@ impl<A: Allocator + Clone> PartialEq for LocalUtf16String<'_, A> {
     }
 }
 
-impl_arena_string_common!(LocalUtf16String, u16, "UTF-16 code units (`u16` elements)");
+impl_arena_string_common!(LocalUtf16String, "UTF-16 code units (`u16` elements)", LocalArena, LocalVec);
 
 impl<A: Allocator + Clone> Ord for LocalUtf16String<'_, A> {
     fn cmp(&self, other: &Self) -> Ordering {

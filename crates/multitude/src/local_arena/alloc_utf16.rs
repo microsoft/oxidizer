@@ -400,7 +400,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     }
 
     /// Raw UTF-8→UTF-16 transcode returning the thin `u16` payload pointer
-    /// (before adoption). Split out so the single `S::adopt` lives in
+    /// (before adoption). Split out so the single `LocalRc::from_raw` call
+    /// lives in
     /// [`Self::impl_alloc_utf16_prefixed_from_str_rc`].
     #[inline]
     fn alloc_utf16_prefixed_from_str_raw(&self, s: &str) -> Result<crate::internal::thin_dst::LocalPayload<A>, AllocError> {

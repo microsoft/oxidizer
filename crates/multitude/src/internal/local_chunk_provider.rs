@@ -10,7 +10,6 @@
 
 use alloc::rc::{Rc, Weak};
 use core::cell::Cell;
-use core::mem;
 use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
@@ -18,8 +17,8 @@ use allocator_api2::alloc::Allocator;
 use crate::AllocError;
 use crate::internal::chunk::ChunkAcquisition;
 use crate::internal::chunk_alloc::ReservationGuard;
-use crate::internal::chunk_provider::ChunkProviderConfig;
-use crate::internal::constants::{MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, SizeClass};
+use crate::internal::chunk_provider::{ChunkProviderConfig, is_cacheable_size, round_up_to_word_align};
+use crate::internal::constants::{MAX_CHUNK_BYTES, SizeClass};
 use crate::internal::local_chunk::LocalChunk;
 
 /// Allocates, budgets, and caches chunks for one local arena.
@@ -146,11 +145,7 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
 
     /// Acquires an oversized chunk without using the cache.
     pub(crate) fn acquire_oversized(&self, min_payload: usize) -> Result<NonNull<LocalChunk<A>>, AllocError> {
-        let mask = mem::align_of::<usize>() - 1;
-        let payload = min_payload
-            .checked_add(mask)
-            .map(|value| value & !mask)
-            .ok_or(AllocError::CAPACITY_OVERFLOW)?;
+        let payload = round_up_to_word_align(min_payload)?;
         // Valid slice-shaped requests cannot make this bounded rounded footprint overflow.
         // #[gamma::skip(try.propagate_to_unwrap, reason = "All reachable oversized requests fit in a valid allocation layout after the explicit rounding overflow check.")]
         let footprint = LocalChunk::<A>::footprint(payload)?;
@@ -201,7 +196,7 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
             }
         }
         // #[gamma::skip(logical.or_remove_right, reason = "Every reachable non-one-shot chunk comes from a cacheable size class, so the physical-size check cannot change its release route.")]
-        if unsafe { chunk.as_ref() }.is_one_shot() || !cacheable(total) || total < SizeClass::new(self.cache_class.get()).bytes() {
+        if unsafe { chunk.as_ref() }.is_one_shot() || !is_cacheable_size(total) || total < SizeClass::new(self.cache_class.get()).bytes() {
             let refund = ReservationGuard::new(|| self.release_bytes(total));
             // SAFETY: the chunk is uniquely owned at zero references.
             unsafe { LocalChunk::destroy(chunk) };
@@ -304,13 +299,10 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
 
     fn advance_cache_floor(&self, class: SizeClass) {
         self.cache_class.set(class.raw());
-        let mut completed_without_progress = false;
+        #[cfg(debug_assertions)]
+        // #[gamma::skip(literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating passes")]
+        let mut repeat_passes = 0_usize;
         loop {
-            debug_assert!(
-                !completed_without_progress,
-                "a completed cache-floor pass must exit when it evicted nothing"
-            );
-            let mut destroyed = false;
             let mut evicted = false;
             let mut survivors = ptr::null_mut();
             while let Some((chunk, total)) = self.take_cache_head() {
@@ -332,7 +324,6 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
                         outstanding_before - total,
                         "evicted local chunk must refund its complete backing footprint"
                     );
-                    destroyed = true;
                     evicted = true;
                 }
             }
@@ -358,21 +349,22 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
 
             // A deallocation callback can raise the floor while survivors are
             // detached. Restoring them does not recheck that new floor.
-            debug_assert_eq!(
-                destroyed, evicted,
-                "a repeated cache-floor pass requires an eviction in the previous pass"
-            );
-            if !destroyed {
-                debug_assert!(!evicted, "an eviction requires another cache-floor pass");
-                completed_without_progress = true;
+            if !evicted {
                 break;
             }
-            debug_assert!(evicted, "cache-floor continuation must make progress");
+            #[cfg(debug_assertions)]
+            {
+                // #[gamma::skip(assign.add_to_sub, stmt.delete_assign, literal.int_decrement, literal.int_increment, reason = "Debug-only loop-progress counter read solely by debug_assert! to detect non-terminating passes")]
+                repeat_passes += 1;
+                // Bound repeat passes in debug builds so a non-terminating
+                // loop fails deterministically rather than hanging. The cap
+                // exceeds the total number of distinct chunk size classes.
+                debug_assert!(
+                    repeat_passes <= 32,
+                    "cache-floor advancement exceeded maximum repeat passes without converging"
+                );
+            }
         }
-        debug_assert!(
-            completed_without_progress,
-            "cache-floor advancement must finish after a pass with no eviction"
-        );
     }
 
     fn pop(&self, class: SizeClass) -> Option<NonNull<LocalChunk<A>>> {
@@ -536,24 +528,17 @@ impl<A: Allocator + Clone> Drop for LocalChunkProvider<A> {
     }
 }
 
-// Every caller supplies a normal chunk from a cacheable size class.
-// #[gamma::skip(fn_value.bool_true, reason = "All normal footprints supplied here satisfy the cacheable range and power-of-two checks, while one-shot chunks bypass this helper.")]
-fn cacheable(total: usize) -> bool {
-    // Every caller receives a legal chunk footprint: normal chunks use a
-    // bounded power-of-two class, while one-shot chunks are routed separately.
-    // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, range.inclusive_to_exclusive, reason = "All normal footprints supplied here satisfy both range and power-of-two conditions, while one-shot chunks bypass the cache before this check.")]
-    (MIN_CHUNK_BYTES..=MAX_CHUNK_BYTES).contains(&total) && total.is_power_of_two()
-}
-
 #[cfg(test)]
 mod tests {
     use core::alloc::Layout;
     use core::cell::RefCell;
+    use core::mem;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use allocator_api2::alloc::{AllocError, Global};
 
     use super::*;
+    use crate::internal::constants::MIN_CHUNK_BYTES;
 
     #[test]
     fn reserve_bytes_rejects_checked_add_overflow() {
@@ -821,5 +806,52 @@ mod tests {
         assert_reentrant_acquire_survives(|provider| {
             provider.advance_cache_floor(SizeClass::new(1));
         });
+    }
+
+    #[test]
+    fn cache_floor_evicts_detached_survivor_after_reentrant_floor_raise() {
+        let allocator = ReentrantAllocator {
+            state: Rc::new(RefCell::new(ReentrantState {
+                provider: ptr::null(),
+                armed: false,
+                acquired: None,
+            })),
+        };
+        let state = Rc::clone(&allocator.state);
+        let provider = LocalChunkProvider::new(allocator, ChunkProviderConfig::default());
+        state.borrow_mut().provider = Rc::as_ptr(&provider);
+
+        // Push the smaller chunk first and the larger chunk second so the
+        // larger chunk is detached into `survivors` before the smaller chunk's
+        // deallocation callback raises the cache floor to SizeClass(2).
+        let smaller = provider.allocate_fresh(SizeClass::ZERO).unwrap();
+        // SAFETY: the test owns the freshly acquired chunk reference.
+        unsafe {
+            assert!(LocalChunk::dec_ref(smaller));
+            provider.release(smaller);
+        }
+        let larger = provider.allocate_fresh(SizeClass::new(1)).unwrap();
+        // SAFETY: the test owns the freshly acquired chunk reference.
+        unsafe {
+            assert!(LocalChunk::dec_ref(larger));
+            provider.release(larger);
+        }
+        state.borrow_mut().armed = true;
+
+        provider.advance_cache_floor(SizeClass::new(1));
+        assert_eq!(provider.cached_chunks(), 0);
+
+        let acquired = provider
+            .allocator
+            .state
+            .borrow_mut()
+            .acquired
+            .take()
+            .expect("deallocator callback acquired the second chunk");
+        // SAFETY: the callback transferred the acquired +1 reference to this test.
+        unsafe {
+            assert!(LocalChunk::dec_ref(acquired));
+            provider.release(acquired);
+        }
     }
 }

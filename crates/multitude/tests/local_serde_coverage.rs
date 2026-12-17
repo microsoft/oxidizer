@@ -2046,6 +2046,50 @@ fn local_tagged_json_map_keys_support_newtype_option_and_enum_wrappers() {
     );
 }
 
+#[cfg(feature = "serde_json")]
+#[test]
+fn local_internally_tagged_newtype_with_only_skipped_field_decodes_as_unit() {
+    fn skipped_default() -> u8 {
+        7
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(tag = "kind")]
+    enum Tagged {
+        Default(#[serde(skip)] u8),
+        Custom(#[serde(skip, default = "skipped_default")] u8),
+        Value { value: u8 },
+    }
+
+    let arena = LocalArena::new();
+    assert_eq!(
+        arena.deserialize_json::<Tagged, _>(r#"{"kind":"Default"}"#).unwrap(),
+        Tagged::Default(0)
+    );
+    assert_eq!(
+        arena.deserialize_json::<Tagged, _>(r#"{"kind":"Custom"}"#).unwrap(),
+        Tagged::Custom(7)
+    );
+}
+
+#[cfg(feature = "serde_json")]
+#[test]
+fn local_internally_tagged_skipped_newtype_honors_deny_unknown_fields() {
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    enum Tagged {
+        Skipped(#[serde(skip)] u8),
+        Value { value: u8 },
+    }
+
+    let arena = LocalArena::new();
+    assert_eq!(
+        arena.deserialize_json::<Tagged, _>(r#"{"kind":"Skipped"}"#).unwrap(),
+        Tagged::Skipped(0)
+    );
+    assert!(arena.deserialize_json::<Tagged, _>(r#"{"kind":"Skipped","extra":1}"#).is_err());
+}
+
 #[cfg(feature = "utf16")]
 #[test]
 fn local_utf16_adapters_cover_all_string_callbacks() {

@@ -344,7 +344,8 @@ impl<A: Allocator + Clone> LocalArena<A> {
     }
 
     /// Raw DST smart allocation returning the thin payload pointer (before
-    /// adoption). Split out so the single `S::adopt` lives in
+    /// adoption). Split out so the single `LocalRc::from_raw_with_metadata`
+    /// call lives in
     /// [`Self::impl_alloc_dst_smart`].
     ///
     /// # Safety

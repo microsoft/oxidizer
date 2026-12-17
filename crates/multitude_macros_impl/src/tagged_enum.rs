@@ -37,6 +37,11 @@ fn tagged_variant_decode(
     let fields = fields_info(&info.variant.fields, info.attrs.rename_all.or(container.rename_all_fields))?;
     let mut definitions = TokenStream2::new();
     let custom_variant_seed = custom_variant_seed_definition(input, info, index, root, target, de, arena, bounded, helper, visitor, names);
+    let has_unit_payload = matches!(info.variant.fields, Fields::Unit)
+        || matches!(
+            &info.variant.fields,
+            Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 && fields[0].attrs.skip
+        );
 
     // The adjacent path supplies a deserializer for present and absent content
     // alike. The internal-unit path instead inspects raw captured content.
@@ -65,7 +70,7 @@ fn tagged_variant_decode(
                 quote!(__payload),
             )
         }
-    } else if internally_tagged && matches!(info.variant.fields, Fields::Unit) && custom_variant_seed.is_none() {
+    } else if internally_tagged && has_unit_payload && custom_variant_seed.is_none() {
         (TokenStream2::new(), quote!(__payload))
     } else {
         (TokenStream2::new(), quote!(__payload.into_deserializer::<__D::Error>()))
@@ -120,28 +125,39 @@ fn tagged_variant_decode(
                 }
             }
             Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 && fields[0].attrs.skip => {
-                let payload_visitor = format_ident!("__MultitudeVisitorFor{enum_name}Variant{index}");
                 let default = default_expr(&fields[0], quote!(__D::Error), names);
-                definitions.extend(unit_visitor(
-                    input,
-                    quote!(#enum_name::#variant(#default)),
-                    container,
-                    root,
-                    target,
-                    de,
-                    arena,
-                    bounded,
-                    helper,
-                    &payload_visitor,
-                    names,
-                    false,
-                ));
-                quote! {
-                    #serde::Deserializer::deserialize_unit_struct(
-                        #payload,
-                        stringify!(#variant),
-                        #payload_visitor { arena, marker: ::core::marker::PhantomData },
-                    )
+                if internally_tagged {
+                    let deny_unknown = container.deny_unknown_fields;
+                    quote! {
+                        #root::LocalTaggedContent::into_internally_tagged_unit::<__D::Error>(
+                            #payload,
+                            #deny_unknown,
+                        )?;
+                        ::core::result::Result::Ok(#enum_name::#variant(#default))
+                    }
+                } else {
+                    let payload_visitor = format_ident!("__MultitudeVisitorFor{enum_name}Variant{index}");
+                    definitions.extend(unit_visitor(
+                        input,
+                        quote!(#enum_name::#variant(#default)),
+                        container,
+                        root,
+                        target,
+                        de,
+                        arena,
+                        bounded,
+                        helper,
+                        &payload_visitor,
+                        names,
+                        untagged,
+                    ));
+                    quote! {
+                        #serde::Deserializer::deserialize_unit_struct(
+                            #payload,
+                            stringify!(#variant),
+                            #payload_visitor { arena, marker: ::core::marker::PhantomData },
+                        )
+                    }
                 }
             }
             Fields::Unnamed(fields_decl) if fields_decl.unnamed.len() == 1 => {
