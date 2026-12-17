@@ -226,7 +226,8 @@ has a base and a list of changes:
 
 The changes apply in the sequence that you add them. On Windows, variable names
 are not case sensitive. Offspring compares them with a one-to-one Unicode
-uppercase mapping, so `ä_token` matches `Ä_TOKEN`.
+uppercase mapping, so `ä_token` matches `Ä_TOKEN` and `ᾀ_TOKEN` matches
+`ᾈ_TOKEN`, but `straße` does not match `STRASSE`.
 
 ## Stdin and secrets
 

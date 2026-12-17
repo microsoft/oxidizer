@@ -73,15 +73,20 @@ fn same_name(left: &OsStr, right: &OsStr, case_insensitive: bool) -> bool {
     }
 }
 
-/// Returns the uppercase form of `c` when it is one character, else `c`.
+/// Returns the one-character uppercase form of `c`, as Windows compares
+/// variable names.
 ///
-/// Windows compares variable names with a one-to-one uppercase mapping, so
-/// `ä` matches `Ä`, but `ß` does not match `SS`.
+/// Windows uses a one-to-one uppercase mapping, so `ä` matches `Ä`, but `ß`
+/// does not match `SS`. When the full uppercase form of `c` has more than one
+/// character, the first character of the lowercase form of `c` stands for it
+/// instead. This keeps `ß`
+/// apart from `SS`, and matches a letter such as `ᾈ` with its lowercase form
+/// `ᾀ`, which Windows uppercases to `ᾈ`.
 fn simple_uppercase(c: char) -> char {
     let mut upper = c.to_uppercase();
     match (upper.next(), upper.next()) {
         (Some(upper), None) => upper,
-        _ => c,
+        _ => c.to_lowercase().next().unwrap_or(c),
     }
 }
 
@@ -159,8 +164,15 @@ mod tests {
         let env = build(EnvBase::Inherit, &changes, &parent, true);
         // `ß` has no one-character uppercase form, so it matches only itself.
         assert_eq!(env, vec![var("STRASSE", "2")]);
+        assert!(!same_name(OsStr::new("ß"), OsStr::new("S"), true));
         // The Kelvin sign lowercases to `k`, but Windows compares uppercase forms.
         assert!(!same_name(OsStr::new("\u{212a}"), OsStr::new("k"), true));
+        // Windows uppercases `ᾀ` to `ᾈ`, although the full uppercase form of
+        // both is `ἈΙ`.
+        let parent = vec![var("\u{1f80}_TOKEN", "1"), var("\u{1f08}\u{399}_TOKEN", "2")];
+        let changes = [EnvChange::Remove("\u{1f88}_TOKEN".into())];
+        let env = build(EnvBase::Inherit, &changes, &parent, true);
+        assert_eq!(env, vec![var("\u{1f08}\u{399}_TOKEN", "2")]);
     }
 
     #[cfg(unix)]
