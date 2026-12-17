@@ -6,7 +6,9 @@
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::any::type_name;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::convert::Infallible;
+use std::io::Error as StdIoError;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,7 +17,7 @@ use std::time::Duration;
 use std::{error, fmt};
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
-use arty_io_host::{DriverHost, IoRuntime};
+use arty_io_host::{ContextError, DriverHost, IoRuntime};
 use observed::{Severity, Value};
 use observed_testing::{CapturedEvent, MockProcessor, TEST_ID, test_emitter};
 use thread_aware::{Thread, ThreadAware, ThreadBuilder};
@@ -82,7 +84,7 @@ impl IoContext for ReentrantContext {
     fn new((runtime, state): Self::ContextOptions) -> Self {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let host = runtime.driver_host(thread, Waker::noop().clone()).unwrap();
-        let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
+        let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
         Self { state }
     }
 
@@ -121,7 +123,7 @@ impl IoContext for SameTypeReentrantContext {
         self.state.roles.lock().unwrap().push((Kind::First, options.role()));
         let error = SAME_TYPE_RUNTIME.with_borrow(|runtime| {
             host(runtime.as_ref().unwrap())
-                .context::<Self>(Arc::clone(&self.state))
+                .context::<Self, Infallible>(|| Ok(Arc::clone(&self.state)))
                 .err()
                 .unwrap()
         });
@@ -152,7 +154,10 @@ impl IoContext for SameTypeContextReentrantContext {
     type Driver = TestDriver;
 
     fn new((runtime, state): Self::ContextOptions) -> Self {
-        let error = host(&runtime).context::<Self>((runtime.clone(), Arc::clone(&state))).err().unwrap();
+        let error = host(&runtime)
+            .context::<Self, Infallible>(|| Ok((runtime.clone(), Arc::clone(&state))))
+            .err()
+            .unwrap();
         state.nested_context_errors.lock().unwrap().push(error.to_string());
         Self { state }
     }
@@ -184,7 +189,7 @@ impl IoContext for HandledFailureContext {
     fn new((runtime, state): Self::ContextOptions) -> Self {
         state.fail_initialization.store(true, Ordering::SeqCst);
         let host = host(&runtime);
-        let _ = host.context::<Context<true>>(Arc::clone(&state));
+        let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state)));
         state.fail_initialization.store(false, Ordering::SeqCst);
         Self { state }
     }
@@ -255,7 +260,7 @@ impl fmt::Display for ReentrantFormatError {
         self.state.format_calls.fetch_add(1, Ordering::SeqCst);
         FORMAT_RUNTIME.with_borrow(|runtime| {
             let host = host(runtime.as_ref().expect("the formatter test installs its runtime"));
-            let _ = host.context::<Context<true>>(Arc::clone(&self.state)).unwrap();
+            let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&self.state))).unwrap();
         });
         f.write_str("formatting failed")
     }
@@ -462,14 +467,14 @@ fn secondary_cycle_failure_prevents_primary_but_allows_next_successful_cycle() {
     let host = host(&runtime);
     let primary = Arc::new(State::default());
     let secondary = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&primary)).unwrap();
-    let _ = host.context::<Context<true>>(Arc::clone(&secondary)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&primary))).unwrap();
+    let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&secondary))).unwrap();
     secondary.fail_cycle.store(true, Ordering::SeqCst);
     assert_eq!(host.execute_cycle(Duration::ZERO).unwrap_err().to_string(), "cycle failed");
     assert!(primary.cycles.lock().unwrap().is_empty());
     assert_eq!(*secondary.cycles.lock().unwrap(), [(Kind::Second, Duration::ZERO)]);
     secondary.fail_cycle.store(false, Ordering::SeqCst);
-    host.context::<Context<false>>(Arc::clone(&primary)).unwrap();
+    host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&primary))).unwrap();
     host.execute_cycle(Duration::ZERO).unwrap();
     assert_eq!(*primary.cycles.lock().unwrap(), [(Kind::First, Duration::ZERO)]);
     assert_eq!(secondary.cycles.lock().unwrap().len(), 2);
@@ -483,7 +488,7 @@ fn same_type_context_construction_reentry_returns_precise_error() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
-    host.context::<SameTypeContextReentrantContext>((runtime, Arc::clone(&state)))
+    host.context::<SameTypeContextReentrantContext, Infallible>(|| Ok((runtime, Arc::clone(&state))))
         .unwrap();
     assert_eq!(
         *state.nested_context_errors.lock().unwrap(),
@@ -506,12 +511,12 @@ fn first_context_is_primary_and_later_contexts_are_secondary() {
     let host = host(&runtime);
     let state = Arc::new(State::default());
 
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
-    let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
+    let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
 
     assert_eq!(
-        state.roles.lock().unwrap().iter().map(|(_, role)| *role).collect::<Vec<_>>(),
-        [DriverRole::Primary, DriverRole::Secondary]
+        state.roles.lock().unwrap().as_slice(),
+        [(Kind::First, DriverRole::Primary), (Kind::Second, DriverRole::Secondary)]
     );
 }
 
@@ -531,13 +536,13 @@ fn worker_local_drivers_are_created_lazily() {
     let second = host(&runtime);
     let state = Arc::new(State::default());
 
-    let _ = first.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = first.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert_eq!(state.roles.lock().unwrap().len(), 1);
 
-    let _ = first.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = first.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert_eq!(state.roles.lock().unwrap().len(), 1);
 
-    let _ = second.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = second.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert_eq!(state.roles.lock().unwrap().len(), 2);
     assert_eq!(state.context_calls.load(Ordering::SeqCst), 1);
 }
@@ -552,14 +557,14 @@ fn primary_presence_tracks_worker_local_initialization() {
     assert!(!first.has_primary());
     assert!(!second.has_primary());
 
-    let _ = first.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = first.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert!(first.has_primary());
     assert!(!second.has_primary());
 
-    let _ = second.context::<Context<true>>(Arc::clone(&state)).unwrap();
+    let _ = second.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert!(!second.has_primary());
 
-    let _ = second.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = second.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert!(second.has_primary());
 }
 
@@ -568,7 +573,9 @@ fn context_accepts_move_only_options() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
 
-    let _ = host.context::<MoveOnlyContext>(MoveOnlyOptions(Arc::clone(&state))).unwrap();
+    let _ = host
+        .context::<MoveOnlyContext, Infallible>(|| Ok(MoveOnlyOptions(Arc::clone(&state))))
+        .unwrap();
 
     assert_eq!(state.roles.lock().unwrap().as_slice(), [(Kind::First, DriverRole::Primary)]);
 }
@@ -585,7 +592,7 @@ fn worker_thread_identity_is_used_for_relocation_and_driver_creation() {
         move || {
             let thread = ThreadBuilder::default().build(std::thread::current().id());
             let host = runtime.driver_host(thread.clone(), Waker::noop().clone()).unwrap();
-            let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+            let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
             ready_tx.send((host.waker(), thread)).unwrap();
             release_rx.recv().unwrap();
             drop(host);
@@ -607,8 +614,8 @@ fn cycles_run_secondaries_before_primary_with_zero_secondary_wait() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
     let wait = Duration::from_millis(7);
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
-    let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
+    let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
 
     host.execute_cycle(wait).unwrap();
 
@@ -623,7 +630,7 @@ fn cycles_run_secondaries_before_primary_with_zero_secondary_wait() {
 fn cycle_failures_are_returned_to_the_runtime() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.fail_cycle.store(true, Ordering::SeqCst);
 
     let error = host.execute_cycle(Duration::ZERO).unwrap_err();
@@ -636,8 +643,8 @@ fn telemetry_reports_successful_driver_lifecycle_in_order() {
     let (runtime, processor) = telemetry_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
-    let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
+    let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
 
     drop(host);
 
@@ -670,7 +677,7 @@ fn telemetry_reports_failures_with_error_dimensions() {
     let (runtime, processor) = telemetry_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.fail_cycle.store(true, Ordering::SeqCst);
 
     let _ = host.execute_cycle(Duration::ZERO).unwrap_err();
@@ -700,7 +707,7 @@ fn telemetry_reports_initialization_and_shutdown_failures() {
     let state = Arc::new(State::default());
     state.fail_initialization.store(true, Ordering::SeqCst);
 
-    let Err(_error) = initialization_host.context::<Context<false>>(Arc::clone(&state)) else {
+    let Err(_error) = initialization_host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("driver initialization should fail");
     };
 
@@ -718,7 +725,7 @@ fn telemetry_reports_initialization_and_shutdown_failures() {
     let (runtime, shutdown_processor) = telemetry_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.fail_shutdown.store(true, Ordering::SeqCst);
 
     drop(host);
@@ -737,7 +744,7 @@ fn nested_cycle_execution_returns_an_error() {
     let host = Rc::new(host(&test_runtime()));
     let state = Arc::new(State::default());
     NESTED_CYCLE_HOST.with_borrow_mut(|installed| *installed = Some(Rc::downgrade(&host)));
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.reenter_cycle.store(true, Ordering::SeqCst);
 
     host.execute_cycle(Duration::ZERO).unwrap();
@@ -755,14 +762,14 @@ fn driver_initialization_failures_are_returned_to_the_runtime() {
     let state = Arc::new(State::default());
     state.fail_initialization.store(true, Ordering::SeqCst);
 
-    let Err(error) = host.context::<Context<false>>(Arc::clone(&state)) else {
+    let Err(error) = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("driver initialization should fail");
     };
 
     assert_eq!(error.to_string(), "initialization failed");
 
     state.fail_initialization.store(false, Ordering::SeqCst);
-    let Err(retry_error) = host.context::<Context<false>>(Arc::clone(&state)) else {
+    let Err(retry_error) = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("runtime failure should reject later retrievals");
     };
     assert_eq!(retry_error.to_string(), "initialization failed");
@@ -772,10 +779,10 @@ fn driver_initialization_failures_are_returned_to_the_runtime() {
 fn driver_initialization_failure_keeps_existing_drivers_until_host_drop() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.fail_initialization.store(true, Ordering::SeqCst);
 
-    let Err(error) = host.context::<Context<true>>(Arc::clone(&state)) else {
+    let Err(error) = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("driver initialization should fail");
     };
 
@@ -790,13 +797,13 @@ fn driver_initialization_failure_keeps_existing_drivers_until_host_drop() {
 fn panicking_driver_initialization_preserves_existing_drivers_for_shutdown() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.panic_initialization.store(true, Ordering::SeqCst);
 
     // Providers do not need to support initialization retries. Catch the panic
     // only to inspect shutdown.
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = host.context::<Context<true>>(Arc::clone(&state));
+        let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state)));
     }));
     assert_eq!(*panicked.unwrap_err().downcast::<&str>().unwrap(), "driver initialization panicked");
 
@@ -816,51 +823,50 @@ fn panicking_driver_initialization_preserves_existing_drivers_for_shutdown() {
 fn runtime_failure_rejects_cached_context_retrievals() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.fail_initialization.store(true, Ordering::SeqCst);
-    let Err(error) = host.context::<Context<true>>(Arc::clone(&state)) else {
+    let Err(error) = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("driver initialization should fail");
     };
     assert_eq!(error.to_string(), "initialization failed");
 
     state.fail_initialization.store(false, Ordering::SeqCst);
-    let Err(cached_error) = host.context::<Context<false>>(Arc::clone(&state)) else {
+    let Err(cached_error) = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("runtime failure should reject cached retrievals");
     };
     assert_eq!(cached_error.to_string(), "initialization failed");
 }
 
 #[test]
-fn failure_formatting_can_reenter_context_retrieval() {
+fn failure_formatting_stays_lazy_without_locking_the_runtime() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
-    FORMAT_RUNTIME.with_borrow_mut(|installed| *installed = Some(runtime));
-
-    let Err(_error) = host.context::<FormattingFailureContext>(Arc::clone(&state)) else {
+    let Err(_error) = host.context::<FormattingFailureContext, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("driver initialization should fail");
     };
-    FORMAT_RUNTIME.with_borrow_mut(Option::take);
 
-    assert_eq!(state.format_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(state.roles.lock().unwrap().last().unwrap().1, DriverRole::Secondary);
-    let Err(stored_error) = host.context::<Context<false>>(Arc::clone(&state)) else {
+    assert_eq!(state.format_calls.load(Ordering::SeqCst), 0);
+    assert!(state.roles.lock().unwrap().is_empty());
+    let Err(stored_error) = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))) else {
         panic!("runtime failure should reject later retrievals");
     };
-    assert_eq!(stored_error.to_string(), "formatting failed");
+    let source = error::Error::source(&stored_error).unwrap().source().unwrap().source().unwrap();
+    assert!(source.is::<ReentrantFormatError>());
+    assert_eq!(state.format_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn context_construction_panics_preserve_existing_drivers_for_shutdown() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     state.panic_context.store(true, Ordering::SeqCst);
 
     // Providers do not need to support initialization retries. Catch the panic
     // only to inspect shutdown.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = host.context::<Context<true>>(Arc::clone(&state));
+        let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state)));
     }));
     assert_eq!(*result.unwrap_err().downcast::<&str>().unwrap(), "context construction failed");
 
@@ -879,12 +885,111 @@ fn context_construction_can_reenter_the_runtime_registry() {
     let host = host(&runtime);
     let state = Arc::new(State::default());
 
-    let _ = host.context::<ReentrantContext>((runtime, Arc::clone(&state))).unwrap();
+    let _ = host
+        .context::<ReentrantContext, Infallible>(|| Ok((runtime, Arc::clone(&state))))
+        .unwrap();
 
+    // Publication, not the start of initialization, assigns the primary role.
     assert_eq!(
-        state.roles.lock().unwrap().iter().map(|(_, role)| *role).collect::<Vec<_>>(),
-        [DriverRole::Secondary, DriverRole::Primary]
+        state.roles.lock().unwrap().as_slice(),
+        [(Kind::Second, DriverRole::Primary), (Kind::First, DriverRole::Secondary)]
     );
+}
+
+#[test]
+fn options_failure_does_not_poison_runtime_or_claim_primary() {
+    let runtime = test_runtime();
+    let host = host(&runtime);
+    let failed = Arc::new(State::default());
+    let next = Arc::new(State::default());
+    let provider_calls = Cell::new(false);
+
+    let Err(error) = host.context::<Context<false>, StdIoError>(|| Err(StdIoError::other("options failed"))) else {
+        panic!("the options provider must fail");
+    };
+    assert!(matches!(error, ContextError::Options(_)));
+    host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&next))).unwrap();
+    let retry = host
+        .context::<Context<false>, Infallible>({
+            let provider_calls = &provider_calls;
+            let failed = Arc::clone(&failed);
+            move || {
+                provider_calls.set(true);
+                Ok(failed)
+            }
+        })
+        .err()
+        .unwrap();
+    assert!(matches!(retry, ContextError::Unavailable));
+
+    assert_eq!(next.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
+    assert!(failed.roles.lock().unwrap().is_empty());
+    assert!(!provider_calls.get());
+}
+
+#[test]
+fn nested_lookup_returns_unavailable_without_running_options_provider() {
+    let runtime = test_runtime();
+    let host = host(&runtime);
+    let failed = Arc::new(State::default());
+    let primary = Arc::new(State::default());
+    let provider_calls = Cell::new(false);
+
+    let error = host
+        .context::<Context<false>, StdIoError>(|| Err(StdIoError::other("options failed")))
+        .err()
+        .unwrap();
+    assert!(matches!(error, ContextError::Options(_)));
+
+    let resolved = host
+        // An unavailable registered type is rejected before its nested provider can run.
+        .context::<Context<true>, Infallible>(|| {
+            let nested = host
+                .context::<Context<false>, Infallible>({
+                    let provider_calls = &provider_calls;
+                    let failed = Arc::clone(&failed);
+                    move || {
+                        provider_calls.set(true);
+                        Ok(failed)
+                    }
+                })
+                .err()
+                .unwrap();
+            assert!(matches!(nested, ContextError::Unavailable));
+            Ok(Arc::clone(&primary))
+        })
+        .unwrap();
+    drop(resolved);
+
+    assert!(!provider_calls.get());
+    assert_eq!(primary.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
+}
+
+#[test]
+fn nested_lookup_of_unregistered_type_reports_initialization_conflict() {
+    let host = host(&test_runtime());
+    let outer = Arc::new(State::default());
+    let nested = Arc::new(State::default());
+    let provider_calls = Cell::new(false);
+
+    let resolved = host
+        // An unregistered nested type still needs initialization, which the host rejects.
+        .context::<Context<false>, Infallible>(|| {
+            let error = host
+                .context::<Context<true>, Infallible>(|| {
+                    provider_calls.set(true);
+                    Ok(Arc::clone(&nested))
+                })
+                .err()
+                .unwrap();
+            assert!(matches!(error, ContextError::Driver(_)));
+            // The outer provider handles the error, so outer initialization can succeed.
+            Ok(Arc::clone(&outer))
+        })
+        .unwrap();
+    drop(resolved);
+
+    assert!(!provider_calls.get());
 }
 
 #[test]
@@ -894,7 +999,9 @@ fn same_type_retrieval_through_another_host_rejects_reentrant_initialization() {
     let state = Arc::new(State::default());
     SAME_TYPE_RUNTIME.with_borrow_mut(|installed| *installed = Some(runtime));
 
-    let _ = host.context::<SameTypeReentrantContext>(Arc::clone(&state)).unwrap();
+    let _ = host
+        .context::<SameTypeReentrantContext, Infallible>(|| Ok(Arc::clone(&state)))
+        .unwrap();
     SAME_TYPE_RUNTIME.with_borrow_mut(Option::take);
 
     assert_eq!(
@@ -910,7 +1017,7 @@ fn same_type_retrieval_during_context_construction_rejects_reentrant_initializat
     let state = Arc::new(State::default());
 
     let _ = host
-        .context::<SameTypeContextReentrantContext>((runtime, Arc::clone(&state)))
+        .context::<SameTypeContextReentrantContext, Infallible>(|| Ok((runtime, Arc::clone(&state))))
         .unwrap();
 
     assert_eq!(
@@ -920,20 +1027,22 @@ fn same_type_retrieval_during_context_construction_rejects_reentrant_initializat
 }
 
 #[test]
-fn handled_inner_failure_rejects_outer_retrieval_and_keeps_driver_until_drop() {
+fn handled_inner_failure_rejects_outer_retrieval_without_creating_driver() {
     let runtime = test_runtime();
     let host = host(&runtime);
     let state = Arc::new(State::default());
 
-    let Err(error) = host.context::<HandledFailureContext>((runtime, Arc::clone(&state))) else {
+    let Err(error) = host.context::<HandledFailureContext, Infallible>(|| Ok((runtime, Arc::clone(&state)))) else {
         panic!("the outer retrieval should observe the runtime failure");
     };
     assert_eq!(error.to_string(), "initialization failed");
     assert_eq!(state.shutdowns.load(Ordering::SeqCst), 0);
+    assert_eq!(state.roles.lock().unwrap().as_slice(), [(Kind::Second, DriverRole::Primary)]);
 
+    // No outer driver should be cached after the absorbed inner failure.
     drop(host);
 
-    assert_eq!(state.shutdowns.load(Ordering::SeqCst), 1);
+    assert_eq!(state.shutdowns.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -948,7 +1057,7 @@ fn interrupt_waker_tracks_primary_and_is_safe_after_drop() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
     let interrupt = host.waker();
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     assert!(format!("{host:?}").starts_with("DriverHost { thread: "));
 
     interrupt.wake_by_ref();
@@ -973,7 +1082,7 @@ fn dropping_the_primary_waker_can_reenter_the_host_interrupt() {
         dropped: Arc::clone(&dropped),
     }));
     *state.driver_waker.lock().unwrap() = Some(driver_waker);
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
 
     drop(host);
 
@@ -988,7 +1097,7 @@ fn waking_the_primary_does_not_clone_the_provider_waker() {
     let cloned = Arc::new(AtomicBool::new(false));
     let driver_waker = clone_host_waker(host.waker(), Arc::clone(&cloned));
     *state.driver_waker.lock().unwrap() = Some(driver_waker);
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
 
     host.waker().wake_by_ref();
 
@@ -1000,8 +1109,8 @@ fn drop_attempts_every_driver_after_shutdown_errors() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
     state.fail_shutdown.store(true, Ordering::SeqCst);
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
-    let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
+    let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
 
     drop(host);
 
@@ -1013,8 +1122,8 @@ fn drop_attempts_every_driver_after_shutdown_errors() {
 fn shutdown_panics_propagate_without_skipping_the_panicking_driver() {
     let host = host(&test_runtime());
     let state = Arc::new(State::default());
-    let _ = host.context::<Context<false>>(Arc::clone(&state)).unwrap();
-    let _ = host.context::<Context<true>>(Arc::clone(&state)).unwrap();
+    let _ = host.context::<Context<false>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
+    let _ = host.context::<Context<true>, Infallible>(|| Ok(Arc::clone(&state))).unwrap();
     *state.panic_shutdown.lock().unwrap() = Some(Kind::Second);
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(host)));

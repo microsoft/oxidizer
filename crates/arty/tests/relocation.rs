@@ -10,7 +10,7 @@ mod support;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Waker;
-use std::thread::{self, ThreadId};
+use std::thread::{self, ThreadId, current};
 
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{Context, Scheduler};
@@ -501,10 +501,14 @@ fn relocated_context_initializes_io_on_the_destination_worker() {
                 let scheduler = relocated.scheduler().clone();
                 scheduler
                     .spawn({
-                        let options = RelocationIoOptions(initialized);
                         async move |_| {
-                            assert_eq!(thread::current().id(), destination);
-                            let _ = relocated.io().context::<RelocationIoContext>(&options);
+                            relocated
+                                .io()
+                                .context::<RelocationIoContext>(move || {
+                                    assert_eq!(current().id(), destination);
+                                    Ok(RelocationIoOptions(initialized))
+                                })
+                                .unwrap();
                         }
                     })
                     .await

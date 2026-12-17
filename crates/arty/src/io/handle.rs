@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use std::any::type_name;
+use std::error::Error as StdError;
 use std::fmt;
 
 use arty_io_core::{DriverError, IoContext};
@@ -10,21 +11,24 @@ use performables::arc::Arc;
 use performables::sync::channel;
 use thread_aware::{Thread, ThreadAware};
 
-use super::driver_host::RuntimeDriverHost;
+use crate::io::driver_host::{ContextLookup, RuntimeDriverHost};
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::worker::asynchronous::LocalWorker;
 use crate::task::Context;
 
-/// Access to the I/O contexts of an Arty runtime.
+/// Provides access to an Arty runtime's I/O contexts.
 ///
-/// Get it from [`Context`](crate::task::Context), and pass it to the endpoint builder of an I/O
-/// library, which keeps its concrete context and option types private. A clone keeps the worker
-/// assignment. [Relocation](crate::core::ThreadAware) to another worker of the same runtime moves
-/// the assignment there. If the thread of the assigned worker attaches again, a clone reaches the
-/// new worker, unless the thread now records another NUMA node. Context access then fails, as it
-/// does after the worker is gone. A thread outside Arty can call [`context`](Self::context) on a
-/// clone. The call blocks that thread until the assigned worker responds.
+/// Obtain this value from [`Context`](crate::task::Context) and pass it to an
+/// I/O library's endpoint builder. The library keeps the concrete context and
+/// options types private. A clone inherits the source handle's current worker
+/// assignment when it is created. [Relocation](crate::core::ThreadAware)
+/// updates that assignment when the clone moves to another worker in the same
+/// runtime. Access fails when the assigned worker is no longer available. A
+/// non-worker thread can call [`context`](Self::context), which blocks while
+/// the assigned worker handles the request. A saved clone can regain access
+/// when the same thread reattaches at the same thread coordinate. Access fails
+/// if that coordinate changes, including a change to its recorded NUMA node.
 #[derive(Clone)]
 pub struct Io {
     runtime: IoRuntime,
@@ -41,59 +45,93 @@ impl Io {
         }
     }
 
-    /// Returns the runtime's context of type `C`, creating it on the first request.
+    /// Resolves the runtime's context of type `C`.
     ///
     /// An I/O library calls this method internally, and keeps `C` and its options out of its
     /// public API.
     ///
-    /// Arty creates each context type once per runtime. The first call that creates
-    /// the context determines its options. Later calls return clones of that context
-    /// and ignore their options. Arty can clone `options`, so keep them cheap to clone.
+    /// A successful call creates and installs the driver on the worker assigned
+    /// to this `Io` value. Drivers on other workers are initialized when those
+    /// workers first request the context.
     ///
-    /// # Panics
+    /// Each context type has at most one initialization attempt. The request
+    /// that starts that attempt runs its `options_provider`.
+    /// Success sets the options for every worker in the runtime. If the options
+    /// provider returns an error, Arty keeps that error as the source of the
+    /// returned [`Error`].
     ///
-    /// Panics if context access cannot complete, for example during shutdown, when
-    /// called from another Arty async worker, or when driver creation fails. Panics
-    /// from the I/O library, runtime-reporting code, or broken internal assumptions
-    /// also pass through this method.
-    #[must_use]
-    pub fn context<C>(&self, options: &C::ContextOptions) -> C
-    where
-        C: IoContext,
-        C::ContextOptions: Clone + Send + 'static,
-    {
-        match self.try_context(options) {
-            Ok(context) => context,
-            Err(error) => panic_context(&error),
-        }
-    }
-
-    /// Returns the context of type `C` like [`context`](Self::context), but reports failures as errors.
+    /// An options provider error is non-fatal for the runtime. It means that
+    /// the I/O driver is unavailable, for example because required hardware or
+    /// device drivers are missing. That context type stays unavailable for the
+    /// lifetime of this runtime and is not retried. It does not claim the
+    /// primary driver role. Concurrent waiters and later callers receive an
+    /// error without running their options providers, while the runtime remains
+    /// available for other tasks and other I/O context types.
     ///
-    /// The driver of the requesting worker is ready before this method returns.
-    /// Other workers create their driver when they first request the context.
+    /// Once the options provider succeeds, the runtime has committed to
+    /// providing that I/O service. Failure to create or operate a worker's
+    /// driver is fatal: the runtime shuts down because it can no longer
+    /// reliably service user tasks. An options provider panic or context
+    /// constructor panic also prevents another initialization and does not
+    /// claim the primary driver role, while the panic itself follows the
+    /// runtime's panic handling rules (see
+    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) and the
+    /// [panic guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/PANICS.md)).
+    /// Calls that reuse a ready context do not run their options providers.
+    ///
+    /// While Arty runs the options provider, a nested context request can reuse
+    /// a driver that is ready on the worker identified by this `Io` value's
+    /// thread coordinate. It can also observe an unavailable context type
+    /// without stopping the runtime. A nested request that must initialize
+    /// another driver returns an error and requests runtime shutdown.
+    ///
+    /// Arty moves the options provider to the worker identified by this `Io`
+    /// value's thread coordinate. For a call from a thread that does not run an
+    /// Arty worker, that worker can run on a different thread. `Send` permits
+    /// this move, and `'static` keeps queued access from borrowing data that
+    /// can expire before the worker runs it.
     ///
     /// # Errors
     ///
     /// Returns an [`Error`] in these cases:
     ///
-    /// - Arty cannot create the driver of the worker. Arty then also requests runtime shutdown.
+    /// - Arty cannot create or operate the worker's driver. Arty then requests
+    ///   runtime shutdown.
     /// - The runtime is shutting down.
     /// - This `Io` value does not belong to an active worker.
     /// - Another Arty async worker, of this or a different runtime, calls this method.
-    /// - Code that creates a context requests another context before it finishes.
-    pub(crate) fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, Error>
+    /// - A nested context request needs to initialize another driver. Arty then
+    ///   also requests runtime shutdown.
+    /// - `options_provider` returns an error, or this context type is already
+    ///   unavailable after an earlier returned options provider error. Neither
+    ///   returned error stops the runtime.
+    ///
+    /// A driver error stops the runtime. When a call from outside an Arty worker
+    /// reaches a panicking options provider or context constructor, the worker
+    /// and runtime stop, and the call returns an error instead of the panic
+    /// payload. That path does not use the task panic hook.
+    ///
+    /// # Panics
+    ///
+    /// Panics from `options_provider`, context construction, and broken internal
+    /// assumptions propagate when this call runs directly on the assigned Arty
+    /// worker. An uncaught task panic then follows the runtime's task-panic
+    /// policy.
+    pub fn context<C>(
+        &self,
+        options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>> + Send + 'static,
+    ) -> Result<C, Error>
     where
         C: IoContext,
-        C::ContextOptions: Clone + Send + 'static,
     {
         if let Some(error) = runtime_error(&self.dispatcher) {
             return Err(error);
         }
 
-        if let Some(result) = RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options) {
-            return result;
-        }
+        let options_provider = match RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options_provider) {
+            ContextLookup::Resolved(result) => return result,
+            ContextLookup::NoMatchingHost(options_provider) => options_provider,
+        };
         if LocalWorker::is_current() {
             return Err(Error::io_outside_worker());
         }
@@ -106,20 +144,33 @@ impl Io {
         else {
             return Err(Error::io_outside_worker());
         };
-        let options = options.clone();
-        self.try_context_from_external_thread(&worker, options)
+        self.dispatch_context_to_worker(&worker, options_provider)
     }
 
-    fn try_context_from_external_thread<C>(&self, worker: &WorkerRef, options: C::ContextOptions) -> Result<C, Error>
+    /// Dispatches context resolution to an already selected worker.
+    ///
+    /// The caller already matched the assigned worker. This method submits the
+    /// request to that worker and waits on the caller's thread for its result.
+    fn dispatch_context_to_worker<C>(
+        &self,
+        worker: &WorkerRef,
+        options_provider: impl FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>> + Send + 'static,
+    ) -> Result<C, Error>
     where
         C: IoContext,
-        C::ContextOptions: Clone + Send + 'static,
     {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
         let access = Box::new(move |_: &Context| {
-            let result = RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, &options)
-                .expect("the dispatcher invokes I/O access on its assigned worker before uninstalling that worker's driver host");
+            // Record the worker panic before closing `result_tx` so a waiting
+            // external caller observes the worker panic rather than a closed
+            // channel, without treating discarded queued commands as panics.
+            let result_tx = scopeguard::guard(result_tx, |result_tx| {
+                _ = io.dispatcher.core().fail(Error::worker_panicked());
+                drop(result_tx);
+            });
+            let result = RuntimeDriverHost::context_current_assigned(&io.runtime, &io.thread, options_provider);
+            let result_tx = scopeguard::ScopeGuard::into_inner(result_tx);
             _ = result_tx.send(result);
         });
         self.dispatcher.access_io(worker, access)?;
@@ -161,16 +212,9 @@ pub(super) fn fail_runtime(dispatcher: &DispatcherClient, error: DriverError) ->
     Error::io_failure(error)
 }
 
-#[cold]
-#[inline(never)]
-#[expect(clippy::panic, reason = "context intentionally converts returned runtime errors into panics")]
-fn panic_context(error: &Error) -> ! {
-    panic!("failed to access Arty I/O context: {error}");
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-// This teardown check installs a private worker marker on an otherwise external thread.
+// This teardown check installs a private worker marker on a thread that is not otherwise an Arty worker.
 mod tests {
     use std::cell::RefCell;
     use std::error::Error as _;
@@ -193,7 +237,7 @@ mod tests {
 
     impl Drop for IoOnDrop {
         fn drop(&mut self) {
-            _ = self.io.context::<TestContext>(&());
+            self.io.context::<TestContext>(|| Ok(())).unwrap();
             self.completed.send(()).unwrap();
         }
     }
@@ -302,7 +346,7 @@ mod tests {
             .find(|thread| *thread != io.thread)
             .unwrap();
 
-        let error = io.try_context::<TestContext>(&()).err().unwrap();
+        let error = io.context::<TestContext>(|| Ok(())).err().unwrap();
 
         assert_eq!(error.to_string(), Error::io_outside_worker().to_string());
         runtime.stop().unwrap();
