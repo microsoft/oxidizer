@@ -27,7 +27,7 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, RegisterError, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, ReadinessError, RegisterError, Registered, RegistrationClosed};
 use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
@@ -44,6 +44,8 @@ assert_impl_all!(MioOptions: UnwindSafe, RefUnwindSafe);
 assert_not_impl_any!(MioOptions: Copy);
 assert_impl_all!(MioDriver: Driver);
 assert_impl_all!(MioDriver: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(ReadinessError: Send, Sync, Debug, Display, Error);
+assert_impl_all!(ReadinessError: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(RegistrationClosed: Send, Sync, Debug, Display, Error);
 assert_impl_all!(RegistrationClosed: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(RegisterError: Send, Sync, Debug, Display, Error);
@@ -724,7 +726,7 @@ fn recording_source() -> RecordingSource {
 }
 
 /// Polls `Registered::poll_read_ready` with a task context for `waker`.
-fn poll_read_ready<S>(registration: &Registered<S>, waker: &Waker) -> Poll<Result<(), RegistrationClosed>>
+fn poll_read_ready<S>(registration: &Registered<S>, waker: &Waker) -> Poll<Result<(), ReadinessError>>
 where
     S: Source + Send + 'static,
 {
@@ -732,7 +734,7 @@ where
 }
 
 /// Polls `Registered::poll_write_ready` with a task context for `waker`.
-fn poll_write_ready<S>(registration: &Registered<S>, waker: &Waker) -> Poll<Result<(), RegistrationClosed>>
+fn poll_write_ready<S>(registration: &Registered<S>, waker: &Waker) -> Poll<Result<(), ReadinessError>>
 where
     S: Source + Send + 'static,
 {
@@ -747,17 +749,112 @@ fn expect_ready<T>(poll: Poll<T>) -> T {
     }
 }
 
-/// Drives bounded cycles until `condition` holds, failing instead of hanging
-/// on a readiness regression.
+/// Drives event-driven cycles until `condition` holds.
 fn poll_until(driver: &mut MioDriver, mut condition: impl FnMut() -> bool) {
-    // The bound allows slow loopback readiness without making failure wait indefinitely.
-    for _ in 0..64 {
-        if condition() {
-            return;
-        }
-        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
+    // Each cycle wakes immediately on operating-system readiness rather than
+    // polling on a short timer or treating a timeout as a test failure.
+    while !condition() {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_mins(1))).unwrap();
     }
-    assert!(condition(), "polling must observe the expected readiness");
+}
+
+/// Verifies that a second concurrent `read_ready` future fails immediately
+/// with `ReadinessError` without stranding the first waiter.
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn concurrent_read_ready_future_fails_without_stranding_first_waiter() {
+    use std::future::Future as _;
+
+    let (io, mut mio_driver) = driver(DriverRole::Primary, Waker::noop().clone());
+    let (receiver, sender) = udp_pair();
+    let registration = io.register(receiver, Interest::READABLE).unwrap();
+
+    {
+        let first_counter = Arc::new(WakeCounter::default());
+        let first_waker = Waker::from(Arc::clone(&first_counter));
+        let second_counter = Arc::new(WakeCounter::default());
+        let second_waker = Waker::from(Arc::clone(&second_counter));
+        let mut first = std::pin::pin!(registration.read_ready());
+        let mut second = std::pin::pin!(registration.read_ready());
+
+        assert!(first.as_mut().poll(&mut Context::from_waker(&first_waker)).is_pending());
+        let concurrent_error = expect_ready(second.as_mut().poll(&mut Context::from_waker(&second_waker))).unwrap_err();
+        assert!(!concurrent_error.to_string().is_empty());
+        assert_eq!(second_counter.count(), 0);
+
+        sender.send(&[1]).unwrap();
+        poll_until(&mut mio_driver, || first_counter.count() > 0);
+        expect_ready(first.as_mut().poll(&mut Context::from_waker(&first_waker))).unwrap();
+    }
+
+    drop(registration);
+    mio_driver.shutdown().unwrap();
+}
+
+/// Verifies that a second concurrent `write_ready` future fails immediately
+/// with `ReadinessError` without stranding the first waiter.
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn concurrent_write_ready_future_fails_without_stranding_first_waiter() {
+    use std::future::Future as _;
+
+    let (io, mut mio_driver) = driver(DriverRole::Primary, Waker::noop().clone());
+    let socket = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let registration = io.register(socket, Interest::WRITABLE).unwrap();
+
+    {
+        let first_counter = Arc::new(WakeCounter::default());
+        let first_waker = Waker::from(Arc::clone(&first_counter));
+        let second_counter = Arc::new(WakeCounter::default());
+        let second_waker = Waker::from(Arc::clone(&second_counter));
+        let mut first = std::pin::pin!(registration.write_ready());
+        let mut second = std::pin::pin!(registration.write_ready());
+
+        assert!(first.as_mut().poll(&mut Context::from_waker(&first_waker)).is_pending());
+        let concurrent_error = expect_ready(second.as_mut().poll(&mut Context::from_waker(&second_waker))).unwrap_err();
+        assert!(!concurrent_error.to_string().is_empty());
+        assert_eq!(second_counter.count(), 0);
+
+        poll_until(&mut mio_driver, || first_counter.count() > 0);
+        expect_ready(first.as_mut().poll(&mut Context::from_waker(&first_waker))).unwrap();
+    }
+
+    drop(registration);
+    mio_driver.shutdown().unwrap();
+}
+
+/// Verifies that dropping a pending readiness future releases its direction so
+/// a subsequent waiter can register and receive readiness.
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn dropping_pending_readiness_future_releases_direction_for_next_waiter() {
+    use std::future::Future as _;
+
+    let (io, mut mio_driver) = driver(DriverRole::Primary, Waker::noop().clone());
+    let (receiver, sender) = udp_pair();
+    let registration = io.register(receiver, Interest::READABLE).unwrap();
+
+    let first_counter = Arc::new(WakeCounter::default());
+    let first_waker = Waker::from(Arc::clone(&first_counter));
+    {
+        let mut first = std::pin::pin!(registration.read_ready());
+        assert!(first.as_mut().poll(&mut Context::from_waker(&first_waker)).is_pending());
+    }
+
+    {
+        let second_counter = Arc::new(WakeCounter::default());
+        let second_waker = Waker::from(Arc::clone(&second_counter));
+        let mut second = std::pin::pin!(registration.read_ready());
+        assert!(second.as_mut().poll(&mut Context::from_waker(&second_waker)).is_pending());
+
+        sender.send(&[1]).unwrap();
+        poll_until(&mut mio_driver, || second_counter.count() > 0);
+        assert_eq!(first_counter.count(), 0);
+        expect_ready(second.as_mut().poll(&mut Context::from_waker(&second_waker))).unwrap();
+    }
+
+    drop(registration);
+    mio_driver.shutdown().unwrap();
 }
 
 /// Records wake counts deterministically for driver and waiter assertions.

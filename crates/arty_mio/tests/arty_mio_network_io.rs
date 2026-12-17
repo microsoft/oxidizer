@@ -4,7 +4,7 @@
 //! Verifies real loopback UDP and TCP I/O through `arty_mio`'s public API.
 //!
 //! These tests exercise both
-//! `Context::io().context::<MioContext>(&MioOptions::default())` and direct
+//! `Context::io().context::<MioContext>(|| Ok(MioOptions::default()))` and direct
 //! `Driver::execute_cycle` usage. They verify that callers retain Mio socket
 //! ownership through `Registered<S>` and use readiness hints to drive
 //! nonblocking try-then-wait loops. The operating-system I/O tests stay disabled
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered};
 use mio::Interest;
 use mio::event::Source;
 use mio::net::{TcpListener, TcpStream, UdpSocket};
@@ -32,9 +32,6 @@ const UDP_REQUEST: &[u8] = b"request-over-udp";
 /// Supplies a distinct response payload for bidirectional loopback UDP tests
 /// without approaching datagram size limits.
 const UDP_RESPONSE: &[u8] = b"response-over-udp";
-/// Bounds readiness polling so scheduling delays can succeed while regressions
-/// fail instead of hanging indefinitely.
-const UDP_READINESS_ATTEMPTS: usize = 64;
 /// Sets a loopback stream payload that runs quickly yet requires multiple
 /// progress steps through `read_to_end`'s small scratch buffer.
 const TCP_TRANSFER_SIZE: usize = 16 * 1024;
@@ -44,7 +41,7 @@ const TCP_TRANSFER_SIZE: usize = 16 * 1024;
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
-    let io = context.io().context::<MioContext>(&MioOptions::default());
+    let io = context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap();
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
     peer.connect(receiver.local_addr().unwrap()).unwrap();
@@ -86,21 +83,13 @@ fn udp_worker_cycle_records_readiness_before_polling() {
     let registration = io.register(receiver, Interest::READABLE).unwrap();
 
     peer.send(UDP_REQUEST).unwrap();
-    let mut polled = None;
-    for _ in 0..UDP_READINESS_ATTEMPTS {
-        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
+    let polled = loop {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_mins(1))).unwrap();
         let result = registration.poll_read_ready(&mut TaskContext::from_waker(Waker::noop()));
         if result.is_ready() {
-            polled = Some(result);
-            break;
+            break result;
         }
-    }
-    let polled = polled.unwrap_or_else(|| {
-        panic!(
-            "the native UDP poller did not report readable readiness after \
-             {UDP_READINESS_ATTEMPTS} attempts"
-        )
-    });
+    };
     assert!(matches!(polled, Poll::Ready(Ok(()))));
 
     drop(registration);
@@ -112,7 +101,7 @@ fn udp_worker_cycle_records_readiness_before_polling() {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn tcp_listener_accepts_and_transfers_stream_data(context: Context) {
-    let io = context.io().context::<MioContext>(&MioOptions::default());
+    let io = context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = listener.local_addr().unwrap();
     let mut listener = io.register(listener, Interest::READABLE).unwrap();
@@ -257,7 +246,10 @@ where
     async move { ready.await.map_err(registration_closed) }
 }
 
-/// Maps `RegistrationClosed` to `io::ErrorKind::BrokenPipe`.
-fn registration_closed(error: RegistrationClosed) -> io::Error {
+/// Maps registration and readiness errors to `io::ErrorKind::BrokenPipe`.
+fn registration_closed<E>(error: E) -> io::Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }

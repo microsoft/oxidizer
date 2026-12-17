@@ -25,10 +25,11 @@ pub(super) struct PollWake {
 }
 
 impl PollWake {
-    /// Creates an adapter and returns an `Arc` clone of its native waker.
+    /// Creates an adapter and an independent shutdown wake handle for the same
+    /// poll.
     ///
-    /// Mio permits one active waker for each poll. The returned handle can
-    /// still interrupt the poll for shutdown after [`Self::deactivate`].
+    /// Mio permits one active waker for each poll. The returned handle remains
+    /// usable to interrupt the poll for shutdown after [`Self::deactivate`].
     pub(super) fn new_shared(registry: &Registry) -> io::Result<(Self, Arc<Waker>)> {
         // #[gamma::skip(try.propagate_to_unwrap, reason = "The operating system controls native waker creation and provides no deterministic fault injection.")]
         let waker = Arc::new(Self::new_native_waker(registry)?);

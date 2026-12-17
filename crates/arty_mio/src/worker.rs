@@ -57,11 +57,6 @@ impl ContextState {
         self.workers.lock().get(&thread_id).cloned()
     }
 
-    /// Attempts a nonblocking driver lookup.
-    pub(crate) fn try_worker(&self, thread_id: ThreadId) -> Option<Arc<WorkerState>> {
-        self.workers.try_lock_result().ok().flatten()?.get(&thread_id).cloned()
-    }
-
     /// Installs one driver for a worker thread.
     pub(crate) fn install(&self, worker: Arc<WorkerState>) -> Result<(), DuplicateWorkerDriver> {
         let mut workers = self.workers.lock();
@@ -108,6 +103,10 @@ pub(crate) struct WorkerState {
     failure: Mutex<Option<WorkerFailure>>,
     /// Receives source-operation failure events.
     sink: Sink,
+    /// Tracks whether this worker has closed its registrations so
+    /// `MioContext::registration_worker` can check liveness without locking
+    /// the context's worker map or this worker's registration table.
+    closed: AtomicBool,
     /// Elects one deregistration-failure event.
     deregistration_failure_reported: AtomicBool,
 }
@@ -124,8 +123,14 @@ impl WorkerState {
             registrations_idle: Condvar::new(),
             failure: Mutex::new(None),
             sink,
+            closed: AtomicBool::new(false),
             deregistration_failure_reported: AtomicBool::new(false),
         }
+    }
+
+    /// Reports whether this worker still accepts registrations.
+    pub(crate) fn is_open(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
     }
 
     /// Clones the native registry while it remains available to the worker.
@@ -289,6 +294,7 @@ impl WorkerState {
         let (registry, registrations) = {
             let mut registrations = self.registrations.lock();
             registrations.closed = true;
+            self.closed.store(true, Ordering::Release);
             #[cfg(test)]
             if let Some(checkpoint) = registrations.close_checkpoint.take() {
                 _ = checkpoint.send(registrations.closed);
@@ -499,19 +505,10 @@ mod tests {
         context.install(Arc::clone(&worker)).unwrap();
         assert!(context.install(Arc::clone(&worker)).is_err());
         assert!(Arc::ptr_eq(&context.worker(worker.thread_id).unwrap(), &worker));
-        assert!(Arc::ptr_eq(&context.try_worker(worker.thread_id).unwrap(), &worker));
 
         context.remove(&worker);
         assert!(context.worker(worker.thread_id).is_none());
         context.install(Arc::clone(&worker)).unwrap();
-    }
-
-    #[test]
-    fn context_lookup_does_not_panic_while_the_worker_map_is_locked() {
-        let context = ContextState::new(Sink::noop());
-        let _workers = context.workers.lock();
-
-        assert!(context.try_worker(std::thread::current().id()).is_none());
     }
 
     #[test]

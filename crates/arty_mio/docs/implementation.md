@@ -7,14 +7,18 @@ readiness, and shutdown across threads.
 ## Worker lookup and attachment
 
 All clones of a `MioContext` share a map from Arty worker thread IDs to worker
-drivers. The driver's `MioContext` retains one worker as a fallback.
+drivers, and each `MioContext` retains one worker driver directly.
 
-Registration first looks for a driver on the calling thread. This binds
-registration to the worker that will run the task. If the caller has no driver,
-registration uses the retained worker. A context relocation also tries to
-retain the destination worker's driver. That lookup is nonblocking: a contended
-lookup during worker handoff must not block the move, so the context keeps its
-old fallback when it cannot observe a destination driver.
+Registration uses the retained worker directly without locking the shared map
+on the hot path when that worker is still open. It falls back to looking up the
+calling thread's active driver only when no open driver is retained yet.
+Context relocation uses a blocking lookup on the shared map to switch the
+retained driver to the destination worker's driver when that worker already has
+one, so lock contention never silently retains the wrong driver. Because Arty
+initializes drivers lazily per worker, higher-level I/O libraries that hold an
+`arty::io::Io` handle relocate that handle and call `Io::context::<MioContext>`
+during relocation to ensure the destination worker's driver is initialized and
+attached.
 
 The worker map protects driver installation, lookup, and removal. Removal uses
 the worker's identity, so an old driver cannot remove a newer driver for the
@@ -141,9 +145,19 @@ failure because `Drop` cannot return it.
 
 ## Wake-after-unlock and waker panic safety
 
-Each registration has a mutex-protected read state and write state. A direction
-holds either no state, one pending waiter, or one coalesced readiness signal.
-Read and write waiters do not replace or wake each other.
+Each registration has a mutex-protected read state, write state, and monotonic
+waiter-ID counter. A direction holds either no state, one pending waiter (with
+an optional waiter ID owned by a pending readiness future), or one coalesced
+readiness signal. Read and write waiters do not replace or wake each other.
+
+When a readiness future first polls an idle direction, it allocates a waiter ID
+and stores `Waiting { id: Some(id), waker }`. Re-polling the same future
+updates its waker in place when `will_wake` is false. Polling a second
+concurrent waiter while a waiter is already pending leaves the existing waiter
+intact and returns `ReadinessError` immediately. Normal completion clears the
+future's waiter ID so `Drop` does not acquire the lock; dropping a pending
+future clears the slot only if its stored ID still matches, releasing the
+direction for a subsequent waiter.
 
 Event dispatch marks a direction ready and extracts its waiter while holding
 the registration lock. It drops the lock before it invokes `wake`. The code
@@ -153,9 +167,9 @@ a custom `Waker`.
 
 Readiness polling uses a two-lock update. The first lock checks a pending
 signal and decides whether to replace the waiter. The code then clones a
-replacement outside the lock. The second lock repeats readiness and closure
-checks so a concurrent event cannot be lost. Any unused or displaced waker is
-dropped after unlock.
+replacement outside the lock. The second lock repeats readiness, closure, and
+concurrent-waiter checks so a concurrent event cannot be lost. Any unused or
+displaced waker is dropped after unlock.
 
 Wake guards continue invoking remaining waiters if one waker panics. This
 preserves the first panic and still performs the cleanup owned by the other
@@ -171,7 +185,7 @@ before closure remains valid for its Rust lifetime.
 Closure then takes the readiness mutex, marks readiness closed, and extracts
 pending waiters. Readiness polling consumes an existing signal before it checks
 closure. A task can therefore observe one signal recorded before shutdown, but
-later polls return `RegistrationClosed`.
+later polls return `ReadinessError`.
 
 ## First-cause failure retention and telemetry
 
@@ -196,10 +210,10 @@ failure in shared state because the receiving channel may close before the
 constructor observes the result. Construction joins a helper that fails during
 startup.
 
-The helper exposes a public waker to Arty and retains a shared handle to the
-adapter's native waker. The shared handle remains usable for shutdown after
-the public waker is deactivated, including when the helper is blocked in
-`Poll::poll`.
+The helper exposes a public waker to Arty and retains an independent shutdown
+wake handle for the same poll. That shutdown handle remains usable to interrupt
+the poll after the public waker is deactivated, including when the helper is
+blocked in `Poll::poll`.
 
 Driver shutdown follows one cleanup path:
 

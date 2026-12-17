@@ -30,22 +30,6 @@ async tasks to perform this await.
 
 Every Arty worker gets its own driver. One driver services registrations of one worker.
 
-## Context and Arty workers
-
-`MioContext` is a cloneable, `ThreadAware` handle with shared worker-driver
-lookup and a retained driver fallback. Registration checks the calling thread's
-active driver first. It uses the retained driver only when the calling thread
-has no initialized driver.
-
-Relocation uses a nonblocking lookup for the destination worker's driver. The
-context keeps its prior retained driver if the destination has no initialized
-driver or if the lookup is contended.
-
-Arty initializes each worker driver lazily when that worker first requests
-`Io::context::<MioContext>`. A `MioContext` relocated to another worker in the
-same runtime can therefore use its retained fallback until that destination
-worker requests `MioContext`.
-
 ## Source ownership
 
 `MioContext::register` takes ownership of a `Source + Send + 'static` and returns
@@ -65,6 +49,9 @@ native source deregistration errors when the owner drops a `Registered<S>`.
 Read and write readiness are tracked independently. Each direction supports at
 most one pending waiter at a time, allowing full-duplex protocols to wait on
 read and write readiness concurrently without interfering with one another.
+Attempting to start a second concurrent wait in the same direction fails
+immediately with `ReadinessError` without disturbing the existing waiter.
+Dropping a pending readiness future releases the direction for a later waiter.
 
 Callers follow a try-then-wait loop:
 
@@ -80,10 +67,10 @@ readiness signals can occur and a retry may encounter `WouldBlock` again.
 
 Driver shutdown terminates all registrations.
 
-Once shutdown has started, new registrations fail with `RegisterError`
-and operations on existing registrations (e.g. `source_mut()` borrows)
-fail with `RegistrationClosed`. Source borrows already acquired before driver
-shutdown may continue to be used for their normal Rust lifetime.
+Once shutdown has started, new registrations fail with `RegisterError`,
+source borrows (`source()` and `source_mut()`) fail with `RegistrationClosed`,
+and readiness waits fail with `ReadinessError`. Source borrows already acquired
+before driver shutdown may continue to be used for their normal Rust lifetime.
 
 Shutdown is eventually consistent. Ongoing awaits may still complete with `Ok(())`
 during or shortly after shutdown.

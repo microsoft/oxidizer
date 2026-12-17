@@ -32,6 +32,35 @@ impl fmt::Debug for RegisterError {
     }
 }
 
+/// Reports a failure while waiting for readiness on a registered source.
+///
+/// The error indicates either that driver shutdown closed the registration or
+/// that another waiter is already pending for the same readiness direction.
+#[ohno::error]
+#[no_debug]
+#[from(RegistrationClosed)]
+#[from(ConcurrentReadinessWaiter)]
+pub struct ReadinessError;
+
+impl fmt::Debug for ReadinessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("has_source", &self.source().is_some())
+            .field("has_backtrace", &self.has_backtrace())
+            .finish()
+    }
+}
+
+// Readiness failures retain no source whose state could become visible to an
+// unwind boundary.
+impl std::panic::UnwindSafe for ReadinessError {}
+impl std::panic::RefUnwindSafe for ReadinessError {}
+
+/// Marks a second concurrent readiness wait on the same direction.
+#[ohno::error]
+#[display("another readiness waiter is already pending for this direction")]
+pub(crate) struct ConcurrentReadinessWaiter;
+
 /// Reports that driver shutdown closed a registration.
 ///
 /// New source borrows fail after closure. A borrow acquired earlier remains

@@ -19,6 +19,9 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio"
 [package.metadata.docs.rs]
 all-features = true
 
+[package.metadata.release-plan]
+private-api = true
+
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "arty_io_core::*",

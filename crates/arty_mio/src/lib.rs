@@ -27,7 +27,9 @@
 //! - [`Registered`] owns a registered source and lets a task wait for read or
 //!   write readiness.
 //! - [`RegisterError`] reports registration failures.
-//!   [`RegistrationClosed`] reports driver shutdown.
+//!   [`ReadinessError`] reports readiness wait failures, including registration
+//!   closure and concurrent waiters in the same direction.
+//!   [`RegistrationClosed`] reports driver shutdown on source borrows.
 //!
 //! Register the source with the required
 //! [`Interest`](https://docs.rs/mio/latest/mio/struct.Interest.html), attempt the I/O operation, and wait for the matching
@@ -53,7 +55,10 @@
 //! use mio::net::UdpSocket;
 //!
 //! async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
-//!     let mio = context.io().context::<MioContext>(&MioOptions::default());
+//!     let mio = context
+//!         .io()
+//!         .context::<MioContext>(|| Ok(MioOptions::default()))
+//!         .map_err(io::Error::other)?;
 //!     let mut registration = mio
 //!         .register(socket, Interest::READABLE)
 //!         .map_err(io::Error::other)?;
@@ -80,7 +85,7 @@
 //! ```
 
 pub use context::MioContext;
-pub use error::{RegisterError, RegistrationClosed};
+pub use error::{ReadinessError, RegisterError, RegistrationClosed};
 pub use options::MioOptions;
 pub use registration::Registered;
 

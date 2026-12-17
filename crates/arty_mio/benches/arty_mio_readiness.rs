@@ -21,7 +21,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, ReadinessError, Registered};
 use criterion::{BenchmarkId, Criterion};
 use mio::event::Source;
 use mio::net::UdpSocket;
@@ -37,7 +37,7 @@ const INDEPENDENT_GROUP: &str = "arty_mio_readiness/independent_read_write";
 
 /// Abbreviates the result shared by read and write readiness polling
 /// benchmarks.
-type ReadinessPoll = Poll<Result<(), RegistrationClosed>>;
+type ReadinessPoll = Poll<Result<(), ReadinessError>>;
 
 /// Provides a no-op Mio source for polls that do not require operating-system
 /// readiness events.

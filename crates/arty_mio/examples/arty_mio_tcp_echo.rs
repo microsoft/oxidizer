@@ -19,7 +19,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::thread::Builder;
 
 use arty::task::Context;
-use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, Registered};
 use mio::Interest;
 use mio::event::Source;
 use mio::net::TcpStream;
@@ -47,7 +47,7 @@ async fn main(cx: Context) -> Result<(), ohno::AppError> {
         Ok(())
     })?;
 
-    let io = cx.io().context::<MioContext>(&MioOptions::default());
+    let io = cx.io().context::<MioContext>(|| Ok(MioOptions::default()))?;
     let stream = connect(address)?;
     let mut registration = io.register(stream, Interest::READABLE | Interest::WRITABLE)?;
     wait_connected(&mut registration).await?;
@@ -161,7 +161,10 @@ fn connect_is_pending(error: &io::Error) -> bool {
         || error.raw_os_error() == Some(CONNECT_IN_PROGRESS_OS_ERROR)
 }
 
-/// Converts registration closure into an I/O error for the example.
-fn registration_closed(error: RegistrationClosed) -> io::Error {
+/// Converts registration and readiness errors into an I/O error for the example.
+fn registration_closed<E>(error: E) -> io::Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
     io::Error::new(io::ErrorKind::BrokenPipe, error)
 }

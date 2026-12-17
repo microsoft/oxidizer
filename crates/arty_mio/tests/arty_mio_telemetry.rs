@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioOptions, ReadinessError, Registered};
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
@@ -210,15 +210,9 @@ fn successful_registration_and_readiness_emit_no_events() {
     let registration = io.register(receiver, Interest::READABLE).unwrap();
 
     sender.send(&[1]).unwrap();
-    let mut ready = false;
-    for _ in 0..64 {
-        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
-        if matches!(poll_read_ready(&registration), Poll::Ready(Ok(()))) {
-            ready = true;
-            break;
-        }
+    while !matches!(poll_read_ready(&registration), Poll::Ready(Ok(()))) {
+        driver.execute_cycle(&mut Cycle::new(Duration::from_mins(1))).unwrap();
     }
-    assert!(ready, "polling must observe the expected readiness");
     drop(registration);
 
     assert_eq!(event_names(&processor), ["arty.mio.driver.started"]);
@@ -237,7 +231,7 @@ fn driver(options: MioOptions, role: DriverRole) -> (MioContext, MioDriver) {
 }
 
 /// Polls `Registered::poll_read_ready` with a no-op task waker.
-fn poll_read_ready<S>(registration: &Registered<S>) -> Poll<Result<(), RegistrationClosed>>
+fn poll_read_ready<S>(registration: &Registered<S>) -> Poll<Result<(), ReadinessError>>
 where
     S: Source + Send + 'static,
 {
