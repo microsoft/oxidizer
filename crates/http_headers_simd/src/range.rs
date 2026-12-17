@@ -460,13 +460,24 @@ mod tests {
 
         // The wide alphabet covers every class, and the narrow one reaches the
         // lengths that hold two specifications and a separator between them.
-        let wide_max = if cfg!(miri) { 2 } else { 5 };
-        let narrow_range = if cfg!(miri) { 5..=5 } else { 6..=8 };
+        let wide_max = if cfg!(all(miri, not(anvil_miri_exhaustive))) { 2 } else { 5 };
+        let narrow_range = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
+            5..=5
+        } else {
+            6..=8
+        };
         sweep(ALPHABET, 0..=wide_max);
         // Miri keeps the two-specification topology. The wide sweep and direct
         // grammar tests cover whitespace and digit classes; native runs retain
         // every combination of those classes in the longer inputs.
-        sweep(if cfg!(miri) { b"0-," } else { NARROW }, narrow_range);
+        sweep(
+            if cfg!(all(miri, not(anvil_miri_exhaustive))) {
+                b"0-,"
+            } else {
+                NARROW
+            },
+            narrow_range,
+        );
     }
 
     #[test]
@@ -480,11 +491,11 @@ mod tests {
 
         let mut payload = Vec::new();
         for first in 0..=120_u32 {
-            if cfg!(miri) && !matches!(first, 0 | 1 | 8..=11 | 98..=101 | 119 | 120) {
+            if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(first, 0 | 1 | 8..=11 | 98..=101 | 119 | 120) {
                 continue;
             }
             for last in 0..=120_u32 {
-                if cfg!(miri) && !matches!(last, 0 | 1 | 8..=11 | 98..=101 | 119 | 120) {
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(last, 0 | 1 | 8..=11 | 98..=101 | 119 | 120) {
                     continue;
                 }
                 payload.clear();

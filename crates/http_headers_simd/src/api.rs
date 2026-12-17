@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn simple_uri_boundaries_and_lanes() {
-        let lengths: &[usize] = if cfg!(miri) {
+        let lengths: &[usize] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             &[16, 17, 32, 33, 64]
         } else {
             &[16, 17, 31, 32, 33, 47, 48, 63, 64, 65]
@@ -539,7 +539,7 @@ mod tests {
             assert!(is_simple_uri_path(&bytes), "valid length {length}");
 
             for lane in 1..length {
-                if cfg!(miri) && !matches!(lane, 1 | 15 | 16 | 31 | 32) && lane != length - 1 {
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(lane, 1 | 15 | 16 | 31 | 32) && lane != length - 1 {
                     continue;
                 }
                 bytes[lane] = b'%';
@@ -553,7 +553,7 @@ mod tests {
                     }
                     // Keep every first-fragment lane, with second fragments
                     // around block/tail boundaries instead of every lane pair.
-                    if cfg!(miri) && !matches!(other, 1 | 15 | 16 | 31 | 32) && other != length - 1 {
+                    if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(other, 1 | 15 | 16 | 31 | 32) && other != length - 1 {
                         continue;
                     }
                     bytes[other] = b'#';
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        miri,
+        all(miri, not(anvil_miri_exhaustive)),
         ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while boundary_lengths_match_scalar and every_lane_is_checked_at_vector_boundaries exercise the SIMD paths under Miri"
     )]
     fn simd_lanes_match_scalar_for_every_byte() {
@@ -609,7 +609,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        miri,
+        all(miri, not(anvil_miri_exhaustive)),
         ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while boundary_lengths_match_scalar and long_uri_paths_cover_every_available_x86_backend exercise URI SIMD paths under Miri"
     )]
     fn simple_uri_lanes_match_scalar_for_every_byte() {
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn ascii_text_conversion_matches_the_general_validator() {
-        let lengths: &[usize] = if cfg!(miri) {
+        let lengths: &[usize] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             &[0, 1, 15, 16, 17, 31, 32, 33, 40]
         } else {
             &[
@@ -706,7 +706,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        miri,
+        all(miri, not(anvil_miri_exhaustive)),
         ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while simple_uri_reference_accepts_the_absolute_shape and boundary_lengths_match_scalar remain under Miri"
     )]
     fn simple_uri_reference_lanes_match_scalar_for_every_byte() {
@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn token68_boundaries_and_lanes() {
-        let lengths: &[usize] = if cfg!(miri) {
+        let lengths: &[usize] = if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             &[1, 15, 16, 17, 32, 33, 64]
         } else {
             &[1, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128]
@@ -802,7 +802,7 @@ mod tests {
             assert!(is_token68(&valid), "all-data length {length}");
 
             for lane in 0..length {
-                if cfg!(miri) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(lane, 0 | 1 | 15 | 16 | 31 | 32) && lane + 2 < length {
                     continue;
                 }
                 let mut invalid = valid.clone();
@@ -910,7 +910,7 @@ mod tests {
         let alphabet = b"0-, 1\t9";
         let mut line = Vec::new();
         for prefix in [&b"bytes="[..], b"b=", b"aaaaaaaaaaaaaaaabytes="] {
-            let maximum_length = if cfg!(miri) { 2 } else { 4 };
+            let maximum_length = if cfg!(all(miri, not(anvil_miri_exhaustive))) { 2 } else { 4 };
             for length in 0..=maximum_length {
                 for index in 0..alphabet.len().pow(u32::try_from(length).unwrap_or(0)) {
                     line.clear();
@@ -938,7 +938,7 @@ mod tests {
     /// exercise those transitions at every nearby offset.
     #[test]
     fn token_list_scan_matches_scalar_across_block_boundaries() {
-        if cfg!(miri) {
+        if cfg!(all(miri, not(anvil_miri_exhaustive))) {
             for pattern in [
                 b"a".as_slice(),
                 b",".as_slice(),
@@ -963,12 +963,12 @@ mod tests {
     /// length disagreeing with the scalar state machine.
     #[test]
     #[cfg_attr(
-        miri,
+        all(miri, not(anvil_miri_exhaustive)),
         ignore = "exhaustive byte-by-lane tail sweep; native and cargo careful cover every byte while token_list_scan_matches_scalar_across_block_boundaries and token_list_tails_match_scalar_for_every_short_ending remain under Miri"
     )]
     fn token_list_tails_match_scalar_for_every_length_and_byte() {
         for length in 16..=33_usize {
-            if cfg!(miri) && !matches!(length, 17 | 31 | 33) {
+            if cfg!(all(miri, not(anvil_miri_exhaustive))) && !matches!(length, 17 | 31 | 33) {
                 continue;
             }
             let mut input = vec![b'a'; length];
@@ -1004,7 +1004,12 @@ mod tests {
         };
         for &prefix in prefixes {
             let mut ending = Vec::new();
-            walk_endings(alphabet, if cfg!(miri) { 2 } else { 4 }, prefix, &mut ending);
+            walk_endings(
+                alphabet,
+                if cfg!(all(miri, not(anvil_miri_exhaustive))) { 2 } else { 4 },
+                prefix,
+                &mut ending,
+            );
         }
     }
 

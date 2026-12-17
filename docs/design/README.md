@@ -13,7 +13,7 @@ Generated recipes live in `.anvil/` and the root `justfile` imports
 `.anvil/manifest.toml` records generated file ownership.
 GitHub actions live in `.anvil/github/actions/`.
 Workflow entry points remain in `.github/workflows/`.
-The adopted release is Cargo Anvil 0.33.4.
+The adopted release is Cargo Anvil 0.35.1.
 Repository-specific workflows use the generated `.anvil/github/actions/setup` action.
 The root `justfile` enables unstable Just features because the generated
 recipes use lazy evaluation.
@@ -50,14 +50,18 @@ rebuild or Cargo lock wait. It is not a runtime-only limit.
 The PR workflow also uses the unmodified Anvil template.
 
 The scheduled runtime-analysis group and hosted dispatch use unmodified Anvil
-templates. PR and scheduled Miri use the same bounded test inputs and
-test-level exclusions. Scheduled validation still runs all four Miri profiles
-across the whole workspace. Native tests and `cargo careful` retain exhaustive
-input combinations. There is no separate exhaustive Miri flag or wrapper.
-PR Miri runs when the impact analysis detects changes to unsafe Rust.
-Careful, Loom, and the additional Miri profiles run in scheduled validation.
-Miri profile flags reach Cargo Each and its child processes through exported
-`MIRIFLAGS` and `RUSTFLAGS` environment variables.
+templates. Direct and pull-request Miri use representative
+`http_headers_simd` test inputs. Scheduled validation sets
+`cfg(anvil_miri_exhaustive)` for all four Miri profiles across the whole
+workspace. The crate then selects its exhaustive inputs. Native tests and
+`cargo careful` also use exhaustive inputs. PR Miri runs when impact analysis
+detects changes to unsafe Rust. Careful, Loom, and the additional Miri profiles
+run in scheduled validation.
+
+Anvil preserves `CARGO_ENCODED_RUSTFLAGS` when it is present, including an
+empty value. Otherwise, Anvil uses `RUSTFLAGS`. Scheduled Miri adds the
+exhaustive cfg and each profile cfg to the active flag variable. Careful and
+Loom run in separate child processes without the exhaustive cfg.
 
 Anvil does not install `cargo-semver-checks`.
 The repository release planner still requires this tool to classify API changes.
@@ -68,7 +72,7 @@ This recipe uses Anvil's tool installation helper.
 
 The root dependency catalog retains declarations for local workspace members,
 even when no member inherits them. Unused registry dependency declarations
-remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
+remain subject to removal. Cargo Unused Deps 0.3.4 preserves these local paths.
 The workspace includes every crate under `crates/`.
 
 Spelling checks use Cargo Spellotron with the shared `.spelling` word list.
@@ -104,6 +108,10 @@ workspace rather than only modified packages. The fast tier also checks for
 test-only features in published dependencies and unused or misplaced dependency
 declarations. Formatting runs once per workspace package through Cargo Each
 to stay within the Windows command-line length limit.
+
+The pull-request tier also runs the nonblocking release-observation group.
+Cargo Ark builds and tests packages that are new or have version changes.
+Failures remain visible without failing the required Anvil check.
 
 Loom runs declared model-test targets through Nextest in release mode.
 Matching target flags enable `cfg(loom)` alongside target-specific compiler flags.
@@ -204,7 +212,7 @@ systems. These are ordinary correctness tests, not an additional coverage or
 mutation requirement for no_std-only code.
 
 Mutation testing uses Cargo Gamma through the generated Anvil recipes.
-Anvil provisions Cargo Gamma 0.9.2 (temporarily overridden from Anvil's default until Anvil pins this version or newer).
+Anvil provisions Cargo Gamma 0.9.2.
 `gamma.toml` holds the shared repository configuration.
 It enables all features, selects the `mutants` Cargo profile, and requires the lockfile.
 Gamma selects unit and integration test targets itself.
@@ -251,13 +259,11 @@ preserving base64 padding shapes, allocation growth, reuse, and full wipe
 assertions. Differential checks compare complete errors without repeatedly
 formatting them.
 
-The SIMD crate also reduces repeated byte-class combinations under Miri.
-Compact library tests retain byte classes, vector boundaries, scanner states,
-and backend paths. Repeated byte/lane mutation sweeps run natively and under
-`cargo careful`, not Miri. Range grammar enumeration keeps short inputs and
-two-specification forms. Fixed longer regressions remain.
-Allocation-counter concurrency tests keep all four threads with fewer
-updates per thread. Native runs retain the exhaustive input corpora.
+The SIMD crate reduces repeated byte-class combinations under direct and
+pull-request Miri. Compact tests retain byte classes, vector boundaries,
+scanner states, and backend paths. Scheduled Miri restores the byte and lane
+sweeps, the full range grammar, and the full allocation-counter update count.
+Native tests and `cargo careful` use the same exhaustive input corpora.
 
 Bolero-generated properties run natively, but are ignored under Miri because
 Bolero's corpus replay requires filesystem access blocked by Miri isolation.

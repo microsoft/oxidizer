@@ -44,7 +44,7 @@ fn range_windows_retain_a_single_member_starting_at_lane_zero() {
 
 #[test]
 #[cfg_attr(
-    miri,
+    all(miri, not(anvil_miri_exhaustive)),
     ignore = "exhaustive byte-by-tail case-folding mutation sweep; http_headers_simd unit tests cover vector and tail lanes under Miri"
 )]
 fn case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes() {
@@ -74,7 +74,7 @@ fn case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes() {
 
 #[test]
 #[cfg_attr(
-    miri,
+    all(miri, not(anvil_miri_exhaustive)),
     ignore = "exhaustive 0..=80 tail-length mutation sweep; http_headers_simd unit tests cover vector and tail boundaries under Miri"
 )]
 fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
@@ -106,7 +106,7 @@ fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
 
 #[test]
 #[cfg_attr(
-    miri,
+    all(miri, not(anvil_miri_exhaustive)),
     ignore = "exhaustive 0..=80 padding-position mutation sweep; http_headers_simd unit tests cover token68 padding boundaries under Miri"
 )]
 fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
@@ -126,7 +126,7 @@ fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
 #[cfg(feature = "benchmarking")]
 #[test]
 #[cfg_attr(
-    miri,
+    all(miri, not(anvil_miri_exhaustive)),
     ignore = "exhaustive lane-by-byte URI backend mutation sweep; http_headers_simd unit tests cover x86 URI kernels under Miri"
 )]
 fn uri_backends_match_rfc_grammar_at_selected_vector_boundaries() {

@@ -421,7 +421,7 @@ mod tests {
     fn scan_matches_the_oracle_for_every_short_alphabet_string() {
         let alphabet = b"a,\t %\0";
         let mut buffer = Vec::new();
-        let max_len = if cfg!(miri) { 3 } else { 4 };
+        let max_len = if cfg!(all(miri, not(anvil_miri_exhaustive))) { 3 } else { 4 };
         for length in 0..=max_len {
             walk(alphabet, length, &mut buffer);
         }
