@@ -1,0 +1,47 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "arty_io"
+description = "Unified cross-platform async TCP, UDP, and File I/O for Arty built on native Rust 1.100 Allocator bytesbuf."
+version = "0.1.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[dependencies]
+arty = { path = "../arty", features = ["rt"] }
+arty_io_core = { path = "../arty_io_core" }
+arty_mio = { path = "../arty_mio" }
+bytesbuf = { path = "../bytesbuf" }
+bytesbuf_io = { path = "../bytesbuf_io" }
+mio = { workspace = true, features = ["net", "os-poll"] }
+parking_lot = { workspace = true }
+smallvec = { workspace = true }
+thread_aware = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+futures = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

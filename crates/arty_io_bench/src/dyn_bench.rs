@@ -5,7 +5,7 @@
 //! - Static generic dispatch vs zero-alloc `DynStream` (`ReusableFutureSlot`)
 //!   vs `Box<dyn DynReadWrite>` (`Pin<Box<dyn Future>>`)
 //! - Measured both in-memory (zero-syscall) AND over live loopback TCP
-//!   (`arty_iocp`, `arty_rio`, `arty_mio_io`).
+//!   through unified `arty_io` (`IOCP`, `RIO`, `Readiness`).
 
 use std::alloc::Allocator;
 use std::collections::VecDeque;
@@ -15,14 +15,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Instant;
 
 use arty::runtime::Runtime;
-use arty_io_slab::RecvPool;
-use arty_iocp::{IocpTcpListener, IocpTcpStream};
-use arty_mio_io::{MioTcpListener, MioTcpStream};
-use arty_rio::{RioContext, RioTcpListener, RioTcpStream};
+use arty_io::slab::{PinnedSlabPool, RecvPool};
+use arty_io::{IoConfig, NetBackend, TcpListener, TcpStream, configure, slab_pool};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{DynReadWrite, DynStream, Read, Write};
 use futures::executor::block_on;
-use arty_io_slab::PinnedSlabPool;
 
 /// Minimal zero-syscall in-memory echo stream implementing `bytesbuf_io::{Read, Write}`
 /// to isolate pure static vs `DynStream` vs `Box<dyn DynReadWrite>` overhead.
@@ -100,12 +97,7 @@ fn localhost_any() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
 }
 
-async fn bench_tcp_pingpong_generic<S: Read + Write>(
-    stream: &mut S,
-    payload: &BytesView,
-    warmup: usize,
-    iters: usize,
-) -> f64 {
+async fn bench_tcp_pingpong_generic<S: Read + Write>(stream: &mut S, payload: &BytesView, warmup: usize, iters: usize) -> f64 {
     let msg_len = payload.len();
     for _ in 0..warmup {
         stream.write(payload.clone()).await.unwrap();
@@ -247,7 +239,7 @@ pub(crate) fn run(alloc_label: &str) {
 
     // IOCP 512 B & 4 KiB
     for &(size, iters, label) in &[(512, 3_000, "IOCP 512 B RTT"), (4096, 3_000, "IOCP 4 KiB RTT")] {
-        let (us_s, us_slot, us_box) = run_iocp_dyn_tcp(size, iters);
+        let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Iocp, size, iters);
         println!(
             "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
             (us_slot - us_s) / us_s * 100.0,
@@ -257,7 +249,7 @@ pub(crate) fn run(alloc_label: &str) {
 
     // RIO 512 B & 4 KiB
     for &(size, iters, label) in &[(512, 3_000, "RIO  512 B RTT"), (4096, 3_000, "RIO  4 KiB RTT")] {
-        let (us_s, us_slot, us_box) = run_rio_dyn_tcp(size, iters);
+        let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Rio, size, iters);
         println!(
             "{label:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
             (us_slot - us_s) / us_s * 100.0,
@@ -265,124 +257,28 @@ pub(crate) fn run(alloc_label: &str) {
         );
     }
 
-    // Mio 4 KiB
-    let (us_s, us_slot, us_box) = run_mio_dyn_tcp(4096, 2_000);
+    // Readiness (Mio) 4 KiB
+    let (us_s, us_slot, us_box) = run_dyn_tcp(NetBackend::Readiness, 4096, 2_000);
     println!(
         "{:<24} {us_s:>9.2} us {us_slot:>9.2} us ({:+.1}%) {us_box:>9.2} us ({:+.1}%)",
-        "Mio  4 KiB RTT",
+        "Readiness 4 KiB RTT",
         (us_slot - us_s) / us_s * 100.0,
         (us_box - us_s) / us_s * 100.0
     );
 }
 
-fn run_iocp_dyn_tcp(size: usize, iters: usize) -> (f64, f64, f64) {
+fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64) {
     let runtime = Runtime::builder().build().unwrap();
     runtime
         .scheduler()
         .block_on(move |cx| async move {
+            configure(&cx, IoConfig::builder().net(backend).build()).unwrap();
             let pool = RecvPool::new(PinnedSlabPool::new(16 * 1024, 64).unwrap());
-            let mut listener = IocpTcpListener::bind(&cx, localhost_any()).unwrap().with_recv_pool(pool.clone());
-            let addr = listener.local_addr().unwrap();
-
-            let server = cx.scheduler().spawn(move |_| async move {
-                for _ in 0..3 {
-                    let s = listener.accept().await.unwrap();
-                    s.set_nodelay(true).unwrap();
-                    let (mut r, mut w) = s.into_split();
-                    loop {
-                        let b = r.read_any().await.unwrap();
-                        if b.is_empty() {
-                            break;
-                        }
-                        w.write(b.into_view()).await.unwrap();
-                    }
-                }
-            });
-
-            let payload = BytesView::copied_from_slice(&vec![0x7Au8; size]);
-
-            let mut s1 = IocpTcpStream::connect(&cx, addr).await.unwrap().with_recv_pool(pool.clone());
-            s1.set_nodelay(true).unwrap();
-            let us_static = bench_tcp_pingpong_generic(&mut s1, &payload, 200, iters).await;
-            drop(s1);
-
-            let s2 = IocpTcpStream::connect(&cx, addr).await.unwrap().with_recv_pool(pool.clone());
-            s2.set_nodelay(true).unwrap();
-            let mut d2 = DynStream::new(s2);
-            let us_slot = bench_tcp_pingpong_generic(&mut d2, &payload, 200, iters).await;
-            drop(d2);
-
-            let s3 = IocpTcpStream::connect(&cx, addr).await.unwrap().with_recv_pool(pool);
-            s3.set_nodelay(true).unwrap();
-            let mut b3: Box<dyn DynReadWrite> = Box::new(s3);
-            let us_boxed = bench_tcp_pingpong_generic(&mut b3, &payload, 200, iters).await;
-            drop(b3);
-
-            server.await.unwrap();
-            (us_static, us_slot, us_boxed)
-        })
-        .unwrap()
-}
-
-fn run_rio_dyn_tcp(size: usize, iters: usize) -> (f64, f64, f64) {
-    let runtime = Runtime::builder().build().unwrap();
-    runtime
-        .scheduler()
-        .block_on(move |cx| async move {
-            let rio_ctx = RioContext::from_task(&cx).unwrap();
-            let slab = rio_ctx.slab_pool().unwrap();
-            let mut listener = RioTcpListener::bind(&cx, localhost_any()).unwrap();
-            let addr = listener.local_addr().unwrap();
-
-            let server = cx.scheduler().spawn(move |_| async move {
-                for _ in 0..3 {
-                    let s = listener.accept().await.unwrap();
-                    s.set_nodelay(true).unwrap();
-                    let (mut r, mut w) = s.into_split();
-                    loop {
-                        let b = r.read_any().await.unwrap();
-                        if b.is_empty() {
-                            break;
-                        }
-                        w.write(b.into_view()).await.unwrap();
-                    }
-                }
-            });
-
-            let mut pbuf = BytesBuf::with_capacity_in(size, slab);
-            pbuf.put_byte_repeated(0x7A, size);
-            let payload = pbuf.into_view();
-
-            let mut s1 = RioTcpStream::connect(&cx, addr).await.unwrap();
-            s1.set_nodelay(true).unwrap();
-            let us_static = bench_tcp_pingpong_generic(&mut s1, &payload, 200, iters).await;
-            drop(s1);
-
-            let s2 = RioTcpStream::connect(&cx, addr).await.unwrap();
-            s2.set_nodelay(true).unwrap();
-            let mut d2 = DynStream::new(s2);
-            let us_slot = bench_tcp_pingpong_generic(&mut d2, &payload, 200, iters).await;
-            drop(d2);
-
-            let s3 = RioTcpStream::connect(&cx, addr).await.unwrap();
-            s3.set_nodelay(true).unwrap();
-            let mut b3: Box<dyn DynReadWrite> = Box::new(s3);
-            let us_boxed = bench_tcp_pingpong_generic(&mut b3, &payload, 200, iters).await;
-            drop(b3);
-
-            server.await.unwrap();
-            (us_static, us_slot, us_boxed)
-        })
-        .unwrap()
-}
-
-fn run_mio_dyn_tcp(size: usize, iters: usize) -> (f64, f64, f64) {
-    let runtime = Runtime::builder().build().unwrap();
-    runtime
-        .scheduler()
-        .block_on(move |cx| async move {
-            let pool = RecvPool::new(PinnedSlabPool::new(16 * 1024, 64).unwrap());
-            let mut listener = MioTcpListener::bind(&cx, localhost_any()).unwrap().with_recv_pool(pool.clone());
+            let mut listener = TcpListener::builder(&cx)
+                .backend(backend)
+                .recv_pool(pool.clone())
+                .bind(localhost_any())
+                .unwrap();
             let addr = listener.local_addr().unwrap();
 
             let server = cx.scheduler().spawn(move |_| async move {
@@ -400,21 +296,43 @@ fn run_mio_dyn_tcp(size: usize, iters: usize) -> (f64, f64, f64) {
                 }
             });
 
-            let payload = BytesView::copied_from_slice(&vec![0x7Au8; size]);
+            let payload = if backend == NetBackend::Rio {
+                let slab = slab_pool(&cx).unwrap().unwrap();
+                let mut pb = BytesBuf::with_capacity_in(size, slab);
+                pb.put_byte_repeated(0x7A, size);
+                pb.into_view()
+            } else {
+                BytesView::copied_from_slice(&vec![0x7Au8; size])
+            };
 
-            let mut s1 = MioTcpStream::connect(&cx, addr).await.unwrap().with_recv_pool(pool.clone());
-            s1.set_nodelay(true).unwrap();
+            let mut s1 = TcpStream::builder(&cx)
+                .backend(backend)
+                .nodelay(true)
+                .recv_pool(pool.clone())
+                .connect(addr)
+                .await
+                .unwrap();
             let us_static = bench_tcp_pingpong_generic(&mut s1, &payload, 100, iters).await;
             drop(s1);
 
-            let s2 = MioTcpStream::connect(&cx, addr).await.unwrap().with_recv_pool(pool.clone());
-            s2.set_nodelay(true).unwrap();
+            let s2 = TcpStream::builder(&cx)
+                .backend(backend)
+                .nodelay(true)
+                .recv_pool(pool.clone())
+                .connect(addr)
+                .await
+                .unwrap();
             let mut d2 = DynStream::new(s2);
             let us_slot = bench_tcp_pingpong_generic(&mut d2, &payload, 100, iters).await;
             drop(d2);
 
-            let s3 = MioTcpStream::connect(&cx, addr).await.unwrap().with_recv_pool(pool);
-            s3.set_nodelay(true).unwrap();
+            let s3 = TcpStream::builder(&cx)
+                .backend(backend)
+                .nodelay(true)
+                .recv_pool(pool)
+                .connect(addr)
+                .await
+                .unwrap();
             let mut b3: Box<dyn DynReadWrite> = Box::new(s3);
             let us_boxed = bench_tcp_pingpong_generic(&mut b3, &payload, 100, iters).await;
             drop(b3);

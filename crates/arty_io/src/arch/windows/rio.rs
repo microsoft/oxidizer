@@ -1,0 +1,929 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Native Winsock RIO TCP (`RioTcpListener`, `RioTcpStream`, `RioConcurrentReader`)
+//! and pre-posted RIO UDP (`RioUdpSocket`) multiplexed onto the unified
+//! [`WindowsIoContext`] IOCP port and shared [`PinnedSlabPool`](crate::slab::PinnedSlabPool).
+
+use std::alloc::Allocator;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::ptr;
+use std::sync::Arc;
+
+use arty::io::ContextHandle;
+use bytesbuf::{BytesBuf, BytesView};
+use parking_lot::Mutex;
+use smallvec::SmallVec;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, IPPROTO_TCP, IPPROTO_UDP, LPFN_ACCEPTEX, LPFN_CONNECTEX, RIO_BUF, RIO_BUFFERID, RIO_MSG_DEFER, RIO_MSG_DONT_NOTIFY, RIO_RQ,
+    SO_UPDATE_ACCEPT_CONTEXT, SO_UPDATE_CONNECT_CONTEXT, SOCK_DGRAM, SOCK_STREAM, SOCKADDR, SOCKADDR_IN, SOCKADDR_INET, SOCKET,
+    SOCKET_ERROR, SOL_SOCKET, WSA_FLAG_OVERLAPPED, WSA_FLAG_REGISTERED_IO, WSAGetLastError, WSASocketW, bind, closesocket, listen,
+    setsockopt,
+};
+
+use super::iocp::{socket_local_addr, socket_peer_addr, socket_set_linger_zero, socket_set_nodelay, socket_shutdown_write};
+use super::{
+    OpState, RIO_INVALID_RQ, RioEngine, RioOpFuture, RioOpState, WindowsIoContext, finish_submit, from_sockaddr_in, load_accept_ex,
+    load_connect_ex, to_sockaddr_in,
+};
+use crate::slab::PinnedRegion;
+
+#[expect(clippy::cast_possible_truncation, reason = "SOCKADDR_IN + 16 is 32 bytes")]
+const ACCEPT_ADDR_SLOT: u32 = (size_of::<SOCKADDR_IN>() + 16) as u32;
+const MAX_OUTSTANDING_RECV: u32 = 64;
+const MAX_OUTSTANDING_SEND: u32 = 64;
+
+const UDP_PREPOST_RECV_COUNT: usize = 8;
+const UDP_ADDR_SLOT_STRIDE: usize = 64;
+const UDP_SEND_ADDR_SLOT: usize = UDP_PREPOST_RECV_COUNT;
+
+struct RioSocketInner {
+    socket: SOCKET,
+    rq: Mutex<RIO_RQ>,
+    rio: Arc<RioEngine>,
+    _context: ContextHandle<WindowsIoContext>,
+}
+
+// SAFETY: `RIO_RQ` is synchronized under `Mutex`; `RioEngine` is `Send + Sync`.
+unsafe impl Send for RioSocketInner {}
+// SAFETY: See `Send` impl above.
+unsafe impl Sync for RioSocketInner {}
+
+impl std::fmt::Debug for RioSocketInner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RioSocketInner")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for RioSocketInner {
+    fn drop(&mut self) {
+        // SAFETY: Owned Winsock RIO socket closed once on final handle drop.
+        unsafe {
+            closesocket(self.socket);
+        }
+    }
+}
+
+fn create_rio_tcp_socket() -> io::Result<SOCKET> {
+    // SAFETY: Creating IPv4 TCP socket with `WSA_FLAG_REGISTERED_IO | WSA_FLAG_OVERLAPPED`.
+    let s = unsafe {
+        WSASocketW(
+            i32::from(AF_INET),
+            SOCK_STREAM,
+            IPPROTO_TCP,
+            ptr::null(),
+            0,
+            WSA_FLAG_REGISTERED_IO | WSA_FLAG_OVERLAPPED,
+        )
+    };
+    if s == !0usize {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(s)
+}
+
+fn create_rq(rio: &RioEngine, socket: SOCKET) -> io::Result<RIO_RQ> {
+    let create_fn = rio
+        .fns
+        .0
+        .RIOCreateRequestQueue
+        .ok_or_else(|| io::Error::other("RIOCreateRequestQueue missing"))?;
+    let cq = rio.cq_handle();
+    // SAFETY: Live RIO socket and live `RIO_CQ` owned by `rio`.
+    let rq = unsafe { create_fn(socket, MAX_OUTSTANDING_RECV, 1, MAX_OUTSTANDING_SEND, 1, cq, cq, ptr::null_mut()) };
+    if rq == RIO_INVALID_RQ {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(rq)
+}
+
+#[derive(Debug)]
+pub(crate) struct RioTcpListener {
+    socket: SOCKET,
+    accept_ex: LPFN_ACCEPTEX,
+    context: ContextHandle<WindowsIoContext>,
+    rio: Arc<RioEngine>,
+}
+
+impl Drop for RioTcpListener {
+    fn drop(&mut self) {
+        // SAFETY: Listener owns its socket exclusively.
+        unsafe {
+            closesocket(self.socket);
+        }
+    }
+}
+
+impl RioTcpListener {
+    pub(crate) fn bind(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
+        let shared = Arc::clone(context.shared()?);
+        let rio = shared.rio()?;
+        let socket = create_rio_tcp_socket()?;
+        let raw_addr = to_sockaddr_in(addr)?;
+        // SAFETY: Binding fresh RIO listener socket to `raw_addr`.
+        if unsafe {
+            bind(
+                socket,
+                (&raw const raw_addr).cast::<SOCKADDR>(),
+                i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
+            )
+        } == SOCKET_ERROR
+        {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on bind error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        // SAFETY: Listening with backlog 1024.
+        if unsafe { listen(socket, 1024) } == SOCKET_ERROR {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on listen error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        let accept_ex = match load_accept_ex(socket) {
+            Ok(f) => f,
+            Err(e) => {
+                // SAFETY: Cleanup on WSAIoctl error.
+                unsafe { closesocket(socket) };
+                return Err(e);
+            }
+        };
+        if let Err(err) = shared.associate(socket as HANDLE) {
+            // SAFETY: Cleanup on IOCP associate error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        Ok(Self {
+            socket,
+            accept_ex,
+            context,
+            rio,
+        })
+    }
+
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        socket_local_addr(self.socket)
+    }
+
+    pub(crate) async fn accept(&mut self) -> io::Result<(RioTcpStream, SocketAddr)> {
+        let accept_fn = self
+            .accept_ex
+            .ok_or_else(|| io::Error::other("AcceptEx function pointer unavailable"))?;
+        let client_sock = create_rio_tcp_socket()?;
+        let fut = {
+            let mut addr_buf = BytesBuf::with_capacity((ACCEPT_ADDR_SLOT as usize) * 2);
+            let addr_ptr = addr_buf.first_unfilled_slice().as_mut_ptr().cast::<u8>();
+            let guard = addr_buf.extend_lifetime();
+            let op = OpState::new(0, Some(guard));
+            let ov = Arc::into_raw(Arc::clone(&op))
+                .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
+                .cast_mut();
+            let mut received: u32 = 0;
+            // SAFETY: `addr_ptr` has `2 * ACCEPT_ADDR_SLOT` bytes pinned by `guard`.
+            let ok = unsafe {
+                accept_fn(
+                    self.socket,
+                    client_sock,
+                    addr_ptr.cast(),
+                    0,
+                    ACCEPT_ADDR_SLOT,
+                    ACCEPT_ADDR_SLOT,
+                    &raw mut received,
+                    ov,
+                )
+            };
+            let err = if ok != 0 {
+                0
+            } else {
+                // SAFETY: Reading Winsock error immediately after `AcceptEx`.
+                unsafe { WSAGetLastError() }
+            };
+            finish_submit(self.socket as HANDLE, op, ok != 0, received, err)
+        };
+        if let Err(e) = fut.await {
+            // SAFETY: Cleanup unaccepted socket.
+            unsafe { closesocket(client_sock) };
+            return Err(e);
+        }
+
+        let listen_sock = self.socket;
+        // SAFETY: Standard `SO_UPDATE_ACCEPT_CONTEXT`.
+        if unsafe {
+            setsockopt(
+                client_sock,
+                SOL_SOCKET,
+                SO_UPDATE_ACCEPT_CONTEXT,
+                (&raw const listen_sock).cast::<u8>(),
+                i32::try_from(size_of::<SOCKET>()).expect("SOCKET size fits i32"),
+            )
+        } == SOCKET_ERROR
+        {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on setsockopt error.
+            unsafe { closesocket(client_sock) };
+            return Err(err);
+        }
+
+        let peer = socket_peer_addr(client_sock)?;
+        let shared = self.context.shared()?;
+        if let Err(err) = shared.associate(client_sock as HANDLE) {
+            // SAFETY: Cleanup on IOCP associate error.
+            unsafe { closesocket(client_sock) };
+            return Err(err);
+        }
+        let rq = match create_rq(&self.rio, client_sock) {
+            Ok(rq) => rq,
+            Err(e) => {
+                // SAFETY: Cleanup on RQ error.
+                unsafe { closesocket(client_sock) };
+                return Err(e);
+            }
+        };
+        Ok((
+            RioTcpStream {
+                inner: Arc::new(RioSocketInner {
+                    socket: client_sock,
+                    rq: Mutex::new(rq),
+                    rio: Arc::clone(&self.rio),
+                    _context: self.context.clone(),
+                }),
+            },
+            peer,
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RioTcpStream {
+    inner: Arc<RioSocketInner>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RioTcpReadHalf {
+    inner: Arc<RioSocketInner>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RioTcpWriteHalf {
+    inner: Arc<RioSocketInner>,
+}
+
+impl RioTcpStream {
+    pub(crate) async fn connect(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
+        let shared = Arc::clone(context.shared()?);
+        let rio = shared.rio()?;
+        let socket = create_rio_tcp_socket()?;
+        let local_any = to_sockaddr_in(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
+        // SAFETY: Binding socket to `0.0.0.0:0` before `ConnectEx`.
+        if unsafe {
+            bind(
+                socket,
+                (&raw const local_any).cast::<SOCKADDR>(),
+                i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
+            )
+        } == SOCKET_ERROR
+        {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on bind error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        let connect_ex: LPFN_CONNECTEX = match load_connect_ex(socket) {
+            Ok(f) => f,
+            Err(e) => {
+                // SAFETY: Cleanup on WSAIoctl error.
+                unsafe { closesocket(socket) };
+                return Err(e);
+            }
+        };
+        if let Err(err) = shared.associate(socket as HANDLE) {
+            // SAFETY: Cleanup on IOCP associate error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        let connect_fn = connect_ex.ok_or_else(|| io::Error::other("ConnectEx function pointer unavailable"))?;
+        let remote = to_sockaddr_in(addr)?;
+        let fut = {
+            let op = OpState::new(0, None);
+            let ov = Arc::into_raw(Arc::clone(&op))
+                .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
+                .cast_mut();
+            let mut sent: u32 = 0;
+            // SAFETY: Valid `SOCKADDR_IN` and IOCP-associated socket for `ConnectEx`.
+            let ok = unsafe {
+                connect_fn(
+                    socket,
+                    (&raw const remote).cast::<SOCKADDR>(),
+                    i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
+                    ptr::null(),
+                    0,
+                    &raw mut sent,
+                    ov,
+                )
+            };
+            let err = if ok != 0 {
+                0
+            } else {
+                // SAFETY: Reading Winsock error immediately after `ConnectEx`.
+                unsafe { WSAGetLastError() }
+            };
+            finish_submit(socket as HANDLE, op, ok != 0, sent, err)
+        };
+        if let Err(e) = fut.await {
+            // SAFETY: Cleanup on connect error.
+            unsafe { closesocket(socket) };
+            return Err(e);
+        }
+        // SAFETY: Standard `SO_UPDATE_CONNECT_CONTEXT`.
+        if unsafe { setsockopt(socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, ptr::null(), 0) } == SOCKET_ERROR {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on setsockopt error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        let rq = match create_rq(&rio, socket) {
+            Ok(rq) => rq,
+            Err(e) => {
+                // SAFETY: Cleanup on RQ error.
+                unsafe { closesocket(socket) };
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            inner: Arc::new(RioSocketInner {
+                socket,
+                rq: Mutex::new(rq),
+                rio,
+                _context: context,
+            }),
+        })
+    }
+
+    pub(crate) fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        socket_set_nodelay(self.inner.socket, nodelay)
+    }
+
+    pub(crate) fn set_linger_zero(&self) -> io::Result<()> {
+        socket_set_linger_zero(self.inner.socket)
+    }
+
+    pub(crate) fn peer_addr(&self) -> io::Result<SocketAddr> {
+        socket_peer_addr(self.inner.socket)
+    }
+
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        socket_local_addr(self.inner.socket)
+    }
+
+    pub(crate) fn shutdown_write(&self) -> io::Result<()> {
+        socket_shutdown_write(self.inner.socket)
+    }
+
+    pub(crate) async fn shutdown(&self) -> io::Result<()> {
+        super::disconnect_ex_socket(self.inner.socket).await
+    }
+
+    pub(crate) fn into_split(self) -> (RioTcpReadHalf, RioTcpWriteHalf) {
+        (
+            RioTcpReadHalf {
+                inner: Arc::clone(&self.inner),
+            },
+            RioTcpWriteHalf { inner: self.inner },
+        )
+    }
+
+    pub(crate) async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &self,
+        len: usize,
+        into: BytesBuf<A>,
+    ) -> io::Result<(usize, BytesBuf<A>)> {
+        read_at_most_impl(&self.inner, len, into).await
+    }
+
+    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
+        &self,
+        into: BytesBuf<A>,
+    ) -> io::Result<(usize, BytesBuf<A>)> {
+        read_more_impl(&self.inner, into).await
+    }
+
+    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+        read_any_impl(&self.inner).await
+    }
+
+    pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
+        write_impl(&self.inner, data).await
+    }
+}
+
+impl RioTcpReadHalf {
+    pub(crate) fn into_concurrent(self, in_flight: usize) -> RioConcurrentReader {
+        let depth = in_flight.clamp(1, MAX_OUTSTANDING_RECV as usize);
+        RioConcurrentReader {
+            inner: self.inner,
+            target_in_flight: depth,
+            pending: VecDeque::with_capacity(depth),
+            eof: false,
+        }
+    }
+
+    pub(crate) async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+        &self,
+        len: usize,
+        into: BytesBuf<A>,
+    ) -> io::Result<(usize, BytesBuf<A>)> {
+        read_at_most_impl(&self.inner, len, into).await
+    }
+
+    pub(crate) async fn read_more_into<A: Allocator + Clone + Send + 'static>(
+        &self,
+        into: BytesBuf<A>,
+    ) -> io::Result<(usize, BytesBuf<A>)> {
+        read_more_impl(&self.inner, into).await
+    }
+
+    pub(crate) async fn read_any(&self) -> io::Result<BytesBuf> {
+        read_any_impl(&self.inner).await
+    }
+}
+
+impl RioTcpWriteHalf {
+    pub(crate) fn shutdown_write(&self) -> io::Result<()> {
+        socket_shutdown_write(self.inner.socket)
+    }
+
+    pub(crate) async fn shutdown(&self) -> io::Result<()> {
+        super::disconnect_ex_socket(self.inner.socket).await
+    }
+
+    pub(crate) async fn write(&self, data: BytesView) -> io::Result<()> {
+        write_impl(&self.inner, data).await
+    }
+}
+
+pub(crate) struct RioConcurrentReader {
+    inner: Arc<RioSocketInner>,
+    target_in_flight: usize,
+    pending: VecDeque<(BytesBuf, RioOpFuture)>,
+    eof: bool,
+}
+
+impl std::fmt::Debug for RioConcurrentReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RioConcurrentReader")
+            .field("target_in_flight", &self.target_in_flight)
+            .field("pending", &self.pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RioConcurrentReader {
+    fn refill(&mut self) -> io::Result<()> {
+        if self.eof {
+            return Ok(());
+        }
+        while self.pending.len() < self.target_in_flight {
+            let Some(mut buf) = self.inner.rio.recv_pool.try_acquire_buf() else {
+                break;
+            };
+            let cap = buf.remaining_capacity();
+            let fut = submit_rio_recv_buf(&self.inner, &mut buf, cap)?;
+            self.pending.push_back((buf, fut));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn read_next(&mut self) -> io::Result<BytesBuf> {
+        self.refill()?;
+        let Some((mut buf, fut)) = self.pending.pop_front() else {
+            return Ok(BytesBuf::new());
+        };
+        let n = fut.await? as usize;
+        if n == 0 {
+            self.eof = true;
+            self.pending.clear();
+            return Ok(BytesBuf::new());
+        }
+        // SAFETY: Kernel initialized `n` bytes in `buf`.
+        unsafe {
+            buf.advance(n);
+        }
+        self.refill()?;
+        Ok(buf)
+    }
+}
+
+fn submit_rio_recv_buf<A: Allocator + Clone + Send + 'static>(
+    inner: &RioSocketInner,
+    buf: &mut BytesBuf<A>,
+    max_len: usize,
+) -> io::Result<RioOpFuture> {
+    let (rio_buf, guard, locks) = inner.rio.prepare_recv_buf(buf, max_len)?;
+    let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
+    let op = RioOpState::new(guard, locks);
+    let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+    let ok = {
+        let rq = inner.rq.lock();
+        // SAFETY: `rio_buf` references a registered, exclusively locked slot pinned by `guard`.
+        unsafe { recv_fn(*rq, &raw const rio_buf, 1, 0, ctx_ptr) }
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: Submission rejected; reclaim Arc.
+        let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+        return Err(err);
+    }
+    Ok(RioOpFuture::new(op, Arc::clone(&inner.rio)))
+}
+
+async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
+    inner: &RioSocketInner,
+    len: usize,
+    mut into: BytesBuf<A>,
+) -> io::Result<(usize, BytesBuf<A>)> {
+    if len == 0 {
+        return Ok((0, into));
+    }
+    if let Ok(fut) = submit_rio_recv_buf(inner, &mut into, len) {
+        let n = fut.await? as usize;
+        // SAFETY: Kernel initialized `n` bytes in `into`.
+        unsafe {
+            into.advance(n);
+        }
+        return Ok((n, into));
+    }
+
+    let mut staging = inner
+        .rio
+        .recv_pool
+        .try_acquire_buf()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+    let want = len.min(staging.remaining_capacity());
+    let fut = submit_rio_recv_buf(inner, &mut staging, want)?;
+    let n = fut.await? as usize;
+    // SAFETY: Kernel initialized `n` bytes in `staging`.
+    unsafe {
+        staging.advance(n);
+    }
+    let view = staging.into_view();
+    for s in view.slices() {
+        into.put_slice(s);
+    }
+    Ok((n, into))
+}
+
+async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
+    inner: &RioSocketInner,
+    into: BytesBuf<A>,
+) -> io::Result<(usize, BytesBuf<A>)> {
+    let want = inner.rio.slab_pool.slot_size();
+    read_at_most_impl(inner, want, into).await
+}
+
+async fn read_any_impl(inner: &RioSocketInner) -> io::Result<BytesBuf> {
+    let mut buf = inner
+        .rio
+        .recv_pool
+        .try_acquire_buf()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+    let cap = buf.remaining_capacity();
+    let fut = submit_rio_recv_buf(inner, &mut buf, cap)?;
+    let n = fut.await? as usize;
+    // SAFETY: Kernel initialized `n` bytes in `buf`.
+    unsafe {
+        buf.advance(n);
+    }
+    Ok(buf)
+}
+
+async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<()> {
+    let send_fn = inner.rio.fns.0.RIOSend.ok_or_else(|| io::Error::other("RIOSend missing"))?;
+
+    while !data.is_empty() {
+        let mut prepared = SmallVec::<[_; 16]>::new();
+        let max_slot = inner.rio.slab_pool.slot_size();
+        for slice in data.slices() {
+            if prepared.len() >= 16 {
+                break;
+            }
+            if slice.is_empty() {
+                continue;
+            }
+            let chunk = if slice.len() > max_slot { &slice[..max_slot] } else { slice };
+            let (rio_buf, guard, locks) = inner.rio.prepare_send_slice(&data, chunk)?;
+            prepared.push((rio_buf, guard, locks));
+            if chunk.len() < slice.len() {
+                break;
+            }
+        }
+        if prepared.is_empty() {
+            break;
+        }
+
+        let last_idx = prepared.len() - 1;
+        let mut futures = SmallVec::<[RioOpFuture; 16]>::new();
+        {
+            let rq = inner.rq.lock();
+            for (idx, (rio_buf, guard, locks)) in prepared.into_iter().enumerate() {
+                let flags = if idx == last_idx { 0 } else { RIO_MSG_DEFER | RIO_MSG_DONT_NOTIFY };
+                let op = RioOpState::new(guard, locks);
+                let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+                // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `guard`.
+                let ok = unsafe { send_fn(*rq, &raw const rio_buf, 1, flags, ctx_ptr) };
+                if ok == 0 {
+                    let err = io::Error::last_os_error();
+                    // SAFETY: Rejected submission; reclaim Arc.
+                    let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+                    return Err(err);
+                }
+                futures.push(RioOpFuture::new(op, Arc::clone(&inner.rio)));
+            }
+        }
+
+        let mut sent_total = 0usize;
+        for fut in futures {
+            let n = fut.await? as usize;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "RIOSend returned 0 bytes"));
+            }
+            sent_total += n;
+        }
+        data.advance(sent_total);
+    }
+    Ok(())
+}
+
+struct PendingUdpRecv {
+    buf: BytesBuf,
+    addr_slot: usize,
+    fut: RioOpFuture,
+}
+
+pub(crate) struct RioUdpSocket {
+    socket: SOCKET,
+    rq: Mutex<RIO_RQ>,
+    rio: Arc<RioEngine>,
+    _context: ContextHandle<WindowsIoContext>,
+    addr_region: Arc<PinnedRegion>,
+    addr_buf_id: RIO_BUFFERID,
+    preposted: VecDeque<PendingUdpRecv>,
+}
+
+// SAFETY: `RIO_RQ` is synchronized under `Mutex`; `PinnedRegion` and `RioEngine` are `Send + Sync`.
+unsafe impl Send for RioUdpSocket {}
+
+impl std::fmt::Debug for RioUdpSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RioUdpSocket")
+            .field("socket", &self.socket)
+            .field("preposted", &self.preposted.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for RioUdpSocket {
+    fn drop(&mut self) {
+        // SAFETY: Owned RIO UDP socket closed once on drop.
+        unsafe {
+            closesocket(self.socket);
+        }
+    }
+}
+
+impl RioUdpSocket {
+    pub(crate) fn bind(context: ContextHandle<WindowsIoContext>, addr: SocketAddr) -> io::Result<Self> {
+        let shared = Arc::clone(context.shared()?);
+        let rio = shared.rio()?;
+        // SAFETY: Creating IPv4 RIO UDP socket.
+        let socket = unsafe {
+            WSASocketW(
+                i32::from(AF_INET),
+                SOCK_DGRAM,
+                IPPROTO_UDP,
+                ptr::null(),
+                0,
+                WSA_FLAG_REGISTERED_IO | WSA_FLAG_OVERLAPPED,
+            )
+        };
+        if socket == !0usize {
+            return Err(io::Error::last_os_error());
+        }
+        let raw_addr = to_sockaddr_in(addr)?;
+        // SAFETY: Binding fresh UDP socket to `raw_addr`.
+        if unsafe {
+            bind(
+                socket,
+                (&raw const raw_addr).cast::<SOCKADDR>(),
+                i32::try_from(size_of::<SOCKADDR_IN>()).expect("SOCKADDR_IN fits i32"),
+            )
+        } == SOCKET_ERROR
+        {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on bind error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        let create_rq_fn = rio
+            .fns
+            .0
+            .RIOCreateRequestQueue
+            .ok_or_else(|| io::Error::other("RIOCreateRequestQueue missing"))?;
+        let cq = rio.cq_handle();
+        // SAFETY: Creating RIO RQ on live UDP socket.
+        let rq = unsafe { create_rq_fn(socket, 32, 1, 32, 1, cq, cq, ptr::null_mut()) };
+        if rq == RIO_INVALID_RQ {
+            let err = io::Error::last_os_error();
+            // SAFETY: Cleanup on RQ error.
+            unsafe { closesocket(socket) };
+            return Err(err);
+        }
+        let addr_region = Arc::new(PinnedRegion::allocate(4096)?);
+        let addr_buf_id = rio.register_region(&addr_region)?;
+
+        let mut udp = Self {
+            socket,
+            rq: Mutex::new(rq),
+            rio,
+            _context: context,
+            addr_region,
+            addr_buf_id,
+            preposted: VecDeque::with_capacity(UDP_PREPOST_RECV_COUNT),
+        };
+        for slot in 0..UDP_PREPOST_RECV_COUNT {
+            udp.post_recv_slot(slot)?;
+        }
+        Ok(udp)
+    }
+
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        socket_local_addr(self.socket)
+    }
+
+    fn post_recv_slot(&mut self, addr_slot: usize) -> io::Result<()> {
+        let mut buf = self
+            .rio
+            .recv_pool
+            .try_acquire_buf()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+        let cap = buf.remaining_capacity();
+        let (data_rio, guard, locks) = self.rio.prepare_recv_buf(&mut buf, cap)?;
+        let addr_rio = RIO_BUF {
+            BufferId: self.addr_buf_id,
+            Offset: u32::try_from(addr_slot * UDP_ADDR_SLOT_STRIDE).expect("addr offset fits u32"),
+            Length: u32::try_from(size_of::<SOCKADDR_INET>()).expect("SOCKADDR_INET fits u32"),
+        };
+        let recv_ex = self
+            .rio
+            .fns
+            .0
+            .RIOReceiveEx
+            .ok_or_else(|| io::Error::other("RIOReceiveEx missing"))?;
+        let op = RioOpState::new(guard, locks);
+        let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+        let ok = {
+            let rq = self.rq.lock();
+            // SAFETY: Both `data_rio` and `addr_rio` reference RIO-registered buffers pinned across completion.
+            unsafe {
+                recv_ex(
+                    *rq,
+                    &raw const data_rio,
+                    1,
+                    ptr::null(),
+                    &raw const addr_rio,
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    ctx_ptr,
+                )
+            }
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            // SAFETY: Rejected submission; reclaim Arc.
+            let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+            return Err(err);
+        }
+        self.preposted.push_back(PendingUdpRecv {
+            buf,
+            addr_slot,
+            fut: RioOpFuture::new(op, Arc::clone(&self.rio)),
+        });
+        Ok(())
+    }
+
+    pub(crate) async fn recv_from(&mut self) -> io::Result<(BytesView, SocketAddr)> {
+        let Some(PendingUdpRecv { mut buf, addr_slot, fut }) = self.preposted.pop_front() else {
+            return Err(io::Error::other("no pre-posted RIO UDP receive slots"));
+        };
+        let n = fut.await? as usize;
+        // SAFETY: Kernel initialized `n` bytes in `buf` and wrote `SOCKADDR_INET` to `addr_slot`.
+        unsafe {
+            buf.advance(n);
+        }
+        let peer = {
+            let base = self.addr_region.base().as_ptr();
+            // SAFETY: `addr_slot * UDP_ADDR_SLOT_STRIDE` is within the 4 KiB page-aligned `addr_region`.
+            #[expect(clippy::cast_ptr_alignment, reason = "4 KiB page-aligned region with 64 B stride")]
+            let addr_ptr = unsafe { base.add(addr_slot * UDP_ADDR_SLOT_STRIDE) }.cast::<SOCKADDR_INET>();
+            // SAFETY: Kernel wrote valid IPv4 `SOCKADDR_INET` before completing `RIOReceiveEx`.
+            let inet = unsafe { ptr::read_unaligned(addr_ptr) };
+            // SAFETY: Socket is IPv4 (`AF_INET`).
+            let v4 = unsafe { inet.Ipv4 };
+            from_sockaddr_in(&v4)
+        };
+        self.post_recv_slot(addr_slot)?;
+        Ok((buf.into_view(), peer))
+    }
+
+    pub(crate) async fn recv_from_into<A: Allocator + Clone + Send + 'static>(
+        &mut self,
+        mut into: BytesBuf<A>,
+        max_len: usize,
+    ) -> io::Result<(usize, SocketAddr, BytesBuf<A>)> {
+        let (view, peer) = self.recv_from().await?;
+        let take = view.len().min(max_len);
+        let sub = view.range(0..take);
+        for s in sub.slices() {
+            into.put_slice(s);
+        }
+        Ok((take, peer, into))
+    }
+
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "&mut self keeps UDP_SEND_ADDR_SLOT exclusive across await"
+    )]
+    pub(crate) async fn send_to(&mut self, data: BytesView, target: SocketAddr) -> io::Result<usize> {
+        let target_v4 = to_sockaddr_in(target)?;
+        // SAFETY: `SOCKADDR_INET` is a plain POD union valid when zeroed.
+        let mut inet: SOCKADDR_INET = unsafe { std::mem::zeroed() };
+        inet.Ipv4 = target_v4;
+        let addr_offset = UDP_SEND_ADDR_SLOT * UDP_ADDR_SLOT_STRIDE;
+        {
+            let base = self.addr_region.base().as_ptr();
+            // SAFETY: `addr_offset + size_of::<SOCKADDR_INET>()` fits within 4 KiB `addr_region`.
+            #[expect(clippy::cast_ptr_alignment, reason = "4 KiB page-aligned region with 64 B stride")]
+            let dst = unsafe { base.add(addr_offset) }.cast::<SOCKADDR_INET>();
+            // SAFETY: Exclusive `&mut self` access to `UDP_SEND_ADDR_SLOT`.
+            unsafe {
+                ptr::write_unaligned(dst, inet);
+            }
+        }
+        let addr_rio = RIO_BUF {
+            BufferId: self.addr_buf_id,
+            Offset: u32::try_from(addr_offset).expect("addr offset fits u32"),
+            Length: u32::try_from(size_of::<SOCKADDR_INET>()).expect("SOCKADDR_INET fits u32"),
+        };
+
+        let single_view = if data.slices().len() <= 1 {
+            data
+        } else {
+            let mut tmp = self
+                .rio
+                .recv_pool
+                .try_acquire_buf()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "RIO pinned slab pool exhausted"))?;
+            for s in data.slices() {
+                tmp.put_slice(s);
+            }
+            tmp.into_view()
+        };
+        let slice = single_view.first_slice();
+        let (data_rio, guard, locks) = self.rio.prepare_send_slice(&single_view, slice)?;
+        let send_ex = self.rio.fns.0.RIOSendEx.ok_or_else(|| io::Error::other("RIOSendEx missing"))?;
+        let op = RioOpState::new(guard, locks);
+        let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+        let ok = {
+            let rq = self.rq.lock();
+            // SAFETY: Both `data_rio` and `addr_rio` reference registered buffers pinned until completion.
+            unsafe {
+                send_ex(
+                    *rq,
+                    &raw const data_rio,
+                    1,
+                    ptr::null(),
+                    &raw const addr_rio,
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    ctx_ptr,
+                )
+            }
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            // SAFETY: Rejected submission; reclaim Arc.
+            let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+            return Err(err);
+        }
+        let n = RioOpFuture::new(op, Arc::clone(&self.rio)).await? as usize;
+        Ok(n)
+    }
+}

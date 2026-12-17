@@ -3,7 +3,7 @@
 
 [package]
 name = "arty_io_bench"
-description = "Head-to-head release benchmark runner for Rust 1.100 Option B bytesbuf, dyn Read+Write, and Arty I/O stacks."
+description = "Head-to-head release benchmark runner for Rust 1.100 Option B bytesbuf, dyn Read+Write, unified arty_io, and Tokio/std baselines."
 version = "0.1.0"
 publish = false
 
@@ -21,17 +21,14 @@ alloc-system = []
 
 [dependencies]
 arty = { path = "../arty", features = ["rt"] }
-arty_io_slab = { path = "../arty_io_slab" }
-arty_iocp = { path = "../arty_iocp" }
-arty_mio_io = { path = "../arty_mio_io" }
-arty_rio = { path = "../arty_rio" }
-arty_uring = { path = "../arty_uring" }
+arty_io = { path = "../arty_io" }
 bytes = { workspace = true }
 bytesbuf = { path = "../bytesbuf" }
 bytesbuf_io = { path = "../bytesbuf_io", features = ["test-util"] }
 futures = { workspace = true, features = ["executor", "std"] }
 rallocator = { path = "../rallocator" }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros"] }
 
 [lints]
 workspace = true

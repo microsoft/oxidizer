@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Head-to-head release benchmark runner for Rust 1.100 Option B `bytesbuf`,
-//! `rallocator`, `bytesbuf_io` (`dyn Read + Write`), and Arty I/O stacks
-//! (`arty_iocp`, `arty_rio` + Windows 11 `IoRing`, `arty_mio_io`, `arty_uring`).
+//! `rallocator`, `bytesbuf_io` (`dyn Read + Write`), unified `arty_io`
+//! (`IOCP`, `RIO` + Windows 11 `IoRing` v3, `Readiness`/`Mio`), and Tokio/`std`.
 
 #![allow(
     clippy::unwrap_used,

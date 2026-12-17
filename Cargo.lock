@@ -314,21 +314,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "arty_io"
+version = "0.1.0"
+dependencies = [
+ "arty",
+ "arty_io_core",
+ "arty_mio",
+ "bytesbuf",
+ "bytesbuf_io",
+ "futures",
+ "libc",
+ "mio",
+ "parking_lot 0.13.0",
+ "smallvec",
+ "tempfile",
+ "thread_aware",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "arty_io_bench"
 version = "0.1.0"
 dependencies = [
  "arty",
- "arty_io_slab",
- "arty_iocp",
- "arty_mio_io",
- "arty_rio",
- "arty_uring",
+ "arty_io",
  "bytes",
  "bytesbuf",
  "bytesbuf_io",
  "futures",
  "rallocator",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -351,34 +367,6 @@ dependencies = [
  "static_assertions",
  "thread_aware",
  "thread_aware_core",
-]
-
-[[package]]
-name = "arty_io_slab"
-version = "0.1.0"
-dependencies = [
- "bytesbuf",
- "libc",
- "parking_lot 0.13.0",
- "smallvec",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "arty_iocp"
-version = "0.1.0"
-dependencies = [
- "arty",
- "arty_io_core",
- "arty_io_slab",
- "arty_mio_io",
- "bytesbuf",
- "bytesbuf_io",
- "parking_lot 0.13.0",
- "smallvec",
- "tempfile",
- "thread_aware",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -421,36 +409,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arty_mio_io"
-version = "0.1.0"
-dependencies = [
- "arty",
- "arty_io_slab",
- "arty_mio",
- "bytesbuf",
- "bytesbuf_io",
- "mio",
- "parking_lot 0.13.0",
- "tempfile",
-]
-
-[[package]]
-name = "arty_rio"
-version = "0.1.0"
-dependencies = [
- "arty",
- "arty_io_core",
- "arty_io_slab",
- "bytesbuf",
- "bytesbuf_io",
- "parking_lot 0.13.0",
- "smallvec",
- "tempfile",
- "thread_aware",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "arty_tokio"
 version = "0.4.0"
 dependencies = [
@@ -461,22 +419,6 @@ dependencies = [
  "testing_aids",
  "thread_aware",
  "tokio",
-]
-
-[[package]]
-name = "arty_uring"
-version = "0.1.0"
-dependencies = [
- "arty",
- "arty_io_core",
- "arty_io_slab",
- "bytesbuf",
- "bytesbuf_io",
- "libc",
- "parking_lot 0.13.0",
- "smallvec",
- "tempfile",
- "thread_aware",
 ]
 
 [[package]]

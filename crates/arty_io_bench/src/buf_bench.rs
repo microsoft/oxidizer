@@ -9,10 +9,9 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use arty_io_slab::{RecvPool, SlabRegistry};
+use arty_io::slab::{PinnedSlabPool, RecvPool, SlabRegistry};
 use bytes::BytesMut;
 use bytesbuf::BytesBuf;
-use arty_io_slab::PinnedSlabPool;
 
 fn measure_ns<F: FnMut()>(iters: u64, mut f: F) -> f64 {
     let warmup = (iters / 10).max(10);
@@ -115,9 +114,7 @@ pub(crate) fn run(alloc_label: &str) {
             black_box(v);
         });
 
-        println!(
-            "{name:<10} {ns_global:>9.1} ns {ns_slab:>14} {ns_reserve_in:>14} {ns_recv:>14} {ns_bytesmut:>9.1} ns"
-        );
+        println!("{name:<10} {ns_global:>9.1} ns {ns_slab:>14} {ns_reserve_in:>14} {ns_recv:>14} {ns_bytesmut:>9.1} ns");
     }
 
     // Reserve + Drop only (direct apples-to-apples comparison vs ox-sdk `IoMemoryPool/reserve/*`)
@@ -268,6 +265,9 @@ pub(crate) fn run(alloc_label: &str) {
         let max_d: Duration = handles.into_iter().map(|h| h.join().unwrap()).max().unwrap();
         let agg_ns = max_d.as_nanos() as f64 / (per_thread * 4) as f64;
         let per_t_ns = max_d.as_nanos() as f64 / per_thread as f64;
-        println!("  4T {:<14}: {per_t_ns:>6.1} ns/op/thread (aggregate {agg_ns:>5.1} ns/op)", "64 KiB RecvPool");
+        println!(
+            "  4T {:<14}: {per_t_ns:>6.1} ns/op/thread (aggregate {agg_ns:>5.1} ns/op)",
+            "64 KiB RecvPool"
+        );
     }
 }
