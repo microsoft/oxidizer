@@ -31,7 +31,7 @@ use crate::error::{
     AttemptFailure, AttemptPhase, LABEL_DNS, LABEL_RUNTIME, LABEL_SCHEME_NOT_ALLOWED, NoSocketAddresses, SocketOptionFailure,
     UnsupportedScheme, connect_failures, io_error,
 };
-use crate::stream::{readiness_error, registration_closed};
+use crate::stream::registration_closed;
 
 /// Sets the RFC 8305 Connection Attempt Delay.
 ///
@@ -521,7 +521,7 @@ impl Future for MioConnectFuture<'_> {
     #[expect(clippy::panic, reason = "polling a completed private future violates its Future lifecycle")]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let registration = match replace(&mut this.state, MioConnectState::Done) {
+        let mut registration = match replace(&mut this.state, MioConnectState::Done) {
             MioConnectState::Start(context) => match start_connection(context, this.address, this.options) {
                 Ok(registration) => registration,
                 Err(error) => return Poll::Ready(Err(error)),
@@ -530,7 +530,7 @@ impl Future for MioConnectFuture<'_> {
             MioConnectState::Done => panic!("MioConnectFuture was polled after it returned Ready"),
         };
 
-        match poll_complete_connect(&registration, cx) {
+        match poll_complete_connect(&mut registration, cx) {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(error)) => {
                 return Poll::Ready(Err(AttemptFailure::from_io(this.address, AttemptPhase::Connect, error)));
@@ -610,7 +610,7 @@ fn apply_buffer_options_with(
 }
 
 /// Waits for a registered TCP handshake to complete.
-fn poll_complete_connect(registration: &Registered<TcpStream>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+fn poll_complete_connect(registration: &mut Registered<TcpStream>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
     poll_complete_connect_with(registration, context)
 }
 
@@ -620,15 +620,15 @@ fn poll_complete_connect(registration: &Registered<TcpStream>, context: &mut Con
 /// connect completion".
 trait ConnectSocket {
     /// Polls for write readiness.
-    fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 
     /// Inspects the connection state after readiness.
     fn check_connect(&self) -> ConnectStep;
 }
 
 impl ConnectSocket for Registered<TcpStream> {
-    fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Self::poll_write_ready(self, context).map(|result| result.map_err(readiness_error))
+    fn poll_write_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Self::poll_write_ready(self, context).map(|result| result.map_err(registration_closed))
     }
 
     fn check_connect(&self) -> ConnectStep {
@@ -644,7 +644,7 @@ impl ConnectSocket for Registered<TcpStream> {
 ///
 /// Ref: `docs/implementation.md`, "Socket option staging and nonblocking
 /// connect completion".
-fn poll_complete_connect_with(socket: &impl ConnectSocket, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+fn poll_complete_connect_with(socket: &mut impl ConnectSocket, context: &mut Context<'_>) -> Poll<io::Result<()>> {
     #[cfg(debug_assertions)]
     let mut interrupts = 0_u8;
 
@@ -1313,10 +1313,10 @@ mod tests {
 
     #[test]
     fn retry_rechecks_socket_without_polling_readiness_again() {
-        let socket = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [ConnectStep::Retry, ConnectStep::Ready]);
+        let mut socket = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [ConnectStep::Retry, ConnectStep::Ready]);
 
         assert!(matches!(
-            poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop())),
+            poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop())),
             Poll::Ready(Ok(()))
         ));
         socket.assert_exhausted();
@@ -1326,18 +1326,18 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "consecutive interrupted retries")]
     fn retry_burst_has_deterministic_progress_bound() {
-        let socket = ScriptedConnectSocket::new(
+        let mut socket = ScriptedConnectSocket::new(
             [Poll::Ready(Ok(()))],
             repeat_with(|| ConnectStep::Retry).take(usize::from(MAX_INTERRUPT_RETRIES) + 1),
         );
 
-        _ = poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop()));
+        _ = poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop()));
     }
 
     #[test]
     #[cfg(debug_assertions)]
     fn bounded_retry_burst_succeeds() {
-        let socket = ScriptedConnectSocket::new(
+        let mut socket = ScriptedConnectSocket::new(
             [Poll::Ready(Ok(()))],
             repeat_with(|| ConnectStep::Retry)
                 .take(usize::from(MAX_INTERRUPT_RETRIES))
@@ -1345,7 +1345,7 @@ mod tests {
         );
 
         assert!(matches!(
-            poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop())),
+            poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop())),
             Poll::Ready(Ok(()))
         ));
         socket.assert_exhausted();
@@ -1354,7 +1354,7 @@ mod tests {
     #[test]
     #[cfg(debug_assertions)]
     fn wait_resets_interrupted_retry_budget() {
-        let socket = ScriptedConnectSocket::new(
+        let mut socket = ScriptedConnectSocket::new(
             [Poll::Ready(Ok(())), Poll::Ready(Ok(()))],
             [ConnectStep::Retry, ConnectStep::Wait]
                 .into_iter()
@@ -1363,7 +1363,7 @@ mod tests {
         );
 
         assert!(matches!(
-            poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop())),
+            poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop())),
             Poll::Ready(Ok(()))
         ));
         socket.assert_exhausted();
@@ -1371,26 +1371,26 @@ mod tests {
 
     #[test]
     fn wait_polls_readiness_again_without_rechecking_socket() {
-        let socket = ScriptedConnectSocket::new([Poll::Ready(Ok(())), Poll::Pending], [ConnectStep::Wait]);
+        let mut socket = ScriptedConnectSocket::new([Poll::Ready(Ok(())), Poll::Pending], [ConnectStep::Wait]);
 
-        assert!(poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop())).is_pending());
         socket.assert_exhausted();
     }
 
     #[test]
     fn terminal_connect_steps_complete_immediately() {
-        let ready = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [ConnectStep::Ready]);
+        let mut ready = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [ConnectStep::Ready]);
         assert!(matches!(
-            poll_complete_connect_with(&ready, &mut Context::from_waker(Waker::noop())),
+            poll_complete_connect_with(&mut ready, &mut Context::from_waker(Waker::noop())),
             Poll::Ready(Ok(()))
         ));
         ready.assert_exhausted();
 
-        let failure = ScriptedConnectSocket::new(
+        let mut failure = ScriptedConnectSocket::new(
             [Poll::Ready(Ok(()))],
             [ConnectStep::Fail(io::Error::from(io::ErrorKind::ConnectionRefused))],
         );
-        let error = poll_complete_connect_with(&failure, &mut Context::from_waker(Waker::noop()))
+        let error = poll_complete_connect_with(&mut failure, &mut Context::from_waker(Waker::noop()))
             .unwrap_ready()
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
@@ -1399,15 +1399,15 @@ mod tests {
 
     #[test]
     fn connect_readiness_errors_and_pending_complete_without_socket_checks() {
-        let failure = ScriptedConnectSocket::new([Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))], []);
-        let error = poll_complete_connect_with(&failure, &mut Context::from_waker(Waker::noop()))
+        let mut failure = ScriptedConnectSocket::new([Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))], []);
+        let error = poll_complete_connect_with(&mut failure, &mut Context::from_waker(Waker::noop()))
             .unwrap_ready()
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         failure.assert_exhausted();
 
-        let pending = ScriptedConnectSocket::new([Poll::Pending], []);
-        assert!(poll_complete_connect_with(&pending, &mut Context::from_waker(Waker::noop())).is_pending());
+        let mut pending = ScriptedConnectSocket::new([Poll::Pending], []);
+        assert!(poll_complete_connect_with(&mut pending, &mut Context::from_waker(Waker::noop())).is_pending());
         pending.assert_exhausted();
     }
 
@@ -1648,13 +1648,29 @@ mod tests {
 
         let step = ConnectSocket::check_connect(&registration);
         assert!(matches!(step, ConnectStep::Fail(ref error) if error.kind() == io::ErrorKind::BrokenPipe));
-        let socket = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [step]);
-        let error = poll_complete_connect_with(&socket, &mut Context::from_waker(Waker::noop()))
+        let mut socket = ScriptedConnectSocket::new([Poll::Ready(Ok(()))], [step]);
+        let error = poll_complete_connect_with(&mut socket, &mut Context::from_waker(Waker::noop()))
             .unwrap_ready()
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(error.get_ref().unwrap().downcast_ref::<arty_mio::RegistrationClosed>().is_some());
         socket.assert_exhausted();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn connect_socket_write_readiness_maps_driver_shutdown_to_broken_pipe() {
+        let (context, driver) = manual_driver();
+        let (source, _peer) = connected_mio_stream();
+        let mut registration = context.register(source, Interest::WRITABLE).unwrap();
+        let mut context = Context::from_waker(Waker::noop());
+
+        drop(driver);
+        let error = ConnectSocket::poll_write_ready(&mut registration, &mut context)
+            .unwrap_ready()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.get_ref().unwrap().downcast_ref::<arty_mio::RegistrationClosed>().is_some());
     }
 
     #[test]
@@ -2032,7 +2048,7 @@ mod tests {
     }
 
     impl ConnectSocket for ScriptedConnectSocket {
-        fn poll_write_ready(&self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        fn poll_write_ready(&mut self, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
             self.readiness.borrow_mut().pop_front().unwrap()
         }
 

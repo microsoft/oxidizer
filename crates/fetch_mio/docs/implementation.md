@@ -121,11 +121,10 @@ access because raw TCP writes have no user-space output buffer. A zero-capacity
 read also completes without registration access. Shutdown calls
 `TcpStream::shutdown(Shutdown::Write)`.
 
-Source borrows that encounter a closed registration map `RegistrationClosed` to
-`io::ErrorKind::BrokenPipe` while retaining the original registration error as
-the inner error (`io::Error::get_ref`). Readiness waits map `ReadinessError` to
-the same I/O kind as the inner error, retaining `RegistrationClosed` in its
-source chain. These mappings preserve the shutdown cause for callers.
+Source borrows and readiness waits that encounter a closed registration map
+`RegistrationClosed` to `io::ErrorKind::BrokenPipe` and retain that error as
+the inner error (`io::Error::get_ref`). This mapping preserves the shutdown
+cause for callers.
 
 ### Reading directly into `ReadBufCursor`
 
