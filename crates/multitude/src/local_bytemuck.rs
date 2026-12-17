@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![allow(clippy::must_use_candidate, reason = "the local view mirrors the established BytemuckView API")]
-
 //! Safe zero-initialized arena allocations for `bytemuck::Zeroable` types.
 //!
 //! # Usage
@@ -125,6 +123,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 64 KiB or greater.
+    #[must_use]
     pub fn alloc_slice<T: Zeroable>(&self, len: usize) -> Alloc<'a, [T]> {
         self.arena
             .try_alloc_slice_fill_with(len, |_| T::zeroed())
@@ -256,6 +255,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
+    #[must_use]
     pub fn alloc_slice_rc<T: Zeroable>(&self, len: usize) -> LocalRc<[T], A> {
         self.arena
             .try_alloc_slice_fill_with_rc::<T, _>(len, |_| T::zeroed())
@@ -301,6 +301,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// Panics if the backing allocator fails, the requested length produces an
     /// unrepresentable allocation layout, or `T` requires alignment of 32 KiB
     /// or greater.
+    #[must_use]
     pub fn alloc_slice_box<T: Zeroable>(&self, len: usize) -> LocalBox<[T], A> {
         self.arena
             .try_alloc_slice_fill_with_box::<T, _>(len, |_| T::zeroed())

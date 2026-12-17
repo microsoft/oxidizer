@@ -16,13 +16,12 @@ use crate::arena_builder::MIN_MAX_NORMAL_ALLOC;
 use crate::arena_stats::ArenaStats;
 #[cfg(any(test, feature = "bytemuck"))]
 use crate::bytemuck::LocalBytemuckView;
-use crate::internal::chunk::max_bump_extent;
 use crate::internal::chunk_mutator::ChunkMutator;
 use crate::internal::chunk_provider::ChunkProviderConfig;
 use crate::internal::chunk_ref::ChunkRef;
 use crate::internal::constants::{CHUNK_ALIGN, MAX_NORMAL_ALLOC, SizeClass};
 use crate::internal::current_chunk::CurrentChunk;
-use crate::internal::local_chunk::LocalChunk;
+use crate::internal::local_chunk::{LocalChunk, max_bump_extent};
 use crate::internal::local_chunk_provider::LocalChunkProvider;
 use crate::local_arena_builder::LocalArenaBuilder;
 #[cfg(any(test, feature = "zerocopy"))]
@@ -153,6 +152,7 @@ impl LocalArena<Global> {
     /// let x = arena.alloc(42_u32);
     /// assert_eq!(*x, 42);
     /// ```
+    #[must_use]
     pub fn new() -> Self {
         Self::new_in(Global)
     }
@@ -187,6 +187,7 @@ impl LocalArena<Global> {
     /// let arena = multitude::LocalArena::builder().with_capacity(4096).build();
     /// assert_eq!(*arena.alloc(3), 3);
     /// ```
+    #[must_use]
     pub fn builder() -> LocalArenaBuilder<Global> {
         LocalArenaBuilder::new()
     }
@@ -208,6 +209,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let arena = multitude::LocalArena::builder_in(Global).build();
     /// assert_eq!(*arena.alloc(4), 4);
     /// ```
+    #[must_use]
     pub fn builder_in(allocator: A) -> LocalArenaBuilder<A> {
         LocalArenaBuilder::new_in(allocator)
     }
@@ -224,6 +226,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let arena = multitude::LocalArena::new_in(Global);
     /// assert_eq!(*arena.alloc(5), 5);
     /// ```
+    #[must_use]
     pub fn new_in(allocator: A) -> Self
     where
         A: 'static,
@@ -308,6 +311,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// let arena = multitude::LocalArena::new();
     /// let _: &Global = arena.allocator();
     /// ```
+    #[must_use]
     pub fn allocator(&self) -> &A {
         self.provider.allocator()
     }
@@ -327,6 +331,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     #[cfg(any(test, feature = "stats"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
+    #[must_use]
     pub fn stats(&self) -> ArenaStats {
         // `wasted_tail_bytes` is a live gauge over chunks that are
         // currently *not* accepting allocations (retired, or held by
@@ -467,6 +472,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     #[cfg(any(test, feature = "zerocopy"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "zerocopy")))]
+    #[must_use]
     pub const fn zerocopy(&self) -> LocalZerocopyView<'_, A> {
         LocalZerocopyView::new(self)
     }
@@ -487,6 +493,7 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// ```
     #[cfg(any(test, feature = "bytemuck"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "bytemuck")))]
+    #[must_use]
     pub const fn bytemuck(&self) -> LocalBytemuckView<'_, A> {
         LocalBytemuckView::new(self)
     }
@@ -603,23 +610,26 @@ impl<A: Allocator + Clone> LocalArena<A> {
     // Skipped because a no-op refill makes allocation retry loops infinite.
     // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     pub(crate) fn refill(&self, min_payload: usize) -> Result<(), AllocError> {
-        // #[gamma::skip(expr.increment, reason = "Normal chunk acquisition treats this as a conservative minimum; one extra byte does not change the exposed allocation.")]
-        let new_chunk = self.provider.acquire(min_payload, self.next_class.get())?;
-        // SAFETY: `acquire` returns one strong reference moved into the
-        // mutator.
-        let new_mutator = unsafe { ChunkMutator::<A, LocalChunk<A>>::from_owned(new_chunk) };
-
-        // Install the acquired chunk before retiring anything. The two
-        // replacements only mutate `Cell`/`RefCell` state, so a callback from
-        // the displaced chunk's deallocator cannot find a different current
-        // chunk and have this function overwrite it.
-        let displaced = self.current.replace(new_mutator);
-        let displaced_has_reference = self.current_has_reference.replace(false);
-        if displaced_has_reference {
+        let displaced = self.current.replace(ChunkMutator::empty());
+        if self.current_has_reference.replace(false) {
             self.retired_local.push(displaced);
         } else {
             drop(displaced);
         }
+
+        // #[gamma::skip(expr.increment, reason = "Normal chunk acquisition treats this as a conservative minimum; one extra byte does not change the exposed allocation.")]
+        let new_chunk = self.provider.acquire(min_payload, self.next_class.get())?;
+        // SAFETY: `acquire` returns a live chunk with one strong reference,
+        // which transfers exclusively into the mutator.
+        let new_mutator = unsafe { ChunkMutator::<A, LocalChunk<A>>::from_owned(new_chunk) };
+
+        let reentrant = self.current.replace(new_mutator);
+        if self.current_has_reference.replace(false) {
+            self.retired_local.push(reentrant);
+        } else {
+            drop(reentrant);
+        }
+
         self.next_class.set(self.next_class.get().saturating_inc());
         Ok(())
     }

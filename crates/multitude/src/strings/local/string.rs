@@ -66,6 +66,7 @@ impl<A: Allocator + Clone> Write for LocalString<'_, A> {
 
 impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// Returns a string slice view of this string's contents.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -81,6 +82,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     }
 
     /// Return the bytes view of this string.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -542,6 +544,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     /// Returns the backing byte vector without copying.
     ///
     /// This mirrors [`std::string::String::into_bytes`].
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -740,6 +743,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// Panics if the underlying allocator fails. Use
     /// [`Self::try_into_boxed_str`] for a fallible variant.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -792,6 +796,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// Panics if the underlying allocator fails. Use [`Self::try_into_rc_str`]
     /// for a fallible variant.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -842,6 +847,7 @@ impl<'a, A: Allocator + Clone> LocalString<'a, A> {
     ///
     /// **O(1) and allocation-free**: reinterprets the existing UTF-8 buffer
     /// in place.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///

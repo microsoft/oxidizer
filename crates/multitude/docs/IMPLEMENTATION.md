@@ -57,18 +57,20 @@ the payload and its chunk reference into the handle.
 
 ## Reentrant refill
 
-Allocator callbacks are external code. `LocalArena::refill` first acquires and
-constructs the new mutator without holding a borrow of the current mutator. It
-then installs the new mutator, takes and clears the displaced reference marker,
-and retires or drops the displaced mutator. No `CurrentChunk` or provider
-`RefCell` borrow crosses the acquisition callback. A callback may re-enter the
+Allocator callbacks are external code. `LocalArena::refill` detaches the
+current chunk and retires or drops it before acquiring a replacement. No
+`CurrentChunk` or provider `RefCell` borrow crosses the acquisition callback.
+After acquisition, it constructs the new mutator and installs it. If the
+callback re-entered the arena and installed another chunk, refill retires or
+drops that reentrant chunk during installation. A callback may re-enter the
 same arena through an `&LocalArena`, install another chunk, and allocate an
 arena-lifetime `Alloc`.
 
-If a reentrant chunk handed out an `Alloc`, installation records that chunk in
-`retired_local` and keeps it alive for the surrounding arena borrow. This
-ordering prevents the outer refill from overwriting a live reentrant buffer
-and keeps allocation and deallocation callbacks reentrant.
+If a detached or reentrant chunk handed out an `Alloc`, the corresponding
+retirement records that chunk in `retired_local` and keeps it alive for the
+surrounding arena borrow. This ordering releases the outer chunk before the
+budget is checked, then prevents the outer refill from overwriting a live
+reentrant buffer. It keeps allocation and deallocation callbacks reentrant.
 
 ## Derive implementations
 

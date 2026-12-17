@@ -15,6 +15,21 @@ use crate::LocalArena;
 ///
 /// The arena borrow lasts for `'de`. This lets arena-local growable values,
 /// including `LocalString` and `LocalVec`, retain their storage directly.
+/// Consequently, `LocalDeserializeIn<'de, A>` ties `&'de LocalArena<A>` to the
+/// same lifetime as the deserializer input. When temporary input must not keep
+/// an arena-backed result alive, decode detached handles such as
+/// [`crate::LocalBox`] or [`crate::LocalRc`] instead.
+///
+/// Local internally tagged, adjacently tagged, and untagged enums buffer their
+/// payloads in `LocalTaggedContent<'de>`. This capture uses global-heap `alloc`
+/// containers, so it bypasses the local arena's custom allocator and
+/// `byte_budget`.
+///
+/// During untagged replay, Serde type-erases an [`crate::AllocError`] through
+/// `D::Error::custom`. Allocation and `byte_budget` failures can therefore look
+/// like variant mismatches, be masked, or allow a later non-allocating variant
+/// to succeed. Prefer a tagged enum representation when allocation or
+/// `byte_budget` errors must propagate.
 ///
 /// # Derive example
 ///

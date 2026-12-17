@@ -4,16 +4,8 @@
 #![allow(clippy::inline_always, reason = "hot bump-allocator helpers must inline into their callers")]
 #![allow(clippy::doc_markdown, reason = "rustdoc contains established external crate names and type syntax")]
 #![allow(
-    clippy::empty_line_after_doc_comments,
-    reason = "cfg attributes keep feature-gated rustdoc attached to each item"
-)]
-#![allow(
     clippy::empty_line_after_outer_attr,
     reason = "feature-gated rustdoc attributes intentionally precede item attributes"
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "internal reservation helpers are consumed through explicit ownership APIs"
 )]
 #![allow(
     clippy::type_complexity,
@@ -41,8 +33,8 @@ mod alloc_growable;
 #[cfg(any(test, feature = "hashbrown"))]
 mod alloc_hashbrown;
 pub(crate) mod alloc_prefixed;
-mod alloc_slice_arc;
 mod alloc_slice_box;
+mod alloc_slice_rc;
 mod alloc_slice_ref;
 mod alloc_str;
 mod alloc_uninit;

@@ -526,8 +526,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// Returns an error from the deserializer for invalid input or allocation
     /// failure.
-    pub fn deserialize_alloc<'de, T, D>(&'de self, deserializer: D) -> Result<crate::Alloc<'de, T>, D::Error>
+    pub fn deserialize_alloc<'arena, 'de, T, D>(&'arena self, deserializer: D) -> Result<crate::Alloc<'arena, T>, D::Error>
     where
+        'arena: 'de,
         T: LocalDeserializeIn<'de, A>,
         D: Deserializer<'de>,
     {
@@ -555,12 +556,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// Returns an error from the deserializer for invalid input, allocation
     /// failure, or a limit violation.
-    pub fn deserialize_alloc_with_limits<'de, T, D>(
-        &'de self,
+    pub fn deserialize_alloc_with_limits<'arena, 'de, T, D>(
+        &'arena self,
         deserializer: D,
         limits: DeserializationLimits,
-    ) -> Result<crate::Alloc<'de, T>, D::Error>
+    ) -> Result<crate::Alloc<'arena, T>, D::Error>
     where
+        'arena: 'de,
         T: LocalDeserializeIn<'de, A>,
         D: Deserializer<'de>,
     {

@@ -697,6 +697,14 @@ mod utf16 {
     }
 
     #[test]
+    fn local_utf16_string_formatting_reports_exhausted_byte_budget() {
+        let arena = LocalArena::builder().with_capacity(512).byte_budget(512).build();
+        let mut text = arena.alloc_utf16_string_with_capacity(64);
+
+        assert_eq!(write!(&mut text, "{}", "x".repeat(4096)), Err(core::fmt::Error));
+    }
+
+    #[test]
     fn local_utf16_string_inserts_and_removes_at_character_boundaries() {
         let arena = LocalArena::new();
         let mut text = arena.alloc_utf16_string();
@@ -907,7 +915,7 @@ mod utf16 {
         let arena = LocalArena::new();
         let mut text = arena.alloc_utf16_string();
         text.push_str(utf16str!("🦀"));
-        text.split_off(1);
+        let _ = text.split_off(1);
     }
 
     #[test]

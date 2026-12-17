@@ -46,7 +46,7 @@ fn tagged_variant_decode(
     // The adjacent path supplies a deserializer for present and absent content
     // alike. The internal-unit path instead inspects raw captured content.
     let (prepare_payload, payload) = if let Some(content) = adjacent_content {
-        if matches!(info.variant.fields, Fields::Unit) {
+        if has_unit_payload {
             (
                 quote! {
                     let __payload = __payload
@@ -220,7 +220,11 @@ fn tagged_variant_decode(
                     &field_key,
                     names,
                 )?);
-                if internally_tagged {
+                #[expect(
+                    clippy::if_not_else,
+                    reason = "internally and adjacently tagged enums share the struct path; untagged is the exceptional map path"
+                )]
+                if !untagged {
                     let field_names = super::accepted_field_names(&fields);
                     quote! {
                         #serde::Deserializer::deserialize_struct(

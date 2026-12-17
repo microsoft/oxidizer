@@ -569,9 +569,12 @@ from the mere presence of an arena at the root.
 through Serde's visitor model, including structs and externally tagged enums,
 while honoring the corresponding naming, defaulting, unknown-field, and
 custom-field rules. It rejects internally tagged, adjacently tagged, and
-untagged enums, plus flattened fields, rather than introduce hidden buffering
-or replay. `LocalDeserializeIn` supports all three tagged enum forms; it still
-requires the local arena and the deserializer to preserve the target lifetime.
+untagged enums, plus flattened fields, because `DeserializeIn` remains
+buffer-free and has no replay support. `LocalDeserializeIn` supports
+internally tagged, adjacently tagged, and untagged enums by buffering payloads
+in `LocalTaggedContent<'de>`. This capture uses global-heap `alloc`
+containers, bypassing the local arena's custom allocator and `byte_budget`.
+The local arena and the deserializer still preserve the target lifetime.
 
 Custom implementations use the same arena-carrying seed model, allowing
 arena-aware values to participate inside larger Serde visitors without

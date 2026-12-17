@@ -2090,6 +2090,35 @@ fn local_internally_tagged_skipped_newtype_honors_deny_unknown_fields() {
     assert!(arena.deserialize_json::<Tagged, _>(r#"{"kind":"Skipped","extra":1}"#).is_err());
 }
 
+#[cfg(feature = "serde_json")]
+#[test]
+fn local_tagged_enum_replays_unit_and_sequence_payloads() {
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(tag = "kind", content = "data")]
+    enum Adjacent {
+        Skipped(#[serde(skip)] u8),
+        Record { enabled: bool },
+    }
+
+    #[derive(Debug, PartialEq, LocalDeserializeIn)]
+    #[serde(untagged)]
+    enum Untagged {
+        Skipped(#[serde(skip)] u8),
+        Value { value: bool },
+    }
+
+    let arena = LocalArena::new();
+    assert_eq!(
+        arena.deserialize_json::<Adjacent, _>(r#"{"kind":"Skipped"}"#).unwrap(),
+        Adjacent::Skipped(0)
+    );
+    assert_eq!(
+        arena.deserialize_json::<Adjacent, _>(r#"{"kind":"Record","data":[true]}"#).unwrap(),
+        Adjacent::Record { enabled: true }
+    );
+    assert_eq!(arena.deserialize_json::<Untagged, _>("null").unwrap(), Untagged::Skipped(0));
+}
+
 #[cfg(feature = "utf16")]
 #[test]
 fn local_utf16_adapters_cover_all_string_callbacks() {
@@ -2262,6 +2291,28 @@ fn local_root_helpers_report_inner_errors_and_keep_deserializer_lifetimes_usable
     let mut input = serde_json::Deserializer::from_str("3");
     let allocated = arena.deserialize_alloc_with_limits::<u64, _>(&mut input, unlimited()).unwrap();
     assert_eq!(*allocated, 3);
+
+    let json_alloc = {
+        let input = String::from("4");
+        arena.deserialize_json_alloc::<u64, _>(&input).unwrap()
+    };
+    let limited_json_alloc = {
+        let input = String::from("5");
+        arena.deserialize_json_alloc_with_limits::<u64, _>(&input, unlimited()).unwrap()
+    };
+    let seed_alloc = {
+        let input = String::from("6");
+        let mut deserializer = serde_json::Deserializer::from_str(&input);
+        arena.deserialize_alloc::<u64, _>(&mut deserializer).unwrap()
+    };
+    let limited_seed_alloc = {
+        let input = String::from("7");
+        let mut deserializer = serde_json::Deserializer::from_str(&input);
+        arena
+            .deserialize_alloc_with_limits::<u64, _>(&mut deserializer, unlimited())
+            .unwrap()
+    };
+    assert_eq!((*json_alloc, *limited_json_alloc, *seed_alloc, *limited_seed_alloc), (4, 5, 6, 7));
 
     let failing = LocalArena::new_in(FailingAllocator::new(0));
     let mut input = serde_json::Deserializer::from_str("4");

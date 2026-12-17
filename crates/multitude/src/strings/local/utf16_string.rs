@@ -51,6 +51,7 @@ pub struct LocalUtf16String<'a, A: Allocator + Clone = Global> {
 
 impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// Return a validated UTF-16 string view for character-level operations.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -73,6 +74,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     }
 
     /// Return the `u16` code-unit slice for direct storage inspection.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -114,6 +116,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     }
 
     /// Construct an `LocalUtf16String` containing `s`, copied into `arena`.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -698,6 +701,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
 
     /// Consume the string, returning the underlying `u16` vector. The
     /// `into_bytes` analog for UTF-16.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -723,6 +727,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// The caller must keep the units well-formed UTF-16 before the borrow
     /// ends; the `LocalUtf16String` invariant is otherwise violated.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -753,6 +758,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// Panics if `at` is not on a `char` boundary (i.e. would split a
     /// surrogate pair), or is past the end. Use [`Self::try_split_off`] for a
     /// fallible variant.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -894,6 +900,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// Panics if the underlying allocator fails. Use
     /// [`Self::try_into_boxed_utf16_str`] for a fallible variant.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -956,6 +963,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     ///
     /// Panics if the underlying allocator fails. Use
     /// [`Self::try_into_rc_utf16_str`] for a fallible variant.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -1053,6 +1061,7 @@ impl<'a, A: Allocator + Clone> LocalUtf16String<'a, A> {
     /// This mirrors [`LocalString::leak`](crate::strings::LocalString::leak).
     ///
     /// **O(1) and allocation-free**: reinterprets the existing buffer in place.
+    #[must_use]
     /// ```
     /// # #[cfg(feature = "utf16")]
     /// # fn main() {
@@ -1305,9 +1314,12 @@ impl<A: Allocator + Clone> Serialize for LocalUtf16String<'_, A> {
 }
 
 impl<A: Allocator + Clone> fmt::Write for LocalUtf16String<'_, A> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "fmt::Error carries no payload; the AllocError has no useful data to preserve"
+    )]
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.push_from_str(s);
-        Ok(())
+        self.try_push_from_str(s).map_err(|_| fmt::Error)
     }
 }
 

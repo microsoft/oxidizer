@@ -41,6 +41,7 @@ pub(crate) struct LocalChunk<A: Allocator + Clone> {
     capacity: usize,
     ref_count: Cell<usize>,
     next: Cell<*mut u8>,
+    #[cfg(any(test, feature = "stats"))]
     wasted_at_retire: Cell<u32>,
     data: [UnsafeCell<u8>],
 }
@@ -48,7 +49,14 @@ pub(crate) struct LocalChunk<A: Allocator + Clone> {
 impl<A: Allocator + Clone> LocalChunk<A> {
     /// Fixed header size; the payload begins immediately after it.
     pub(crate) const fn header_size() -> usize {
-        mem::offset_of!(Self, wasted_at_retire) + mem::size_of::<Cell<u32>>()
+        #[cfg(any(test, feature = "stats"))]
+        {
+            mem::offset_of!(Self, wasted_at_retire) + mem::size_of::<Cell<u32>>()
+        }
+        #[cfg(not(any(test, feature = "stats")))]
+        {
+            mem::offset_of!(Self, next) + mem::size_of::<Cell<*mut u8>>()
+        }
     }
 
     const fn value_align() -> usize {
@@ -100,6 +108,7 @@ impl<A: Allocator + Clone> LocalChunk<A> {
             ptr::write(&raw mut (*fat).capacity, encode_capacity(payload_size, one_shot));
             ptr::write(&raw mut (*fat).ref_count, Cell::new(1));
             ptr::write(&raw mut (*fat).next, Cell::new(ptr::null_mut()));
+            #[cfg(any(test, feature = "stats"))]
             ptr::write(&raw mut (*fat).wasted_at_retire, Cell::new(0));
             Ok(NonNull::new_unchecked(fat))
         }
@@ -167,17 +176,19 @@ impl<A: Allocator + Clone> LocalChunk<A> {
     }
 
     /// Adds one chunk reference, aborting rather than wrapping on overflow.
+    #[inline]
     pub(crate) fn inc_ref(&self) {
-        /// Computes the next reference count while preserving the fatal
-        /// overflow invariant for this chunk family.
         #[cfg_attr(coverage_nightly, coverage(off))]
         #[inline(never)]
         #[cold]
-        fn checked_inc_ref(current: usize) -> usize {
-            current.checked_add(1).unwrap_or_else(|| refcount_overflow_abort())
+        fn overflow() -> ! {
+            refcount_overflow_abort()
         }
-        let next = checked_inc_ref(self.ref_count.get());
-        self.ref_count.set(next);
+        let current = self.ref_count.get();
+        if current == usize::MAX {
+            overflow();
+        }
+        self.ref_count.set(current + 1);
     }
 
     /// Releases one reference and reports whether it reached zero.
@@ -450,6 +461,31 @@ mod tests {
         unsafe {
             assert!(LocalChunk::dec_ref(chunk));
             LocalChunk::teardown_and_release(chunk);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "multitude: refcount overflow (test)")]
+    fn inc_ref_aborts_on_usize_max_overflow() {
+        struct CleanupGuard(NonNull<LocalChunk<Global>>);
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                // SAFETY: the test exclusively owns this chunk for cleanup on unwind.
+                unsafe {
+                    self.0.as_ref().ref_count.set(1);
+                    assert!(LocalChunk::dec_ref(self.0));
+                    LocalChunk::destroy(self.0);
+                }
+            }
+        }
+
+        let provider = LocalChunkProvider::new(Global, ChunkProviderConfig::default());
+        let chunk = provider.acquire(16, SizeClass::ZERO).unwrap();
+        let _guard = CleanupGuard(chunk);
+        // SAFETY: the test exclusively owns `chunk` and restores `ref_count` in `_guard`.
+        unsafe {
+            chunk.as_ref().ref_count.set(usize::MAX);
+            chunk.as_ref().inc_ref();
         }
     }
 }

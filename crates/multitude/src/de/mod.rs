@@ -11,10 +11,11 @@
 //! with [`LocalArena`](crate::LocalArena). The local derive uses the same
 //! field attributes as [`DeserializeIn`](derive@DeserializeIn), but its arena
 //! borrow is tied to the deserializer input lifetime so local growable values
-//! can retain the supplied storage directly. Local tagged and untagged enums
-//! first capture replay data in ordinary heap storage; this temporary capture
-//! is separate from the arena-backed result. Borrowed values can remain in the
-//! input, while owned values use ordinary `String`, `Vec`, and `Box` storage.
+//! can retain the supplied storage directly. Local internally tagged,
+//! adjacently tagged, and untagged enums first capture replay data in
+//! `LocalTaggedContent<'de>`. Its `alloc`-based `String`, `Vec`, and `Box`
+//! containers use the global heap, bypassing the [`LocalArena`](crate::LocalArena)'s custom
+//! allocator and `byte_budget`. Borrowed values can remain in the input.
 //! Untagged replay may clone the capture while another attempt remains and
 //! requires a self-describing input that supports
 //! [`serde::de::Deserializer::deserialize_any`].
@@ -144,11 +145,14 @@
 //! - `#[multitude(crate = "path")]` when `multitude` is renamed in
 //!   `Cargo.toml`.
 //!
-//! `flatten`, internally or adjacently tagged enums, untagged enums, and
-//! `remote` are rejected with compile-time diagnostics. Buffering those
-//! representations cannot currently preserve the caller's `'de` borrowing
-//! contract soundly, and `remote` would require a separate adapter API rather
-//! than a foreign trait implementation.
+//! `DeserializeIn` rejects `flatten`, internally or adjacently tagged enums,
+//! and untagged enums with compile-time diagnostics. It remains buffer-free
+//! and does not replay a captured payload. The `LocalDeserializeIn` derive
+//! instead buffers internally tagged, adjacently tagged, and untagged payloads
+//! in `LocalTaggedContent<'de>` using global-heap `alloc` containers. Those
+//! containers do not use the local arena's custom allocator or `byte_budget`.
+//! Both derives reject `remote`, which would require a separate adapter API
+//! rather than a foreign trait implementation.
 //!
 //! # Dynamic values and replay
 //!
@@ -195,6 +199,13 @@
 //! deserialization may consume arena capacity. General rollback would be
 //! unsound because a custom implementation can let escape-capable smart
 //! pointers outlive the failed operation.
+//!
+//! During untagged local-enum replay, Serde type-erases a [`crate::AllocError`] into
+//! the deserializer's error type through [`serde::de::Error::custom`].
+//! Replay therefore treats an allocation or `byte_budget` failure like a
+//! variant mismatch. The error can be masked or ignored while a later
+//! non-allocating variant succeeds. Prefer a tagged enum representation when
+//! allocation or `byte_budget` errors must propagate.
 //!
 //! # JSON and `no_std`
 //!

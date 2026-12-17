@@ -22,6 +22,7 @@ impl<A: Allocator + Clone> LocalRc<str, A> {
     /// let value = arena.alloc_str_rc("local");
     /// assert_eq!(value.as_str(), "local");
     /// ```
+    #[must_use]
     pub fn as_str(&self) -> &str {
         self
     }
@@ -61,6 +62,7 @@ impl<A: Allocator + Clone> LocalBox<str, A> {
     /// let value = arena.alloc_str_box("owned");
     /// assert_eq!(value.as_str(), "owned");
     /// ```
+    #[must_use]
     pub fn as_str(&self) -> &str {
         self
     }

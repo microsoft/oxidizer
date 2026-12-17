@@ -35,7 +35,9 @@ The named `Local*` arena, builder, collection, and handle types are neither
 |Atomic shared owner|[`Arc<T>`][__link9]|not provided|
 |Growable UTF-8 text|[`strings::String`][__link10]|[`strings::LocalString`][__link11]|
 |Growable vector|[`vec::Vec`][__link12]|[`vec::LocalVec`][__link13]|
+|UTF-16 text (`utf16` feature)|`strings::Utf16String`|`strings::LocalUtf16String`|
 |Borrowed or owned value|[`Cow`][__link14]|[`LocalCow`][__link15]|
+|Arena-aware Serde derive (`serde` feature)|`de::DeserializeIn`|`de::LocalDeserializeIn`|
 
 Import arena-aware conversion and collection traits explicitly. For
 example, use `use multitude::IntoIn as _;` or
@@ -532,7 +534,7 @@ including a custom DST with a trait-object tail.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/multitude">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbmLaUPVeRckAbRU-cf2MKVewbqwrXRoe5WZEbkDSDqQIXCpphZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjCCaW11bHRpdHVkZWYwLjE2LjCCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb3f6d9_rhLP8b0RmD6DQGHGgblP9P2T68U-QbNtnZnwYWezthZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjCCaW11bHRpdHVkZWYwLjE2LjCCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
  [__link0]: https://docs.rs/multitude/0.16.0/multitude/?search=Arena
  [__link1]: https://docs.rs/multitude/0.16.0/multitude/?search=Arc
  [__link10]: https://docs.rs/multitude/0.16.0/multitude/?search=strings::String

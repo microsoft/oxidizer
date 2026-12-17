@@ -852,6 +852,7 @@ impl<'a, T, A: Allocator + Clone, const N: usize> LocalVec<'a, [T; N], A> {
     /// # Panics
     ///
     /// Panics on the (practically unreachable) `len * N` / `cap * N` overflow.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///

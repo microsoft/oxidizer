@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #![allow(
-    clippy::must_use_candidate,
     clippy::return_self_not_must_use,
     reason = "the LocalVec API mirrors the established Vec collection surface"
 )]

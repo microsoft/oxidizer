@@ -182,6 +182,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     }
 
     /// Returns the number of elements in the vector.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -195,6 +196,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     }
 
     /// Returns `true` if the vector contains no elements.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -209,6 +211,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     }
 
     /// Returns the total number of elements the vector can hold without reallocating.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -221,6 +224,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     }
 
     /// Returns a slice view of the vector's contents.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
@@ -337,6 +341,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     ///
     /// Acquiring the pointer is safe. A later operation that grows or moves the
     /// vector can invalidate it as a pointer to the current elements.
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///

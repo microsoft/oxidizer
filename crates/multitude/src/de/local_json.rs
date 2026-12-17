@@ -195,8 +195,9 @@ impl<A: Allocator + Clone> LocalArena<A> {
     ///
     /// Returns an error for malformed JSON, a shape mismatch, trailing input,
     /// or allocation failure.
-    pub fn deserialize_json_alloc<'de, T, I>(&'de self, input: &'de I) -> serde_json::Result<Alloc<'de, T>>
+    pub fn deserialize_json_alloc<'arena, 'de, T, I>(&'arena self, input: &'de I) -> serde_json::Result<Alloc<'arena, T>>
     where
+        'arena: 'de,
         T: LocalDeserializeIn<'de, A>,
         I: AsRef<[u8]> + ?Sized,
     {
@@ -253,12 +254,13 @@ impl<A: Allocator + Clone> LocalArena<A> {
     /// Returns [`JsonError`] for malformed JSON, a shape mismatch, trailing
     /// input, allocation failure, or a limit violation. Use
     /// [`JsonError::limit_exceeded`] to identify resource rejection.
-    pub fn deserialize_json_alloc_with_limits<'de, T, I>(
-        &'de self,
+    pub fn deserialize_json_alloc_with_limits<'arena, 'de, T, I>(
+        &'arena self,
         input: &'de I,
         limits: DeserializationLimits,
-    ) -> Result<Alloc<'de, T>, JsonError>
+    ) -> Result<Alloc<'arena, T>, JsonError>
     where
+        'arena: 'de,
         T: LocalDeserializeIn<'de, A>,
         I: AsRef<[u8]> + ?Sized,
     {

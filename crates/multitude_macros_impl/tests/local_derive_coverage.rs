@@ -175,13 +175,14 @@ fn local_adjacent_enum_expansion() -> TokenStream {
 #[test]
 fn local_adjacent_enum_generates_unit_newtype_and_tuple_visitors() {
     let output = local_adjacent_enum_expansion();
-    assert_contains(
+    assert_occurrences(
         &output,
         quote! {
             let __payload = __payload
                 .unwrap_or(::multitude::de::__local_private::LocalTaggedContent::Unit)
                 .into_deserializer::<__D::Error>();
         },
+        2,
     );
     assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant0<'de, __A> });
     assert_contains(
@@ -287,6 +288,20 @@ fn local_adjacent_enum_preserves_named_and_skipped_fields() {
     );
     assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant6<'de, __A> });
     assert_contains(&output, quote! { struct __MultitudeVisitorForInputVariant7<'de, __A> });
+    assert_contains(
+        &output,
+        quote! {
+            __Serde::Deserializer::deserialize_struct(
+                __payload,
+                stringify!(Named),
+                &["customValue", "wireValue", "legacy_value"],
+                __MultitudeVisitorForInputVariant5 {
+                    arena,
+                    marker: ::core::marker::PhantomData
+                },
+            )
+        },
+    );
     assert_contains(&output, quote! { make_default() });
     assert!(!output.to_string().contains("visit_none"), "{output}");
 }
@@ -318,6 +333,18 @@ fn local_untagged_enum_accepts_absent_unit_payload_and_reports_custom_expectatio
             {
                 ::core::result::Result::Ok(Input::UnitVariant)
             }
+        },
+    );
+    assert_contains(
+        &output,
+        quote! {
+            __Serde::Deserializer::deserialize_map(
+                __payload.into_deserializer::<__D::Error>(),
+                __MultitudeVisitorForInputVariant1 {
+                    arena,
+                    marker: ::core::marker::PhantomData
+                },
+            )
         },
     );
     assert_contains(

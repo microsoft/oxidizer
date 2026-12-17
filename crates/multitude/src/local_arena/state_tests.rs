@@ -74,3 +74,14 @@ fn arena_retired_local_reset_rewinds_without_detaching_current() {
     assert_eq!(arena.stats().normal_chunks_allocated, before);
     assert!((&raw const *next).addr() < pointer.addr());
 }
+
+#[test]
+fn failed_refill_clears_current_has_reference_for_empty_current() {
+    let arena = LocalArena::builder().byte_budget(512).build();
+    let _value = arena.alloc(7_u8);
+    assert!(arena.current_has_reference.get());
+
+    assert!(arena.refill(1).is_err());
+    assert!(arena.current().chunk_ptr().is_none());
+    assert!(!arena.current_has_reference.get());
+}

@@ -92,6 +92,15 @@ fn builder_rejects_invalid_ranges_and_preserves_requested_capacity() {
 }
 
 #[test]
+fn local_box_drops_release_tight_budget_for_multiple_refills() {
+    let arena = LocalArena::builder().with_capacity(65_536).byte_budget(65_536).build();
+
+    for value in 0..20_000 {
+        drop(arena.try_alloc_box(value).unwrap());
+    }
+}
+
+#[test]
 fn constructors_builder_and_debug_accept_all_public_options() {
     let arena = LocalArena::new();
     let fallible = LocalArena::try_new().unwrap();
@@ -965,6 +974,107 @@ fn reentrant_deallocator_can_exhaust_new_chunk_during_zst_box_refill() {
 
     assert_eq!(core::mem::size_of_val(&*value), 0);
     assert!(allocator.state.borrow().reentered);
+}
+
+/// Allocator that performs one reentrant allocation on the arena during `allocate`.
+#[derive(Clone)]
+struct ReentrantAcquireAllocator {
+    state: Rc<RefCell<ReentrantAcquireState>>,
+}
+
+/// Controls the single reentrant acquire callback and records outcomes.
+struct ReentrantAcquireState {
+    arena: *const LocalArena<ReentrantAcquireAllocator>,
+    armed: bool,
+    reentered: bool,
+    dealloc_count: usize,
+    use_arena_ref: bool,
+}
+
+// SAFETY: allocation and deallocation forward unchanged to `Global`. The
+// callback re-enters only through the live arena pointer installed by the test.
+unsafe impl Allocator for ReentrantAcquireAllocator {
+    fn allocate(&self, layout: Layout) -> Result<core::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        let reenter = {
+            let mut state = self.state.borrow_mut();
+            state.armed.then(|| {
+                state.armed = false;
+                state.reentered = true;
+                (state.arena, state.use_arena_ref)
+            })
+        };
+        if let Some((arena, use_arena_ref)) = reenter {
+            // SAFETY: the test installs the pointer while `arena` remains live.
+            let arena = unsafe { &*arena };
+            if use_arena_ref {
+                let _ = arena.alloc([0x5a_u8; 64]);
+            } else {
+                drop(arena.alloc_box([0x11_u8; 64]));
+            }
+        }
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, layout: Layout) {
+        self.state.borrow_mut().dealloc_count += 1;
+        // SAFETY: `ptr` and `layout` satisfy the forwarding allocator contract.
+        unsafe { Global.deallocate(ptr, layout) };
+    }
+}
+
+#[test]
+fn reentrant_refill_retains_arena_bound_reentrant_chunk() {
+    let allocator = ReentrantAcquireAllocator {
+        state: Rc::new(RefCell::new(ReentrantAcquireState {
+            arena: core::ptr::null(),
+            armed: false,
+            reentered: false,
+            dealloc_count: 0,
+            use_arena_ref: true,
+        })),
+    };
+    let arena = LocalArena::builder_in(allocator.clone()).max_normal_alloc(4096).build();
+    allocator.state.borrow_mut().arena = &raw const arena;
+    let _first = arena.alloc_box([0x01_u8; 3000]);
+    allocator.state.borrow_mut().armed = true;
+
+    let _outer = arena.alloc_box([0x33_u8; 3000]);
+    // Advance the provider's cache floor so any mistakenly released reentrant
+    // chunk would be evicted and deallocated immediately.
+    let _advance_floor = arena.alloc_box([0xee_u8; 4000]);
+
+    let state = allocator.state.borrow();
+    assert!(state.reentered);
+    assert_eq!(state.dealloc_count, 0);
+}
+
+#[test]
+fn reentrant_refill_releases_detached_only_reentrant_chunk() {
+    let allocator = ReentrantAcquireAllocator {
+        state: Rc::new(RefCell::new(ReentrantAcquireState {
+            arena: core::ptr::null(),
+            armed: false,
+            reentered: false,
+            dealloc_count: 0,
+            use_arena_ref: false,
+        })),
+    };
+    let arena = LocalArena::builder_in(allocator.clone()).max_normal_alloc(4096).build();
+    allocator.state.borrow_mut().arena = &raw const arena;
+    // Mark the initial chunk as holding an arena-bound reference so `refill`
+    // must clear `current_has_reference` before acquiring the next chunk.
+    let _keep = arena.alloc([0x01_u8; 3000]);
+    allocator.state.borrow_mut().armed = true;
+
+    let _outer = arena.alloc_box([0x33_u8; 3000]);
+    // Advance the provider's cache floor so the released detached-only
+    // reentrant chunk is evicted and deallocated rather than pinned in
+    // `retired_local`.
+    let _advance_floor = arena.alloc_box([0xee_u8; 4000]);
+
+    let state = allocator.state.borrow();
+    assert!(state.reentered);
+    assert!(state.dealloc_count >= 1);
 }
 
 /// Gives a deallocator one reentrant allocation through a live local arena.

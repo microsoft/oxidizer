@@ -304,15 +304,18 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
         let mut repeat_passes = 0_usize;
         loop {
             let mut evicted = false;
-            let mut survivors = ptr::null_mut();
+            let mut survivors = LocalSurvivorGuard {
+                provider: self,
+                next: ptr::null_mut(),
+            };
             while let Some((chunk, total)) = self.take_cache_head() {
                 let minimum = SizeClass::new(self.cache_class.get()).bytes();
                 if total >= minimum {
                     // The private survivor list keeps accepted entries from
                     // being revisited while the public head is exposed to
                     // reentrant allocator callbacks.
-                    unsafe { LocalChunk::set_next(chunk, survivors) };
-                    survivors = chunk.cast::<u8>().as_ptr();
+                    unsafe { LocalChunk::set_next(chunk, survivors.next) };
+                    survivors.next = chunk.cast::<u8>().as_ptr();
                 } else {
                     let refund = ReservationGuard::new(|| self.release_bytes(total));
                     // SAFETY: the evicted zero-reference chunk is uniquely owned.
@@ -328,24 +331,7 @@ impl<A: Allocator + Clone> LocalChunkProvider<A> {
                 }
             }
 
-            while !survivors.is_null() {
-                let previous = survivors;
-                // SAFETY: the private survivor list exclusively owns each entry.
-                let chunk = unsafe {
-                    let fat = LocalChunk::<A>::header_to_fat(survivors);
-                    NonNull::new_unchecked(fat)
-                };
-                let next = unsafe { LocalChunk::next(chunk) };
-                let total = LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity())
-                    .expect("cached local chunk retains a valid allocation layout");
-                // SAFETY: `chunk` remains exclusively owned until `push`.
-                unsafe { self.push(chunk, total) };
-                survivors = next;
-                debug_assert_ne!(
-                    survivors, previous,
-                    "a local cache survivor traversal must advance to the next node"
-                );
-            }
+            drop(survivors);
 
             // A deallocation callback can raise the floor while survivors are
             // detached. Restoring them does not recheck that new floor.
@@ -486,6 +472,42 @@ struct LocalCacheDrainGuard<'a, A: Allocator + Clone> {
     provider: &'a LocalChunkProvider<A>,
     /// Next cached chunk that this guard still owns.
     next: *mut u8,
+}
+
+/// Returns detached cache survivors to their provider while a refill unwinds.
+struct LocalSurvivorGuard<'a, A: Allocator + Clone> {
+    provider: &'a LocalChunkProvider<A>,
+    /// Next survivor that this guard still owns.
+    next: *mut u8,
+}
+
+impl<A: Allocator + Clone> LocalSurvivorGuard<'_, A> {
+    /// Restores every remaining survivor to the provider cache.
+    fn restore(&mut self) {
+        while !self.next.is_null() {
+            let previous = self.next;
+            // SAFETY: the detached survivor list exclusively owns this entry.
+            let chunk = unsafe {
+                let fat = LocalChunk::<A>::header_to_fat(self.next);
+                NonNull::new_unchecked(fat)
+            };
+            self.next = unsafe { LocalChunk::next(chunk) };
+            let total = LocalChunk::<A>::footprint(unsafe { chunk.as_ref() }.capacity())
+                .expect("cached local chunk retains a valid allocation layout");
+            // SAFETY: the guard transfers exclusive ownership to the cache.
+            unsafe { self.provider.push(chunk, total) };
+            debug_assert_ne!(
+                self.next, previous,
+                "a local cache survivor traversal must advance to the next node"
+            );
+        }
+    }
+}
+
+impl<A: Allocator + Clone> Drop for LocalSurvivorGuard<'_, A> {
+    fn drop(&mut self) {
+        self.restore();
+    }
 }
 
 impl<A: Allocator + Clone> LocalCacheDrainGuard<'_, A> {
@@ -791,6 +813,44 @@ mod tests {
 
         let result = catch_unwind(AssertUnwindSafe(|| drop(provider)));
         assert!(result.is_err());
+        assert_eq!(live_allocations.get(), 0);
+    }
+
+    #[test]
+    fn cache_floor_deallocation_panic_restores_detached_survivors() {
+        let panic_next = Rc::new(Cell::new(true));
+        let live_allocations = Rc::new(Cell::new(0));
+        let allocator = PanicOnceDeallocator {
+            panic_next,
+            live_allocations: Rc::clone(&live_allocations),
+        };
+        let provider = LocalChunkProvider::new(allocator, ChunkProviderConfig::default());
+
+        let smaller = provider.allocate_fresh(SizeClass::ZERO).unwrap();
+        // SAFETY: the test owns the freshly acquired reference and transfers
+        // the resulting zero-reference chunk to the provider cache.
+        unsafe {
+            assert!(LocalChunk::dec_ref(smaller));
+            provider.release(smaller);
+        }
+        let larger = provider.allocate_fresh(SizeClass::new(1)).unwrap();
+        // SAFETY: the test owns the freshly acquired reference and transfers
+        // the resulting zero-reference chunk to the provider cache.
+        unsafe {
+            assert!(LocalChunk::dec_ref(larger));
+            provider.release(larger);
+        }
+        assert_eq!(live_allocations.get(), 2);
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            provider.advance_cache_floor(SizeClass::new(1));
+        }));
+        assert!(result.is_err());
+        assert_eq!(live_allocations.get(), 1);
+        assert_eq!(provider.cached_chunks(), 1);
+        assert_eq!(provider.bytes_allocated(), SizeClass::new(1).bytes() as u64);
+
+        drop(provider);
         assert_eq!(live_allocations.get(), 0);
     }
 

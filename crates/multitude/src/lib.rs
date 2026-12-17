@@ -31,23 +31,9 @@
 //! | Atomic shared owner | [`Arc<T>`](Arc) | not provided |
 //! | Growable UTF-8 text | [`strings::String`] | [`strings::LocalString`] |
 //! | Growable vector | [`vec::Vec`] | [`vec::LocalVec`] |
-#![cfg_attr(
-    any(test, feature = "utf16"),
-    doc = "| UTF-16 text (`utf16` feature) | [`strings::Utf16String`] | [`strings::LocalUtf16String`] |"
-)]
-#![cfg_attr(
-    not(any(test, feature = "utf16")),
-    doc = "| UTF-16 text (`utf16` feature) | `strings::Utf16String` | `strings::LocalUtf16String` |"
-)]
+//! | UTF-16 text (`utf16` feature) | `strings::Utf16String` | `strings::LocalUtf16String` |
 //! | Borrowed or owned value | [`Cow`] | [`LocalCow`] |
-#![cfg_attr(
-    any(test, feature = "serde"),
-    doc = "| Arena-aware Serde derive (`serde` feature) | [`de::DeserializeIn`](derive@de::DeserializeIn) | [`de::LocalDeserializeIn`](derive@de::LocalDeserializeIn) |"
-)]
-#![cfg_attr(
-    not(any(test, feature = "serde")),
-    doc = "| Arena-aware Serde derive (`serde` feature) | `de::DeserializeIn` | `de::LocalDeserializeIn` |"
-)]
+//! | Arena-aware Serde derive (`serde` feature) | `de::DeserializeIn` | `de::LocalDeserializeIn` |
 //!
 //! Import arena-aware conversion and collection traits explicitly. For
 //! example, use `use multitude::IntoIn as _;` or

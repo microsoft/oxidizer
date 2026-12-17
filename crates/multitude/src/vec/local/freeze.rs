@@ -221,6 +221,7 @@ impl<'a, T, A: Allocator + Clone> LocalVec<'a, T, A> {
     ///
     /// Available only when `T` does not need `Drop` (compile-time
     /// asserted). For drop types, freeze via [`LocalBox::from`] / [`LocalRc::from`].
+    #[must_use]
     /// ```
     /// use multitude::LocalArena;
     ///
