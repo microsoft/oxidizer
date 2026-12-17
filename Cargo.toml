@@ -124,7 +124,7 @@ deadpool = { version = "0.13.0", default-features = false }
 derive_more = { version = "2.0.1", default-features = false }
 dynosaur = { version = "0.3.0", default-features = false }
 either-or-both = { version = "0.3.0", default-features = false }
-enactor = { path = "crates/enactor", default-features = false, version = "0.2.0" }
+enactor = { path = "crates/enactor", default-features = false, version = "0.3.0" }
 events_once = { version = "0.5.32", default-features = false }
 fakeable = { path = "crates/fakeable", default-features = false, version = "0.2.6" }
 fakeable_impl = { path = "crates/fakeable_impl", default-features = false, version = "=0.2.6" }
