@@ -2050,7 +2050,8 @@ mod tests {
         // SAFETY: The test is this endpoint's sole core lease.
         let core = unsafe { &mut *owner.core_ptr() };
         let original = Request::new(std::alloc::Layout::from_size_align(32, 16).unwrap()).unwrap();
-        let replacement = Request::new(std::alloc::Layout::from_size_align(8 << 20, 16).unwrap()).unwrap();
+        // Size above COMMITTED_CACHE_MAX_BLOCK (16 MiB) ensures allocation hits `hal::commit`.
+        let replacement = Request::new(std::alloc::Layout::from_size_align(32 << 20, 16).unwrap()).unwrap();
         let pointer = core.allocate(original);
         assert!(!pointer.is_null());
         // SAFETY: The checked allocation exclusively owns these 32 payload bytes.

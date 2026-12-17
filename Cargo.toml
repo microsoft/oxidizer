@@ -7,7 +7,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 authors = ["The Oxidizer Project Authors"]
 license = "MIT"
 homepage = "https://github.com/microsoft/oxidizer"
@@ -426,6 +426,9 @@ wildcard_imports = "allow"
 
 # Repository-specific Clippy lint policy beyond the Anvil catalog.
 panic = "warn"
+# New Rust 1.100 clippy lints that trigger widely in pre-existing test code.
+assert_is_empty = "allow"
+chunks_exact_to_as_chunks = "allow"
 
 # >>> anvil-managed: anvil-workspace-spellotron
 [workspace.metadata.spellotron.vocabulary]

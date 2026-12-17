@@ -65,10 +65,12 @@ compile_error!("rallocator supports x86_64 and aarch64 Linux, macOS and Windows 
 mod allocator;
 #[doc(hidden)]
 pub mod backend;
+pub mod pinned;
 mod recording;
 mod sync_fence;
 
 pub use allocator::Rallocator;
+pub use pinned::{DeregisterHook, PinnedRegion, PinnedSlabPool, PinnedSlot};
 
 /// Defines this crate's allocator as the executable's global allocator.
 ///

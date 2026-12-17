@@ -664,8 +664,8 @@ mod tests {
 
     impl Drop for TestPool {
         fn drop(&mut self) {
-            for index in 0..self.0.count.load(Ordering::Acquire) {
-                let address = self.0.arenas[index].load(Ordering::Acquire);
+            for slot in self.0.arenas.iter().take(self.0.count.load(Ordering::Acquire)) {
+                let address = slot.load(Ordering::Acquire);
                 let arena = std::ptr::with_exposed_provenance::<Arena>(address);
                 // SAFETY: TestMemory borrows this pool, so every owner and every
                 // test thread has finished before cleanup. Published fixtures

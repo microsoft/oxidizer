@@ -5,6 +5,8 @@
 //! logging adapter. The combining lock is a slow-path `GlobalRange` boundary;
 //! owner-local range and metadata buddies have no locks or atomics.
 
+use std::time::{Duration, Instant};
+
 use crate::backend::snmalloc::buddy::{Buddy, Nodes};
 use crate::backend::snmalloc::classes::{CHUNK, CHUNK_BITS};
 use crate::backend::snmalloc::combining::Combining;
@@ -14,16 +16,188 @@ use crate::backend::snmalloc::pagemap::Map;
 const LOCAL_BITS: usize = 21;
 const GLOBAL_REFILL: usize = 1 << 24;
 
+/// Maximum number of recently freed global ranges retained committed for fast reuse.
+const COMMITTED_CACHE_SLOTS: usize = 64;
+/// Maximum total bytes held committed across all slots in [`CommittedCache`].
+const COMMITTED_CACHE_MAX_BYTES: usize = 64 << 20;
+/// Largest single range eligible to be cached committed; larger ranges decommit immediately.
+const COMMITTED_CACHE_MAX_BLOCK: usize = 16 << 20;
+/// Age after which a committed cached range is eligible for event-driven decommit.
+const COMMITTED_CACHE_AGE: Duration = Duration::from_millis(1000);
+/// Hard upper bound on decommit syscalls performed per `global_alloc` / `global_free` event.
+const MAX_DECOMMITS_PER_EVENT: usize = 2;
+
+#[derive(Clone, Copy)]
+struct CachedEntry {
+    address: usize,
+    size: usize,
+    freed_at: Option<Instant>,
+}
+
+impl CachedEntry {
+    const EMPTY: Self = Self {
+        address: 0,
+        size: 0,
+        freed_at: None,
+    };
+}
+
+/// Event-driven delayed-decommit ring of recently freed global ranges.
+///
+/// Entries are appended in chronological order (oldest at `head`, newest at
+/// `(head + len - 1) % COMMITTED_CACHE_SLOTS`). Lookups scan newest-first (LIFO)
+/// for cache/TLB locality, while expiration and capacity eviction pop from `head`
+/// with strictly bounded work ([`MAX_DECOMMITS_PER_EVENT`]) per allocation/free event.
+/// No background thread or explicit `trim()` API is used.
+struct CommittedCache {
+    entries: [CachedEntry; COMMITTED_CACHE_SLOTS],
+    head: usize,
+    len: usize,
+    bytes: usize,
+}
+
+impl CommittedCache {
+    const fn new() -> Self {
+        Self {
+            entries: [CachedEntry::EMPTY; COMMITTED_CACHE_SLOTS],
+            head: 0,
+            len: 0,
+            bytes: 0,
+        }
+    }
+
+    #[inline]
+    fn slot(&self, offset: usize) -> usize {
+        (self.head + offset) % COMMITTED_CACHE_SLOTS
+    }
+
+    fn pop_oldest(&mut self) -> Option<(usize, usize)> {
+        if self.len == 0 {
+            return None;
+        }
+        let entry = self.entries[self.head];
+        self.entries[self.head] = CachedEntry::EMPTY;
+        self.head = (self.head + 1) % COMMITTED_CACHE_SLOTS;
+        self.len -= 1;
+        self.bytes -= entry.size;
+        Some((entry.address, entry.size))
+    }
+
+    fn reap_expired(
+        &mut self,
+        now: Instant,
+        budget: usize,
+        out: &mut [(usize, usize); MAX_DECOMMITS_PER_EVENT],
+        out_len: &mut usize,
+    ) {
+        while *out_len < budget && self.len > 0 {
+            let oldest = self.entries[self.head];
+            let expired = oldest
+                .freed_at
+                .is_some_and(|freed_at| now.saturating_duration_since(freed_at) >= COMMITTED_CACHE_AGE);
+            if !expired {
+                break;
+            }
+            if let Some(range) = self.pop_oldest() {
+                out[*out_len] = range;
+                *out_len += 1;
+            }
+        }
+    }
+
+    fn take(
+        &mut self,
+        size: usize,
+        now: Instant,
+        expired: &mut [(usize, usize); MAX_DECOMMITS_PER_EVENT],
+        expired_len: &mut usize,
+    ) -> usize {
+        let mut hit = 0usize;
+        if self.len > 0 {
+            // Scan newest-first (LIFO) for cache/TLB warmth.
+            for offset in (0..self.len).rev() {
+                let idx = self.slot(offset);
+                if self.entries[idx].size == size {
+                    hit = self.entries[idx].address;
+                    // Shift newer entries down by 1 to preserve chronological ordering.
+                    for move_off in offset..self.len - 1 {
+                        let dst = self.slot(move_off);
+                        let src = self.slot(move_off + 1);
+                        self.entries[dst] = self.entries[src];
+                    }
+                    let tail = self.slot(self.len - 1);
+                    self.entries[tail] = CachedEntry::EMPTY;
+                    self.len -= 1;
+                    self.bytes -= size;
+                    break;
+                }
+            }
+        }
+        self.reap_expired(now, MAX_DECOMMITS_PER_EVENT, expired, expired_len);
+        hit
+    }
+
+    fn insert(
+        &mut self,
+        address: usize,
+        size: usize,
+        now: Instant,
+        evicted: &mut [(usize, usize); MAX_DECOMMITS_PER_EVENT],
+        evicted_len: &mut usize,
+    ) -> bool {
+        if size > COMMITTED_CACHE_MAX_BLOCK {
+            self.reap_expired(now, MAX_DECOMMITS_PER_EVENT.saturating_sub(1), evicted, evicted_len);
+            return false;
+        }
+        self.reap_expired(now, MAX_DECOMMITS_PER_EVENT, evicted, evicted_len);
+        while (self.len == COMMITTED_CACHE_SLOTS || self.bytes.saturating_add(size) > COMMITTED_CACHE_MAX_BYTES)
+            && *evicted_len < MAX_DECOMMITS_PER_EVENT
+        {
+            if let Some(range) = self.pop_oldest() {
+                evicted[*evicted_len] = range;
+                *evicted_len += 1;
+            } else {
+                break;
+            }
+        }
+        if self.len < COMMITTED_CACHE_SLOTS && self.bytes.saturating_add(size) <= COMMITTED_CACHE_MAX_BYTES {
+            let tail = self.slot(self.len);
+            self.entries[tail] = CachedEntry {
+                address,
+                size,
+                freed_at: Some(now),
+            };
+            self.len += 1;
+            self.bytes += size;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn add_to_observation(&self, ranges: &mut seismograph_rallocator::native::Ranges) {
+        for offset in 0..self.len {
+            let entry = self.entries[self.slot(offset)];
+            let bits = entry.size.trailing_zeros() as usize;
+            if let Some(slot) = ranges.counts.get_mut(bits) {
+                *slot = slot.saturating_add(1);
+            }
+        }
+    }
+}
+
 struct Global {
     map: Option<Map>,
     ranges: Buddy<CHUNK_BITS, 63>,
     requested: usize,
+    committed: CommittedCache,
 }
 
 static GLOBAL: Combining<Global> = Combining::new(Global {
     map: None,
     ranges: Buddy::new(),
     requested: 0,
+    committed: CommittedCache::new(),
 });
 
 pub(crate) fn map() -> Option<Map> {
@@ -45,12 +219,13 @@ pub(crate) fn observe() -> seismograph_rallocator::native::GlobalState {
 
 fn observe_global(global: &Global) -> seismograph_rallocator::native::GlobalState {
     let mut budget = crate::backend::snmalloc::observation::WALK_BUDGET;
-    let ranges = if let Some(map) = global.map {
+    let mut ranges = if let Some(map) = global.map {
         // SAFETY: The combining lock or exclusive test ownership protects the buddy and its nodes.
         unsafe { global.ranges.observe(Nodes::Map(map), &mut budget) }
     } else {
         seismograph_rallocator::native::Ranges::EMPTY
     };
+    global.committed.add_to_observation(&mut ranges);
     seismograph_rallocator::native::GlobalState {
         reserved_bytes: global.requested as u64,
         ranges,
@@ -116,16 +291,26 @@ fn global_alloc_reserved(global: &mut Global, size: usize) -> usize {
 }
 
 fn global_alloc(size: usize) -> usize {
+    let now = Instant::now();
+    let mut expired = [(0usize, 0usize); MAX_DECOMMITS_PER_EVENT];
+    let mut expired_len = 0usize;
+    let cached = GLOBAL.with(|global| global.committed.take(size, now, &mut expired, &mut expired_len));
+    for &(addr, sz) in &expired[..expired_len] {
+        global_decommit_and_return(addr, sz);
+    }
+    if cached != 0 {
+        return cached;
+    }
     global_alloc_with(
         size,
         |size| GLOBAL.with(|global| global_alloc_reserved(global, size)),
         |address, size| {
             // CommitRange is OUTSIDE GlobalRange, exactly as in StandardLocalState:
-            // cached local blocks stay committed; global cached blocks stay decommitted.
+            // cached local blocks stay committed; global buddy blocks stay decommitted.
             // SAFETY: The removed block is exclusively owned and within one reservation.
             unsafe { hal::commit(address as *mut u8, size) }
         },
-        global_free,
+        global_decommit_and_return,
     )
 }
 
@@ -147,7 +332,7 @@ fn global_alloc_with(
     address
 }
 
-fn global_free(address: usize, size: usize) {
+fn global_decommit_and_return(address: usize, size: usize) {
     global_free_with(
         address,
         size,
@@ -164,6 +349,19 @@ fn global_free(address: usize, size: usize) {
             });
         },
     );
+}
+
+fn global_free(address: usize, size: usize) {
+    let now = Instant::now();
+    let mut evicted = [(0usize, 0usize); MAX_DECOMMITS_PER_EVENT];
+    let mut evicted_len = 0usize;
+    let cached = GLOBAL.with(|global| global.committed.insert(address, size, now, &mut evicted, &mut evicted_len));
+    for &(addr, sz) in &evicted[..evicted_len] {
+        global_decommit_and_return(addr, sz);
+    }
+    if !cached {
+        global_decommit_and_return(address, size);
+    }
 }
 
 fn global_free_with(address: usize, size: usize, decommit: impl FnOnce(usize, usize) -> bool, cache: impl FnOnce(usize, usize)) {
@@ -629,6 +827,7 @@ mod tests {
                 map: Some(Map::reserve().unwrap()),
                 ranges: Buddy::new(),
                 requested,
+                committed: CommittedCache::new(),
             };
             let refill = if requested == 0 { hal::RESERVE_MIN } else { GLOBAL_REFILL };
             let first = global_alloc_reserved(&mut global, CHUNK);
@@ -668,6 +867,7 @@ mod tests {
             map: None,
             ranges: Buddy::new(),
             requested: 0,
+            committed: CommittedCache::new(),
         };
         let empty = observe_global(&global);
         assert_eq!(empty.reserved_bytes, 0);
@@ -695,6 +895,7 @@ mod tests {
             map: Some(Map::reserve().unwrap()),
             ranges: Buddy::new(),
             requested: 0,
+            committed: CommittedCache::new(),
         };
         let base = global_alloc_reserved(&mut global, CHUNK);
         assert_ne!(base, 0);
@@ -726,6 +927,7 @@ mod tests {
                 map: Some(Map::reserve().unwrap()),
                 ranges: Buddy::new(),
                 requested: refill,
+                committed: CommittedCache::new(),
             };
             let base = global_alloc_reserved(&mut global, CHUNK);
             assert_ne!(base, 0);
@@ -929,12 +1131,59 @@ mod tests {
         unsafe { (address as *mut usize).write(0x1234_5678) };
 
         crate::backend::snmalloc::hal::fail_next(crate::backend::snmalloc::hal::Failure::Decommit);
-        // SAFETY: The complete unpublished block is exclusively retired.
+        // A range above COMMITTED_CACHE_MAX_BLOCK bypasses the delayed-decommit
+        // cache and immediately exercises the HAL decommit failure path.
+        let large = COMMITTED_CACHE_MAX_BLOCK * 2;
+        let large_address = local.alloc(large);
+        assert_ne!(large_address, 0);
+        // SAFETY: The complete unpublished large block is exclusively retired.
+        unsafe { local.free(large_address, large) };
+
+        // SAFETY: The complete unpublished block is exclusively retired into CommittedCache.
         unsafe { local.free(address, size) };
         let reused = local.alloc(size);
-        assert_ne!(reused, 0);
+        assert_eq!(reused, address);
         // SAFETY: The test retires its final unpublished block.
         unsafe { local.free(reused, size) };
+    }
+
+    #[test]
+    fn committed_cache_lifo_reuse_aging_and_bounded_eviction() {
+        let mut cache = CommittedCache::new();
+        let t0 = Instant::now();
+        let mut evicted = [(0usize, 0usize); MAX_DECOMMITS_PER_EVENT];
+        let mut evicted_len = 0usize;
+
+        // Oversized blocks bypass the cache.
+        assert!(!cache.insert(0x1000_0000, COMMITTED_CACHE_MAX_BLOCK * 2, t0, &mut evicted, &mut evicted_len));
+        assert_eq!(evicted_len, 0);
+        assert_eq!(cache.len, 0);
+
+        // LIFO reuse on exact size match.
+        assert!(cache.insert(0x1000_0000, 1 << 21, t0, &mut evicted, &mut evicted_len));
+        assert!(cache.insert(0x2000_0000, 1 << 21, t0, &mut evicted, &mut evicted_len));
+        assert_eq!(cache.take(1 << 21, t0, &mut evicted, &mut evicted_len), 0x2000_0000);
+        assert_eq!(cache.take(1 << 21, t0, &mut evicted, &mut evicted_len), 0x1000_0000);
+        assert_eq!(cache.take(1 << 21, t0, &mut evicted, &mut evicted_len), 0);
+
+        // Capacity cap (64 MiB): 4 x 16 MiB fills it, 5th evicts oldest (<= MAX_DECOMMITS_PER_EVENT).
+        for i in 0..4usize {
+            evicted_len = 0;
+            assert!(cache.insert((i + 1) << 28, 16 << 20, t0, &mut evicted, &mut evicted_len));
+            assert_eq!(evicted_len, 0);
+        }
+        evicted_len = 0;
+        assert!(cache.insert(5 << 28, 16 << 20, t0, &mut evicted, &mut evicted_len));
+        assert_eq!(evicted_len, 1);
+        assert_eq!(evicted[0], (1 << 28, 16 << 20));
+        assert_eq!(cache.bytes, COMMITTED_CACHE_MAX_BYTES);
+
+        // Aging expiration reaps at most MAX_DECOMMITS_PER_EVENT per event.
+        let t_expired = t0 + COMMITTED_CACHE_AGE + Duration::from_millis(1);
+        evicted_len = 0;
+        assert_eq!(cache.take(1 << 20, t_expired, &mut evicted, &mut evicted_len), 0);
+        assert_eq!(evicted_len, MAX_DECOMMITS_PER_EVENT);
+        assert_eq!(cache.len, 2);
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))] // Test subprocess orchestration; allocator behavior remains measured inside the child.

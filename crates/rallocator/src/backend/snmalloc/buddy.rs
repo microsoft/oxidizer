@@ -552,8 +552,7 @@ impl<const MIN: usize, const MAX: usize> Buddy<MIN, MAX> {
 
         let mut blocks = Vec::new();
         let mut highest = MIN;
-        for bits in MIN..MAX {
-            let entry = &self.entries[bits];
+        for (bits, entry) in self.entries.iter().enumerate().take(MAX).skip(MIN) {
             for &address in &entry.cache {
                 if address != 0 {
                     assert_eq!(address % (1usize << bits), 0, "misaligned cached buddy block at {address:#x}");
