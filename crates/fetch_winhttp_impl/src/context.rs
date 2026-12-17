@@ -973,9 +973,8 @@ mod tests {
         // slot torn down while still armed owns the only completion sender and
         // the only reference to the buffer lent to WinHTTP, and must release
         // both exactly once, which Miri verifies.
-        let pool = crate::testing::MEMORY.clone();
         let slot = Box::pin(CallbackOperationSlot::new());
-        let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"lent", &pool), 4);
+        let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"lent"), 4);
 
         // SAFETY: arm requires an idle slot whose previous event, if any,
         // reached its terminal state, the exclusive borrow that keeps a second
@@ -997,11 +996,9 @@ mod tests {
         // was lent, so the error completion has to keep that buffer alive until
         // the caller drops the result. Only the operation that lent nothing may
         // carry nothing.
-        let pool = crate::testing::MEMORY.clone();
-
         assert!(OperationBuffer::none().into_completion().is_none());
 
-        let write = OperationBuffer::write(BytesView::copied_from_slice(b"lent", &pool), 4);
+        let write = OperationBuffer::write(BytesView::copied_from_slice(b"lent"), 4);
         assert!(matches!(write.into_completion(), Some(CompletionBuffer::Write { .. })));
 
         let read = OperationBuffer::read(BytesBuf::new(), 0x1000, 64);

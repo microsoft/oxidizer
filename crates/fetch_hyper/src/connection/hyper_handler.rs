@@ -197,7 +197,6 @@ mod tests {
 
     use anyspawn::Spawner;
     use bytes::Bytes;
-    use bytesbuf::mem::GlobalPool;
     use fetch_options::{ConnectionLifetime, PoolIndex, RequestFilter};
     use http::Version;
     use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
@@ -374,7 +373,7 @@ mod tests {
         let connection_clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
         let connector = FakeConnector::new_pending_response(Bytes::from_static(b"HTTP/1.1 200 OK\r\n\r\n"), connection_clock.clone());
         let body_clock = tick::ClockControl::new();
-        let body_builder = HttpBodyBuilder::new(GlobalPool::new(), &body_clock.to_clock())
+        let body_builder = HttpBodyBuilder::new(&body_clock.to_clock())
             .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(1)));
         let mut options = fetch_options::TransportOptions::default();
         options.request_filter = RequestFilter::HttpAndHttps;
@@ -501,7 +500,7 @@ mod tests {
             connector,
             Spawner::new_tokio(None),
             clock.clone(),
-            HttpBodyBuilder::new(bytesbuf::mem::GlobalPool::new(), &clock),
+            HttpBodyBuilder::new(&clock),
             options,
             Sink::noop(),
         )

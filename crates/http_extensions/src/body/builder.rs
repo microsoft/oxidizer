@@ -3,7 +3,7 @@
 
 use std::alloc::Allocator;
 
-use bytesbuf::{BytesBuf, BytesView, DynAllocator};
+use bytesbuf::{BytesView, DynAllocator};
 use futures::{Stream, TryStreamExt};
 use http_body::{Body, Frame};
 use thread_aware::ThreadAware;

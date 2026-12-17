@@ -78,7 +78,6 @@ where
 ///
 /// ```
 /// use anyspawn::Spawner;
-/// use bytesbuf::mem::GlobalPool;
 /// use fetch_hyper::{HyperTransport, HyperTransportBuilder};
 /// use fetch_options::TransportOptions;
 /// use http_extensions::HttpBodyBuilder;
@@ -106,7 +105,7 @@ where
 ///     tick::ClockControl::new()
 ///         .auto_advance_timers(true)
 ///         .to_clock(),
-///     HttpBodyBuilder::new(GlobalPool::new(), &tick::Clock::new_frozen()),
+///     HttpBodyBuilder::new(&tick::Clock::new_frozen()),
 ///     TransportOptions::default(),
 ///     Sink::noop(),
 /// )

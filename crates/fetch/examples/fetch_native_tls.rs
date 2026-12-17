@@ -12,7 +12,6 @@ async fn main() -> Result<(), ohno::AppError> {
     // An application passes its own sink. `Sink::noop()` drops every event.
     let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(
         &tick::Clock::new_tokio(),
-        bytesbuf::mem::GlobalPool::new(),
         Sink::noop(),
     ))
     .tls_options(TlsOptions::new_native_tls())

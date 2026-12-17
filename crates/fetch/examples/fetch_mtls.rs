@@ -77,7 +77,6 @@ async fn main() -> Result<(), ohno::AppError> {
     // The sink prints the request events and the connection events.
     let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(
         &tick::Clock::new_tokio(),
-        bytesbuf::mem::GlobalPool::new(),
         utils::print_sink(),
     ))
     .tls_options(TlsOptions::builder_rustls().client_identity(identity).build())

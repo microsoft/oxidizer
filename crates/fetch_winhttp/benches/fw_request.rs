@@ -363,13 +363,13 @@ mod windows {
         let test_client = warmed_client(&[Version::HTTP_11], WinHttpTlsConfig::default(), &url);
         let payload = vec![b's'; len];
         assert_request_shape(false, len, |shape_url| {
-            let frame = BytesView::copied_from_slice(&payload, &test_client.body_builder);
+            let frame = BytesView::copied_from_slice(&payload);
             let body = test_client.body_builder.stream(futures::stream::iter([Ok(frame)]));
             drop(block_on(test_client.client.post(shape_url).body(body).fetch_text_body()).unwrap());
         });
 
         measure(group, allocs, time, name, |_| async {
-            let frame = BytesView::copied_from_slice(&payload, &test_client.body_builder);
+            let frame = BytesView::copied_from_slice(&payload);
             let body = test_client.body_builder.stream(futures::stream::iter([Ok(frame)]));
 
             let request = test_client.client.post(url.as_str()).body(body);

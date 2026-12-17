@@ -10,7 +10,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
 use compressors::Resources;
 use compressors::format::Format;
 use fetch::fake::{FakeDeps, FakeHandler};
@@ -27,8 +26,7 @@ testing_aids::init_tracing!();
 
 const URL: &str = "https://example.com/resource";
 
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 fn payload() -> String {
     "the quick brown fox jumps over the lazy dog. ".repeat(64)
@@ -40,7 +38,7 @@ fn compress(format: Format, data: &[u8]) -> BytesView {
 
 fn compress_zeroes(format: Format, len: usize) -> BytesView {
     const CHUNK_SIZE: usize = 64 * 1024;
-    let chunk = BytesView::copied_from_slice(&vec![0; CHUNK_SIZE], &fetch::HttpBodyBuilder::new_fake());
+    let chunk = BytesView::copied_from_slice(&vec![0; CHUNK_SIZE]);
     // Share input chunks so a large-output regression does not retain the full payload.
     let input =
         BytesView::from_views(std::iter::repeat_n(chunk.clone(), len / CHUNK_SIZE).chain(std::iter::once(chunk.range(..len % CHUNK_SIZE))));
@@ -417,7 +415,7 @@ async fn a_corrupt_body_fails_when_it_is_read_without_retrying() {
 
     let (client, seen) = build(
         Some("gzip"),
-        BytesView::copied_from_slice(&corrupt, &fetch::HttpBodyBuilder::new_fake()),
+        BytesView::copied_from_slice(&corrupt),
         |builder| {
             builder
                 .standard_pipeline(|pipeline, _| pipeline.retry(|retry| retry.max_retry_attempts(3).base_delay(Duration::ZERO)))

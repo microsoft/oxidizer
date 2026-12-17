@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::fmt::Debug;
 
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::DynAllocator;
 use http_extensions::{HttpBodyBuilder, RequestHandler};
 use observed::Sink;
 use performables::arc::{Arc, PerThread};
@@ -35,16 +35,6 @@ pub enum Isolation {
 }
 
 /// Runtime-agnostic dependencies required by a custom-transport [`HttpClient`].
-///
-/// The caller supplies a [`Clock`], such as `Clock::new_tokio()` or a controlled test clock. This
-/// type does not select a runtime.
-///
-/// `Extras` defaults to `()`. It passes thread-aware dependencies to
-/// [`CustomContext::extras`], such as a connection pool, credential provider, or runtime handle.
-///
-/// Request bodies and transport body builders use `memory`.
-/// Cloning dependencies clones the provider.
-/// Thread-aware relocation forwards to the provider.
 #[derive(Debug, Clone, ThreadAware)]
 pub struct CustomDeps<Extras = ()>
 where
@@ -52,8 +42,9 @@ where
 {
     /// Clock for timing operations and timeouts.
     pub clock: Clock,
-    /// Memory provider for HTTP body allocations.
-    pub memory: OpaqueMemory,
+    /// Allocator for HTTP body allocations.
+    #[thread_aware(skip)]
+    pub allocator: DynAllocator,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
     /// Extra dependencies copied to [`CustomContext::extras`].
@@ -214,7 +205,7 @@ impl HttpClient {
             runtime_name,
             name: transport_name,
             clock: deps.clock.clone(),
-            memory: deps.memory.clone(),
+            allocator: deps.allocator.clone(),
             sink: deps.sink.clone(),
             isolation,
             inner: Arc::new_with_data((deps, factory, names), |(deps, factory, names)| {
@@ -222,7 +213,7 @@ impl HttpClient {
                     Box::new(move |options, pool_index| {
                         let (runtime_name, transport_name) = &*names;
                         let context = CustomContext {
-                            body_builder: create_body_builder(&deps.memory, &deps.clock, &options),
+                            body_builder: create_body_builder(&deps.allocator, &deps.clock, &options),
                             clock: deps.clock.clone(),
                             sink: deps.sink.clone(),
                             runtime: runtime_name.clone(),
@@ -253,7 +244,8 @@ pub(crate) struct Transport {
     name: Cow<'static, str>,
     inner: Arc<TransportFn, PerThread>,
     clock: Clock,
-    memory: OpaqueMemory,
+    #[thread_aware(skip)]
+    allocator: DynAllocator,
     sink: Sink,
     isolation: Isolation,
 }
@@ -284,7 +276,7 @@ impl Transport {
     }
 
     pub(crate) fn create_body_builder(&self, options: &ClientOptions) -> HttpBodyBuilder {
-        create_body_builder(&self.memory, &self.clock, options)
+        create_body_builder(&self.allocator, &self.clock, options)
     }
 }
 
@@ -297,8 +289,8 @@ impl Debug for Transport {
     }
 }
 
-pub(crate) fn create_body_builder(memory: &OpaqueMemory, clock: &Clock, options: &ClientOptions) -> HttpBodyBuilder {
-    HttpBodyBuilder::new(memory.clone(), clock).with_options(options.response_body_options)
+pub(crate) fn create_body_builder(allocator: &DynAllocator, clock: &Clock, options: &ClientOptions) -> HttpBodyBuilder {
+    HttpBodyBuilder::new_in(allocator.clone(), clock).with_options(options.response_body_options)
 }
 
 #[cfg(test)]
@@ -320,7 +312,7 @@ mod tests {
     fn custom_deps() -> CustomDeps {
         CustomDeps {
             clock: ClockControl::new().to_clock(),
-            memory: crate::testing::MEMORY.clone().into(),
+            allocator: bytesbuf::DynAllocator::global(),
             sink: Sink::noop(),
             extras: (),
         }
@@ -364,7 +356,7 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let deps = CustomDeps {
             clock: ClockControl::new().to_clock(),
-            memory: crate::testing::MEMORY.clone().into(),
+            allocator: bytesbuf::DynAllocator::global(),
             sink: Sink::noop(),
             extras: unaware(Arc::clone(&counter)),
         };

@@ -492,7 +492,7 @@ mod tests {
             WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
             0x1234,
         ] {
-            let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"payload", &crate::testing::MEMORY.clone()), 7);
+            let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"payload"), 7);
             // SAFETY: the payload is null and the declared length is readable vacuously; decode rejects null without reading.
             let result = unsafe { decode_success(status, null_mut(), 9, buffer) };
             let CompletionResult::InvalidStatusInfo {
@@ -645,9 +645,8 @@ mod tests {
         // bytes than were lent, a read naming a buffer no read was submitted
         // with, or a status this decoder never issues - describes no
         // transferable result and is reported as a protocol violation.
-        let pool = crate::testing::MEMORY.clone();
-        let write = || OperationBuffer::write(BytesView::copied_from_slice(b"ab", &pool), 2);
-        let read = || OperationBuffer::read(pool.reserve(8), NonNull::<u8>::dangling().as_ptr().addr(), 8);
+        let write = || OperationBuffer::write(BytesView::copied_from_slice(b"ab"), 2);
+        let read = || OperationBuffer::read(bytesbuf::BytesBuf::with_capacity(8), NonNull::<u8>::dangling().as_ptr().addr(), 8);
         let mut written = 8_u32;
         let payload = (&raw mut written).cast::<c_void>();
         let len = status_info_len::<u32>();
@@ -681,7 +680,6 @@ mod tests {
         // address, or a null address against a non-zero length, names no buffer
         // this read lent and is rejected rather than trusted to describe
         // initialized bytes.
-        let pool = crate::testing::MEMORY.clone();
         let address = NonNull::<u8>::dangling().as_ptr().addr();
         let capacity = 8_u32;
         let foreign = std::ptr::without_provenance_mut::<c_void>(address.wrapping_add(0x100));
@@ -694,7 +692,7 @@ mod tests {
             (null_mut(), 0, true),
             (submitted, 4, true),
         ] {
-            let buffer = OperationBuffer::read(pool.reserve(capacity as usize), address, capacity);
+            let buffer = OperationBuffer::read(bytesbuf::BytesBuf::with_capacity(capacity as usize), address, capacity);
 
             // SAFETY: decode_success requires a null or readable payload that
             // stays unmodified for the call. A read completion is exempt from

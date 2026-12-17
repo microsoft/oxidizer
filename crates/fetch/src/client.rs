@@ -4,8 +4,6 @@
 use std::future::ready;
 use std::time::Duration;
 
-use bytesbuf::BytesBuf;
-use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
 use futures::FutureExt;
 use futures::future::Either;
 use http::Method;
@@ -299,18 +297,6 @@ impl AsRef<HttpBodyBuilder> for HttpClient {
     }
 }
 
-impl Memory for HttpClient {
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.body_builder.reserve(min_bytes)
-    }
-}
-
-impl HasMemory for HttpClient {
-    fn memory(&self) -> impl MemoryShared {
-        self.body_builder.clone()
-    }
-}
-
 impl Service<HttpRequest> for HttpClient {
     type Out = Result<HttpResponse>;
 
@@ -494,29 +480,6 @@ mod tests {
         let response = client.get("https://example.com").fetch().await.unwrap();
         assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
         assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn test_has_memory() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
-            .minimal_pipeline()
-            .build();
-
-        let memory = client.memory();
-        let sb = memory.reserve(123_456);
-        assert!(sb.capacity() >= 123_456);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[test]
-    fn test_memory() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
-            .minimal_pipeline()
-            .build();
-
-        let sb = client.reserve(123_456);
-        assert!(sb.capacity() >= 123_456);
     }
 
     #[cfg_attr(miri, ignore)]

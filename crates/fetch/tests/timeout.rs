@@ -32,7 +32,7 @@ async fn response_timeout() {
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
     let client = HttpClient::builder_fake(
         handler,
-        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+        FakeDeps::with_clock(&clock, Sink::noop()),
     )
     .minimal_pipeline()
     .build();

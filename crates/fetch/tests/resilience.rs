@@ -70,7 +70,7 @@ async fn retry_defaults_restore_requests() {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     let client = HttpClient::builder_fake(
         handler,
-        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+        FakeDeps::with_clock(&clock, Sink::noop()),
     )
     .custom_pipeline(move |dispatch, context| {
         let layer = HttpRetry::layer("dummy", context.resilience_context())
@@ -109,7 +109,7 @@ fn create_retry_client(status: StatusCode) -> HttpClient {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     HttpClient::builder_fake(
         status,
-        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+        FakeDeps::with_clock(&clock, Sink::noop()),
     )
     .custom_pipeline(move |dispatch, context| {
         let layer = HttpRetry::layer("dummy", context.resilience_context())
@@ -177,7 +177,7 @@ fn create_breaker_client(status: StatusCode) -> HttpClient {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     HttpClient::builder_fake(
         handler,
-        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+        FakeDeps::with_clock(&clock, Sink::noop()),
     )
     .custom_pipeline(move |dispatch, context| {
         let layer = HttpBreaker::layer("test", context.resilience_context())
