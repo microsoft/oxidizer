@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+#[cfg(test)]
+use futures::executor::block_on;
 use layered::Service;
 use observed::emit;
 use tick::{Clock, FutureExt};
@@ -221,47 +223,46 @@ mod tests {
 
     // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
     // feature unification (tokio `net`), which is unsupported under Miri.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn timeout_emits_event() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let clock = ClockControl::default()
-            .auto_advance(Duration::from_millis(200))
-            .auto_advance_limit(Duration::from_millis(500))
-            .to_clock();
-        let context = ResilienceContext::new(clock.clone()).sink(sink).name("test_pipeline");
+    #[test]
+    fn timeout_emits_event() {
+        block_on(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let clock = ClockControl::default()
+                .auto_advance(Duration::from_millis(200))
+                .auto_advance_limit(Duration::from_millis(500))
+                .to_clock();
+            let context = ResilienceContext::new(clock.clone()).sink(sink).name("test_pipeline");
 
-        let stack = (
-            Timeout::layer("test_timeout", &context)
-                .timeout_output(|_| "timed out".to_string())
-                .timeout(Duration::from_millis(100)),
-            Execute::new(move |input| {
-                let clock = clock.clone();
-                async move {
-                    clock.delay(Duration::from_secs(1)).await;
-                    input
-                }
-            }),
-        );
+            let stack = (
+                Timeout::layer("test_timeout", &context)
+                    .timeout_output(|_| "timed out".to_string())
+                    .timeout(Duration::from_millis(100)),
+                Execute::new(move |input| {
+                    let clock = clock.clone();
+                    async move {
+                        clock.delay(Duration::from_secs(1)).await;
+                        input
+                    }
+                }),
+            );
 
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
+            let service = stack.into_service();
+            let _ = service.execute("test".to_string()).await;
 
-        assert_eq!(
-            processor.events(),
-            [expected_event(
-                "seatbelt.timeout",
-                Severity::Warn,
-                "operation timed out",
-                "test_pipeline",
-                "test_timeout",
-                "timeout"
-            )
-            .dimension("resilience.timeout.ms", 100_u64)]
-        );
+            assert_eq!(
+                processor.events(),
+                [expected_event(
+                    "seatbelt.timeout",
+                    Severity::Warn,
+                    "operation timed out",
+                    "test_pipeline",
+                    "test_timeout",
+                    "timeout"
+                )
+                .dimension("resilience.timeout.ms", 100_u64)]
+            );
+        });
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn timeout_future_debug_contains_struct_name() {
         let future = TimeoutFuture::<String> {
@@ -271,19 +272,19 @@ mod tests {
 
         assert!(debug_output.contains("TimeoutFuture"));
     }
+    #[test]
+    fn poll_ready_propagates_inner_error() {
+        block_on(async {
+            let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
+            let layer = Timeout::layer("test_timeout", &context)
+                .timeout_error(|_| "timed out".to_string())
+                .timeout(Duration::from_millis(100));
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn poll_ready_propagates_inner_error() {
-        let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
-        let layer = Timeout::layer("test_timeout", &context)
-            .timeout_error(|_| "timed out".to_string())
-            .timeout(Duration::from_millis(100));
+            let mut service = layer.layer(FailReadyService);
 
-        let mut service = layer.layer(FailReadyService);
-
-        poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
-            .await
-            .unwrap_err();
+            poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
+                .await
+                .unwrap_err();
+        });
     }
 }

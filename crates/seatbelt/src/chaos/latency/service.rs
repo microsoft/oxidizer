@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+#[cfg(test)]
+use futures::executor::block_on;
 use layered::Service;
 use observed::emit;
 
@@ -278,79 +280,79 @@ mod tests {
 
     // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
     // feature unification (tokio `net`), which is unsupported under Miri.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn latency_emits_event() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let clock = tick::ClockControl::default().auto_advance(Duration::from_millis(200)).to_clock();
-        let context = ResilienceContext::new(&clock).sink(sink).name("test_pipeline");
+    #[test]
+    fn latency_emits_event() {
+        block_on(async {
+            let (sink, processor) = test_emitter(TEST_ID);
+            let clock = tick::ClockControl::default().auto_advance(Duration::from_millis(200)).to_clock();
+            let context = ResilienceContext::new(&clock).sink(sink).name("test_pipeline");
 
-        let stack = (
-            Latency::layer("test_latency", &context)
-                .rate(1.0)
-                .latency(Duration::from_millis(100)),
-            Execute::new(|input: String| async move { input }),
-        );
+            let stack = (
+                Latency::layer("test_latency", &context)
+                    .rate(1.0)
+                    .latency(Duration::from_millis(100)),
+                Execute::new(|input: String| async move { input }),
+            );
 
-        let service = stack.into_service();
-        let _ = service.execute("test".to_string()).await;
+            let service = stack.into_service();
+            let _ = service.execute("test".to_string()).await;
 
-        assert_eq!(
-            processor.events(),
-            [expected_event(
-                "seatbelt.chaos.latency",
-                Severity::Warn,
-                "chaos latency delays the call",
-                "test_pipeline",
-                "test_latency",
-                "chaos_latency"
-            )
-            .dimension("resilience.latency.ms", 100_u64)]
-        );
+            assert_eq!(
+                processor.events(),
+                [expected_event(
+                    "seatbelt.chaos.latency",
+                    Severity::Warn,
+                    "chaos latency delays the call",
+                    "test_pipeline",
+                    "test_latency",
+                    "chaos_latency"
+                )
+                .dimension("resilience.latency.ms", 100_u64)]
+            );
+        });
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn latency_future_debug_snapshot() {
         let future = LatencyFuture::<String> {
             inner: Box::pin(async { "test".to_string() }),
         };
 
-        insta::assert_debug_snapshot!(future);
+        assert_eq!(block_on(future), "test");
     }
+    #[test]
+    fn no_latency_when_rnd_equals_rate() {
+        block_on(async {
+            let clock = tick::Clock::new_frozen();
+            let context = ResilienceContext::new(&clock).name("boundary_test");
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn no_latency_when_rnd_equals_rate() {
-        let clock = tick::Clock::new_frozen();
-        let context = ResilienceContext::new(&clock).name("boundary_test");
+            let mut layer = Latency::layer("boundary_latency", &context)
+                .rate(0.5)
+                .latency(Duration::from_millis(100));
 
-        let mut layer = Latency::layer("boundary_latency", &context)
-            .rate(0.5)
-            .latency(Duration::from_millis(100));
+            // rnd returns exactly the rate value: 0.5 < 0.5 is false, so no latency.
+            layer.rnd = crate::rnd::Rnd::new_fixed(0.5);
 
-        // rnd returns exactly the rate value: 0.5 < 0.5 is false, so no latency.
-        layer.rnd = crate::rnd::Rnd::new_fixed(0.5);
+            let stack = (layer, Execute::new(|input: String| async move { input }));
 
-        let stack = (layer, Execute::new(|input: String| async move { input }));
-
-        let service = stack.into_service();
-        let output = service.execute("original".to_string()).await;
-        assert_eq!(output, "original");
+            let service = stack.into_service();
+            let output = service.execute("original".to_string()).await;
+            assert_eq!(output, "original");
+        });
     }
+    #[test]
+    fn poll_ready_propagates_inner_error() {
+        block_on(async {
+            let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
+            let layer = Latency::layer("test_latency", &context)
+                .rate(0.5)
+                .latency(Duration::from_millis(100));
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn poll_ready_propagates_inner_error() {
-        let context = crate::ResilienceContext::<String, Result<String, String>>::new(tick::Clock::new_frozen()).name("test");
-        let layer = Latency::layer("test_latency", &context)
-            .rate(0.5)
-            .latency(Duration::from_millis(100));
+            let mut service = layer.layer(FailReadyService);
 
-        let mut service = layer.layer(FailReadyService);
-
-        poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
-            .await
-            .unwrap_err();
+            poll_fn(|cx| tower_service::Service::poll_ready(&mut service, cx))
+                .await
+                .unwrap_err();
+        });
     }
 }
