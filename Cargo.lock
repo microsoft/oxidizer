@@ -1957,6 +1957,7 @@ dependencies = [
  "mio",
  "native-tls",
  "observed",
+ "observed_testing",
  "ohno 0.5.4",
  "rcgen",
  "rustls",

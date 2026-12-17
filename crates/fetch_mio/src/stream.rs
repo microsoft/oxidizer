@@ -297,7 +297,7 @@ mod tests {
     use arty_io_core::{DriverOptions, DriverRole, IoContext};
     use arty_mio::{MioContext, MioOptions};
     use hyper::rt::ReadBuf;
-    use thread_aware::{ThreadAware as _, ThreadBuilder};
+    use thread_aware::ThreadBuilder;
 
     use super::*;
 
@@ -551,7 +551,6 @@ mod tests {
     fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
         let mut context = MioContext::new(MioOptions::default());
         let worker = ThreadBuilder::default().build(std::thread::current().id());
-        context.relocate(None, &worker);
         let driver = context
             .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
             .unwrap();

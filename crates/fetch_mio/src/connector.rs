@@ -11,6 +11,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use arty::core::{Thread, ThreadAware};
+use arty::io::ContextHandle;
 use arty::task::{JoinError, Scheduler};
 use arty_mio::{MioContext, Registered};
 use fetch_options::SocketOptions;
@@ -53,10 +55,12 @@ const MAX_INTERRUPT_RETRIES: u8 = 64;
 /// Eyeballs attempts. The service returns the first success it observes while
 /// dropping losing local dial futures.
 ///
-/// Construct and invoke the connector on its intended Arty worker. A new
-/// registration prefers that worker's driver and otherwise uses the retained
-/// Mio context. Cloning preserves that context; it does not move registrations
-/// or provide worker migration.
+/// New registrations use the connector's retained worker driver. Cloning
+/// preserves the current worker attachment without moving existing
+/// registrations. Relocating the connector via `ThreadAware` to another worker
+/// in the same runtime updates its `ContextHandle<MioContext>`, scheduler, and
+/// clock for subsequent connections. Relocation lazily initializes the
+/// destination worker's driver if needed, but does not move existing streams.
 ///
 /// [`MioConnectorOptions`] supplies socket settings. Unset settings keep the
 /// operating-system defaults.
@@ -65,8 +69,8 @@ const MAX_INTERRUPT_RETRIES: u8 = 64;
 /// [`BaseUri`]: https://docs.rs/templated_uri/latest/templated_uri/struct.BaseUri.html
 #[derive(Clone, Debug)]
 pub struct MioConnector {
-    /// Selects the worker driver for new TCP registrations.
-    context: MioContext,
+    /// Retains the worker driver used for new TCP registrations.
+    context: ContextHandle<MioContext>,
     /// Runs host-name resolution outside asynchronous workers.
     scheduler: Scheduler,
     /// Schedules delays between connection attempts.
@@ -78,7 +82,7 @@ pub struct MioConnector {
 impl MioConnector {
     /// Creates a connector from worker-owned runtime services and socket options.
     ///
-    /// The connector retains the supplied `MioContext`,
+    /// The connector retains the supplied `ContextHandle<MioContext>`,
     /// [`Scheduler`](https://docs.rs/arty/latest/arty/task/struct.Scheduler.html),
     /// and [`Clock`](https://docs.rs/tick/latest/tick/struct.Clock.html). Obtain
     /// these values on the worker where the connector and its streams will run.
@@ -103,13 +107,21 @@ impl MioConnector {
     /// ```
     #[must_use]
     #[inline]
-    pub const fn new(context: MioContext, scheduler: Scheduler, clock: Clock, options: MioConnectorOptions) -> Self {
+    pub const fn new(context: ContextHandle<MioContext>, scheduler: Scheduler, clock: Clock, options: MioConnectorOptions) -> Self {
         Self {
             context,
             scheduler,
             clock,
             options,
         }
+    }
+}
+
+impl ThreadAware for MioConnector {
+    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        self.context.relocate(source, destination);
+        self.scheduler.relocate(source, destination);
+        self.clock.relocate(source, destination);
     }
 }
 
@@ -1170,7 +1182,7 @@ mod tests {
     use future_assert::FutureTestExt as _;
     use ohno::Labeled as _;
     use seatbelt::{Recovery as _, RecoveryKind};
-    use thread_aware::{ThreadAware as _, ThreadBuilder};
+    use thread_aware::ThreadBuilder;
     use tick::ClockControl;
 
     use super::*;
@@ -1954,7 +1966,6 @@ mod tests {
     fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
         let mut context = MioContext::new(MioOptions::default());
         let worker = ThreadBuilder::default().build(std::thread::current().id());
-        context.relocate(None, &worker);
         let driver = context
             .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
             .unwrap();

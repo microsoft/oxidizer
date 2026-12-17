@@ -35,18 +35,18 @@ HTTP data that requires it.
 
 ## Worker placement and cloning
 
-Construct and invoke a connector on its intended Arty worker. A new connection
-prefers the calling worker's driver when the retained `MioContext` knows that
-driver. If the calling thread has no matching driver, registration uses the
-retained attachment.
+`MioConnector` retains a `ContextHandle<MioContext>`, scheduler, and clock
+bound to a worker. New connections register with that retained driver.
 
-`MioConnector` is cloneable for Hyper's service model. A clone keeps the same
-retained context; it does not select a new worker or move existing sockets.
-The connector does not implement `ThreadAware`, so it does not provide
-automatic worker migration.
+`MioConnector` is cloneable for Hyper's service model. A clone preserves the
+current worker attachment without moving existing sockets. `MioConnector`
+implements `ThreadAware`, so relocating it to another worker in the same
+runtime updates its context, scheduler, and clock for subsequent connections.
+Relocation lazily initializes the destination worker's Mio driver if needed.
+It does not move existing `MioStream` registrations.
 
-After connection, a `MioStream` stays with the registration selected during
-dialing for its full lifetime.
+`MioStream` does not implement `ThreadAware`. A connected stream stays with its
+registration for its full lifetime.
 
 ## Address resolution and Happy Eyeballs
 
@@ -91,7 +91,7 @@ consult registration state, so they can still complete after driver shutdown.
 
 ## Using the connector
 
-1. Obtain a `MioContext`, scheduler, and clock on the intended Arty worker.
+1. Obtain a `ContextHandle<MioContext>`, scheduler, and clock on the intended Arty worker.
 2. Construct `MioConnector` with those values and the desired socket options.
 3. Pass the endpoint `BaseUri` to the connector service.
 4. Use the returned `MioStream` as Hyper's raw connection, or add TLS above it.

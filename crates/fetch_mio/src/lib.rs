@@ -17,8 +17,10 @@
 //! `TCP_NODELAY`. Unset socket options keep the operating-system defaults.
 //!
 //! Construct and invoke the connector on the intended Arty worker. Clones keep
-//! the same retained Mio context and do not move existing registrations.
-//! A connected stream keeps its registration for its lifetime.
+//! the current worker attachment without moving existing registrations.
+//! Relocating a connector via `ThreadAware` to another worker in the same
+//! runtime switches subsequent connections to that worker's driver. A
+//! connected [`MioStream`] keeps its registration for its lifetime.
 //!
 //! # Examples
 //!
