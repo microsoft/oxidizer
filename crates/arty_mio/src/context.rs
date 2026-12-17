@@ -38,8 +38,10 @@ use crate::{MioOptions, RegisterError, Registered, telemetry};
 /// use arty::task::Context;
 /// use arty_mio::{MioContext, MioOptions};
 ///
-/// fn context_from_task(context: &Context) {
-///     let _mio = context.io().context::<MioContext>(&MioOptions::default());
+/// fn context_from_task(context: &Context) -> Result<MioContext, arty::runtime::Error> {
+///     context
+///         .io()
+///         .context::<MioContext>(|| Ok(MioOptions::default()))
 /// }
 /// ```
 #[derive(Clone)]

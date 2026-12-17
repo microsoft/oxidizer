@@ -4,7 +4,7 @@
 //! Verifies real loopback UDP and TCP I/O through `arty_mio`'s public API.
 //!
 //! These tests exercise both
-//! `Context::io().context::<MioContext>(&MioOptions::default())` and direct
+//! `Context::io().context::<MioContext>(|| Ok(MioOptions::default()))` and direct
 //! `Driver::execute_cycle` usage. They verify that callers retain Mio socket
 //! ownership through `Registered<S>` and use readiness hints to drive
 //! nonblocking try-then-wait loops. The operating-system I/O tests stay disabled
@@ -44,7 +44,7 @@ const TCP_TRANSFER_SIZE: usize = 16 * 1024;
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
-    let io = context.io().context::<MioContext>(&MioOptions::default());
+    let io = context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap();
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
     peer.connect(receiver.local_addr().unwrap()).unwrap();
@@ -112,7 +112,7 @@ fn udp_worker_cycle_records_readiness_before_polling() {
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn tcp_listener_accepts_and_transfers_stream_data(context: Context) {
-    let io = context.io().context::<MioContext>(&MioOptions::default());
+    let io = context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = listener.local_addr().unwrap();
     let mut listener = io.register(listener, Interest::READABLE).unwrap();

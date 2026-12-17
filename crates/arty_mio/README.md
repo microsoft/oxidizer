@@ -59,7 +59,10 @@ use mio::Interest;
 use mio::net::UdpSocket;
 
 async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
-    let mio = context.io().context::<MioContext>(&MioOptions::default());
+    let mio = context
+        .io()
+        .context::<MioContext>(|| Ok(MioOptions::default()))
+        .map_err(io::Error::other)?;
     let mut registration = mio
         .register(socket, Interest::READABLE)
         .map_err(io::Error::other)?;
@@ -91,7 +94,7 @@ async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb7Q0dMFFU1L8bHfFG2ks1zmUbnEtsThaBctsbozZL3PdIA6BhZIGCaGFydHlfbWlvZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbD3y1c2BJRAIbehVpVYVGefsbiPUyUtFly9Eb9req5URXRcJhZIGCaGFydHlfbWlvZTAuMS4w
  [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
  [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
  [__link10]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
