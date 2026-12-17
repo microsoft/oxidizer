@@ -14,13 +14,15 @@ pub(crate) mod iocp;
 pub(crate) mod ioring;
 pub(crate) mod rio;
 
+use std::cell::{RefCell, UnsafeCell};
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
+use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
-use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle};
@@ -338,12 +340,7 @@ impl RioEngine {
 
     /// Non-blocking user-space `RIODequeueCompletion` drain without touching `RIONotify`.
     pub(crate) fn try_dequeue_ready(&self) -> io::Result<bool> {
-        let mut results: [RIORESULT; 64] = std::array::from_fn(|_| RIORESULT {
-            Status: 0,
-            BytesTransferred: 0,
-            SocketContext: 0,
-            RequestContext: 0,
-        });
+        let mut results: [MaybeUninit<RIORESULT>; 64] = [const { MaybeUninit::uninit() }; 64];
         let dequeued = {
             let Some(guard) = self.cq_lock.try_lock() else {
                 return Ok(false);
@@ -353,13 +350,17 @@ impl RioEngine {
                 .0
                 .RIODequeueCompletion
                 .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
-            // SAFETY: Single-consumer CQ serialized by `cq_lock`.
-            unsafe { dequeue_fn(guard.cq, results.as_mut_ptr(), 64) }
+            // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `dequeued` entries.
+            unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 64) }
         };
         if dequeued == u32::MAX {
             return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
         }
-        Self::dispatch_rio_results(&results[..dequeued as usize]);
+        if dequeued > 0 {
+            // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
+            let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
+            Self::dispatch_rio_results(slice);
+        }
         Ok(dequeued > 0)
     }
 
@@ -367,26 +368,27 @@ impl RioEngine {
         for r in results {
             if r.RequestContext != 0 {
                 let ctx_addr = usize::try_from(r.RequestContext).expect("64-bit pointer fits usize");
-                let op_ptr: *const RioOpState = ptr::with_exposed_provenance(ctx_addr);
-                // SAFETY: Every RIO op converts `Arc<RioOpState>` via `Arc::into_raw` into `RequestContext`.
-                let op = unsafe { Arc::from_raw(op_ptr) };
+                let op_ptr: *mut RioOpState = ptr::with_exposed_provenance_mut(ctx_addr);
+                // SAFETY: Every RIO op passed a live pooled `NonNull<RioOpState>` holding one kernel ref.
+                let op = unsafe { NonNull::new_unchecked(op_ptr) };
                 let res = if r.Status == 0 {
                     Ok(r.BytesTransferred)
                 } else {
                     Err(io::Error::from_raw_os_error(r.Status))
                 };
-                op.complete(res);
+                // SAFETY: Kernel ref keeps `op` valid through `complete`.
+                let op_ref = unsafe { &*op.as_ptr() };
+                op_ref.complete(res);
+                // SAFETY: Releasing kernel ref immediately after completion.
+                unsafe {
+                    RioOpState::release(op);
+                }
             }
         }
     }
 
     fn drain_rio_cq(&self) -> io::Result<bool> {
-        let mut results: [RIORESULT; 256] = std::array::from_fn(|_| RIORESULT {
-            Status: 0,
-            BytesTransferred: 0,
-            SocketContext: 0,
-            RequestContext: 0,
-        });
+        let mut results: [MaybeUninit<RIORESULT>; 256] = [const { MaybeUninit::uninit() }; 256];
         let mut any = false;
         loop {
             let dequeued = {
@@ -396,8 +398,8 @@ impl RioEngine {
                     .0
                     .RIODequeueCompletion
                     .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
-                // SAFETY: Single-consumer CQ serialized by `cq_lock`.
-                let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr(), 256) };
+                // SAFETY: Single-consumer CQ serialized by `cq_lock`; kernel initializes `n` entries.
+                let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr().cast::<RIORESULT>(), 256) };
                 if n < 256 {
                     let notify_fn = self.fns.0.RIONotify.ok_or_else(|| io::Error::other("RIONotify missing"))?;
                     // SAFETY: CQ notification was discharged by IOCP `RIO_CQ_KEY`; valid to re-arm.
@@ -413,7 +415,9 @@ impl RioEngine {
             }
             if dequeued > 0 {
                 any = true;
-                Self::dispatch_rio_results(&results[..dequeued as usize]);
+                // SAFETY: `RIODequeueCompletion` initialized the first `dequeued` elements.
+                let slice = unsafe { std::slice::from_raw_parts(results.as_ptr().cast::<RIORESULT>(), dequeued as usize) };
+                Self::dispatch_rio_results(slice);
             }
             if dequeued < 256 {
                 break;
@@ -748,15 +752,19 @@ fn secondary_waiter_loop(shared: &Arc<WinShared>, owner_waker: &Waker) {
 }
 
 fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Waker>) -> io::Result<bool> {
-    let mut entries: [OVERLAPPED_ENTRY; 64] = std::array::from_fn(|_| OVERLAPPED_ENTRY {
-        lpCompletionKey: 0,
-        lpOverlapped: ptr::null_mut(),
-        Internal: 0,
-        dwNumberOfBytesTransferred: 0,
-    });
+    let mut entries: [MaybeUninit<OVERLAPPED_ENTRY>; 64] = [const { MaybeUninit::uninit() }; 64];
     let mut count: u32 = 0;
-    // SAFETY: `entries` is valid for 64 outputs on live worker IOCP handle.
-    let ok = unsafe { GetQueuedCompletionStatusEx(shared.port.as_raw(), entries.as_mut_ptr(), 64, &raw mut count, timeout_ms, 0) };
+    // SAFETY: `entries` is valid for 64 outputs on live worker IOCP handle; kernel initializes `count` entries.
+    let ok = unsafe {
+        GetQueuedCompletionStatusEx(
+            shared.port.as_raw(),
+            entries.as_mut_ptr().cast::<OVERLAPPED_ENTRY>(),
+            64,
+            &raw mut count,
+            timeout_ms,
+            0,
+        )
+    };
     if ok == 0 {
         let err = io::Error::last_os_error();
         let code = err.raw_os_error().unwrap_or(0);
@@ -771,7 +779,9 @@ fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Wak
 
     let mut shutdown = false;
     let mut woke_any = false;
-    for entry in entries.iter().take(count as usize) {
+    // SAFETY: `GetQueuedCompletionStatusEx` initialized the first `count` entries.
+    let ready = unsafe { std::slice::from_raw_parts(entries.as_ptr().cast::<OVERLAPPED_ENTRY>(), count as usize) };
+    for entry in ready {
         match entry.lpCompletionKey {
             SHUTDOWN_KEY => shutdown = true,
             RIO_CQ_KEY => {
@@ -782,8 +792,8 @@ fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Wak
                 }
             }
             OP_KEY if !entry.lpOverlapped.is_null() => {
-                // SAFETY: Every `OP_KEY` submission leaked `Arc<OpState>` via `Arc::into_raw`.
-                let op = unsafe { Arc::from_raw(entry.lpOverlapped.cast::<OpState>()) };
+                // SAFETY: `OVERLAPPED` is at offset 0 of `#[repr(C)] OpState`; kernel holds one `refs` count.
+                let op = unsafe { NonNull::new_unchecked(entry.lpOverlapped.cast::<OpState>()) };
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_possible_wrap,
@@ -795,7 +805,13 @@ fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Wak
                 } else {
                     Err(ntstatus_to_io_error(nt_status))
                 };
-                op.complete(res);
+                // SAFETY: Kernel ref keeps `op` valid through `complete`.
+                let op_ref = unsafe { &*op.as_ptr() };
+                op_ref.complete(res);
+                // SAFETY: Releasing kernel ref immediately after completion.
+                unsafe {
+                    OpState::release(op);
+                }
                 woke_any = true;
             }
             _ => {}
@@ -827,39 +843,125 @@ struct OpInner {
     guard: Option<MemoryGuard>,
 }
 
+const OP_POOL_MAX: usize = 64;
+
+struct PooledBoxes<T>(Vec<NonNull<T>>);
+
+impl<T> Drop for PooledBoxes<T> {
+    fn drop(&mut self) {
+        for ptr in self.0.drain(..) {
+            // SAFETY: Every pointer in the freelist came from `Box::into_raw` with unique ownership.
+            drop(unsafe { Box::from_raw(ptr.as_ptr()) });
+        }
+    }
+}
+
+thread_local! {
+    static IOCP_OP_POOL: RefCell<PooledBoxes<OpState>> = const { RefCell::new(PooledBoxes(Vec::new())) };
+    static RIO_OP_POOL: RefCell<PooledBoxes<RioOpState>> = const { RefCell::new(PooledBoxes(Vec::new())) };
+}
+
 #[repr(C)]
 pub(crate) struct OpState {
-    overlapped: OVERLAPPED,
+    overlapped: UnsafeCell<OVERLAPPED>,
+    refs: AtomicU8,
     inner: Mutex<OpInner>,
 }
 
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "OVERLAPPED contains raw HANDLE fields but is exclusively kernel-owned while in-flight"
+)]
 // SAFETY: `overlapped` is exclusively kernel-owned while in-flight; `inner` is mutex-protected.
 unsafe impl Send for OpState {}
 // SAFETY: See `Send` impl above.
 unsafe impl Sync for OpState {}
 
 impl OpState {
-    pub(crate) fn new(offset: u64, guard: Option<MemoryGuard>) -> Arc<Self> {
+    #[inline]
+    pub(crate) fn acquire(offset: u64) -> NonNull<Self> {
+        let ptr = IOCP_OP_POOL
+            .try_with(|pool| pool.borrow_mut().0.pop())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                // SAFETY: `OVERLAPPED` is valid when zeroed.
+                let overlapped = UnsafeCell::new(unsafe { std::mem::zeroed() });
+                let boxed = Box::new(Self {
+                    overlapped,
+                    refs: AtomicU8::new(2),
+                    inner: Mutex::new(OpInner {
+                        result: None,
+                        waker: None,
+                        guard: None,
+                    }),
+                });
+                NonNull::from(Box::leak(boxed))
+            });
+
+        // SAFETY: Sole owner after popping from TLS freelist (or fresh allocation).
+        let state = unsafe { &mut *ptr.as_ptr() };
+        let ov = state.overlapped.get_mut();
         // SAFETY: `OVERLAPPED` is valid when zeroed.
-        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        *ov = unsafe { std::mem::zeroed() };
         #[expect(clippy::cast_possible_truncation, reason = "low 32 bits of 64-bit Win32 file offset")]
         {
-            overlapped.Anonymous.Anonymous.Offset = offset as u32;
-            overlapped.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+            ov.Anonymous.Anonymous.Offset = offset as u32;
+            ov.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
         }
-        Arc::new(Self {
-            overlapped,
-            inner: Mutex::new(OpInner {
-                result: None,
-                waker: None,
-                guard,
-            }),
-        })
+        state.refs.store(2, Ordering::Release);
+        ptr
     }
 
     #[inline]
-    pub(crate) fn overlapped_ptr(self: &Arc<Self>) -> *mut OVERLAPPED {
-        Arc::as_ptr(self).cast::<OVERLAPPED>().cast_mut()
+    pub(crate) fn overlapped_ptr(op: NonNull<Self>) -> *mut OVERLAPPED {
+        // SAFETY: `overlapped` is at offset 0 of `#[repr(C)] OpState`.
+        unsafe { (*op.as_ptr()).overlapped.get() }
+    }
+
+    /// Reclaims `op` on synchronous completion/rejection when the kernel never queued an IOCP packet.
+    ///
+    /// # Safety
+    ///
+    /// Caller must be the sole owner of `op` (no IOCP completion packet will arrive).
+    #[inline]
+    pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
+        let recycled = IOCP_OP_POOL
+            .try_with(|pool| {
+                let mut guard = pool.borrow_mut();
+                if guard.0.len() < OP_POOL_MAX {
+                    guard.0.push(op);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !recycled {
+            // SAFETY: Sole owner of `Box::into_raw` allocation.
+            drop(unsafe { Box::from_raw(op.as_ptr()) });
+        }
+    }
+
+    /// Releases one reference to an async `OpState`, recycling it to the TLS pool when the final ref drops.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold one of the two references created by [`OpState::acquire`].
+    #[inline]
+    pub(crate) unsafe fn release(op: NonNull<Self>) {
+        // SAFETY: Caller holds a live ref keeping `op` valid for `fetch_sub`.
+        if unsafe { (*op.as_ptr()).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
+            // SAFETY: `refs` reached 0; sole owner can reset `inner` without locking.
+            let inner = unsafe { (*op.as_ptr()).inner.get_mut() };
+            inner.result = None;
+            inner.waker = None;
+            inner.guard = None;
+            // SAFETY: Sole owner after final ref drop.
+            unsafe {
+                Self::recycle_sole_owner(op);
+            }
+        }
     }
 
     pub(crate) fn complete(&self, result: io::Result<u32>) {
@@ -875,30 +977,34 @@ impl OpState {
     }
 }
 
-pub(crate) struct IocpOpFuture {
-    handle: usize,
-    op: Option<Arc<OpState>>,
-    completed: bool,
+pub(crate) enum IocpOpFuture {
+    Ready(Option<io::Result<u32>>),
+    Pending { handle: usize, op: NonNull<OpState> },
 }
+
+// SAFETY: `OpState` is synchronized via `refs` + `Mutex`; `handle` is an OS handle provenance integer.
+unsafe impl Send for IocpOpFuture {}
 
 impl IocpOpFuture {
     #[inline]
-    pub(crate) fn ready(result: io::Result<u32>) -> Self {
-        let op = OpState::new(0, None);
-        op.complete(result);
-        Self {
-            handle: 0,
-            op: Some(op),
-            completed: true,
+    pub(crate) const fn ready(result: io::Result<u32>) -> Self {
+        Self::Ready(Some(result))
+    }
+
+    #[inline]
+    pub(crate) fn pending(handle: HANDLE, op: NonNull<OpState>) -> Self {
+        Self::Pending {
+            handle: handle.expose_provenance(),
+            op,
         }
     }
 
     #[inline]
-    pub(crate) fn pending(handle: HANDLE, op: Arc<OpState>) -> Self {
-        Self {
-            handle: handle.expose_provenance(),
-            op: Some(op),
-            completed: false,
+    pub(crate) fn try_into_ready(mut self) -> Result<io::Result<u32>, Self> {
+        if let Self::Ready(res) = &mut self {
+            Ok(res.take().expect("fresh Ready contains result"))
+        } else {
+            Err(self)
         }
     }
 }
@@ -906,128 +1012,312 @@ impl IocpOpFuture {
 impl Future for IocpOpFuture {
     type Output = io::Result<u32>;
 
+    #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let op = self.op.as_ref().expect("IocpOpFuture must not be polled after completion");
-        let mut inner = op.inner.lock();
-        if let Some(res) = inner.result.take() {
-            drop(inner);
-            self.completed = true;
-            self.op = None;
-            Poll::Ready(res)
-        } else {
-            inner.waker = Some(cx.waker().clone());
-            Poll::Pending
+        match &mut *self {
+            Self::Ready(res) => Poll::Ready(res.take().expect("IocpOpFuture must not be polled after completion")),
+            Self::Pending { op, .. } => {
+                let op_ptr = *op;
+                // SAFETY: `Pending` holds one `refs` count keeping `op_ptr` valid.
+                let mut inner = unsafe { (*op_ptr.as_ptr()).inner.lock() };
+                if let Some(res) = inner.result.take() {
+                    drop(inner);
+                    *self = Self::Ready(None);
+                    // SAFETY: Transferring caller ref out of `Pending`.
+                    unsafe {
+                        OpState::release(op_ptr);
+                    }
+                    Poll::Ready(res)
+                } else {
+                    inner.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
         }
     }
 }
 
 impl Drop for IocpOpFuture {
     fn drop(&mut self) {
-        if !self.completed
-            && let Some(op) = self.op.take()
-        {
-            let handle: HANDLE = ptr::with_exposed_provenance_mut(self.handle);
-            // SAFETY: Cancelling in-flight overlapped op while kernel retains its `Arc<OpState>` + `MemoryGuard`.
+        if let Self::Pending { handle, op } = *self {
+            let raw_handle: HANDLE = ptr::with_exposed_provenance_mut(handle);
+            let ov = OpState::overlapped_ptr(op);
+            // SAFETY: Caller still holds one ref keeping `op` alive during `CancelIoEx`; kernel keeps `guard` until completion.
             unsafe {
-                CancelIoEx(handle, op.overlapped_ptr());
+                CancelIoEx(raw_handle, ov);
+            }
+            // SAFETY: Releasing caller's ref on `op` after initiating cancellation.
+            unsafe {
+                OpState::release(op);
             }
         }
     }
 }
 
-pub(crate) fn finish_submit(handle: HANDLE, op: Arc<OpState>, sync_ok: bool, sync_bytes: u32, err_code: i32) -> IocpOpFuture {
+#[inline]
+pub(crate) fn finish_submit<F>(
+    handle: HANDLE,
+    op: NonNull<OpState>,
+    sync_ok: bool,
+    sync_bytes: u32,
+    err_code: i32,
+    guard_fn: F,
+) -> IocpOpFuture
+where
+    F: FnOnce() -> Option<MemoryGuard>,
+{
     if sync_ok {
-        // SAFETY: `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` guarantees no IOCP packet.
-        let _reclaimed = unsafe { Arc::from_raw(Arc::as_ptr(&op)) };
+        // SAFETY: `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` guarantees no IOCP packet was queued.
+        unsafe {
+            OpState::recycle_sole_owner(op);
+        }
         return IocpOpFuture::ready(Ok(sync_bytes));
     }
     if err_code == ERROR_IO_PENDING.cast_signed() || err_code == WSA_IO_PENDING {
+        // Lock to either harvest an already-raced completion or install the `MemoryGuard`
+        // while the caller's buffer is still alive on the stack.
+        // SAFETY: Caller holds one ref keeping `op` valid.
+        let mut inner = unsafe { (*op.as_ptr()).inner.lock() };
+        if let Some(res) = inner.result.take() {
+            drop(inner);
+            // SAFETY: Kernel already finished touching the buffer and posted completion.
+            unsafe {
+                OpState::release(op);
+            }
+            return IocpOpFuture::ready(res);
+        }
+        inner.guard = guard_fn();
+        drop(inner);
         return IocpOpFuture::pending(handle, op);
     }
     // SAFETY: Sync error; kernel rejected op and will never post an IOCP packet.
-    let _reclaimed = unsafe { Arc::from_raw(Arc::as_ptr(&op)) };
+    unsafe {
+        OpState::recycle_sole_owner(op);
+    }
     IocpOpFuture::ready(Err(io::Error::from_raw_os_error(err_code)))
 }
 
-struct RioOpInner {
-    result: Option<io::Result<u32>>,
-    waker: Option<Waker>,
-    /// Released BEFORE `guard` on completion (declaration order).
-    locks: SmallVec<[BorrowedSlotLock; 4]>,
-    guard: Option<MemoryGuard>,
-}
+const RIO_EMPTY: u8 = 0;
+const RIO_REGISTERING: u8 = 1;
+const RIO_WAITING: u8 = 2;
+const RIO_COMPLETED: u8 = 3;
 
 pub(crate) struct RioOpState {
-    inner: Mutex<RioOpInner>,
+    state: AtomicU8,
+    refs: AtomicU8,
+    result: UnsafeCell<Option<io::Result<u32>>>,
+    waker: UnsafeCell<Option<Waker>>,
+    /// Released BEFORE `guard` on completion.
+    locks: UnsafeCell<SmallVec<[BorrowedSlotLock; 4]>>,
+    guard: UnsafeCell<Option<MemoryGuard>>,
 }
 
+// SAFETY: Synchronized via the 4-state `state` atomic protocol and 2-ref `refs` lifetime count.
+unsafe impl Send for RioOpState {}
+// SAFETY: See `Send` impl above.
+unsafe impl Sync for RioOpState {}
+
 impl RioOpState {
-    pub(crate) fn new(guard: MemoryGuard, locks: SmallVec<[BorrowedSlotLock; 4]>) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(RioOpInner {
-                result: None,
-                waker: None,
-                locks,
-                guard: Some(guard),
-            }),
-        })
+    #[inline]
+    pub(crate) fn acquire(guard: MemoryGuard, locks: SmallVec<[BorrowedSlotLock; 4]>) -> NonNull<Self> {
+        let ptr = RIO_OP_POOL
+            .try_with(|pool| pool.borrow_mut().0.pop())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                let boxed = Box::new(Self {
+                    state: AtomicU8::new(RIO_EMPTY),
+                    refs: AtomicU8::new(2),
+                    result: UnsafeCell::new(None),
+                    waker: UnsafeCell::new(None),
+                    locks: UnsafeCell::new(SmallVec::new()),
+                    guard: UnsafeCell::new(None),
+                });
+                NonNull::from(Box::leak(boxed))
+            });
+
+        // SAFETY: Sole owner after popping from TLS freelist (or fresh allocation).
+        let state = unsafe { &mut *ptr.as_ptr() };
+        *state.locks.get_mut() = locks;
+        *state.guard.get_mut() = Some(guard);
+        *state.result.get_mut() = None;
+        *state.waker.get_mut() = None;
+        state.state.store(RIO_EMPTY, Ordering::Relaxed);
+        state.refs.store(2, Ordering::Release);
+        let _ = ptr.as_ptr().expose_provenance();
+        ptr
     }
 
+    /// Reclaims `op` on synchronous submission rejection when no RIO completion will arrive.
+    ///
+    /// # Safety
+    ///
+    /// Caller must be the sole owner of `op`.
+    #[inline]
+    pub(crate) unsafe fn recycle_sole_owner(op: NonNull<Self>) {
+        // SAFETY: Sole owner of `op`; gain `&mut Self` to drop locks BEFORE guard cleanly.
+        let state = unsafe { &mut *op.as_ptr() };
+        state.locks.get_mut().clear();
+        *state.guard.get_mut() = None;
+        *state.result.get_mut() = None;
+        *state.waker.get_mut() = None;
+        let recycled = RIO_OP_POOL
+            .try_with(|pool| {
+                let mut guard = pool.borrow_mut();
+                if guard.0.len() < OP_POOL_MAX {
+                    guard.0.push(op);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !recycled {
+            // SAFETY: Sole owner of `Box::into_raw` allocation.
+            drop(unsafe { Box::from_raw(op.as_ptr()) });
+        }
+    }
+
+    /// Releases one reference to a `RioOpState`, recycling it to the TLS pool when the final ref drops.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold one of the two references created by [`RioOpState::acquire`].
+    #[inline]
+    pub(crate) unsafe fn release(op: NonNull<Self>) {
+        // SAFETY: Caller holds a live ref keeping `op` valid for `fetch_sub`.
+        if unsafe { (*op.as_ptr()).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
+            // SAFETY: Sole owner after final ref drop.
+            unsafe {
+                Self::recycle_sole_owner(op);
+            }
+        }
+    }
+
+    #[inline]
     pub(crate) fn complete(&self, result: io::Result<u32>) {
-        let waker = {
-            let mut inner = self.inner.lock();
-            inner.result = Some(result);
-            inner.locks.clear();
-            inner.guard = None;
-            inner.waker.take()
-        };
-        if let Some(w) = waker {
-            w.wake();
+        // SAFETY: Completion path holds exclusive ownership of `locks` until `RIO_COMPLETED`.
+        unsafe { (*self.locks.get()).clear() };
+        // SAFETY: Completion path holds exclusive ownership of `guard` until `RIO_COMPLETED` (released after locks).
+        unsafe { *self.guard.get() = None };
+        // SAFETY: Completion path holds exclusive ownership of `result` until `RIO_COMPLETED`.
+        unsafe { *self.result.get() = Some(result) };
+        let prev = self.state.swap(RIO_COMPLETED, Ordering::AcqRel);
+        if prev == RIO_WAITING {
+            // SAFETY: `AcqRel` swap synchronized with `poll()`'s `REGISTERING -> WAITING` CAS;
+            // we now have exclusive access to `waker`.
+            if let Some(w) = unsafe { (*self.waker.get()).take() } {
+                w.wake();
+            }
         }
     }
 }
 
 pub(crate) struct RioOpFuture {
-    op: Option<Arc<RioOpState>>,
+    op: Option<NonNull<RioOpState>>,
     rio: Arc<RioEngine>,
 }
 
+// SAFETY: `RioOpState` is synchronized via atomic `state` + `refs`; `RioEngine` is `Send + Sync`.
+unsafe impl Send for RioOpFuture {}
+
 impl RioOpFuture {
     #[inline]
-    pub(crate) fn new(op: Arc<RioOpState>, rio: Arc<RioEngine>) -> Self {
+    pub(crate) const fn new(op: NonNull<RioOpState>, rio: Arc<RioEngine>) -> Self {
         Self { op: Some(op), rio }
+    }
+}
+
+impl Drop for RioOpFuture {
+    fn drop(&mut self) {
+        if let Some(op_ptr) = self.op.take() {
+            // SAFETY: `RioOpFuture` holds one ref; dropping it releases our half while kernel retains its ref.
+            unsafe {
+                RioOpState::release(op_ptr);
+            }
+        }
     }
 }
 
 impl Future for RioOpFuture {
     type Output = io::Result<u32>;
 
+    #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let op = self.op.as_ref().expect("RioOpFuture must not be polled after completion");
-        {
-            let mut inner = op.inner.lock();
-            if let Some(res) = inner.result.take() {
-                drop(inner);
-                self.op = None;
-                return Poll::Ready(res);
-            }
-        }
-        if self.rio.try_dequeue_ready().unwrap_or(false) {
-            let mut inner = op.inner.lock();
-            if let Some(res) = inner.result.take() {
-                drop(inner);
-                self.op = None;
-                return Poll::Ready(res);
-            }
-        }
-        let mut inner = op.inner.lock();
-        if let Some(res) = inner.result.take() {
-            drop(inner);
+        let op_ptr = self.op.expect("RioOpFuture must not be polled after completion");
+        // SAFETY: `self.op` holds one ref keeping `op_ptr` valid.
+        let op = unsafe { &*op_ptr.as_ptr() };
+
+        // Lock-free fast path 1: already completed.
+        if op.state.load(Ordering::Acquire) == RIO_COMPLETED {
+            // SAFETY: `Acquire` observed `RIO_COMPLETED`, synchronizing with `complete()`.
+            let res = unsafe { (*op.result.get()).take().expect("completed RIO op missing result") };
             self.op = None;
-            Poll::Ready(res)
-        } else {
-            inner.waker = Some(cx.waker().clone());
-            Poll::Pending
+            // SAFETY: Transferring caller ref out of `self`.
+            unsafe {
+                RioOpState::release(op_ptr);
+            }
+            return Poll::Ready(res);
+        }
+
+        // Lock-free fast path 2: drain user-space RIO_CQ directly without touching RIONotify.
+        if self.rio.try_dequeue_ready().unwrap_or(false) && op.state.load(Ordering::Acquire) == RIO_COMPLETED {
+            // SAFETY: `Acquire` observed `RIO_COMPLETED`.
+            let res = unsafe { (*op.result.get()).take().expect("completed RIO op missing result") };
+            self.op = None;
+            // SAFETY: Transferring caller ref out of `self`.
+            unsafe {
+                RioOpState::release(op_ptr);
+            }
+            return Poll::Ready(res);
+        }
+
+        // Lock-free waker registration.
+        loop {
+            let cur = op.state.load(Ordering::Acquire);
+            if cur == RIO_COMPLETED {
+                // SAFETY: `Acquire` observed `RIO_COMPLETED`.
+                let res = unsafe { (*op.result.get()).take().expect("completed RIO op missing result") };
+                self.op = None;
+                // SAFETY: Transferring caller ref out of `self`.
+                unsafe {
+                    RioOpState::release(op_ptr);
+                }
+                return Poll::Ready(res);
+            }
+            if cur == RIO_REGISTERING {
+                std::hint::spin_loop();
+                continue;
+            }
+            if op
+                .state
+                .compare_exchange(cur, RIO_REGISTERING, Ordering::Acquire, Ordering::Acquire)
+                .is_ok()
+            {
+                // SAFETY: Only this thread enters `RIO_REGISTERING`; `complete()` does not read `waker` while `RIO_REGISTERING`.
+                unsafe {
+                    *op.waker.get() = Some(cx.waker().clone());
+                }
+                if op
+                    .state
+                    .compare_exchange(RIO_REGISTERING, RIO_WAITING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Poll::Pending;
+                }
+                // `complete()` swapped `RIO_REGISTERING -> RIO_COMPLETED` while we wrote `waker`;
+                // `complete()` did not touch `waker`, so we own both `waker` and `result`.
+                // SAFETY: Sole access to `waker` now.
+                unsafe { *op.waker.get() = None };
+                // SAFETY: Sole access to `result` now.
+                let res = unsafe { (*op.result.get()).take().expect("completed RIO op missing result") };
+                self.op = None;
+                // SAFETY: Transferring caller ref out of `self`.
+                unsafe {
+                    RioOpState::release(op_ptr);
+                }
+                return Poll::Ready(res);
+            }
         }
     }
 }
@@ -1109,8 +1399,8 @@ pub(crate) fn load_disconnect_ex(socket: SOCKET) -> io::Result<LPFN_DISCONNECTEX
 pub(crate) async fn disconnect_ex_socket(socket: SOCKET) -> io::Result<()> {
     let disconnect_fn = load_disconnect_ex(socket)?.ok_or_else(|| io::Error::other("DisconnectEx function pointer unavailable"))?;
     let fut = {
-        let op = OpState::new(0, None);
-        let ov = Arc::into_raw(Arc::clone(&op)).cast::<OVERLAPPED>().cast_mut();
+        let op = OpState::acquire(0);
+        let ov = OpState::overlapped_ptr(op);
         // SAFETY: Valid IOCP-associated Winsock socket and pinned `OVERLAPPED` in `op`.
         let ok = unsafe { disconnect_fn(socket, ov, 0, 0) };
         let err = if ok != 0 {
@@ -1119,7 +1409,7 @@ pub(crate) async fn disconnect_ex_socket(socket: SOCKET) -> io::Result<()> {
             // SAFETY: Reading Winsock error immediately after `DisconnectEx`.
             unsafe { WSAGetLastError() }
         };
-        finish_submit(socket as HANDLE, op, ok != 0, 0, err)
+        finish_submit(socket as HANDLE, op, ok != 0, 0, err, || None)
     };
     let _ = fut.await?;
     Ok(())

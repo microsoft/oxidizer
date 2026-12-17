@@ -8,9 +8,10 @@ use std::alloc::Allocator;
 use std::fs::{File as StdFile, OpenOptions as StdOpenOptions};
 use std::future::poll_fn;
 use std::io::{self, IoSlice, Read as _, Write as _};
+use std::mem::MaybeUninit;
 use std::net::{Shutdown, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arty::io::ContextHandle;
 use arty::task::{Context, Scheduler};
@@ -22,7 +23,65 @@ use parking_lot::Mutex;
 
 use crate::arch::zero_uninit_slice;
 use crate::config::DEFAULT_READ_CHUNK_SIZE;
-use crate::slab::RecvPool;
+use crate::slab::{PinnedSlabPool, RecvPool};
+
+/// Shared default pre-initialized [`RecvPool`] for readiness TCP/UDP sockets when
+/// the caller does not supply a custom pool (4 MiB = 64 × 64 KiB, allocated lazily).
+fn default_readiness_pool() -> Option<RecvPool> {
+    static POOL: OnceLock<Option<RecvPool>> = OnceLock::new();
+    POOL.get_or_init(|| PinnedSlabPool::new(DEFAULT_READ_CHUNK_SIZE, 64).ok().map(RecvPool::new))
+        .clone()
+}
+
+/// Non-blocking raw socket `recv` directly into `&mut [MaybeUninit<u8>]` without
+/// zero-initializing the buffer first. On Windows, if `WSAEWOULDBLOCK` occurs,
+/// performs a 1-byte `mio::net::TcpStream::read` so `mio` re-arms `AFD_POLL`.
+fn try_recv_uninit(stream: &mut MioRawStream, dst: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+    if dst.is_empty() {
+        return Ok(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket as _;
+        use windows_sys::Win32::Networking::WinSock::{SOCKET, SOCKET_ERROR, WSAEWOULDBLOCK, WSAGetLastError, recv};
+
+        let raw: SOCKET = usize::try_from(stream.as_raw_socket()).expect("64-bit Windows SOCKET fits usize");
+        let len = i32::try_from(dst.len()).unwrap_or(i32::MAX);
+        // SAFETY: `dst` is valid for `len` writable bytes; `raw` is a live non-blocking Winsock TCP socket.
+        let n = unsafe { recv(raw, dst.as_mut_ptr().cast::<u8>(), len, 0) };
+        if n != SOCKET_ERROR {
+            return Ok(usize::try_from(n).expect("non-negative recv byte count"));
+        }
+        // SAFETY: Reading Winsock error immediately after `recv`.
+        let err = unsafe { WSAGetLastError() };
+        if err == WSAEWOULDBLOCK {
+            // Re-arm mio's AFD_POLL registration via mio's own Read impl with a 1-byte stack probe.
+            let mut probe = [0u8; 1];
+            return match stream.read(&mut probe) {
+                Ok(0) => Ok(0),
+                Ok(1) => {
+                    dst[0].write(probe[0]);
+                    Ok(1)
+                }
+                Ok(other) => Ok(other),
+                Err(e) => Err(e),
+            };
+        }
+        Err(io::Error::from_raw_os_error(err))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd as _;
+
+        let fd = stream.as_raw_fd();
+        // SAFETY: `dst` is valid for `dst.len()` writable bytes; `fd` is a live non-blocking TCP socket.
+        let n = unsafe { libc::recv(fd, dst.as_mut_ptr().cast::<libc::c_void>(), dst.len(), 0) };
+        if n >= 0 {
+            return Ok(usize::try_from(n).expect("non-negative recv byte count"));
+        }
+        Err(io::Error::last_os_error())
+    }
+}
 
 pub(crate) fn mio_context(cx: &Context) -> io::Result<ContextHandle<MioContext>> {
     cx.io()
@@ -45,7 +104,7 @@ impl MioTcpListener {
         Ok(Self {
             context,
             registered,
-            recv_pool,
+            recv_pool: recv_pool.or_else(default_readiness_pool),
         })
     }
 
@@ -120,7 +179,7 @@ impl MioTcpStream {
 
         Ok(Self {
             registered: Arc::new(Mutex::new(registered)),
-            recv_pool,
+            recv_pool: recv_pool.or_else(default_readiness_pool),
         })
     }
 
@@ -222,15 +281,14 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
     loop {
         let unfilled = buf.first_unfilled_slice();
         let cap = unfilled.len().min(len);
-        let dst = zero_uninit_slice(&mut unfilled[..cap]);
         let attempt = {
-            let guard = registered.lock();
-            let mut src = guard.source().map_err(io::Error::other)?;
-            src.read(dst)
+            let mut guard = registered.lock();
+            let src = guard.source_mut().map_err(io::Error::other)?;
+            try_recv_uninit(src, &mut unfilled[..cap])
         };
         match attempt {
             Ok(n) => {
-                // SAFETY: `dst[..n]` was filled by `mio::net::TcpStream::read` (and zero-initialized above).
+                // SAFETY: `try_recv_uninit` initialized `unfilled[..n]`.
                 unsafe {
                     buf.advance(n);
                 }
@@ -259,10 +317,29 @@ async fn read_more_impl<A: Allocator + Clone + Send + 'static>(
 }
 
 async fn read_any_impl(registered: &Mutex<Registered<MioRawStream>>, recv_pool: Option<&RecvPool>) -> io::Result<BytesBuf> {
-    let buf = match recv_pool {
-        Some(pool) => pool.acquire_buf_or_global(),
-        None => BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE),
-    };
+    if let Some(pool) = recv_pool
+        && let Some(mut slot) = pool.try_acquire_init_slot()
+    {
+        loop {
+            let attempt = {
+                let guard = registered.lock();
+                let mut src = guard.source().map_err(io::Error::other)?;
+                src.read(slot.as_mut_slice())
+            };
+            match attempt {
+                Ok(n) => return Ok(slot.into_buf(n)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    poll_fn(|cx| registered.lock().poll_read_ready(cx))
+                        .await
+                        .map_err(io::Error::other)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    let buf = BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE);
     let (_, buf) = read_more_impl(registered, buf).await?;
     Ok(buf)
 }
@@ -320,7 +397,10 @@ impl MioUdpSocket {
         let registered = context
             .register(raw, Interest::READABLE | Interest::WRITABLE)
             .map_err(io::Error::other)?;
-        Ok(Self { registered, recv_pool })
+        Ok(Self {
+            registered,
+            recv_pool: recv_pool.or_else(default_readiness_pool),
+        })
     }
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -357,13 +437,20 @@ impl MioUdpSocket {
         if buf.remaining_capacity() < max_len {
             buf.reserve(max_len);
         }
-        loop {
+        // Zero-initialize only ONCE before the retry loop (not on every WouldBlock retry).
+        let cap = {
             let unfilled = buf.first_unfilled_slice();
             let cap = unfilled.len().min(max_len);
-            let dst = zero_uninit_slice(&mut unfilled[..cap]);
+            let _ = zero_uninit_slice(&mut unfilled[..cap]);
+            cap
+        };
+        loop {
+            let unfilled = buf.first_unfilled_slice();
+            // SAFETY: `unfilled[..cap]` was zero-initialized once before entering the loop.
+            let dst = unsafe { std::slice::from_raw_parts_mut(unfilled.as_mut_ptr().cast::<u8>(), cap) };
             match self.registered.source().map_err(io::Error::other)?.recv_from(dst) {
                 Ok((n, peer)) => {
-                    // SAFETY: `dst[..n]` was filled by `recv_from` (and initialized above).
+                    // SAFETY: `dst[..n]` was filled by `recv_from`.
                     unsafe {
                         buf.advance(n);
                     }
@@ -379,10 +466,22 @@ impl MioUdpSocket {
     }
 
     pub(crate) async fn recv_from(&mut self) -> io::Result<(BytesView, SocketAddr)> {
-        let buf = match &self.recv_pool {
-            Some(pool) => pool.acquire_buf_or_global(),
-            None => BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE),
-        };
+        if let Some(pool) = &self.recv_pool
+            && let Some(mut slot) = pool.try_acquire_init_slot()
+        {
+            loop {
+                match self.registered.source().map_err(io::Error::other)?.recv_from(slot.as_mut_slice()) {
+                    Ok((n, peer)) => return Ok((slot.into_view(n), peer)),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        self.registered.read_ready().await.map_err(io::Error::other)?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        let buf = BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE);
         let cap = buf.remaining_capacity();
         let (_, peer, buf) = self.recv_from_into(buf, cap).await?;
         Ok((buf.into_view(), peer))

@@ -139,13 +139,10 @@ impl IocpTcpListener {
         let fut = {
             let mut addr_buf = BytesBuf::with_capacity((ACCEPT_ADDR_SLOT as usize) * 2);
             let addr_ptr = addr_buf.first_unfilled_slice().as_mut_ptr().cast::<u8>();
-            let guard = addr_buf.extend_lifetime();
-            let op = OpState::new(0, Some(guard));
-            let ov = Arc::into_raw(Arc::clone(&op))
-                .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-                .cast_mut();
+            let op = OpState::acquire(0);
+            let ov = OpState::overlapped_ptr(op);
             let mut received: u32 = 0;
-            // SAFETY: `addr_ptr` has `2 * ACCEPT_ADDR_SLOT` writable bytes pinned by `guard`.
+            // SAFETY: `addr_ptr` has `2 * ACCEPT_ADDR_SLOT` writable bytes pinned by `addr_buf` (and `guard_fn` if async).
             let ok = unsafe {
                 accept_fn(
                     self.socket,
@@ -164,7 +161,9 @@ impl IocpTcpListener {
                 // SAFETY: Reading Winsock error immediately after `AcceptEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(self.socket as HANDLE, op, ok != 0, received, err)
+            finish_submit(self.socket as HANDLE, op, ok != 0, received, err, || {
+                Some(addr_buf.extend_lifetime())
+            })
         };
         if let Err(e) = fut.await {
             // SAFETY: Cleanup unaccepted socket.
@@ -265,10 +264,8 @@ impl IocpTcpStream {
         let connect_fn = connect_ex.ok_or_else(|| io::Error::other("ConnectEx function pointer unavailable"))?;
         let remote = to_sockaddr_in(addr)?;
         let fut = {
-            let op = OpState::new(0, None);
-            let ov = Arc::into_raw(Arc::clone(&op))
-                .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-                .cast_mut();
+            let op = OpState::acquire(0);
+            let ov = OpState::overlapped_ptr(op);
             let mut sent: u32 = 0;
             // SAFETY: Valid `SOCKADDR_IN` and IOCP-associated socket for `ConnectEx`.
             let ok = unsafe {
@@ -288,7 +285,7 @@ impl IocpTcpStream {
                 // SAFETY: Reading Winsock error immediately after `ConnectEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(socket as HANDLE, op, ok != 0, sent, err)
+            finish_submit(socket as HANDLE, op, ok != 0, sent, err, || None)
         };
         if let Err(e) = fut.await {
             // SAFETY: Cleanup on connect error.
@@ -475,18 +472,15 @@ fn submit_wsarecv<A: Allocator + Clone + Send + 'static>(socket: SOCKET, buf: &m
         let unfilled = buf.first_unfilled_slice();
         (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(max_len))
     };
-    let guard = buf.extend_lifetime();
     let mut wsa_buf = WSABUF {
         len: u32::try_from(cap).unwrap_or(u32::MAX),
         buf: ptr,
     };
     let mut flags: u32 = 0;
     let mut recvd: u32 = 0;
-    let op = OpState::new(0, Some(guard));
-    let ov = Arc::into_raw(Arc::clone(&op))
-        .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-        .cast_mut();
-    // SAFETY: `wsa_buf` points directly into `buf`'s unfilled slice pinned by `guard`.
+    let op = OpState::acquire(0);
+    let ov = OpState::overlapped_ptr(op);
+    // SAFETY: `wsa_buf` points directly into `buf`'s unfilled slice (kept alive by stack borrow and `guard_fn` if async).
     let rc = unsafe { WSARecv(socket, &raw mut wsa_buf, 1, &raw mut recvd, &raw mut flags, ov, None) };
     let err = if rc == 0 {
         0
@@ -494,7 +488,7 @@ fn submit_wsarecv<A: Allocator + Clone + Send + 'static>(socket: SOCKET, buf: &m
         // SAFETY: Reading Winsock error immediately after `WSARecv`.
         unsafe { WSAGetLastError() }
     };
-    finish_submit(socket as HANDLE, op, rc == 0, recvd, err)
+    finish_submit(socket as HANDLE, op, rc == 0, recvd, err, || Some(buf.extend_lifetime()))
 }
 
 async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
@@ -508,7 +502,10 @@ async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
     if into.remaining_capacity() == 0 {
         into.reserve(len);
     }
-    let n = submit_wsarecv(socket, &mut into, len).await? as usize;
+    let n = match submit_wsarecv(socket, &mut into, len).try_into_ready() {
+        Ok(res) => res? as usize,
+        Err(pending) => pending.await? as usize,
+    };
     // SAFETY: Kernel initialized `n` bytes in `into`.
     unsafe {
         into.advance(n);
@@ -533,6 +530,7 @@ async fn read_any_impl(socket: SOCKET, recv_pool: Option<&RecvPool>) -> io::Resu
     Ok(buf)
 }
 
+#[inline]
 fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
     let mut bufs = [WSABUF {
         len: 0,
@@ -554,13 +552,10 @@ fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
     if count == 0 {
         return None;
     }
-    let guard = data.extend_lifetime();
-    let op = OpState::new(0, Some(guard));
-    let ov = Arc::into_raw(Arc::clone(&op))
-        .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-        .cast_mut();
+    let op = OpState::acquire(0);
+    let ov = OpState::overlapped_ptr(op);
     let mut sent: u32 = 0;
-    // SAFETY: `bufs[..count]` point into immutable `data` slices pinned by `guard`.
+    // SAFETY: `bufs[..count]` point into immutable `data` slices (kept alive by stack borrow and `guard_fn` if async).
     let rc = unsafe {
         WSASend(
             socket,
@@ -578,7 +573,9 @@ fn submit_wsasend(socket: SOCKET, data: &BytesView) -> Option<IocpOpFuture> {
         // SAFETY: Reading Winsock error immediately after `WSASend`.
         unsafe { WSAGetLastError() }
     };
-    Some(finish_submit(socket as HANDLE, op, rc == 0, sent, err))
+    Some(finish_submit(socket as HANDLE, op, rc == 0, sent, err, || {
+        Some(data.extend_lifetime())
+    }))
 }
 
 async fn write_impl(socket: SOCKET, mut data: BytesView) -> io::Result<()> {
@@ -586,7 +583,10 @@ async fn write_impl(socket: SOCKET, mut data: BytesView) -> io::Result<()> {
         let Some(fut) = submit_wsasend(socket, &data) else {
             break;
         };
-        let n = fut.await? as usize;
+        let n = match fut.try_into_ready() {
+            Ok(res) => res? as usize,
+            Err(pending) => pending.await? as usize,
+        };
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::WriteZero, "WSASend returned 0 bytes"));
         }
@@ -669,13 +669,10 @@ impl IocpUdpSocket {
                 count += 1;
             }
         }
-        let guard = data.extend_lifetime();
-        let op = OpState::new(0, Some(guard));
-        let ov = Arc::into_raw(Arc::clone(&op))
-            .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-            .cast_mut();
+        let op = OpState::acquire(0);
+        let ov = OpState::overlapped_ptr(op);
         let mut sent: u32 = 0;
-        // SAFETY: `bufs` points into `data` pinned by `guard`.
+        // SAFETY: `bufs` points into `data` (kept alive by stack borrow and `guard_fn` if async).
         let rc = unsafe {
             WSASendTo(
                 self.socket,
@@ -695,12 +692,18 @@ impl IocpUdpSocket {
             // SAFETY: Reading Winsock error immediately after `WSASendTo`.
             unsafe { WSAGetLastError() }
         };
-        Ok(finish_submit(self.socket as HANDLE, op, rc == 0, sent, err))
+        Ok(finish_submit(self.socket as HANDLE, op, rc == 0, sent, err, || {
+            Some(data.extend_lifetime())
+        }))
     }
 
     pub(crate) async fn send_to(&self, data: BytesView, target: SocketAddr) -> io::Result<usize> {
         let fut = self.submit_send_to(&data, target)?;
-        Ok(fut.await? as usize)
+        let n = match fut.try_into_ready() {
+            Ok(res) => res? as usize,
+            Err(pending) => pending.await? as usize,
+        };
+        Ok(n)
     }
 
     fn submit_recv_from<A: Allocator + Clone + Send + 'static>(
@@ -713,18 +716,15 @@ impl IocpUdpSocket {
             let unfilled = into.first_unfilled_slice();
             (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(max_len))
         };
-        let guard = into.extend_lifetime();
         let mut wsa_buf = WSABUF {
             len: u32::try_from(cap).unwrap_or(u32::MAX),
             buf: ptr,
         };
         let mut flags: u32 = 0;
         let mut recvd: u32 = 0;
-        let op = OpState::new(0, Some(guard));
-        let ov = Arc::into_raw(Arc::clone(&op))
-            .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-            .cast_mut();
-        // SAFETY: `wsa_buf` points into `into` pinned by `guard`; `from_box` lives across `.await`.
+        let op = OpState::acquire(0);
+        let ov = OpState::overlapped_ptr(op);
+        // SAFETY: `wsa_buf` points into `into` (pinned by `guard_fn` if async); `from_box` lives across `.await`.
         let rc = unsafe {
             WSARecvFrom(
                 self.socket,
@@ -744,7 +744,7 @@ impl IocpUdpSocket {
             // SAFETY: Reading Winsock error immediately after `WSARecvFrom`.
             unsafe { WSAGetLastError() }
         };
-        finish_submit(self.socket as HANDLE, op, rc == 0, recvd, err)
+        finish_submit(self.socket as HANDLE, op, rc == 0, recvd, err, || Some(into.extend_lifetime()))
     }
 
     pub(crate) async fn recv_from_into<A: Allocator + Clone + Send + 'static>(
@@ -876,10 +876,12 @@ impl IocpFile {
         if aligned_ok {
             let fut = {
                 let ptr = into.first_unfilled_slice().as_mut_ptr().cast::<u8>();
-                let guard = into.extend_lifetime();
-                self.submit_read_raw(offset, ptr, cap, Some(guard))
+                self.submit_read_raw(offset, ptr, cap, || Some(into.extend_lifetime()))
             };
-            let n = match fut.await {
+            let n = match match fut.try_into_ready() {
+                Ok(res) => res,
+                Err(pending) => pending.await,
+            } {
                 Ok(n) => n as usize,
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => 0,
                 Err(e) => return Err(e),
@@ -897,10 +899,12 @@ impl IocpFile {
         let mut bounce = BytesBuf::with_capacity_aligned(aligned_len, DMA_ALIGN);
         let fut = {
             let bounce_ptr = bounce.first_unfilled_slice().as_mut_ptr().cast::<u8>();
-            let guard = bounce.extend_lifetime();
-            self.submit_read_raw(aligned_offset, bounce_ptr, aligned_len, Some(guard))
+            self.submit_read_raw(aligned_offset, bounce_ptr, aligned_len, || Some(bounce.extend_lifetime()))
         };
-        let raw_read = match fut.await {
+        let raw_read = match match fut.try_into_ready() {
+            Ok(res) => res,
+            Err(pending) => pending.await,
+        } {
             Ok(n) => n as usize,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => 0,
             Err(e) => return Err(e),
@@ -936,10 +940,12 @@ impl IocpFile {
             while !data.is_empty() {
                 let fut = {
                     let slice = data.first_slice();
-                    let guard = data.extend_lifetime();
-                    self.submit_write_raw(offset, slice.as_ptr(), slice.len(), Some(guard))
+                    self.submit_write_raw(offset, slice.as_ptr(), slice.len(), || Some(data.extend_lifetime()))
                 };
-                let n = fut.await? as usize;
+                let n = match fut.try_into_ready() {
+                    Ok(res) => res? as usize,
+                    Err(pending) => pending.await? as usize,
+                };
                 offset += n as u64;
                 total += n;
                 data.advance(n);
@@ -960,19 +966,19 @@ impl IocpFile {
         let bounce_view = bounce.into_view();
         let fut = {
             let slice = bounce_view.first_slice();
-            let guard = bounce_view.extend_lifetime();
-            self.submit_write_raw(offset, slice.as_ptr(), slice.len(), Some(guard))
+            self.submit_write_raw(offset, slice.as_ptr(), slice.len(), || Some(bounce_view.extend_lifetime()))
         };
         Ok(fut.await? as usize)
     }
 
-    fn submit_read_raw(&self, offset: u64, ptr: *mut u8, len: usize, guard: Option<MemoryGuard>) -> IocpOpFuture {
-        let op = OpState::new(offset, guard);
-        let ov = Arc::into_raw(Arc::clone(&op))
-            .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-            .cast_mut();
+    fn submit_read_raw<F>(&self, offset: u64, ptr: *mut u8, len: usize, guard_fn: F) -> IocpOpFuture
+    where
+        F: FnOnce() -> Option<MemoryGuard>,
+    {
+        let op = OpState::acquire(offset);
+        let ov = OpState::overlapped_ptr(op);
         let mut read: u32 = 0;
-        // SAFETY: `ptr` is valid for `len` writable bytes pinned by `guard`.
+        // SAFETY: `ptr` is valid for `len` writable bytes pinned by stack borrow (and `guard_fn` if async).
         let ok = unsafe { ReadFile(self.handle, ptr.cast(), u32::try_from(len).unwrap_or(u32::MAX), &raw mut read, ov) };
         let err = if ok != 0 {
             0
@@ -980,20 +986,23 @@ impl IocpFile {
             io::Error::last_os_error().raw_os_error().unwrap_or(0)
         };
         if ok == 0 && err == 38 {
-            // SAFETY: Sync `ERROR_HANDLE_EOF`; reclaim kernel Arc.
-            let _reclaimed = unsafe { Arc::from_raw(Arc::as_ptr(&op)) };
+            // SAFETY: Sync `ERROR_HANDLE_EOF`; kernel never queued an IOCP packet.
+            unsafe {
+                OpState::recycle_sole_owner(op);
+            }
             return IocpOpFuture::ready(Ok(0));
         }
-        finish_submit(self.handle, op, ok != 0, read, err)
+        finish_submit(self.handle, op, ok != 0, read, err, guard_fn)
     }
 
-    fn submit_write_raw(&self, offset: u64, ptr: *const u8, len: usize, guard: Option<MemoryGuard>) -> IocpOpFuture {
-        let op = OpState::new(offset, guard);
-        let ov = Arc::into_raw(Arc::clone(&op))
-            .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-            .cast_mut();
+    fn submit_write_raw<F>(&self, offset: u64, ptr: *const u8, len: usize, guard_fn: F) -> IocpOpFuture
+    where
+        F: FnOnce() -> Option<MemoryGuard>,
+    {
+        let op = OpState::acquire(offset);
+        let ov = OpState::overlapped_ptr(op);
         let mut written: u32 = 0;
-        // SAFETY: `ptr` is valid for `len` readable bytes pinned by `guard`.
+        // SAFETY: `ptr` is valid for `len` readable bytes pinned by stack borrow (and `guard_fn` if async).
         let ok = unsafe {
             WriteFile(
                 self.handle,
@@ -1008,7 +1017,7 @@ impl IocpFile {
         } else {
             io::Error::last_os_error().raw_os_error().unwrap_or(0)
         };
-        finish_submit(self.handle, op, ok != 0, written, err)
+        finish_submit(self.handle, op, ok != 0, written, err, guard_fn)
     }
 }
 

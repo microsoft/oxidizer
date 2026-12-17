@@ -180,13 +180,10 @@ impl RioTcpListener {
         let fut = {
             let mut addr_buf = BytesBuf::with_capacity((ACCEPT_ADDR_SLOT as usize) * 2);
             let addr_ptr = addr_buf.first_unfilled_slice().as_mut_ptr().cast::<u8>();
-            let guard = addr_buf.extend_lifetime();
-            let op = OpState::new(0, Some(guard));
-            let ov = Arc::into_raw(Arc::clone(&op))
-                .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-                .cast_mut();
+            let op = OpState::acquire(0);
+            let ov = OpState::overlapped_ptr(op);
             let mut received: u32 = 0;
-            // SAFETY: `addr_ptr` has `2 * ACCEPT_ADDR_SLOT` bytes pinned by `guard`.
+            // SAFETY: `addr_ptr` has `2 * ACCEPT_ADDR_SLOT` bytes pinned by stack borrow (and `guard_fn` if async).
             let ok = unsafe {
                 accept_fn(
                     self.socket,
@@ -205,7 +202,9 @@ impl RioTcpListener {
                 // SAFETY: Reading Winsock error immediately after `AcceptEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(self.socket as HANDLE, op, ok != 0, received, err)
+            finish_submit(self.socket as HANDLE, op, ok != 0, received, err, || {
+                Some(addr_buf.extend_lifetime())
+            })
         };
         if let Err(e) = fut.await {
             // SAFETY: Cleanup unaccepted socket.
@@ -311,10 +310,8 @@ impl RioTcpStream {
         let connect_fn = connect_ex.ok_or_else(|| io::Error::other("ConnectEx function pointer unavailable"))?;
         let remote = to_sockaddr_in(addr)?;
         let fut = {
-            let op = OpState::new(0, None);
-            let ov = Arc::into_raw(Arc::clone(&op))
-                .cast::<windows_sys::Win32::System::IO::OVERLAPPED>()
-                .cast_mut();
+            let op = OpState::acquire(0);
+            let ov = OpState::overlapped_ptr(op);
             let mut sent: u32 = 0;
             // SAFETY: Valid `SOCKADDR_IN` and IOCP-associated socket for `ConnectEx`.
             let ok = unsafe {
@@ -334,7 +331,7 @@ impl RioTcpStream {
                 // SAFETY: Reading Winsock error immediately after `ConnectEx`.
                 unsafe { WSAGetLastError() }
             };
-            finish_submit(socket as HANDLE, op, ok != 0, sent, err)
+            finish_submit(socket as HANDLE, op, ok != 0, sent, err, || None)
         };
         if let Err(e) = fut.await {
             // SAFETY: Cleanup on connect error.
@@ -527,8 +524,8 @@ fn submit_rio_recv_buf<A: Allocator + Clone + Send + 'static>(
 ) -> io::Result<RioOpFuture> {
     let (rio_buf, guard, locks) = inner.rio.prepare_recv_buf(buf, max_len)?;
     let recv_fn = inner.rio.fns.0.RIOReceive.ok_or_else(|| io::Error::other("RIOReceive missing"))?;
-    let op = RioOpState::new(guard, locks);
-    let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+    let op = RioOpState::acquire(guard, locks);
+    let ctx_ptr = op.as_ptr().cast::<c_void>();
     let ok = {
         let rq = inner.rq.lock();
         // SAFETY: `rio_buf` references a registered, exclusively locked slot pinned by `guard`.
@@ -536,8 +533,10 @@ fn submit_rio_recv_buf<A: Allocator + Clone + Send + 'static>(
     };
     if ok == 0 {
         let err = io::Error::last_os_error();
-        // SAFETY: Submission rejected; reclaim Arc.
-        let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+        // SAFETY: Submission rejected; sole owner recycles `op`.
+        unsafe {
+            RioOpState::recycle_sole_owner(op);
+        }
         return Err(err);
     }
     Ok(RioOpFuture::new(op, Arc::clone(&inner.rio)))
@@ -633,14 +632,16 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
             let rq = inner.rq.lock();
             for (idx, (rio_buf, guard, locks)) in prepared.into_iter().enumerate() {
                 let flags = if idx == last_idx { 0 } else { RIO_MSG_DEFER | RIO_MSG_DONT_NOTIFY };
-                let op = RioOpState::new(guard, locks);
-                let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+                let op = RioOpState::acquire(guard, locks);
+                let ctx_ptr = op.as_ptr().cast::<c_void>();
                 // SAFETY: `rio_buf` is registered, exclusively locked, and pinned by `guard`.
                 let ok = unsafe { send_fn(*rq, &raw const rio_buf, 1, flags, ctx_ptr) };
                 if ok == 0 {
                     let err = io::Error::last_os_error();
-                    // SAFETY: Rejected submission; reclaim Arc.
-                    let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+                    // SAFETY: Rejected submission; sole owner recycles `op`.
+                    unsafe {
+                        RioOpState::recycle_sole_owner(op);
+                    }
                     return Err(err);
                 }
                 futures.push(RioOpFuture::new(op, Arc::clone(&inner.rio)));
@@ -785,8 +786,8 @@ impl RioUdpSocket {
             .0
             .RIOReceiveEx
             .ok_or_else(|| io::Error::other("RIOReceiveEx missing"))?;
-        let op = RioOpState::new(guard, locks);
-        let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+        let op = RioOpState::acquire(guard, locks);
+        let ctx_ptr = op.as_ptr().cast::<c_void>();
         let ok = {
             let rq = self.rq.lock();
             // SAFETY: Both `data_rio` and `addr_rio` reference RIO-registered buffers pinned across completion.
@@ -806,8 +807,10 @@ impl RioUdpSocket {
         };
         if ok == 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: Rejected submission; reclaim Arc.
-            let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+            // SAFETY: Rejected submission; sole owner recycles `op`.
+            unsafe {
+                RioOpState::recycle_sole_owner(op);
+            }
             return Err(err);
         }
         self.preposted.push_back(PendingUdpRecv {
@@ -898,8 +901,8 @@ impl RioUdpSocket {
         let slice = single_view.first_slice();
         let (data_rio, guard, locks) = self.rio.prepare_send_slice(&single_view, slice)?;
         let send_ex = self.rio.fns.0.RIOSendEx.ok_or_else(|| io::Error::other("RIOSendEx missing"))?;
-        let op = RioOpState::new(guard, locks);
-        let ctx_ptr = Arc::into_raw(Arc::clone(&op)).cast::<c_void>().cast_mut();
+        let op = RioOpState::acquire(guard, locks);
+        let ctx_ptr = op.as_ptr().cast::<c_void>();
         let ok = {
             let rq = self.rq.lock();
             // SAFETY: Both `data_rio` and `addr_rio` reference registered buffers pinned until completion.
@@ -919,8 +922,10 @@ impl RioUdpSocket {
         };
         if ok == 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: Rejected submission; reclaim Arc.
-            let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
+            // SAFETY: Rejected submission; sole owner recycles `op`.
+            unsafe {
+                RioOpState::recycle_sole_owner(op);
+            }
             return Err(err);
         }
         let n = RioOpFuture::new(op, Arc::clone(&self.rio)).await? as usize;
