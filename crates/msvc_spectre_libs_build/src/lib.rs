@@ -40,15 +40,17 @@
 //!
 //! A build script is the adapter around [`plan::plan`]: it captures the
 //! environment, asks for a plan, and prints it.
+//! This example reads the process and Cargo build environment, so it is compile-only.
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! // build.rs
 //! use msvc_spectre_libs_build::plan::{BuildEnvironment, Plan, plan};
 //! use msvc_spectre_libs_build::toolchain::SystemToolchain;
 //!
 //! fn main() {
-//!     let plan = BuildEnvironment::from_env()
-//!         .map_or_else(Plan::reporting, |environment| plan(&environment, &SystemToolchain));
+//!     let plan = BuildEnvironment::from_env().map_or_else(Plan::reporting, |environment| {
+//!         plan(&environment, &SystemToolchain)
+//!     });
 //!
 //!     for name in &plan.rerun_if_env_changed {
 //!         println!("cargo:rerun-if-env-changed={name}");

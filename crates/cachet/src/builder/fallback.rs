@@ -114,10 +114,15 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let l2 = Cache::builder::<String, i32>(clock.clone()).memory();
     ///
@@ -125,6 +130,7 @@ where
     ///     .memory()
     ///     .fallback(l2)
     ///     .build();
+    /// # }
     /// ```
     pub fn build(self) -> Cache<K, V> {
         <Self as Buildable<K, V>>::build(self)

@@ -12,13 +12,12 @@ use http_path_template::ParseError;
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// # fn main() {
 /// # #[cfg(feature = "build")] {
 /// use rest_over_grpc::build::{DescriptorError, DescriptorOptions, ServiceDefinition};
 ///
-/// let descriptor_set = std::fs::read("target/file_descriptor_set.bin")
-///     .expect("the build script wrote a FileDescriptorSet");
+/// let descriptor_set = [0x80];
 /// let error: DescriptorError =
 ///     ServiceDefinition::from_fds(&descriptor_set, &DescriptorOptions::new())
 ///         .expect_err("the descriptor set is invalid in this example");

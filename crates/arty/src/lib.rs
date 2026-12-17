@@ -212,14 +212,17 @@ pub mod core {
 /// crate as a direct dependency. A timeout limits the wait for a result, but does not cancel a
 /// spawned task.
 ///
-/// ```
-/// # #[cfg(all(feature = "macros", feature = "rt"))]
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) {
-/// # use std::time::Duration;
-/// cx.clock().delay(Duration::from_millis(1)).await;
-/// # }
-/// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
+/// ```test_harness
+/// # #[cfg(all(feature = "macros", feature = "rt", feature = "test-util"))]
+/// #[arty::test]
+/// async fn delay(cx: arty::task::Context, control: arty::time::ClockControl) {
+///     use std::time::Duration;
+///
+///     let control = control.auto_advance_timers(true);
+///     cx.clock().delay(Duration::from_millis(1)).await;
+///     assert_eq!(cx.clock().system_time(), std::time::UNIX_EPOCH + Duration::from_millis(1));
+/// #   let _ = control;
+/// }
 /// ```
 ///
 /// # Simulated time

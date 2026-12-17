@@ -26,43 +26,62 @@ struct Inner {
 /// # Examples
 ///
 /// - **Generic Error Handling**: Use [`AppError`] as a catch-all error type in an application
-///   ```no_run
+///   ```
+///   # fn main() {
+///   # #[cfg(feature = "app-err")] {
 ///   use std::io::Error as IoError;
 ///   use ohno::AppError;
 ///
 ///   fn connect() -> Result<(), IoError> {
 ///       Err(IoError::other("network unreachable"))
 ///   }
-///   fn main() -> Result<(), AppError> {
+///   fn run() -> Result<(), AppError> {
 ///       connect()?;
-///       // ...
 ///       Ok(())
 ///   }
+///   if let Err(error) = run() {
+///       println!("{error}");
+///   }
+///   # }
+///   # }
 ///   ```
 ///
 /// - **Automatic Backtraces**: Captures stack traces at error creation time
-///   ```no_run
+///   ```
+///   # fn main() {
+///   # #[cfg(feature = "app-err")] {
 ///   use ohno::AppError;
 ///
 ///   let err = AppError::new("something failed");
 ///   println!("{}", err.backtrace());
+///   # }
+///   # }
 ///   ```
 ///
 /// - **Conversion with additional context**: Converts an error into [`AppError`] with additional
 ///   context using [`IntoAppError`](crate::IntoAppError).
 ///
 ///   ```
+///   # fn main() {
+///   # #[cfg(feature = "app-err")] {
 ///   use ohno::{AppError, IntoAppError};
 ///
-///   fn read_config(path: &str) -> Result<(), AppError> {
-///       let config = std::fs::read_to_string(path).into_app_err("failed to read config")?;
-///       // ...
+///   fn read_config() -> Result<(), AppError> {
+///       Err::<(), _>(std::io::Error::other("configuration unavailable"))
+///           .into_app_err("failed to read config")?;
 ///       Ok(())
 ///   }
+///   if let Err(error) = read_config() {
+///       println!("{error}");
+///   }
+///   # }
+///   # }
 ///   ```
 ///
 /// - **Early Returns**: Use [`bail!`](crate::bail) macro for convenient early returns
-///   ```no_run
+///   ```
+///   # fn main() {
+///   # #[cfg(feature = "app-err")] {
 ///   use ohno::{AppError, bail};
 ///
 ///   fn validate(value: i32) -> Result<(), AppError> {
@@ -71,6 +90,12 @@ struct Inner {
 ///       }
 ///       Ok(())
 ///   }
+///
+///   if let Err(error) = validate(-1) {
+///       println!("{error}");
+///   }
+///   # }
+///   # }
 ///   ```
 ///
 /// - **In-Place Construction**: Use [`app_err!`](crate::app_err) macro to construct errors in place
@@ -82,7 +107,9 @@ struct Inner {
 ///   ```
 ///
 /// - **Error Chaining**: Walk error chains to find specific error types
-///   ```no_run
+///   ```
+///   # fn main() {
+///   # #[cfg(feature = "app-err")] {
 ///   use ohno::AppError;
 ///
 ///   fn handle_error(err: &AppError) {
@@ -90,6 +117,10 @@ struct Inner {
 ///        println!("Found IO error: {io_err}");
 ///     }
 ///   }
+///
+///   handle_error(&AppError::new(std::io::Error::other("connection failed")));
+///   # }
+///   # }
 ///   ```
 ///
 /// - **Passing as a reference to [`std::error::Error`]**:

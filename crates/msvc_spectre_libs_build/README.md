@@ -47,6 +47,7 @@ mitigated runtime, depend on [`msvc_spectre_libs`][__link2] instead.
 
 A build script is the adapter around [`plan::plan`][__link11]: it captures the
 environment, asks for a plan, and prints it.
+This example reads the process and Cargo build environment, so it is compile-only.
 
 ```rust
 // build.rs
@@ -54,8 +55,9 @@ use msvc_spectre_libs_build::plan::{BuildEnvironment, Plan, plan};
 use msvc_spectre_libs_build::toolchain::SystemToolchain;
 
 fn main() {
-    let plan = BuildEnvironment::from_env()
-        .map_or_else(Plan::reporting, |environment| plan(&environment, &SystemToolchain));
+    let plan = BuildEnvironment::from_env().map_or_else(Plan::reporting, |environment| {
+        plan(&environment, &SystemToolchain)
+    });
 
     for name in &plan.rerun_if_env_changed {
         println!("cargo:rerun-if-env-changed={name}");
@@ -113,7 +115,7 @@ assert_eq!(SpectreArch::from_target_arch("riscv64"), None);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/msvc_spectre_libs_build">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbC52U2RKb8ycb6eQqnl9haVYb52EFsO7a-swbt-X_H4uXCoJhZIGCd21zdmNfc3BlY3RyZV9saWJzX2J1aWxkZTAuMS42
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbpAdf7sXsZosbWzbJB0mf33YboG0y_fQLgcMbTkN0sT6ggohhZIGCd21zdmNfc3BlY3RyZV9saWJzX2J1aWxkZTAuMS42
  [__link0]: https://docs.rs/msvc_spectre_libs
  [__link1]: https://docs.rs/msvc_spectre_libs
  [__link10]: https://docs.rs/msvc_spectre_libs_build/0.1.6/msvc_spectre_libs_build/flags/index.html

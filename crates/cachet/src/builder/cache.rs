@@ -27,17 +27,23 @@ use crate::{Cache, CacheTier};
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// use std::time::Duration;
 ///
 /// use cachet::Cache;
 /// use tick::Clock;
 ///
+/// # #[cfg(not(feature = "memory"))]
+/// # fn main() {}
+/// # #[cfg(feature = "memory")]
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// let clock = Clock::new_tokio();
 /// let cache = Cache::builder::<String, i32>(clock)
 ///     .memory()
 ///     .ttl(Duration::from_secs(60))
 ///     .build();
+/// # }
 /// ```
 #[derive(Debug)]
 pub struct CacheBuilder<K, V, CT = ()> {
@@ -76,15 +82,21 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
-    /// use cachet_memory::InMemoryCache;
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// use cachet::InMemoryCache;
     /// use tick::Clock;
     ///
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock)
     ///     .storage(InMemoryCache::new())
     ///     .build();
+    /// # }
     /// ```
     pub fn storage<CT>(self, storage: CT) -> CacheBuilder<K, V, CT>
     where
@@ -111,12 +123,18 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
+    /// # }
     /// ```
     #[cfg(any(test, feature = "memory"))]
     #[must_use]
@@ -143,14 +161,20 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock)
     ///     .memory_with(|b| b.max_capacity(1_000).with_eviction_telemetry())
     ///     .build();
+    /// # }
     /// ```
     #[cfg(any(test, feature = "memory"))]
     #[must_use]
@@ -180,11 +204,35 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///
     /// # Examples
     ///
-    /// ```ignore
+    /// ```
+    /// # fn main() {
+    /// # #[cfg(feature = "service")] {
+    /// use std::future::ready;
+    ///
+    /// use cachet::{Cache, CacheOperation, CacheResponse, Error};
+    /// use layered::Service;
+    /// use tick::Clock;
+    ///
+    /// struct LocalService;
+    ///
+    /// impl Service<CacheOperation<String, i32>> for LocalService {
+    ///     type Out = Result<CacheResponse<i32>, Error>;
+    ///
+    ///     fn execute(
+    ///         &self,
+    ///         _input: CacheOperation<String, i32>,
+    ///     ) -> impl Future<Output = Self::Out> + Send {
+    ///         ready(Ok(CacheResponse::Get(None)))
+    ///     }
+    /// }
+    ///
+    /// let clock = Clock::new_frozen();
     /// let cache = Cache::builder::<String, i32>(clock)
-    ///     .service(redis_service)
-    ///     .ttl(Duration::from_secs(300))
+    ///     .service(LocalService)
+    ///     .ttl(std::time::Duration::from_secs(300))
     ///     .build();
+    /// # }
+    /// # }
     /// ```
     #[cfg(any(test, feature = "service"))]
     #[must_use]
@@ -235,15 +283,21 @@ impl<K, V, CT> CacheBuilder<K, V, CT> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock)
     ///     .memory()
     ///     .stampede_protection()
     ///     .build();
+    /// # }
     /// ```
     #[must_use]
     pub fn stampede_protection(mut self) -> Self {
@@ -266,17 +320,23 @@ impl<K, V, CT> CacheBuilder<K, V, CT> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock)
     ///     .memory()
     ///     .ttl(Duration::from_secs(300))
     ///     .build();
+    /// # }
     /// ```
     #[must_use]
     pub fn ttl(mut self, ttl: impl Into<Duration>) -> Self {
@@ -295,10 +355,15 @@ impl<K, V, CT> CacheBuilder<K, V, CT> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::{Cache, InsertPolicy};
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let l2 = Cache::builder::<String, String>(clock.clone()).memory();
     ///
@@ -307,6 +372,7 @@ impl<K, V, CT> CacheBuilder<K, V, CT> {
     ///     .insert_policy(InsertPolicy::always())
     ///     .fallback(l2)
     ///     .build();
+    /// # }
     /// ```
     #[must_use]
     pub fn insert_policy(mut self, policy: InsertPolicy<V>) -> Self {
@@ -356,12 +422,18 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
+    /// # }
     /// ```
     pub fn build(self) -> Cache<K, V> {
         <Self as Buildable<K, V>>::build(self)
