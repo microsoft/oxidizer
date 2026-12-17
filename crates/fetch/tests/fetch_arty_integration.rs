@@ -5,7 +5,7 @@
 //!
 //! The suite covers `ArtyDeps` trait bounds, the `HttpClient::builder_arty` and
 //! `HttpClient::new_arty` construction paths, end-to-end HTTP/1.1 requests over the Arty
-//! transport, and emitted client telemetry events and dimensions.
+//! transport, worker relocation, and emitted client telemetry events and dimensions.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -93,6 +93,57 @@ async fn arty_transport_sends_request_and_emits_client_telemetry(context: Contex
         assert_eq!(event_field(event, "fetch.transport").as_deref(), Some("hyper"));
         assert_eq!(event_field(event, "http.client.name").as_deref(), Some("books_client"));
     }
+}
+
+#[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and platform TLS initialization")]
+#[arty::test(workers = 2)]
+async fn relocated_arty_client_initializes_destination_worker_io(context: Context) {
+    let destination = context
+        .control()
+        .workers()
+        .find(|worker| worker.id() != context.thread().id())
+        .unwrap();
+    let server = LoopbackServer::start(
+        b"GET /relocated HTTP/1.1\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nRELOCATED",
+    );
+    let (sink, processor) = test_emitter(TEST_ID);
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, GlobalPool::new(), sink))
+        .insecure_allow_http()
+        .supported_http_versions(&[http::Version::HTTP_11])
+        .build();
+    let uri = format!("http://{}/relocated", server.address());
+    let source_worker_id = format!("{:?}", context.thread().id());
+    let destination_worker_id = format!("{:?}", destination.id());
+
+    let events = processor.events();
+    assert!(events.iter().any(|event| {
+        event.name() == "arty.mio.driver.started" && event_field(event, "worker.id").as_deref() == Some(source_worker_id.as_str())
+    }));
+    assert!(!events.iter().any(|event| {
+        event.name() == "arty.mio.driver.started" && event_field(event, "worker.id").as_deref() == Some(destination_worker_id.as_str())
+    }));
+
+    let (worker_id, status_code, body) = context
+        .scheduler()
+        .spawn_at(&destination, (client, uri), |(client, uri)| async move {
+            let response = client.get(uri).fetch().await.unwrap();
+            let status_code = response.status().as_u16();
+            let body = response.into_body().into_text().await.unwrap();
+
+            (thread::current().id(), status_code, body)
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(worker_id, destination.id());
+    assert_eq!(status_code, StatusCode::OK.as_u16());
+    assert_eq!(body, "RELOCATED");
+    server.join();
+
+    assert!(processor.events().iter().any(|event| {
+        event.name() == "arty.mio.driver.started" && event_field(event, "worker.id").as_deref() == Some(destination_worker_id.as_str())
+    }));
 }
 
 /// Serves one scripted HTTP/1.1 request on an OS-assigned loopback port.
