@@ -17,6 +17,7 @@ use arty::task::Context;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read, Write};
 use parking_lot::Mutex;
+use smallvec::SmallVec;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, IPPROTO_TCP, LINGER, LPFN_ACCEPTEX, LPFN_CONNECTEX, RIO_MSG_DEFER, RIO_MSG_DONT_NOTIFY,
@@ -498,7 +499,7 @@ fn submit_rio_recv_buf<A: Allocator + Clone + Send + 'static>(
         let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
         return Err(err);
     }
-    Ok(RioOpFuture::new(op))
+    Ok(RioOpFuture::new(op, Arc::clone(&inner.shared)))
 }
 
 async fn read_at_most_impl<A: Allocator + Clone + Send + 'static>(
@@ -574,9 +575,9 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
         .ok_or_else(|| io::Error::other("RIOSend missing"))?;
 
     while !data.is_empty() {
-        // Prepare up to 16 slices per RIO batch, deferring intermediate slices with
-        // `RIO_MSG_DEFER | RIO_MSG_DONT_NOTIFY` and flushing on the last slice!
-        let mut prepared = Vec::with_capacity(data.slices().len().min(16));
+        // Prepare up to 16 slices inline on stack (zero Vec allocs!), deferring intermediate
+        // slices with `RIO_MSG_DEFER | RIO_MSG_DONT_NOTIFY` and flushing on the last slice!
+        let mut prepared = SmallVec::<[_; 16]>::new();
         let mut batch_bytes = 0usize;
         let max_slot = inner.shared.slab_pool.slot_size();
         for slice in data.slices() {
@@ -591,7 +592,6 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
             batch_bytes += rio_buf.Length as usize;
             prepared.push((rio_buf, guard, locks));
             if chunk.len() < slice.len() {
-                // Only part of this slice fit in one slab slot; flush batch and advance cleanly.
                 break;
             }
         }
@@ -600,7 +600,7 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
         }
 
         let last_idx = prepared.len() - 1;
-        let mut futures = Vec::with_capacity(prepared.len());
+        let mut futures = SmallVec::<[RioOpFuture; 16]>::new();
         {
             let rq = inner.rq.lock();
             for (idx, (rio_buf, guard, locks)) in prepared.into_iter().enumerate() {
@@ -619,7 +619,7 @@ async fn write_impl(inner: &RioSocketInner, mut data: BytesView) -> io::Result<(
                     let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
                     return Err(err);
                 }
-                futures.push(RioOpFuture::new(op));
+                futures.push(RioOpFuture::new(op, Arc::clone(&inner.shared)));
             }
         }
 

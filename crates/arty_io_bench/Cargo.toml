@@ -1,0 +1,37 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "arty_io_bench"
+description = "Head-to-head release benchmark runner for Rust 1.100 Option B bytesbuf, dyn Read+Write, and Arty I/O stacks."
+version = "0.1.0"
+publish = false
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[features]
+default = ["alloc-snmalloc"]
+alloc-snmalloc = []
+alloc-mimalloc = []
+alloc-system = []
+
+[dependencies]
+arty = { path = "../arty", features = ["rt"] }
+arty_io_slab = { path = "../arty_io_slab" }
+arty_iocp = { path = "../arty_iocp" }
+arty_mio_io = { path = "../arty_mio_io" }
+arty_rio = { path = "../arty_rio" }
+arty_uring = { path = "../arty_uring" }
+bytes = { workspace = true }
+bytesbuf = { path = "../bytesbuf" }
+bytesbuf_io = { path = "../bytesbuf_io", features = ["test-util"] }
+futures = { workspace = true, features = ["executor", "std"] }
+rallocator = { path = "../rallocator" }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -617,6 +617,7 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     #[must_use]
     #[inline]
     pub fn len(&self) -> usize {
+        #[cfg(debug_assertions)]
         debug_assert_eq!(self.len, self.calculate_len());
         self.len
     }

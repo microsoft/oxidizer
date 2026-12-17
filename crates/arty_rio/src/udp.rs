@@ -203,7 +203,7 @@ impl RioUdpSocket {
         self.preposted.push_back(PendingUdpRecv {
             buf,
             addr_slot,
-            fut: RioOpFuture::new(op),
+            fut: RioOpFuture::new(op, Arc::clone(&self.shared)),
         });
         Ok(())
     }
@@ -307,7 +307,7 @@ impl RioUdpSocket {
             let _reclaimed = unsafe { Arc::from_raw(ctx_ptr.cast::<RioOpState>()) };
             return Err(err);
         }
-        let n = RioOpFuture::new(op).await? as usize;
+        let n = RioOpFuture::new(op, Arc::clone(&self.shared)).await? as usize;
         Ok(n)
     }
 }

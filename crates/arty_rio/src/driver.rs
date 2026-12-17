@@ -342,43 +342,40 @@ impl RioShared {
         ))
     }
 
-    /// Drains ready RIO completions under `cq_lock`, re-arms `RIONotify`, and
-    /// wakes all completed operations AFTER dropping `cq_lock`.
-    fn drain_rio_cq(&self) -> io::Result<bool> {
-        let mut results: [RIORESULT; 256] = std::array::from_fn(|_| RIORESULT {
+    /// Non-blocking user-space `RIODequeueCompletion` drain WITHOUT touching
+    /// `RIONotify` (which remains armed until IOCP delivers `RIO_CQ_KEY`).
+    ///
+    /// Because Winsock RIO's CQ is a user-space ring buffer, draining already-completed
+    /// loopback / fast-NIC completions directly on `poll()` avoids an IOCP round-trip,
+    /// a `RIONotify` syscall, and an executor task yield!
+    pub(crate) fn try_dequeue_ready(&self) -> io::Result<bool> {
+        let mut results: [RIORESULT; 64] = std::array::from_fn(|_| RIORESULT {
             Status: 0,
             BytesTransferred: 0,
             SocketContext: 0,
             RequestContext: 0,
         });
         let dequeued = {
-            let guard = self.cq_lock.lock();
+            let Some(guard) = self.cq_lock.try_lock() else {
+                return Ok(false);
+            };
             let dequeue_fn = self
                 .fns
                 .0
                 .RIODequeueCompletion
                 .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
-            let notify_fn = self
-                .fns
-                .0
-                .RIONotify
-                .ok_or_else(|| io::Error::other("RIONotify missing"))?;
-            // SAFETY: Single-consumer CQ serialized by `cq_lock`; `results` valid for 256 entries.
-            let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr(), 256) };
-            // Re-arm IOCP notification for the next batch of RIO completions.
-            // SAFETY: CQ notification was just discharged by IOCP `RIO_CQ_KEY`; valid to re-arm.
-            let notify_rc = unsafe { notify_fn(guard.cq) };
-            if notify_rc != 0 {
-                return Err(io::Error::from_raw_os_error(notify_rc));
-            }
-            n
+            // SAFETY: Single-consumer CQ serialized by `cq_lock`; `results` valid for 64 entries.
+            unsafe { dequeue_fn(guard.cq, results.as_mut_ptr(), 64) }
         };
-
         if dequeued == u32::MAX {
             return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
         }
+        Self::dispatch_rio_results(&results[..dequeued as usize]);
+        Ok(dequeued > 0)
+    }
 
-        for r in results.iter().take(dequeued as usize) {
+    fn dispatch_rio_results(results: &[RIORESULT]) {
+        for r in results {
             if r.RequestContext != 0 {
                 let ctx_addr = usize::try_from(r.RequestContext).expect("64-bit Windows pointer fits usize");
                 let op_ptr: *const RioOpState = ptr::with_exposed_provenance(ctx_addr);
@@ -392,7 +389,56 @@ impl RioShared {
                 op.complete(res);
             }
         }
-        Ok(dequeued > 0)
+    }
+
+    /// Drains ready RIO completions under `cq_lock` after IOCP delivered `RIO_CQ_KEY`,
+    /// re-arms `RIONotify`, and wakes all completed operations AFTER dropping `cq_lock`.
+    fn drain_rio_cq(&self) -> io::Result<bool> {
+        let mut results: [RIORESULT; 256] = std::array::from_fn(|_| RIORESULT {
+            Status: 0,
+            BytesTransferred: 0,
+            SocketContext: 0,
+            RequestContext: 0,
+        });
+        let mut any = false;
+        loop {
+            let dequeued = {
+                let guard = self.cq_lock.lock();
+                let dequeue_fn = self
+                    .fns
+                    .0
+                    .RIODequeueCompletion
+                    .ok_or_else(|| io::Error::other("RIODequeueCompletion missing"))?;
+                // SAFETY: Single-consumer CQ serialized by `cq_lock`; `results` valid for 256 entries.
+                let n = unsafe { dequeue_fn(guard.cq, results.as_mut_ptr(), 256) };
+                if n < 256 {
+                    let notify_fn = self
+                        .fns
+                        .0
+                        .RIONotify
+                        .ok_or_else(|| io::Error::other("RIONotify missing"))?;
+                    // Re-arm IOCP notification once CQ is drained; safe because IOCP `RIO_CQ_KEY` discharged the prior arm.
+                    // SAFETY: CQ notification was discharged by IOCP `RIO_CQ_KEY`.
+                    let notify_rc = unsafe { notify_fn(guard.cq) };
+                    if notify_rc != 0 {
+                        return Err(io::Error::from_raw_os_error(notify_rc));
+                    }
+                }
+                n
+            };
+
+            if dequeued == u32::MAX {
+                return Err(io::Error::other("RIODequeueCompletion returned RIO_CORRUPT_CQ"));
+            }
+            if dequeued > 0 {
+                any = true;
+                Self::dispatch_rio_results(&results[..dequeued as usize]);
+            }
+            if dequeued < 256 {
+                break;
+            }
+        }
+        Ok(any)
     }
 }
 
@@ -772,12 +818,13 @@ impl RioOpState {
 /// (keeping `BorrowedSlotLock` + `MemoryGuard` pinned until `RIODequeueCompletion`).
 pub(crate) struct RioOpFuture {
     op: Option<Arc<RioOpState>>,
+    shared: Arc<RioShared>,
 }
 
 impl RioOpFuture {
     #[inline]
-    pub(crate) fn new(op: Arc<RioOpState>) -> Self {
-        Self { op: Some(op) }
+    pub(crate) fn new(op: Arc<RioOpState>, shared: Arc<RioShared>) -> Self {
+        Self { op: Some(op), shared }
     }
 }
 
@@ -786,6 +833,23 @@ impl Future for RioOpFuture {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let op = self.op.as_ref().expect("RioOpFuture must not be polled after completion");
+        {
+            let mut inner = op.inner.lock();
+            if let Some(res) = inner.result.take() {
+                drop(inner);
+                self.op = None;
+                return Poll::Ready(res);
+            }
+        }
+        // User-space RIO CQ poll: harvests already-completed loopback/fast-NIC ops with 0 syscalls!
+        if self.shared.try_dequeue_ready().unwrap_or(false) {
+            let mut inner = op.inner.lock();
+            if let Some(res) = inner.result.take() {
+                drop(inner);
+                self.op = None;
+                return Poll::Ready(res);
+            }
+        }
         let mut inner = op.inner.lock();
         if let Some(res) = inner.result.take() {
             drop(inner);
