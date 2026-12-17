@@ -9,12 +9,18 @@
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// use cachet::Cache;
 /// use tick::Clock;
 ///
+/// # #[cfg(not(feature = "memory"))]
+/// # fn main() {}
+/// # #[cfg(feature = "memory")]
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// let clock = Clock::new_tokio();
 /// let cache = Cache::builder::<String, i32>(clock).memory().build();
+/// # }
 /// ```
 #[expect(private_bounds, reason = "intentionally sealed trait pattern")]
 pub trait CacheTierBuilder<K, V>: Sealed {}

@@ -302,7 +302,21 @@ impl MockProcessor {
     /// Returns the single captured event, panicking if the count is not exactly 1.
     ///
     /// This is a convenience for the common test pattern:
-    /// ```ignore
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use observed::{Sink, SinkId, emit};
+    /// # use observed_testing::MockProcessor;
+    /// # use observed::event;
+    /// # static ID: SinkId = SinkId::new("events_test");
+    /// # let processor = MockProcessor::new();
+    /// # let sink = Sink::builder(ID)
+    /// #     .clock(tick::SimpleClock::new_frozen())
+    /// #     .processors(vec![Arc::new(processor.clone())])
+    /// #     .build();
+    /// # #[event("events.test")]
+    /// # #[info]
+    /// # struct TestEvent;
+    /// # emit!(sink, TestEvent);
     /// let events = processor.events();
     /// assert_eq!(events.len(), 1);
     /// let event = &events[0];

@@ -205,7 +205,7 @@ pub use http_method::HttpMethod;
 ///
 /// # Example
 ///
-/// ```no_run
+/// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// #[routerama::resolver]
 /// enum BookRoute<'p> {

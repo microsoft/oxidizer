@@ -213,9 +213,8 @@ impl Clock {
     /// # Examples
     ///
     /// ```
-    /// use std::thread::sleep;
-    /// use std::time::Duration;
-    ///
+    /// # fn main() {
+    /// # #[cfg(feature = "test-util")] {
     /// use tick::Clock;
     ///
     /// let clock = Clock::new_frozen();
@@ -224,10 +223,10 @@ impl Clock {
     /// let system_time = clock.system_time();
     /// let instance = clock.instant();
     ///
-    /// sleep(Duration::from_micros(1));
-    ///
     /// assert_eq!(system_time, clock.system_time());
     /// assert_eq!(instance, clock.instant());
+    /// # }
+    /// # }
     /// ```
     #[cfg(any(feature = "test-util", test))]
     #[must_use]

@@ -17,12 +17,45 @@ use recoverable::{Recovery, RecoveryInfo};
 ///
 /// Wrap your storage-specific errors using [`from_source`](Self::from_source):
 ///
-/// ```ignore
-/// impl CacheTier<K, V> for RedisCache {
-///     async fn get(&self, key: &K) -> Result<Option<CacheEntry<V>>, Error> {
-///         self.client.get(key).await.map_err(Error::from_source)
+/// ```
+/// use std::future::ready;
+///
+/// use cachet_tier::{CacheEntry, CacheTier, Error, InsertOutcome};
+///
+/// struct FallibleTier;
+///
+/// impl CacheTier<String, i32> for FallibleTier {
+///     fn get(
+///         &self,
+///         _key: &String,
+///     ) -> impl Future<Output = Result<Option<CacheEntry<i32>>, Error>> + Send {
+///         ready(Err(Error::from_source(std::io::Error::other(
+///             "lookup failed",
+///         ))))
+///     }
+///
+///     fn insert(
+///         &self,
+///         _key: String,
+///         _entry: CacheEntry<i32>,
+///     ) -> impl Future<Output = Result<InsertOutcome, Error>> + Send {
+///         ready(Ok(InsertOutcome::Accepted))
+///     }
+///
+///     fn invalidate(&self, _key: &String) -> impl Future<Output = Result<(), Error>> + Send {
+///         ready(Ok(()))
+///     }
+///
+///     fn clear(&self) -> impl Future<Output = Result<(), Error>> + Send {
+///         ready(Ok(()))
 ///     }
 /// }
+///
+/// let error = match futures::executor::block_on(FallibleTier.get(&"key".to_string())) {
+///     Ok(_) => panic!("the local tier must fail"),
+///     Err(error) => error,
+/// };
+/// assert!(error.is_source::<std::io::Error>());
 /// ```
 ///
 /// # For Consumers
@@ -30,14 +63,14 @@ use recoverable::{Recovery, RecoveryInfo};
 /// Extract the underlying error using [`source_as`](Self::source_as) or
 /// [`find_source`](ohno::ErrorExt::find_source):
 ///
-/// ```ignore
-/// match cache.get(&key).await {
-///     Err(e) if e.is_source::<redis::RedisError>() => {
-///         let redis_err = e.source_as::<redis::RedisError>().unwrap();
-///         // Handle Redis-specific error
-///     }
-///     Err(e) => // Handle generic error
-///     Ok(v) => // Success
+/// ```
+/// use cachet_tier::Error;
+///
+/// let error = Error::from_source(std::io::Error::other("lookup failed"));
+///
+/// if error.is_source::<std::io::Error>() {
+///     let source = error.source_as::<std::io::Error>();
+///     assert!(source.is_some());
 /// }
 /// ```
 #[derive(ohno::Error, Clone)]

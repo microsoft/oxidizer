@@ -24,14 +24,32 @@ use crate::{CacheOperation, CacheResponse, GetRequest, InsertRequest, Invalidate
 ///
 /// # Examples
 ///
-/// ```ignore
-/// // Convert any Service<CacheOperation> to a CacheTier
-/// let adapter = ServiceAdapter::new(redis_service);
+/// ```
+/// use std::future::ready;
 ///
-/// // Use as cache storage
-/// let cache = Cache::builder(clock)
-///     .storage(adapter)
-///     .build();
+/// use cachet_service::{CacheOperation, CacheResponse, ServiceAdapter};
+/// use cachet_tier::{CacheTier, Error};
+/// use layered::Service;
+///
+/// struct LocalService;
+///
+/// impl Service<CacheOperation<String, i32>> for LocalService {
+///     type Out = Result<CacheResponse<i32>, Error>;
+///
+///     fn execute(
+///         &self,
+///         _input: CacheOperation<String, i32>,
+///     ) -> impl Future<Output = Self::Out> + Send {
+///         ready(Ok(CacheResponse::Get(None)))
+///     }
+/// }
+///
+/// # fn main() -> Result<(), Error> {
+/// let adapter = ServiceAdapter::<String, i32, _>::new(LocalService);
+/// let value = futures::executor::block_on(adapter.get(&"key".to_string()))?;
+/// assert!(value.is_none());
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Debug, Clone)]
 pub struct ServiceAdapter<K, V, S> {

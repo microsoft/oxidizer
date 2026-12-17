@@ -185,15 +185,19 @@ impl Builder {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
+    /// # fn main() {
+    /// # #[cfg(feature = "monitor")] {
+    /// # (|| {
     /// use seismograph::monitor::Monitor;
     /// use seismograph_protocol::io::MonitorIo;
     ///
-    /// let monitor = Monitor::builder()
-    ///     .name("worker")
-    ///     .io(MonitorIo::new_native())
-    ///     .start()?;
+    /// let (io, _) = MonitorIo::new_mocked();
+    /// let monitor = Monitor::builder().name("worker").io(io).start()?;
     /// # Ok::<(), seismograph::Error>(())
+    /// # })().unwrap();
+    /// # }
+    /// # }
     /// ```
     #[must_use]
     pub fn io(mut self, io: MonitorIo) -> Self {

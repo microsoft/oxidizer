@@ -30,17 +30,23 @@ use crate::{CacheEntry, Error, InsertPolicy};
 ///
 /// This type is typically created by the cache builder rather than directly:
 ///
-/// ```no_run
+/// ```
 /// use std::time::Duration;
 ///
 /// use cachet::Cache;
 /// use tick::Clock;
 ///
+/// # #[cfg(not(feature = "memory"))]
+/// # fn main() {}
+/// # #[cfg(feature = "memory")]
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// let clock = Clock::new_tokio();
 /// let cache = Cache::builder::<String, i32>(clock)
 ///     .memory()
 ///     .ttl(Duration::from_secs(60))
 ///     .build();
+/// # }
 /// ```
 #[derive(Debug)]
 pub(crate) struct CacheWrapper<K, V, CT> {

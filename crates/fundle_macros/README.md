@@ -21,13 +21,8 @@ Macros to support the [`fundle`][__link0] crate.
 
 Transforms structs into type-safe builders with dependency injection support.
 
-```rust
-#[fundle::bundle]
-pub struct AppState {
-   logger: Logger,
-   database: Database,
-}
-```
+See the [`fundle` bundle example][__link1]
+for a runnable consumer example.
 
 Generates builder methods and a select macro for dependency access.
 
@@ -35,13 +30,8 @@ Generates builder methods and a select macro for dependency access.
 
 Creates dependency parameter structs with automatic `From<T>` implementations.
 
-```rust
-#[fundle::deps]
-pub struct ServiceDeps {
-    logger: Logger,
-    database: Database,
-}
-```
+See the [`fundle` dependency example][__link2]
+for a runnable consumer example.
 
 Generates `From<T>` where `T: AsRef<Logger> + AsRef<Database>`.
 
@@ -49,10 +39,8 @@ Generates `From<T>` where `T: AsRef<Logger> + AsRef<Database>`.
 
 Creates newtype wrappers with automatic trait implementations.
 
-```rust
-#[newtype]
-pub struct DatabaseLogger(Logger);
-```
+See the [`fundle` newtype example][__link3]
+for a runnable consumer example.
 
 Generates `Clone`, `From<T: AsRef<Logger>>`, `Deref`, and `DerefMut`.
 
@@ -63,3 +51,6 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
 </sub>
 
  [__link0]: https://docs.rs/fundle
+ [__link1]: https://docs.rs/fundle/latest/fundle/#bundle
+ [__link2]: https://docs.rs/fundle/latest/fundle/#dependencies
+ [__link3]: https://docs.rs/fundle/latest/fundle/#newtypes

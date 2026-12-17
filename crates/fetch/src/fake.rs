@@ -72,11 +72,18 @@ impl HttpClient {
     /// # Examples
     ///
     /// ```
+    /// # #[cfg(feature = "test-util")]
     /// # use std::time::Duration;
+    /// # #[cfg(feature = "test-util")]
     /// # use fetch::HttpClient;
-    /// # use http::StatusCode;
+    /// # #[cfg(feature = "test-util")]
     /// # use fetch::fake::FakeDeps;
-    /// async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// # #[cfg(feature = "test-util")]
+    /// # use http::StatusCode;
+    /// # #[cfg(not(feature = "test-util"))] fn main() {}
+    /// # #[cfg(feature = "test-util")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = HttpClient::builder_fake(StatusCode::NOT_FOUND, FakeDeps::default())
     ///     .connect_timeout(Duration::from_millis(100))
     ///     .insecure_allow_http()
@@ -118,9 +125,14 @@ impl HttpClient {
     /// # Examples
     ///
     /// ```
+    /// # #[cfg(feature = "test-util")]
     /// # use fetch::HttpClient;
+    /// # #[cfg(feature = "test-util")]
     /// # use http::StatusCode;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// # #[cfg(not(feature = "test-util"))] fn main() {}
+    /// # #[cfg(feature = "test-util")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// // Always return one status code.
     /// let client = HttpClient::new_fake(StatusCode::OK);
     ///

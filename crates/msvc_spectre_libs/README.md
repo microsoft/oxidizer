@@ -70,9 +70,7 @@ MSVC_SPECTRE_REQUIRED_LINK_ARGS_x86_64_pc_windows_msvc = "/CETCOMPAT"
 
 ```rust
 // src/main.rs -- unchanged; this crate needs no source-level use.
-fn main() {
-    println!("linked against the Spectre-mitigated CRT");
-}
+println!("linked against the Spectre-mitigated CRT");
 ```
 
 Building with `cargo build --target x86_64-pc-windows-msvc` then links the

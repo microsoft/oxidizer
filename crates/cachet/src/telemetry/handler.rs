@@ -46,18 +46,27 @@ pub struct CacheOperationEvent<'a> {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use cachet::telemetry::handler::{CacheEventHandler, CacheOperationEvent, CacheTierEvent};
 ///
 /// struct MyHandler;
 ///
 /// impl CacheEventHandler for MyHandler {
 ///     fn on_tier_event(&self, event: &CacheTierEvent<'_>) {
-///         println!("tier {} = {} ({}ns)", event.tier_name, event.outcome, event.duration.as_nanos());
+///         println!(
+///             "tier {} = {} ({}ns)",
+///             event.tier_name,
+///             event.outcome,
+///             event.duration.as_nanos()
+///         );
 ///     }
 ///
 ///     fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
-///         println!("op {} took {}ns", event.operation, event.duration.as_nanos());
+///         println!(
+///             "op {} took {}ns",
+///             event.operation,
+///             event.duration.as_nanos()
+///         );
 ///     }
 /// }
 /// ```

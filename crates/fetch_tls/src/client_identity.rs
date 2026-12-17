@@ -21,13 +21,14 @@ pub struct ClientIdentityError;
 ///
 /// # Example
 ///
-/// ```rust,no_run
+/// ```
 /// use fetch_tls::ClientIdentity;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let cert_pem = std::fs::read("client.pem")?;
-/// let key_pem = std::fs::read("client-key.pem")?;
-/// let identity = ClientIdentity::from_pem(&cert_pem, &key_pem)?;
+/// // The API permits an empty certificate chain with a synthetic PKCS#8 key.
+/// let cert_pem = b"";
+/// let key_pem = b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n";
+/// let identity = ClientIdentity::from_pem(cert_pem, key_pem)?;
 /// # let _ = identity;
 /// # Ok(())
 /// # }

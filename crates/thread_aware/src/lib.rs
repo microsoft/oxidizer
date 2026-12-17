@@ -117,11 +117,29 @@
 //! # fn main() {
 //! # #[cfg(feature = "derive")] {
 //! use thread_aware::ThreadAware;
+//! # #[derive(Debug, Clone)]
+//! # struct Scratch;
+//! # impl ThreadAware for Scratch {
+//! #     fn relocate(
+//! #         &mut self,
+//! #         _source: Option<&thread_aware::Thread>,
+//! #         _destination: &thread_aware::Thread,
+//! #     ) {}
+//! # }
+//! # #[derive(Debug, Clone)]
+//! # struct Dictionary;
+//! # impl ThreadAware for Dictionary {
+//! #     fn relocate(
+//! #         &mut self,
+//! #         _source: Option<&thread_aware::Thread>,
+//! #         _destination: &thread_aware::Thread,
+//! #     ) {}
+//! # }
 //!
 //! #[derive(Debug, Clone, ThreadAware)]
-//! struct Point {
-//!     x: i32,
-//!     y: i32,
+//! struct Encoder {
+//!     scratch: Scratch,
+//!     dictionary: Dictionary,
 //! }
 //! # }
 //! # }

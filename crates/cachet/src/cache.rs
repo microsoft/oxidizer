@@ -76,30 +76,38 @@ impl<K, V> Debug for Mergers<K, V> {
 ///
 /// ## Basic Cache
 ///
-/// ```no_run
+/// ```
 /// use cachet::{Cache, CacheEntry};
 /// use tick::Clock;
-/// # async {
 ///
+/// # #[cfg(not(feature = "memory"))]
+/// # fn main() {}
+/// # #[cfg(feature = "memory")]
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), cachet::Error> {
 /// let clock = Clock::new_tokio();
 /// let cache = Cache::builder::<String, i32>(clock).memory().build();
 ///
 /// cache.insert("key".to_string(), CacheEntry::new(42)).await?;
 /// let value = cache.get("key").await?;
-/// assert_eq!(*value.unwrap().value(), 42);
-/// # Ok::<(), cachet::Error>(())
-/// # };
+/// assert_eq!(value.as_ref().map(|entry| *entry.value()), Some(42));
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// ## Multi-Tier Cache
 ///
-/// ```no_run
+/// ```
 /// use std::time::Duration;
 ///
 /// use cachet::Cache;
 /// use tick::Clock;
-/// # async {
 ///
+/// # #[cfg(not(feature = "memory"))]
+/// # fn main() {}
+/// # #[cfg(feature = "memory")]
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// let clock = Clock::new_tokio();
 /// let l2 = Cache::builder::<String, String>(clock.clone()).memory();
 ///
@@ -108,7 +116,7 @@ impl<K, V> Debug for Mergers<K, V> {
 ///     .ttl(Duration::from_secs(60))
 ///     .fallback(l2)
 ///     .build();
-/// # };
+/// # }
 /// ```
 #[derive(Debug)]
 pub struct Cache<K, V> {
@@ -129,17 +137,23 @@ impl Cache<(), ()> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet::Cache;
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock)
     ///     .memory()
     ///     .ttl(Duration::from_secs(60))
     ///     .build();
+    /// # }
     /// ```
     #[must_use]
     pub fn builder<K, V>(clock: Clock) -> CacheBuilder<K, V> {
@@ -212,18 +226,22 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::{Cache, CacheEntry};
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), cachet::Error> {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
     /// let result = cache.get("missing").await?;
     /// assert!(result.is_none());
-    /// # Ok::<(), cachet::Error>(())
-    /// # };
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn get<Q>(&self, key: &Q) -> Result<Option<CacheEntry<V>>, Error>
     where
@@ -277,19 +295,23 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::{Cache, CacheEntry};
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), cachet::Error> {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
     /// cache.insert("key".to_string(), CacheEntry::new(42)).await?;
     /// cache.insert("key".to_string(), 42).await?; // also works
     ///
-    /// # Ok::<(), cachet::Error>(())
-    /// # };
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn insert(&self, key: K, entry: impl Into<CacheEntry<V>>) -> Result<InsertOutcome, Error> {
         let request_id = next_request_id();
@@ -468,18 +490,22 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), cachet::Error> {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
     /// let entry = cache.get_or_insert("key", || async { 42 }).await?;
     /// assert_eq!(*entry.value(), 42);
-    /// # Ok::<(), cachet::Error>(())
-    /// # };
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn get_or_insert<Q, Fut>(&self, key: &Q, f: impl FnOnce() -> Fut + Send) -> Result<CacheEntry<V>, Error>
     where
@@ -552,13 +578,17 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet::{Cache, CacheEntry};
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), cachet::Error> {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
@@ -570,8 +600,8 @@ where
     ///     })
     ///     .await?;
     /// assert_eq!(*entry.value(), 42);
-    /// # Ok::<(), cachet::Error>(())
-    /// # };
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn get_or_insert_with<Q, Fut>(&self, key: &Q, f: impl FnOnce() -> Fut + Send) -> Result<CacheEntry<V>, Error>
     where
@@ -631,13 +661,17 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet::{Cache, CacheEntry, Error};
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
@@ -649,7 +683,7 @@ where
     ///     })
     ///     .await;
     /// assert!(result.is_ok());
-    /// # };
+    /// # }
     /// ```
     pub async fn try_get_or_insert_with<Q, E, Fut>(&self, key: &Q, f: impl FnOnce() -> Fut + Send) -> Result<CacheEntry<V>, Error>
     where
@@ -718,11 +752,15 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::{Cache, Error};
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
@@ -730,7 +768,7 @@ where
     ///     .try_get_or_insert("key", || async { Ok::<_, std::io::Error>(42) })
     ///     .await;
     /// assert!(result.is_ok());
-    /// # };
+    /// # }
     /// ```
     pub async fn try_get_or_insert<Q, E, Fut>(&self, key: &Q, f: impl FnOnce() -> Fut + Send) -> Result<CacheEntry<V>, Error>
     where
@@ -805,11 +843,15 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::Cache;
     /// use tick::Clock;
-    /// # async {
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), cachet::Error> {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     ///
@@ -823,9 +865,9 @@ where
     /// let result = cache
     ///     .optionally_get_or_insert("key", || async { Some(42) })
     ///     .await?;
-    /// assert_eq!(*result.unwrap().value(), 42);
-    /// # Ok::<(), cachet::Error>(())
-    /// # };
+    /// assert_eq!(result.as_ref().map(|entry| *entry.value()), Some(42));
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn optionally_get_or_insert<Q, Fut>(&self, key: &Q, f: impl FnOnce() -> Fut + Send) -> Result<Option<CacheEntry<V>>, Error>
     where

@@ -17,11 +17,17 @@ use crate::{CacheEntry, CacheTier, Error, InsertOutcome, SizeError};
 ///
 /// # Examples
 ///
-/// ```ignore
-/// let dynamic = DynamicCache::new(some_tier);
+/// ```
+/// # fn main() {
+/// # #[cfg(feature = "test-util")] {
+/// use cachet_tier::{DynamicCache, MockCache};
+///
+/// let dynamic = DynamicCache::new(MockCache::<String, i32>::new());
 ///
 /// // DynamicCache is Clone
 /// let clone = dynamic.clone();
+/// # }
+/// # }
 /// ```
 pub struct DynamicCache<K, V>(Arc<DynCacheTier<'static, K, V>>);
 
