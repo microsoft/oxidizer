@@ -59,13 +59,7 @@ pub fn enrich_err(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// This allows using regular Rust doc comments with error types:
 ///
-/// ```ignore
-/// /// Documentation for MyError
-/// #[ohno::error]
-/// struct MyError;
-/// ```
-///
-/// See the main `ohno` crate documentation for detailed usage examples.
+/// See the runnable [`ohno` error example](https://docs.rs/ohno/latest/ohno/).
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[proc_macro_attribute]
 pub fn error(args: TokenStream, input: TokenStream) -> TokenStream {

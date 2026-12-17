@@ -154,26 +154,9 @@ mod rest {
    implementation in the generated transcoder:
 
 ```rust
-#[derive(Clone)]
-struct LibraryService;
-
-#[tonic::async_trait]
-impl library::library_server::Library for LibraryService {
-    async fn get_shelf(
-        &self,
-        request: tonic::Request<library::GetShelfRequest>,
-    ) -> Result<tonic::Response<library::Shelf>, tonic::Status> {
-        let shelf = request.into_inner().shelf;
-        Ok(tonic::Response::new(library::Shelf {
-            name: format!("shelves/{shelf}"),
-        }))
-    }
-}
-
-let bridge = library::__rest_over_grpc_bridge_Library::LibraryRestBridge::with_guard(LibraryService, authorize_rest_metadata);
-let transcoder = rest::Transcoder::new(bridge);
-let service = rest_over_grpc::serving::RestService::new(transcoder)
+let service = rest_over_grpc::serving::RestService::new(LibraryApi)
     .with_max_body_bytes(1 << 20);
+let _ = service;
 ```
 
 `authorize_rest_metadata` is an application-provided guard that checks the
@@ -186,6 +169,7 @@ The tonic bridge is emitted by default; call
 [`emit_tonic_bridge(false)`][__link21] when
 implementing the generated REST trait directly. See the [complete build
 script][__link22], [generated includes][__link23], and [tonic handler][__link24] for versions that compile.
+The full example includes generated gRPC service code and authorization.
 
 ## Examples
 
@@ -233,7 +217,7 @@ as an Axum fallback service.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb0gNZS9ZRZXUbzHkst6844QsbNSx6Zzh4_wobdFDeeMI0szthZIOCZ2xheWVyZWRmMC4zLjExgm5yZXN0X292ZXJfZ3JwY2UwLjMuM4NtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbqK5uxy-xTMAbU4po-thS7yQbAZJsKNFbswQbLGU09ORg9llhZIOCZ2xheWVyZWRmMC4zLjExgm5yZXN0X292ZXJfZ3JwY2UwLjMuM4NtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
  [__link0]: https://docs.rs/rest_over_grpc/0.3.3/rest_over_grpc/?search=handling::Status
  [__link1]: https://docs.rs/rest_over_grpc/0.3.3/rest_over_grpc/?search=serving::RestService::new
  [__link10]: https://docs.rs/rest_over_grpc/0.3.3/rest_over_grpc/?search=transcoding::Transcode::try_transcode

@@ -48,27 +48,7 @@ use proc_macro::TokenStream;
 ///
 /// # Example
 ///
-/// ```ignore
-/// use routerama::query::FromQuery;
-///
-/// #[derive(Debug, PartialEq, FromQuery)]
-/// #[query(rename_all = "camelCase", deny_unknown_fields)]
-/// struct Search<'q> {
-///     search_term: &'q str,
-///     #[query(alias = "limit")]
-///     max_results: Option<u32>,
-///     #[query(rename = "tag")]
-///     tags: Vec<String>,
-/// }
-///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let value = Search::from_query("searchTerm=rust&limit=10&tag=fast&tag=safe")?;
-/// assert_eq!(value.search_term, "rust");
-/// assert_eq!(value.max_results, Some(10));
-/// assert_eq!(value.tags, ["fast", "safe"]);
-/// # Ok(())
-/// # }
-/// ```
+/// See the [`routerama` query parsing example](https://docs.rs/routerama/latest/routerama/query/).
 ///
 /// [`Default::default`]: core::default::Default::default
 /// [`Option`]: core::option::Option
@@ -77,23 +57,12 @@ use proc_macro::TokenStream;
 /// The obsolete `repeated` marker is rejected because [`Vec`] alone expresses
 /// repeated parameters:
 ///
-/// ```compile_fail
-/// #[derive(routerama::query::FromQuery)]
-/// struct Unsupported {
-///     #[query(repeated)]
-///     values: Vec<String>,
-/// }
-/// ```
+/// See the [`routerama` query documentation](https://docs.rs/routerama/latest/routerama/query/)
+/// for the rejected form.
 ///
 /// Borrowing through distinct query lifetimes is rejected:
 ///
-/// ```compile_fail
-/// #[derive(routerama::query::FromQuery)]
-/// struct Unsupported<'a, 'b> {
-///     first: &'a str,
-///     second: &'b str,
-/// }
-/// ```
+/// The same page also shows why borrowed fields cannot use distinct query lifetimes.
 #[proc_macro_derive(FromQuery, attributes(query, serde))]
 pub fn derive_from_query(input: TokenStream) -> TokenStream {
     routerama_build::macro_impl::derive_from_query(input.into()).into()
@@ -132,29 +101,7 @@ pub fn derive_from_query(input: TokenStream) -> TokenStream {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use routerama::query::ToQuery;
-///
-/// #[derive(ToQuery)]
-/// #[query(rename_all = "camelCase")]
-/// struct Search<'q> {
-///     search_term: &'q str,
-///     #[query(rename = "tag")]
-///     tags: Vec<&'q str>,
-/// }
-///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let value = Search {
-///     search_term: "rust language",
-///     tags: vec!["fast", "safe"],
-/// };
-/// assert_eq!(
-///     value.to_query_string()?,
-///     "searchTerm=rust+language&tag=fast&tag=safe"
-/// );
-/// # Ok(())
-/// # }
-/// ```
+/// See the [`routerama` query encoding example](https://docs.rs/routerama/latest/routerama/query/).
 ///
 /// [`Option::None`]: core::option::Option::None
 /// [`Vec`]: std::vec::Vec

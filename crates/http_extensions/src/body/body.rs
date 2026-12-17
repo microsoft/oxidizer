@@ -142,7 +142,7 @@ impl Body for StreamingBody {
 /// Set it with [`HttpBodyOptions::timeout`].
 /// [`HttpBody::map`] keeps the timeout on the source frames supplied to the mapper.
 ///
-/// The following example writes a downloaded file to disk:
+/// The following example writes downloaded data to any [`std::io::Write`] sink:
 ///
 /// ```
 /// use futures::TryStreamExt; // Provides stream operations.

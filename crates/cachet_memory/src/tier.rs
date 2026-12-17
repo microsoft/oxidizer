@@ -47,21 +47,21 @@ fn configure_removal_listener<B>(builder: B, has_value_listener: bool, has_remov
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// use cachet_memory::InMemoryCache;
 /// use cachet_tier::{CacheEntry, CacheTier};
 ///
-/// # async {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # futures::executor::block_on(async {
 ///
 /// let cache = InMemoryCache::<String, i32>::new();
 ///
-/// cache
-///     .insert("key".to_string(), CacheEntry::new(42))
-///     .await
-///     .unwrap();
-/// let value = cache.get(&"key".to_string()).await.unwrap();
-/// assert_eq!(*value.unwrap().value(), 42);
-/// # };
+/// cache.insert("key".to_string(), CacheEntry::new(42)).await?;
+/// let value = cache.get(&"key".to_string()).await?;
+/// assert_eq!(value.as_ref().map(|entry| *entry.value()), Some(42));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # })
+/// # }
 /// ```
 #[derive(Debug, Clone, ThreadAware)]
 pub struct InMemoryCache<K, V, H = RandomState>
@@ -97,7 +97,7 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet_memory::InMemoryCache;
     ///
     /// let cache = InMemoryCache::<String, i32>::new();
@@ -114,7 +114,7 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet_memory::InMemoryCache;
     ///
     /// let cache = InMemoryCache::<String, i32>::with_max_capacity(1000);
@@ -131,16 +131,19 @@ where
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .max_capacity(1000)
     ///     .time_to_live(Duration::from_secs(300))
     ///     .time_to_idle(Duration::from_secs(60))
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     // #[gamma::skip(fn_value.default, reason = "InMemoryCacheBuilder::default calls InMemoryCacheBuilder::new")]

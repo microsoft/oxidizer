@@ -45,7 +45,7 @@ fn route_to_routerama(route: &Route) -> routerama_build::Route {
 /// associated function maps an HTTP method + path to the resolved RPC and its
 /// captured path variables:
 ///
-/// ```ignore
+/// ```text
 /// pub enum Route<'p> { /* one variant per RPC, capturing path variables */ }
 /// impl<'p> Route<'p> {
 ///     pub fn resolve<P: AsRef<str> + ?Sized>(method: impl AsRef<str>, path: &'p P)

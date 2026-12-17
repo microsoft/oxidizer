@@ -105,7 +105,7 @@ pub struct AllocationStats {
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// # #[cfg(all(feature = "private-test-util", feature = "std"))]
 /// # {
 /// use http_headers_simd::tracking::TrackingAllocator;

@@ -47,6 +47,7 @@ mitigated runtime, depend on [`msvc_spectre_libs`][__link2] instead.
 
 A build script is the adapter around [`plan::plan`][__link11]: it captures the
 environment, asks for a plan, and prints it.
+This example reads the process and Cargo build environment, so it is compile-only.
 
 ```rust
 // build.rs
@@ -113,7 +114,7 @@ assert_eq!(SpectreArch::from_target_arch("riscv64"), None);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/msvc_spectre_libs_build">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbC52U2RKb8ycb6eQqnl9haVYb52EFsO7a-swbt-X_H4uXCoJhZIGCd21zdmNfc3BlY3RyZV9saWJzX2J1aWxkZTAuMS41
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbSjtystgOnPobsbgV6gFZ1RYbz8PVcBWu5D8bD1VAddSFjaJhZIGCd21zdmNfc3BlY3RyZV9saWJzX2J1aWxkZTAuMS41
  [__link0]: https://docs.rs/msvc_spectre_libs
  [__link1]: https://docs.rs/msvc_spectre_libs
  [__link10]: https://docs.rs/msvc_spectre_libs_build/0.1.5/msvc_spectre_libs_build/flags/index.html

@@ -249,7 +249,7 @@ impl HttpClientBuilder {
     ///
     /// # Example
     ///
-    /// ```rust,no_run
+    /// ```rust
     /// # #[cfg(feature = "rustls")]
     /// # {
     /// # use fetch::tls::TlsOptions;

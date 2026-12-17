@@ -60,6 +60,77 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! `FromQuery` supports field renaming, aliases, and repeated values:
+//!
+//! ```
+//! use routerama::query::FromQuery;
+//!
+//! #[derive(Debug, PartialEq, FromQuery)]
+//! #[query(rename_all = "camelCase", deny_unknown_fields)]
+//! struct Search<'q> {
+//!     search_term: &'q str,
+//!     #[query(alias = "limit")]
+//!     max_results: Option<u32>,
+//!     #[query(rename = "tag")]
+//!     tags: Vec<String>,
+//! }
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let value = Search::from_query("searchTerm=rust&limit=10&tag=fast&tag=safe")?;
+//! assert_eq!(value.search_term, "rust");
+//! assert_eq!(value.max_results, Some(10));
+//! assert_eq!(value.tags, ["fast", "safe"]);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! `ToQuery` writes fields in declaration order:
+//!
+//! ```
+//! use routerama::query::ToQuery;
+//!
+//! #[derive(ToQuery)]
+//! #[query(rename_all = "camelCase")]
+//! struct Search<'q> {
+//!     search_term: &'q str,
+//!     #[query(rename = "tag")]
+//!     tags: Vec<&'q str>,
+//! }
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let value = Search {
+//!     search_term: "rust language",
+//!     tags: vec!["fast", "safe"],
+//! };
+//! assert_eq!(
+//!     value.to_query_string()?,
+//!     "searchTerm=rust+language&tag=fast&tag=safe"
+//! );
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The obsolete `repeated` marker is rejected because a vector already represents a
+//! repeated parameter:
+//!
+//! ```compile_fail
+//! #[derive(routerama::query::FromQuery)]
+//! struct Unsupported {
+//!     #[query(repeated)]
+//!     values: Vec<String>,
+//! }
+//! ```
+//!
+//! Borrowed fields must use one query lifetime:
+//!
+//! ```compile_fail
+//! #[derive(routerama::query::FromQuery)]
+//! struct Unsupported<'a, 'b> {
+//!     first: &'a str,
+//!     second: &'b str,
+//! }
+//! ```
 
 mod decode_fields;
 mod decoded;
