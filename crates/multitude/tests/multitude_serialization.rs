@@ -8,6 +8,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use allocator_api2::alloc::Allocator;
 use multitude::de::{
     DeserializationLimits, DeserializationResource, DeserializeIn, DeserializeInSeed, Entry, JsonEachError, JsonError, Number, Value,
 };
@@ -17,6 +18,8 @@ use serde::de::value::{
     BoolDeserializer, BorrowedBytesDeserializer, BytesDeserializer, Error as ValueError, MapDeserializer, SeqDeserializer, UnitDeserializer,
 };
 use serde::de::{DeserializeSeed as _, Deserializer, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
+
+mod common;
 
 extern crate multitude as renamed_multitude;
 
@@ -67,7 +70,7 @@ impl Drop for ArrayDropSpy {
 
 impl<'de, A> DeserializeIn<'de, A> for ArrayDropSpy
 where
-    A: allocator_api2::alloc::Allocator + Clone,
+    A: Allocator + Clone,
 {
     fn deserialize_in<D>(_: &Arena<A>, deserializer: D) -> Result<Self, D::Error>
     where
@@ -165,7 +168,7 @@ where
 
 fn deserialize_adjusted<'de, A, D>(arena: &Arena<A>, deserializer: D) -> Result<u64, D::Error>
 where
-    A: allocator_api2::alloc::Allocator + Clone,
+    A: Allocator + Clone,
     D: Deserializer<'de>,
 {
     u64::deserialize_in(arena, deserializer).map(|value| value + 10)
@@ -444,6 +447,34 @@ fn deserialize_externally_tagged_enum() {
         }
         _ => panic!("expected progress"),
     }
+}
+
+#[test]
+fn skipped_single_field_variant_uses_serde_unit_payload() {
+    const DEFAULT_SKIPPED: u64 = 37;
+
+    const fn skipped_default() -> u64 {
+        DEFAULT_SKIPPED
+    }
+
+    #[derive(Debug, DeserializeIn, PartialEq, serde::Deserialize, serde::Serialize)]
+    enum SkippedNewtype {
+        Skipped(#[serde(skip, default = "skipped_default")] u64),
+        Active(u64),
+    }
+
+    let encoded = serde_json::to_string(&SkippedNewtype::Skipped(9)).unwrap();
+    assert_eq!(encoded, r#""Skipped""#);
+    assert_eq!(
+        serde_json::from_str::<SkippedNewtype>(&encoded).unwrap(),
+        SkippedNewtype::Skipped(DEFAULT_SKIPPED)
+    );
+
+    let arena = Arena::new();
+    assert_eq!(
+        arena.deserialize_json::<SkippedNewtype, _>(&encoded).unwrap(),
+        SkippedNewtype::Skipped(DEFAULT_SKIPPED)
+    );
 }
 
 #[test]
@@ -1294,6 +1325,21 @@ fn json_convenience_apis_reject_trailing_input() {
     let exceeded = result.unwrap_err().limit_exceeded().unwrap();
     assert_eq!(exceeded.resource(), DeserializationResource::StringLength);
     assert_eq!(exceeded.limit(), 4);
+}
+
+#[cfg(feature = "serde_json")]
+#[test]
+fn arena_bump_json_apis_reject_trailing_input_before_root_allocation() {
+    let arena = Arena::new_in(common::FailingAllocator::new(0));
+
+    let error = arena.deserialize_json_alloc::<u64, _>("42 false").unwrap_err();
+    assert!(error.to_string().contains("trailing characters"));
+
+    let error = arena
+        .deserialize_json_alloc_with_limits::<u64, _>("42 false", DeserializationLimits::unlimited())
+        .unwrap_err();
+    assert!(!error.is_limit_exceeded());
+    assert!(error.as_json_error().to_string().contains("trailing characters"));
 }
 
 #[test]

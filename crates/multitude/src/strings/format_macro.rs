@@ -28,7 +28,7 @@ macro_rules! __multitude_format {
             &mut __multitude_buf,
             ::core::format_args!($($arg)*),
         )
-        .expect("a formatting trait implementation returned an error");
+        .expect("arena-backed formatting failed because buffer growth or a formatter returned an error");
         __multitude_buf
     }};
 }

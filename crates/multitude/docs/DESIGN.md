@@ -58,7 +58,7 @@ ownership, escape capability, and what bookkeeping they pay:
 
 | Handle | Ownership | Can outlive arena | Shared strong count | Cross-thread |
 |---|---|---|---|---|
-| `Alloc<'a, T>` | unique, `&mut` | no (bound to `&arena`) | none | move only |
+| `Alloc<'a, T>` | unique, `&mut` | no (bound to `&arena`) | none | shared borrow when `T: Sync` |
 | `Box<T>` | unique, `&mut` | yes | none | move only |
 | `Rc<T>` | shared (`Clone`) | yes | non-atomic `u32` | no (`!Send`) |
 | `Arc<T>` | shared (`Clone`) | yes | atomic `u32` | yes (`T: Send+Sync`) |
@@ -66,10 +66,12 @@ ownership, escape capability, and what bookkeeping they pay:
 The key distinction that drives the whole chunk-lifecycle design is
 **whether an owner family retains its chunk independently**:
 
-- `Arc`/`Rc`/`Box` each take exactly **one** refcount on their hosting
-  chunk at allocation. Because the chunk is kept alive by that count, the
-  handle may escape the arena, and the chunk may reclaim early once its
-  last handle drops.
+- Each independent `Arc`/`Rc` allocation takes exactly **one** refcount on
+  its hosting chunk. Cloning an `Arc` or `Rc` increments only that value's
+  strong count; it does not acquire another chunk reference. Each `Box`
+  allocation takes its own chunk reference. Because the chunk is kept alive
+  by the outstanding allocation references, the handles may escape the arena,
+  and the chunk may reclaim early once its last owner drops.
 - `Alloc<T>` carries **no** refcount. Its lifetime is tied to `&Arena` by
   the borrow checker, and the arena is responsible for keeping the
   backing storage alive for that borrow. This is the cheapest style —
@@ -116,10 +118,13 @@ such a surface could allow an ordinary shared owner to escape before the
 initialized `T` became pinned. Callers instead construct the complete
 value through a fresh pinned constructor.
 
-Closure-based constructors do not provide emplacement. The closure
+Value-returning closure constructors do not provide emplacement. The closure
 produces an ordinary value, which is then moved into its final allocation
-before the owner is pinned. It therefore cannot create references to the
-eventual allocation while the closure is running.
+before the owner is pinned. The pointer-initializing DST constructors instead
+write directly into final allocation storage. If such an initializer unwinds,
+its caller remains responsible for cleaning up any contents it initialized
+before the panic. Neither form lets a value-returning closure create
+references to the eventual allocation while that closure is running.
 
 This use of Rust `Pin` is separate from the document's term **pinned
 chunk**. A pinned chunk is one retained by the arena until reset because
@@ -298,9 +303,9 @@ reclaims with its handle.
 
 ## Reference counting without hot-path atomics
 
-Naively, every smart-pointer allocation would bump the chunk's atomic
-refcount — an atomic on the hot path. `multitude` avoids this with a
-**pre-credited surplus** scheme:
+For the thread-shareable `Arena`, naively, every smart-pointer allocation would
+bump the chunk's atomic refcount — an atomic on the hot path. `multitude`
+avoids this with a **pre-credited surplus** scheme:
 
 1. When a chunk becomes current, its atomic count is pre-credited with a
    large surplus (2³⁰).
@@ -316,10 +321,11 @@ reconciliation.
 
 There are then **two** independent counts in play:
 
-- **The chunk refcount** (atomic) tracks how many *families* of handles
-  keep the chunk alive. The entire `Arc`/`Rc`/`Box` family for one value
-  takes exactly **one** chunk refcount at allocation and releases it when
-  the last member drops.
+- **The `Arena` chunk refcount** (atomic) tracks how many *families* of handles
+  keep the chunk alive. One independent `Arc` or `Rc` allocation and one
+  `Box` allocation each take one chunk refcount. Every clone within an
+  `Arc` or `Rc` family shares that allocation's single chunk refcount and
+  releases it only when the value's last strong owner drops.
 - **The shared strong count** tracks clones of a single shared value.
   `Arc::clone`/`Rc::clone` bump *only* this count (a relaxed atomic
   increment for `Arc`, a plain non-atomic increment for `Rc`); they never

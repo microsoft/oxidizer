@@ -6,6 +6,7 @@
 //! Context retrieval during provider callbacks.
 
 use std::cell::RefCell;
+use std::convert::Infallible;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
@@ -35,7 +36,7 @@ impl ThreadAware for TestContext {
 impl TestContext {
     fn retrieve_again(&self) {
         let host = HOST.with_borrow(|host| Rc::clone(host.as_ref().unwrap()));
-        let error = host.context::<Self>(self.clone()).err().unwrap();
+        let error = host.context::<Self, Infallible>(|| Ok(self.clone())).err().unwrap();
         self.errors.lock().unwrap().push(error.to_string());
     }
 }
@@ -84,11 +85,11 @@ fn exercise_retrieval(during_initialization: bool) -> Vec<String> {
         errors: Arc::clone(&errors),
     };
 
-    host.context::<TestContext>(context.clone()).unwrap();
+    host.context::<TestContext, Infallible>(|| Ok(context.clone())).unwrap();
     if !during_initialization {
         host.execute_cycle(Duration::ZERO).unwrap();
     }
-    host.context::<TestContext>(context).unwrap();
+    host.context::<TestContext, Infallible>(|| Ok(context)).unwrap();
     HOST.with_borrow_mut(Option::take);
     errors.lock().unwrap().clone()
 }

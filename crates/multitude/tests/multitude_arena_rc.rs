@@ -5,7 +5,10 @@
 
 #![allow(clippy::clone_on_ref_ptr, reason = "tests prefer concise method-call form")]
 #![allow(clippy::std_instead_of_core, reason = "tests use std")]
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "these tests require fixture setup and checked operations to succeed; unexpected failures fail the test"
+)]
 #![allow(clippy::redundant_clone, reason = "tests exercise clone/drop refcounting explicitly")]
 #![allow(clippy::cast_possible_truncation, reason = "test data is small")]
 #![allow(clippy::multiple_unsafe_ops_per_block, reason = "test code groups related unsafe ops")]
@@ -17,6 +20,8 @@ use core::pin::Pin;
 use std::rc::Rc as StdRc;
 
 use multitude::{Arena, Rc};
+
+fn assert_unpin<T: Unpin>() {}
 
 #[test]
 fn alloc_rc_value_and_clone() {
@@ -156,22 +161,25 @@ fn rc_slice_with_drop_elements() {
 }
 
 #[test]
-fn rc_uninit_assume_init() {
+fn rc_uninit_scalar_assume_init() {
     let arena = Arena::new();
-    let u = arena.alloc_zeroed_rc::<u32>();
+    let value = arena.alloc_zeroed_rc::<u32>();
     // SAFETY: zeroed bytes are a valid `u32` (0).
-    let r: Rc<u32> = unsafe { u.assume_init() };
-    assert_eq!(*r, 0);
-
-    // Slice zeroed -> assume_init.
-    let s = arena.alloc_zeroed_slice_rc::<u16>(4);
-    // SAFETY: zeroed bytes are valid `u16`s.
-    let s: Rc<[u16]> = unsafe { s.assume_init() };
-    assert_eq!(&*s, &[0, 0, 0, 0]);
+    let value: Rc<u32> = unsafe { value.assume_init() };
+    assert_eq!(*value, 0);
 }
 
 #[test]
-fn rc_from_vec_and_string() {
+fn rc_uninit_slice_assume_init() {
+    let arena = Arena::new();
+    let value = arena.alloc_zeroed_slice_rc::<u16>(4);
+    // SAFETY: zeroed bytes are valid `u16`s.
+    let value: Rc<[u16]> = unsafe { value.assume_init() };
+    assert_eq!(&*value, &[0, 0, 0, 0]);
+}
+
+#[test]
+fn rc_from_vec() {
     let arena = Arena::new();
     let v = arena.alloc_vec_with_capacity::<u32>(3);
     let mut v = v;
@@ -180,13 +188,16 @@ fn rc_from_vec_and_string() {
     v.push(3);
     let rc: Rc<[u32]> = Rc::from(v);
     assert_eq!(&*rc, &[1, 2, 3]);
+}
 
+#[test]
+fn rc_from_string_and_unit_slice_conversion() {
+    let arena = Arena::new();
     let mut s = arena.alloc_string();
     s.push_str("hello rc");
     let rs: Rc<str> = Rc::from(s);
     assert_eq!(&*rs, "hello rc");
 
-    // Rc<str> -> Rc<[u8]> retag
     let bytes: Rc<[u8]> = Rc::from(rs);
     assert_eq!(&*bytes, b"hello rc");
 }
@@ -232,34 +243,41 @@ fn rc_from_vec_then_clone_and_drop() {
     drop(c2);
 }
 
-// Exercises `Rc` allocation variants, conversions, and trait implementations.
 #[test]
-fn rc_remaining_surface_coverage() {
-    // value: try_alloc_rc, pin family
+fn rc_fallible_and_pin_allocation_variants() {
     let arena = Arena::new();
     assert_eq!(*arena.try_alloc_rc(1_u32).unwrap(), 1);
     assert_eq!(*arena.alloc_rc_pin(2_u32), 2);
     assert_eq!(*arena.try_alloc_rc_pin(3_u32).unwrap(), 3);
     assert_eq!(*arena.alloc_rc_pin_with(|| 4_u32), 4);
     assert_eq!(*arena.try_alloc_rc_pin_with(|| 5_u32).unwrap(), 5);
+}
 
-    // slice: try_ + fill_with_rc_pin family
+#[test]
+fn rc_fallible_and_pinned_slice_variants() {
+    let arena = Arena::new();
     assert_eq!(&*arena.try_alloc_slice_copy_rc([1_u8, 2]).unwrap(), &[1, 2]);
     assert_eq!(&*arena.try_alloc_slice_clone_rc(std::vec![3_u16, 4]).unwrap(), &[3, 4]);
     assert_eq!(&*arena.try_alloc_slice_fill_with_rc::<u8, _>(2, |i| i as u8).unwrap(), &[0, 1]);
     assert_eq!(&*arena.try_alloc_slice_fill_iter_rc(0..2_u8).unwrap(), &[0, 1]);
     let _: Pin<Rc<[u32]>> = arena.alloc_slice_fill_with_rc_pin::<u32, _>(2, |_| 9);
     let _: Pin<Rc<[u32]>> = arena.try_alloc_slice_fill_with_rc_pin::<u32, _>(2, |_| 9).unwrap();
+}
 
-    // str: try_, PartialEq, From<Rc<str>> for Rc<[u8]>
+#[test]
+fn rc_string_comparisons_and_unit_slice_conversion() {
+    let arena = Arena::new();
     let s = arena.try_alloc_str_rc("hi").unwrap();
     assert_eq!(s, *"hi");
     assert_eq!(s, "hi");
     assert_ne!(s, *"bye");
     assert_ne!(s, "bye");
     let _: Rc<[u8]> = Rc::from(s);
+}
 
-    // uninit/zeroed value + slice, try_
+#[test]
+fn rc_uninitialized_allocation_variants() {
+    let arena = Arena::new();
     let _ = arena.alloc_uninit_rc::<u32>();
     let _ = arena.try_alloc_uninit_rc::<u32>().unwrap();
     let _ = arena.alloc_zeroed_rc::<u32>();
@@ -273,15 +291,22 @@ fn rc_remaining_surface_coverage() {
     // SAFETY: zeroed bytes are valid u8s.
     let zs: Rc<[u8]> = unsafe { zs.assume_init() };
     assert_eq!(&*zs, &[0, 0, 0]);
-    // String -> Rc<str>
+}
+
+#[test]
+fn string_into_rc_variants() {
+    let arena = Arena::new();
     let mut st = arena.alloc_string();
     st.push_str("abc");
     assert_eq!(&*st.into_rc_str(), "abc");
     let mut st = arena.alloc_string();
     st.push_str("def");
     assert_eq!(&*st.try_into_rc_str().unwrap(), "def");
+}
 
-    // Vec -> Rc (try_into_rc_slice)
+#[test]
+fn vec_into_rc_variants() {
+    let arena = Arena::new();
     let mut v = arena.alloc_vec_with_capacity::<u32>(2);
     v.push(7);
     v.push(8);
@@ -299,6 +324,15 @@ fn rc_remaining_surface_coverage() {
     tv2.extend(0..6);
     let tail2 = tv2.split_off(2);
     assert_eq!(&*tail2.into_rc_slice(), &[2, 3, 4, 5]);
+}
+
+#[test]
+fn rc_unpin_is_independent_of_payload() {
+    struct Pinned {
+        _pin: core::marker::PhantomPinned,
+    }
+
+    assert_unpin::<Rc<Pinned>>();
 }
 
 #[cfg(feature = "serde")]
@@ -322,8 +356,8 @@ fn rc_utf16_coverage() {
     let _ = arena.try_alloc_utf16_str_rc_from_str("hello").unwrap();
     assert_eq!(r.as_widestring_utf16_str(), w);
     // From<Rc<Utf16Str>> for Rc<[u16]>
-    let units: Rc<[u16]> = Rc::from(r);
-    assert_eq!(units.len(), w.len());
+    let r: Rc<[u16]> = Rc::from(r);
+    assert_eq!(r.len(), w.len());
 
     // Utf16String -> Rc<Utf16Str>
     let mut us = arena.alloc_utf16_string();
@@ -345,24 +379,30 @@ fn rc_dst_coverage() {
     use core::alloc::Layout;
 
     let arena = Arena::new();
-    // slice DST via alloc_dst_rc
-    let layout = Layout::array::<u32>(3).unwrap();
-    // SAFETY: layout/metadata/init describe a valid [u32; 3].
+    // Each initializer uses this shared length, so layout, metadata, and
+    // initialized storage always describe the same complete slice.
+    let len = 3;
+    let layout = Layout::array::<u32>(len).unwrap();
+    // SAFETY: layout and metadata both describe len elements; the closure
+    // initializes every element in that payload.
     let r: Rc<[u32]> = unsafe {
-        arena.alloc_dst_rc::<[u32]>(layout, 3, |p: *mut [u32]| {
+        arena.alloc_dst_rc::<[u32]>(layout, len, |p: *mut [u32]| {
             let base = p.cast::<u32>();
-            for i in 0..3 {
+            for i in 0..len {
                 base.add(i).write(i as u32 + 1);
             }
         })
     };
     assert_eq!(&*r, &[1, 2, 3]);
-    // SAFETY: as above.
-    let _ = unsafe { arena.try_alloc_dst_rc::<[u32]>(layout, 3, |p| p.cast::<u32>().write_bytes(0, 3)) }.unwrap();
-    // SAFETY: as above.
-    let _ = unsafe { arena.alloc_dst_rc_pin::<[u32]>(layout, 3, |p| p.cast::<u32>().write_bytes(0, 3)) };
-    // SAFETY: as above.
-    let _ = unsafe { arena.try_alloc_dst_rc_pin::<[u32]>(layout, 3, |p| p.cast::<u32>().write_bytes(0, 3)) }.unwrap();
+    // SAFETY: layout and metadata both use len; the initializer writes the
+    // complete payload.
+    _ = unsafe { arena.try_alloc_dst_rc::<[u32]>(layout, len, |p| p.cast::<u32>().write_bytes(0, len)) }.unwrap();
+    // SAFETY: layout and metadata both use len; the initializer writes the
+    // complete payload.
+    _ = unsafe { arena.alloc_dst_rc_pin::<[u32]>(layout, len, |p| p.cast::<u32>().write_bytes(0, len)) };
+    // SAFETY: layout and metadata both use len; the initializer writes the
+    // complete payload.
+    _ = unsafe { arena.try_alloc_dst_rc_pin::<[u32]>(layout, len, |p| p.cast::<u32>().write_bytes(0, len)) }.unwrap();
 }
 
 #[cfg(feature = "bytemuck")]

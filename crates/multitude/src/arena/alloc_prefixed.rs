@@ -5,31 +5,28 @@
 //!
 //! `Box` allocations use `[unaligned usize length][T payload]`. `Arc` and `Rc`
 //! place their shared strong count before that:
-//! `[strong count][padding][unaligned usize length][T payload]`. All variants
-//! require `align_of::<T>() <= align_of::<usize>()`.
+//! `[strong count][padding][unaligned usize length][T payload]`. The `Box`
+//! layout requires `align_of::<T>() <= align_of::<usize>()`. Strong-counted
+//! layouts add padding for every payload alignment accepted by the arena.
 
 use core::mem;
 use core::ptr::{self, NonNull};
 
 use allocator_api2::alloc::Allocator;
 
-use super::Arena;
-use super::alloc_value::acquire_chunk_ref;
-use crate::AllocError;
-use crate::internal::chunk_ref::ChunkRef;
+use crate::arena::reserve::SmartReservation;
 use crate::internal::thin_dst::{self, Strong};
 use crate::internal::uninit::copy_bytes_nonoverlapping;
+use crate::{AllocError, Arena};
 
-/// Byte size of the inline element-count prefix written immediately
-/// before every prefixed-shared payload.
+/// Byte size of the inline element-count prefix.
 pub(in crate::arena) const PREFIX_BYTES: usize = mem::size_of::<usize>();
 
-/// Worst-case byte budget for a thin-pointer smart-slice allocation of
-/// `len` elements of type `T` (used by [`Arc<[T]>`](crate::Arc) /
-/// [`Box<[T]>`](crate::Box) refill hints).
+/// Budgets a length-prefixed [`Box<[T]>`](crate::Box) allocation.
 ///
-/// Includes the length prefix + payload alignment slack + payload
-/// bytes. Saturates at `usize::MAX` on overflow.
+/// The budget includes the length prefix, payload alignment slack, and payload
+/// bytes. Use `worst_case_strong_slice_payload` for strong-counted `Arc<[T]>`
+/// and `Rc<[T]>` allocations. It saturates at `usize::MAX` on overflow.
 #[inline]
 pub(in crate::arena) fn worst_case_thin_slice_payload<T>(len: usize) -> usize {
     let elem_size = mem::size_of::<T>();
@@ -46,8 +43,8 @@ pub(in crate::arena) fn worst_case_thin_slice_payload<T>(len: usize) -> usize {
 impl<A: Allocator + Clone> Arena<A> {
     /// Byte-specialized length-prefixed allocation for `Box<str>`.
     ///
-    /// The reservation is always nonzero (`PREFIX_BYTES + max(len, 1)`), so
-    /// this can bypass generic alignment and ZST probes.
+    /// The one-byte payload floor keeps the returned payload address inside the
+    /// chunk for empty strings, which header recovery requires.
     #[inline(always)]
     pub(in crate::arena) fn impl_alloc_prefixed_shared_bytes(&self, src: &[u8]) -> Result<NonNull<u8>, AllocError> {
         let payload_bytes = src.len().max(1);
@@ -55,33 +52,34 @@ impl<A: Allocator + Clone> Arena<A> {
         let total = PREFIX_BYTES.checked_add(payload_bytes).ok_or(AllocError::CAPACITY_OVERFLOW)?;
         loop {
             if let Some((uninit, chunk_ptr)) = self.current().try_alloc_bytes_with_chunk(total) {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-                let (base, _) = uninit.into_raw_buffer();
-                let payload = write_prefixed_payload::<u8>(base, src);
-                let _ = chunk_ref.forget();
+                let reservation = SmartReservation::from_current(uninit, self, chunk_ptr);
+                let payload = reservation.init_with(|uninit| {
+                    let (base, _) = uninit.into_raw_buffer();
+                    write_prefixed_payload::<u8>(base, src)
+                });
                 return Ok(payload);
             }
             if self.is_oversized(total) {
-                return self.alloc_oversized_shared_with(total, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
                     let ticket = mutator
                         .try_alloc_bytes(total)
                         .expect("dedicated oversized chunk sized to fit prefixed byte payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
-                    let (base, _) = ticket.into_raw_buffer();
-                    let payload = write_prefixed_payload::<u8>(base, src);
-                    let _ = chunk_ref.forget();
-                    payload
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    reservation.init_with(|ticket| {
+                        let (base, _) = ticket.into_raw_buffer();
+                        write_prefixed_payload::<u8>(base, src)
+                    })
                 });
             }
             self.refill(total)?;
         }
     }
 
-    /// Reserves `PREFIX_BYTES + max(src.len() * size_of::<T>(),
-    /// align_of::<T>())` bytes in the current chunk, writes the
-    /// length prefix (unaligned) and the payload, bumps the chunk's
-    /// strong refcount by one for the new smart pointer, and returns a
-    /// thin `NonNull<T>` to the first payload element.
+    /// Copies a slice into a length-prefixed smart-pointer reservation.
+    ///
+    /// The helper writes the prefix and payload, takes the chunk reference for
+    /// the new smart pointer, and returns a pointer to the first payload
+    /// element.
     ///
     /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
     /// module docs.
@@ -112,21 +110,17 @@ impl<A: Allocator + Clone> Arena<A> {
             // payload (at offset PREFIX_BYTES, a multiple of any align
             // ≤ usize's) ends up naturally aligned for `T` reads/writes.
             if let Some((uninit, chunk_ptr)) = self.current().try_alloc_with_chunk(total, elem_align) {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-                let payload = write_prefixed_payload::<T>(uninit.as_non_null(), src);
-                // Hand the +1 over to the caller's smart pointer.
-                let _ = chunk_ref.forget();
+                let reservation = SmartReservation::from_current(uninit, self, chunk_ptr);
+                let payload = reservation.init_with(|uninit| write_prefixed_payload::<T>(uninit.as_non_null(), src));
                 return Ok(payload);
             }
             if self.is_oversized(total) {
-                return self.alloc_oversized_shared_with(total, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(total, |mutator, _chunk_ptr| {
                     let (base, _chunk_unused) = mutator
                         .try_alloc_with_chunk(total, elem_align)
                         .expect("dedicated oversized chunk sized to fit prefixed payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
-                    let payload = write_prefixed_payload::<T>(base.as_non_null(), src);
-                    let _ = chunk_ref.forget();
-                    payload
+                    let reservation = SmartReservation::from_oversized(base, mutator);
+                    reservation.init_with(|base| write_prefixed_payload::<T>(base.as_non_null(), src))
                 });
             }
             self.refill(total)?;
@@ -137,33 +131,25 @@ impl<A: Allocator + Clone> Arena<A> {
 impl<A: Allocator + Clone> Arena<A> {
     /// Allocates a strong-counted, length-prefixed payload.
     ///
-    /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
-    /// module docs.
+    /// The caller must reject alignments at or above the arena's smart-pointer
+    /// alignment cap.
     #[inline(always)]
-    pub(in crate::arena) fn impl_alloc_prefixed_shared_arc<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
-        const {
-            assert!(
-                mem::align_of::<T>() <= mem::align_of::<usize>(),
-                "impl_alloc_prefixed_shared_arc: T's align must not exceed usize's align",
-            );
-        }
+    pub(in crate::arena) fn alloc_strong_prefixed_copy<S: Strong, T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
         let len = src.len();
         // `src` is a live `&[T]`, so `size_of_val(src)` is a valid usize.
         let payload_bytes = mem::size_of_val(src);
         // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
-        if let Some((uninit, chunk_ptr)) = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) } {
-            let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-            let slice_ptr = uninit.init_copy_from_slice_ptr(src);
-            let _ = chunk_ref.forget();
+        if let Some(reservation) = unsafe { self.try_reserve_strong_prefixed_slice_with_size::<S, T>(len, payload_bytes) } {
+            let slice_ptr = reservation.init_with(|ticket| ticket.init_copy_from_slice_ptr(src));
             return Ok(slice_ptr.cast::<T>());
         }
-        self.alloc_prefixed_shared_arc_refill::<S, T>(src, len, payload_bytes)
+        self.alloc_strong_prefixed_copy_refill::<S, T>(src, len, payload_bytes)
     }
 
-    /// Refill path for [`Self::impl_alloc_prefixed_shared_arc`].
+    /// Refill path for [`Self::alloc_strong_prefixed_copy`].
     #[cold]
     #[inline(never)]
-    fn alloc_prefixed_shared_arc_refill<S: Strong, T: Copy>(
+    fn alloc_strong_prefixed_copy_refill<S: Strong, T: Copy>(
         &self,
         src: &[T],
         len: usize,
@@ -172,21 +158,18 @@ impl<A: Allocator + Clone> Arena<A> {
         let bytes_needed = worst_case_strong_slice_payload::<S, T>(len);
         loop {
             // SAFETY: `payload_bytes == size_of_val(src) == size_of::<T>() * len`.
-            let reserved = unsafe { self.try_reserve_arc_slice_with_size::<S, T>(len, payload_bytes) };
-            if let Some((uninit, chunk_ptr)) = reserved {
-                let chunk_ref: ChunkRef<A> = self.acquire_current_chunk_ref(chunk_ptr);
-                let slice_ptr = uninit.init_copy_from_slice_ptr(src);
-                let _ = chunk_ref.forget();
+            let reserved = unsafe { self.try_reserve_strong_prefixed_slice_with_size::<S, T>(len, payload_bytes) };
+            if let Some(reservation) = reserved {
+                let slice_ptr = reservation.init_with(|ticket| ticket.init_copy_from_slice_ptr(src));
                 return Ok(slice_ptr.cast::<T>());
             }
             if self.is_oversized(bytes_needed) {
-                return self.alloc_oversized_shared_with(bytes_needed, |mutator, chunk_ptr| {
+                return self.alloc_oversized_shared_with(bytes_needed, |mutator, _chunk_ptr| {
                     let (ticket, _chunk) = mutator
-                        .try_alloc_arc_slice::<S, T>(len)
-                        .expect("dedicated oversized chunk sized to fit prefixed Arc payload");
-                    let chunk_ref: ChunkRef<A> = acquire_chunk_ref::<A>(chunk_ptr);
-                    let slice_ptr = ticket.init_copy_from_slice_ptr(src);
-                    let _ = chunk_ref.forget();
+                        .try_alloc_strong_prefixed_slice::<S, T>(len)
+                        .expect("dedicated oversized chunk sized to fit strong-prefixed payload");
+                    let reservation = SmartReservation::from_oversized(ticket, mutator);
+                    let slice_ptr = reservation.init_with(|ticket| ticket.init_copy_from_slice_ptr(src));
                     slice_ptr.cast::<T>()
                 });
             }
@@ -195,18 +178,23 @@ impl<A: Allocator + Clone> Arena<A> {
     }
 }
 
-/// Worst-case byte budget for a strong-prefixed smart-pointer slice/prefixed
-/// payload of `len` elements, parameterized by the strong-count policy `S`
-/// ([`AtomicStrong`](thin_dst::AtomicStrong) for [`Arc`](crate::Arc),
-/// [`LocalStrong`](thin_dst::LocalStrong) for [`Rc`](crate::Rc)): shared
-/// strong count + slice-length prefix + payload + front alignment slack
-/// (`S::block_align`). Shared by the `Arc`/`Rc` `[T]`, `str`, and `Utf16Str`
-/// allocation paths (and the growable-buffer freeze prefix, which budgets for
-/// the `Arc` layout as the superset). Using `S::block_align` keeps the hint
-/// tight for `Rc`'s sub-4-byte alignments instead of over-budgeting at the
-/// `Arc` 4-byte strong-count floor.
+/// Budgets a strong-counted, length-prefixed slice allocation.
+///
+/// The budget covers the strong count, slice metadata, payload, and front
+/// alignment slack. It serves `Arc`/`Rc` slices, `str`, and the growable-buffer
+/// freeze prefix.
+#[cfg_attr(
+    any(test, feature = "utf16"),
+    doc = "The [`Utf16Str`](crate::strings::Utf16Str) allocator uses this budget when the `utf16` feature is enabled."
+)]
+#[cfg_attr(
+    not(any(test, feature = "utf16")),
+    doc = "The `Utf16Str` allocator uses this budget when the `utf16` feature is enabled."
+)]
+/// `S::block_align` keeps the hint tight for `Rc`'s sub-4-byte alignments
+/// instead of over-budgeting at the `Arc` strong-count floor.
 #[inline]
-pub(crate) fn worst_case_strong_slice_payload<S: thin_dst::Strong, T>(len: usize) -> usize {
+pub(crate) fn worst_case_strong_slice_payload<S: Strong, T>(len: usize) -> usize {
     let align = mem::align_of::<T>();
     let value_bytes = mem::size_of::<T>().saturating_mul(len).max(1);
     thin_dst::strong_prefix_bytes_for(align, mem::size_of::<usize>())
@@ -214,9 +202,7 @@ pub(crate) fn worst_case_strong_slice_payload<S: thin_dst::Strong, T>(len: usize
         .saturating_add(S::block_align(align))
 }
 
-/// Write the length prefix (unaligned `usize`) at `base` and copy
-/// `src` immediately after, returning a thin pointer to the first
-/// payload element.
+/// Writes a length-prefixed payload and returns its first element.
 ///
 /// Shared between the in-arena fast paths and their dedicated-oversized
 /// paths; isolating the unsafe write to one place keeps the call sites

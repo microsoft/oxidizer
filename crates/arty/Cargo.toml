@@ -223,6 +223,11 @@ harness = false
 required-features = ["rt"]
 
 [[bench]]
+name = "arty_io"
+harness = false
+required-features = ["rt"]
+
+[[bench]]
 name = "arty_inspection"
 harness = false
 required-features = ["rt"]

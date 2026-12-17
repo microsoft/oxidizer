@@ -64,7 +64,7 @@ assert_impl_all!(RemoteTask: Send, Debug);
 assert_not_impl_any!(RemoteTask: Clone, Sync);
 assert_impl_all!(RemoteRequest<'static>: Send, Sync, Debug);
 assert_not_impl_any!(RemoteRequest<'static>: Clone, Copy);
-assert_impl_all!(Error: StdError, Send, Sync);
+assert_impl_all!(Error: StdError, Send, Sync, ThreadAware);
 assert_not_impl_any!(Error: From<io::Error>, From<Box<dyn StdError + Send + Sync>>);
 assert_impl_all!(hook::Error: StdError, Send, Sync, Debug, From<io::Error>, From<Error>);
 assert_impl_all!(thread::Error: StdError, Send, Sync, Debug, From<io::Error>, From<Error>);

@@ -15,16 +15,17 @@ use crate::thin_smart_ptr_common::impl_thin_smart_ptr_common;
 use crate::vec::Vec;
 use crate::{Coercion, HandleMetadata, SmartPointerPointee};
 
-/// Strong-count saturation threshold. Cloning past this aborts the
-/// process, mirroring `std::rc::Rc`'s `MAX_REFCOUNT` guard (using the
-/// `u32` strong counter's half-range instead of `isize::MAX`).
+/// Strong-count saturation threshold.
+///
+/// The threshold implements Multitude's reference-count overflow policy (see
+/// `docs/DESIGN.md`, "Reference count overflow") and intentionally matches
+/// [`Arc`](crate::Arc).
 const MAX_STRONG_REFCOUNT: u32 = u32::MAX >> 1;
 
-/// A single-thread, non-atomic smart pointer to an arena-backed `T`.
+/// A single-threaded reference-counted owner backed by an [`Arena`](crate::Arena).
 ///
-/// `Rc` is the [`!Send`](Send)/[`!Sync`](Sync) sibling of [`Arc`](crate::Arc):
-/// it shares [`Arc`](crate::Arc)'s compact handle layout and ability to outlive
-/// the arena, but its reference count is non-atomic. Compared to
+/// `Rc` is the [`!Send`](Send)/[`!Sync`](Sync) sibling of [`Arc`](crate::Arc)
+/// and outlives its backing arena. Compared to
 /// [`Arc`](crate::Arc):
 ///
 /// - **Cheaper clone/drop** — a non-atomic increment/decrement instead of an
@@ -149,7 +150,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Rc<T, A> {
     /// - The caller must have just acquired a +1 refcount on that chunk for the
     ///   new `Rc` family, and the strong count must account for this handle.
     /// - `thin` must lie within the first `CHUNK_ALIGN` bytes of the chunk.
-    #[inline]
     pub(crate) unsafe fn from_raw(thin: NonNull<u8>) -> Self {
         Self {
             ptr: thin,
@@ -165,7 +165,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Rc<T, A> {
     /// `thin` and `metadata` must describe the same initialized `T`, and the
     /// allocation must carry the strong-count and chunk references required by
     /// [`Self::from_raw`].
-    #[inline]
     pub(crate) unsafe fn from_raw_with_metadata(thin: NonNull<u8>, metadata: T::Metadata) -> Self {
         Self {
             ptr: thin,
@@ -175,7 +174,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Rc<T, A> {
     }
 
     /// Returns the thin chunk pointer (see [`crate::Arc::thin_ptr`]).
-    #[inline]
     pub(crate) fn thin_ptr(&self) -> NonNull<u8> {
         self.ptr
     }
@@ -185,9 +183,14 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone> Rc<T, A> {
     /// # Safety
     ///
     /// No unpinned alias to this allocation may exist or be created.
-    #[inline]
     pub(crate) unsafe fn pin_fresh(this: Self) -> Pin<Self> {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: the caller guarantees that no unpinned alias exists or can
+        // be created. `Rc::get_mut` can expose the pointee only through an
+        // exclusive unpinned owner; moving the handle moves only this handle
+        // metadata and leaves the chunk-resident pointee stationary; final
+        // drop destroys the pointee in place. `unsize_pin` re-pins the owner
+        // before it escapes. Any API that weakens one of these facts requires
+        // revisiting this pin construction.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -275,8 +278,8 @@ impl<T, A: Allocator + Clone> Rc<T, A> {
         // changes pointer metadata without moving the allocation, and the
         // resulting owner is re-pinned before it can escape.
         unsafe {
-            let owner = Pin::into_inner_unchecked(this);
-            Rc::pin_fresh(Self::unsize(owner, coercion))
+            let this = Pin::into_inner_unchecked(this);
+            Rc::pin_fresh(Self::unsize(this, coercion))
         }
     }
 }
@@ -290,9 +293,9 @@ impl<T, A: Allocator + Clone> Rc<MaybeUninit<T>, A> {
     ///
     /// The `MaybeUninit<T>` must contain a fully-initialized, valid `T`.
     ///
-    /// If this allocation has clones, every clone must be converted before
-    /// the last handle drops, or a converted `Rc<T>` must be the last handle.
-    /// Otherwise the last `Rc<MaybeUninit<T>>` drops no `T` and leaks it.
+    /// This conversion leaves other handles unchanged. To destroy `T`, a
+    /// converted `Rc<T>` must be the last handle to drop. If an unconverted
+    /// `Rc<MaybeUninit<T>>` drops last, the value is not destroyed.
     ///
     /// ```
     /// use multitude::{Arena, Rc};
@@ -323,10 +326,10 @@ impl<T, A: Allocator + Clone> Rc<[MaybeUninit<T>], A> {
     ///
     /// Every element of the slice must contain a fully-initialized, valid `T`.
     ///
-    /// If this allocation has clones, every clone must be converted before
-    /// the last handle drops, or a converted `Rc<[T]>` must be the last
-    /// handle. Otherwise the last `Rc<[MaybeUninit<T>]>` drops no elements
-    /// and leaks them.
+    /// This conversion leaves other handles unchanged. To destroy the
+    /// elements, a converted `Rc<[T]>` must be the last handle to drop. If an
+    /// unconverted `Rc<[MaybeUninit<T>]>` drops last, the elements are not
+    /// destroyed.
     ///
     /// ```
     /// use multitude::{Arena, Rc};
@@ -350,8 +353,7 @@ impl<T, A: Allocator + Clone> Rc<[MaybeUninit<T>], A> {
     }
 }
 
-/// Saturation guard for [`Rc::clone`]: aborts the process when the strong count
-/// would overflow, mirroring `std::rc::Rc`.
+/// Aborts after the strong count would cross Multitude's saturation threshold.
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[inline(never)]
 #[cold]
@@ -360,7 +362,6 @@ fn strong_overflow_abort() -> ! {
 }
 
 impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>> Clone for Rc<T, A, M> {
-    #[inline]
     fn clone(&self) -> Self {
         let value_align = mem::align_of_val::<T>(&**self);
         // SAFETY: `self` keeps the value (and its strong-count prefix) alive, so
@@ -369,20 +370,12 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
         // SAFETY: non-atomic, single-thread; the slot may be unaligned, so use
         // unaligned load/store. `Rc` is `!Send`/`!Sync`, so no other thread can
         // race this read-modify-write.
-        //
-        // Store before the cold saturation check so backends can combine the
-        // unaligned load, increment, and store into one memory update where
-        // the architecture supports it.
         unsafe {
             let next = ptr::read_unaligned(strong).wrapping_add(1);
-            ptr::write_unaligned(strong, next);
             if next == 0 || next > MAX_STRONG_REFCOUNT {
-                // Tests model process abort as a catchable panic, so restore
-                // the count before unwinding. Production never returns.
-                #[cfg(test)]
-                ptr::write_unaligned(strong, next.wrapping_sub(1));
                 strong_overflow_abort();
             }
+            ptr::write_unaligned(strong, next);
         }
         Self {
             ptr: self.ptr,
@@ -393,7 +386,6 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
 }
 
 impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>> Drop for Rc<T, A, M> {
-    #[inline]
     fn drop(&mut self) {
         let value_align = mem::align_of_val::<T>(&**self);
         // SAFETY: the value (and its strong-count prefix) is still live while
@@ -435,8 +427,7 @@ impl<T: ?Sized + SmartPointerPointee, A: Allocator + Clone, M: HandleMetadata<T>
 // The non-atomic strong count makes `Rc` intentionally `!Send` and `!Sync`.
 
 impl<'a, T, A: Allocator + Clone> From<Vec<'a, T, A>> for Rc<[T], A> {
-    /// Freeze a [`Vec`](crate::vec::Vec) into an immutable
-    /// [`Rc<[T], A>`](crate::Rc). Mirrors `std`'s `From<Vec<T>> for Rc<[T]>`.
+    /// Freezes the vector into a fixed-length reference-counted slice.
     ///
     /// Generally **O(1)** (reuses the existing storage with no copy), except in
     /// rare edge cases where it falls back to an **O(n)** element move.
