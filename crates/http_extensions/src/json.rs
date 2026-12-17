@@ -199,10 +199,6 @@ impl<T: DeserializeOwned> Json<T> {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "BytesView is intentionally large, though future optimizations may decrease size"
-)]
 #[derive(Debug)]
 enum JsonState {
     BytesView(BytesView),

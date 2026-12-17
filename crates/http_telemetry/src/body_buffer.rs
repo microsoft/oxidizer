@@ -3,9 +3,8 @@
 
 //! The buffer that keeps the request or response body up to the configured limit in bytes.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use bytesbuf::mem::GlobalPool;
 use bytesbuf::{BytesBuf, BytesView};
 use observed::Text;
 
@@ -15,17 +14,13 @@ pub(crate) const DEFAULT_BODY_SIZE_LIMIT: usize = 32 * 1024;
 /// The maximum supported value for `body_size_limit`.
 pub(crate) const MAX_BODY_SIZE_LIMIT: usize = 1536 * 1024;
 
-/// The pool of the body buffers, which all layers share.
-static GLOBAL_POOL: OnceLock<GlobalPool> = OnceLock::new();
-
 pub(crate) struct BodyBuffer {
     contents: BufferContents,
     size_limit: usize,
 }
 
 enum BufferContents {
-    /// The bytes that arrived, up to the limit. A `BytesBuf` is 552 bytes, and the guard of every server request holds
-    /// a buffer, so it is boxed.
+    /// The bytes that arrived, up to the limit. Boxed to keep server request guards compact.
     Bytes(Option<Box<BytesBuf>>),
     /// The text of a body whose bytes all came at once, made without copying them into `Bytes` first.
     Text(Text),
@@ -46,14 +41,12 @@ impl BodyBuffer {
         };
         let length = slot.as_ref().map_or(0, |bytes| bytes.len());
         let count = data.len().min(self.size_limit - length);
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "When no byte fits, the loop below copies none either way; the check only saves reserving a buffer.")]
         if count == 0 {
             return;
         }
-        // Room for the whole limit keeps the bytes of the body in one block, so its text is made from one slice.
-        let bytes = slot.get_or_insert_with(|| Box::new(GLOBAL_POOL.get_or_init(GlobalPool::new).reserve(self.size_limit)));
+        let bytes = slot.get_or_insert_with(|| Box::new(BytesBuf::with_capacity(self.size_limit)));
         let mut left = count;
-        for (slice, _) in data.slices() {
+        for slice in data.slices() {
             let take = slice.len().min(left);
             bytes.put_slice(&slice[..take]);
             left -= take;

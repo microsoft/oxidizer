@@ -670,10 +670,6 @@ impl Service<HttpRequest> for Echoing {
 }
 
 /// One poll of a [`Scripted`] body.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "BytesView is intentionally large, though future optimizations may decrease size"
-)]
 pub(crate) enum Step {
     /// Returns a data frame with these bytes.
     Data(BytesView),
@@ -691,7 +687,7 @@ pub(crate) enum Step {
 
 /// A data step with the bytes of `text`.
 pub(crate) fn data(text: &str) -> Step {
-    Step::Data(BytesView::copied_from_slice(text.as_bytes(), &HttpBodyBuilder::new_fake()))
+    Step::Data(BytesView::copied_from_slice(text.as_bytes()))
 }
 
 /// A body that takes one step for each poll, and returns `None` after the last step. It is at its

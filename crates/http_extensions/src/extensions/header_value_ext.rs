@@ -25,11 +25,10 @@ pub trait HeaderValueExt: sealed::Sealed {
     ///
     /// ```
     /// use bytesbuf::BytesView;
-    /// use bytesbuf::mem::GlobalPool;
     /// use http::HeaderValue;
     /// use http_extensions::HeaderValueExt;
     ///
-    /// let view = BytesView::copied_from_slice(b"application/json", &GlobalPool::new());
+    /// let view = BytesView::copied_from_slice(b"application/json");
     /// let value = HeaderValue::from_shared(view.to_bytes()).unwrap();
     /// assert_eq!(value, "application/json");
     /// ```
@@ -60,14 +59,14 @@ mod tests {
 
     #[test]
     fn from_shared_valid_ascii() {
-        let view = BytesView::copied_from_slice(b"text/plain", &crate::testing::MEMORY.clone());
+        let view = BytesView::copied_from_slice(b"text/plain");
         let value = HeaderValue::from_shared(view.to_bytes()).unwrap();
         assert_eq!(value, "text/plain");
     }
 
     #[test]
     fn from_shared_valid_opaque_bytes() {
-        let view = BytesView::copied_from_slice(b"hello\x80\xff", &crate::testing::MEMORY.clone());
+        let view = BytesView::copied_from_slice(b"hello\x80\xff");
         let value = HeaderValue::from_shared(view.to_bytes()).unwrap();
         assert_eq!(value.as_bytes(), b"hello\x80\xff");
     }
@@ -82,13 +81,13 @@ mod tests {
 
     #[test]
     fn from_shared_rejects_invalid_bytes() {
-        let view = BytesView::copied_from_slice(b"bad\x00value", &crate::testing::MEMORY.clone());
+        let view = BytesView::copied_from_slice(b"bad\x00value");
         HeaderValue::from_shared(view.to_bytes()).unwrap_err();
     }
 
     #[test]
     fn from_shared_rejects_newline() {
-        let view = BytesView::copied_from_slice(b"line1\nline2", &crate::testing::MEMORY.clone());
+        let view = BytesView::copied_from_slice(b"line1\nline2");
         HeaderValue::from_shared(view.to_bytes()).unwrap_err();
     }
 }

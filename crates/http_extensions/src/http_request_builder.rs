@@ -418,8 +418,8 @@ impl<R> HttpRequestBuilder<'_, R> {
     /// # use bytesbuf::BytesView;
     /// # let body_builder = HttpBodyBuilder::new_fake();
     /// let chunks = vec![
-    ///     Ok(BytesView::copied_from_slice(b"hello ", &body_builder)),
-    ///     Ok(BytesView::copied_from_slice(b"world", &body_builder)),
+    ///     Ok(BytesView::copied_from_slice(b"hello ")),
+    ///     Ok(BytesView::copied_from_slice(b"world")),
     /// ];
     /// let request = HttpRequestBuilder::new(&body_builder)
     ///     .post("https://example.com/upload")
@@ -1167,11 +1167,9 @@ mod tests {
 
     #[test]
     fn custom_body_sets_body_from_custom_body_impl() {
-        let builder = HttpBodyBuilder::new_fake();
-
         let request = HttpRequestBuilder::new_fake()
             .post("https://example.com/upload")
-            .custom_body(SingleChunkBody::new(BytesView::copied_from_slice(b"external payload", &builder)))
+            .custom_body(SingleChunkBody::new(BytesView::copied_from_slice(b"external payload")))
             .build()
             .unwrap();
 
@@ -1180,11 +1178,10 @@ mod tests {
 
     #[test]
     fn stream_sets_body_from_chunks() {
-        let builder = HttpBodyBuilder::new_fake();
         let chunks: Vec<crate::Result<BytesView>> = vec![
-            Ok(BytesView::copied_from_slice(b"hello ", &builder)),
-            Ok(BytesView::copied_from_slice(b"streaming ", &builder)),
-            Ok(BytesView::copied_from_slice(b"world", &builder)),
+            Ok(BytesView::copied_from_slice(b"hello ")),
+            Ok(BytesView::copied_from_slice(b"streaming ")),
+            Ok(BytesView::copied_from_slice(b"world")),
         ];
 
         let request = HttpRequestBuilder::new_fake()
@@ -1200,12 +1197,10 @@ mod tests {
 
     #[test]
     fn bytes_body_ok() {
-        let builder = HttpBodyBuilder::new_fake();
-
         let request = HttpRequestBuilder::new_fake()
             .method(Method::POST)
             .uri("https://example.com")
-            .bytes(BytesView::copied_from_slice(b"hello", &builder))
+            .bytes(BytesView::copied_from_slice(b"hello"))
             .build()
             .unwrap();
 
@@ -1413,7 +1408,7 @@ mod tests {
         let client = FakeHandler::from_fn(|_request| {
             HttpResponseBuilder::new_fake()
                 .status(StatusCode::OK)
-                .bytes(BytesView::copied_from_slice(b"BytesView response", &HttpBodyBuilder::new_fake()))
+                .bytes(BytesView::copied_from_slice(b"BytesView response"))
                 .build()
         });
 
@@ -1467,7 +1462,7 @@ mod tests {
         let client = FakeHandler::from_fn(|_request| {
             HttpResponseBuilder::new_fake()
                 .status(StatusCode::OK)
-                .bytes(BytesView::copied_from_slice(b"bytes body", &HttpBodyBuilder::new_fake()))
+                .bytes(BytesView::copied_from_slice(b"bytes body"))
                 .build()
         });
 
