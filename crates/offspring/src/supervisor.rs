@@ -773,24 +773,27 @@ mod tests {
 
     #[test]
     fn token_cancelled_on_another_thread_stops_a_running_child() {
-        let (polled_tx, polled_rx) = mpsc::channel();
-        let (cancelled_tx, cancelled_rx) = mpsc::channel();
-        let control = ClockControl::new();
-        let platform = CancelledElsewhere {
-            clock: control.to_simple_clock(),
-            control,
-            channels: std::sync::Mutex::new(Some((polled_tx, cancelled_rx))),
-        };
         let token = crate::CancelToken::new();
         let observer = token.clone();
         let command = Command::new("tool").cancel_token(&token);
 
         let result = std::thread::scope(|scope| {
+            // The channels and the platform live inside the scope, so a run that
+            // ends early drops the senders before the scope waits for the helper.
+            let (polled_tx, polled_rx) = mpsc::channel();
+            let (cancelled_tx, cancelled_rx) = mpsc::channel();
+            let control = ClockControl::new();
+            let platform = CancelledElsewhere {
+                clock: control.to_simple_clock(),
+                control,
+                channels: std::sync::Mutex::new(Some((polled_tx, cancelled_rx))),
+            };
             scope.spawn(move || {
                 // Cancel only after the run has started to wait for the child.
-                polled_rx.recv().unwrap();
-                token.cancel();
-                cancelled_tx.send(()).unwrap();
+                if polled_rx.recv().is_ok() {
+                    token.cancel();
+                    let _ignored = cancelled_tx.send(());
+                }
             });
             run(&platform, &command)
         });

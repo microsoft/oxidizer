@@ -72,7 +72,7 @@ impl Default for CaptureLimit {
 /// `Debug` shows the sizes and not the bytes, which can be large or hold
 /// secrets. This also applies to an [`Output`](crate::Output) or an
 /// [`Error`](crate::Error) that holds the capture.
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Captured {
     head: Vec<u8>,
     tail: Vec<u8>,
@@ -174,6 +174,7 @@ impl Captured {
     ///
     /// let captured = Captured::default();
     /// assert_eq!(captured.to_string_lossy(), "");
+    /// assert!(captured.is_complete());
     /// ```
     #[must_use]
     pub fn to_string_lossy(&self) -> Cow<'_, str> {
@@ -197,6 +198,13 @@ impl Captured {
         let text = text.trim_end();
         let count = text.chars().count();
         text.chars().skip(count.saturating_sub(max)).collect()
+    }
+}
+
+impl Default for Captured {
+    /// Returns an empty, complete capture, the same as a stream that was not captured.
+    fn default() -> Self {
+        Self::not_captured()
     }
 }
 
@@ -475,8 +483,10 @@ mod tests {
     #[test]
     fn open_stream_is_incomplete_and_a_later_read_error_keeps_it_incomplete() {
         let sink = CaptureSink::new(CaptureLimit::default());
-        let (pipe, reads) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
+            // The pipe lives inside the scope, so a failed assertion closes it
+            // before the scope waits for the reader.
+            let (pipe, reads) = std::sync::mpsc::channel();
             let reader = &sink;
             let worker = scope.spawn(move || reader.drain(ChannelReader(reads)));
             pipe.send(Ok(b"one".to_vec())).unwrap();
@@ -484,6 +494,8 @@ mod tests {
             assert!(!sink.is_done());
 
             pipe.send(Err(io::Error::from(io::ErrorKind::BrokenPipe))).unwrap();
+            // A reader that does not stop at the error then reads the end of the pipe.
+            drop(pipe);
             // Observe the end from this thread, as the supervisor does.
             while !sink.is_done() {
                 if worker.is_finished() {
