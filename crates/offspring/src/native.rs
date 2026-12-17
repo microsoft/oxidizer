@@ -4,9 +4,11 @@
 //! The operating system platform. It forwards each call to `process-wrap`,
 //! `nix`, or the standard library, and makes no decisions of its own.
 //!
-//! The repository test policy does not allow tests that spawn processes, so no
-//! test can run this module. All decisions live in the supervisor, which the
-//! fake platform tests.
+//! `tests/native.rs` runs this module with real, misbehaving children. The
+//! module is still excluded from coverage: each host runs only its own
+//! platform branches, and the error branches need a host that fails to spawn,
+//! wait, or kill. All decisions live in the supervisor, which the fake
+//! platform tests.
 
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -44,9 +46,9 @@ impl Native {
     }
 }
 
-// Repository policy forbids tests that spawn processes, so no test runs the
-// forwarding code in this module. Each `native-adapter` directive below marks
-// a mutant that only a real process could detect.
+// The native tests run this forwarding code, but each host runs only its own
+// platform branches and no host fails on demand. Each `native-adapter`
+// directive below marks a mutant that those tests cannot detect on every host.
 impl Platform for Native {
     // #[gamma::skip(fn_value.bool_false, fn_value.bool_true, tag = "native-adapter", reason = "Only a native run reads the host rules.")]
     fn is_windows(&self) -> bool {

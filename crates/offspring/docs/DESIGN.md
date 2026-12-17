@@ -266,9 +266,20 @@ environment, the working directory, stdin, and the stop signals that the tree
 received. Time moves only when the supervisor waits, so tests are deterministic
 and fast.
 
-The native module is excluded from coverage. The repository test policy does
-not allow tests that spawn processes, so no test can run it. The module only
-forwards calls to `process-wrap` and the standard library.
+`tests/native.rs` is an exception to the repository rule against tests that
+spawn processes. Offspring exists to contain processes that misbehave, so these
+tests start real ones: a child that hangs past its timeout, a child that floods
+its output, a child that does not read stdin, and a child that leaves a
+grandchild behind that holds the output pipe open. The child is the test
+executable itself, started again with a role for an ignored helper test. Each
+helper child stops on its own after 30 seconds, so a broken kill slows a test
+down but leaves no process behind. The tests check outcomes, such as the error
+kind and a complete capture, and not elapsed time.
+
+The native module is still excluded from coverage. Each host runs only its own
+platform branches, and the error branches need a host that fails to spawn,
+wait, or kill. The module only forwards calls to `process-wrap` and the
+standard library.
 
 ## Why process-wrap
 

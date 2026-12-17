@@ -25,8 +25,9 @@ callers depend on and the reasons for each decision.
 - `Process::try_wait` reports the exit of the main child only. On Unix, do not
   reap the main child before the final kill of its group. See "Containment" in
   `docs/DESIGN.md`.
-- `src/native.rs` is excluded from coverage because the repository test policy
-  forbids tests that spawn processes. Do not move logic into it to avoid tests.
+- `src/native.rs` is excluded from coverage because each host runs only its own
+  platform branches, and its error branches need a host that fails. Do not move
+  logic into it to avoid tests.
 - Do not add `unsafe` code. If a new OS feature needs `unsafe`, propose it in
   `docs/DESIGN.md` first.
 
@@ -46,7 +47,15 @@ callers depend on and the reasons for each decision.
 ## Tests
 
 - Use the project `writing-tests` skill. Tests must not spawn processes, sleep,
-  read the real environment, or touch the file system.
+  read the real environment, or touch the file system, except in
+  `tests/native.rs`.
+- `tests/native.rs` is the one exception to the repository rule against
+  spawning processes, because containing misbehaving processes is the purpose
+  of this crate. It starts its own test executable as the child, with a role
+  for the ignored `helper` test. Keep each case about one real misbehavior
+  (hanging, flooding output, a descendant that holds a pipe open, unread
+  stdin), make every helper child stop on its own, and assert on outcomes, not
+  on elapsed time. Test decisions through the fake, not here.
 - Use `FakeLauncher` (feature `test-util`) for public behavior tests under
   `tests/`. Use unit tests next to the code for pure helpers, such as capture
   buffers, program resolution, and environment merging.
