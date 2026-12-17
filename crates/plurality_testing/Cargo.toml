@@ -20,5 +20,7 @@ min-lines-percent = 0
 [package.metadata.cargo_check_external_types]
 allowed_external_types = ["*"]
 
+# >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
+# <<< anvil-managed: anvil-lints

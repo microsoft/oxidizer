@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 
 use multitude::de::{DeserializationLimits, DeserializationResource, DeserializeIn, Entry, EnumValue, LocalDeserializeIn, Number, Value};
 use multitude::{Arena, Box, LocalArena, LocalBox};
-use multitude_testing as common;
+use multitude_testing::FailingAllocator;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ReplayError;
@@ -26,10 +26,9 @@ fn local_deserialize_in_accepts_non_send_allocator() {
 
     // The budget leaves headroom for the backing allocations required by a
     // successful decode; it is not an assertion about the exact allocation count.
-    let allocator = common::FailingAllocator::new(8);
+    let allocator = FailingAllocator::new(8);
     let arena = LocalArena::new_in(allocator);
-    let value: Record<LocalBox<str, common::FailingAllocator>> =
-        arena.deserialize_json(r#"{"renamed":"thread-affine","ordinary":"std"}"#).unwrap();
+    let value: Record<LocalBox<str, FailingAllocator>> = arena.deserialize_json(r#"{"renamed":"thread-affine","ordinary":"std"}"#).unwrap();
     assert_eq!(value.value.as_str(), "thread-affine");
     assert_eq!(value.ordinary, "std");
 }
@@ -397,7 +396,7 @@ fn limits_boundaries_and_error_sources() {
 
 #[test]
 fn deserialization_failure_is_returned() {
-    let arena = Arena::new_in(common::FailingAllocator::new(0));
+    let arena = Arena::new_in(FailingAllocator::new(0));
     for input in [r#""owned""#, "[1]", r#"{"key":true}"#] {
         expect_error(arena.deserialize_json::<Value<_>, _>(input));
     }
