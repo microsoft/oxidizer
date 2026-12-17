@@ -136,19 +136,15 @@ failure because `Drop` cannot return it.
 
 ## Wake-after-unlock and waker panic safety
 
-Each registration has a mutex-protected read state, write state, and monotonic
-waiter-ID counter. A direction holds either no state, one pending waiter (with
-an optional waiter ID owned by a pending readiness future), or one coalesced
-readiness signal. Read and write waiters do not replace or wake each other.
+Each registration has a mutex-protected read state and write state. A direction
+holds either no state, one pending waiter, or one coalesced readiness signal.
+Read and write waiters do not replace or wake each other.
 
-When a readiness future first polls an idle direction, it allocates a waiter ID
-and stores `Waiting { id: Some(id), waker }`. Re-polling the same future
-updates its waker in place when `will_wake` is false. Polling a second
-concurrent waiter while a waiter is already pending leaves the existing waiter
-intact and returns `ReadinessError` immediately. Normal completion clears the
-future's waiter ID so `Drop` does not acquire the lock; dropping a pending
-future clears the slot only if its stored ID still matches, releasing the
-direction for a subsequent waiter.
+Because `read_ready`, `write_ready`, `poll_read_ready`, and `poll_write_ready`
+take `&mut self`, concurrent waiters on the same `Registered<S>` are prevented
+at compile time without runtime waiter-ID tracking or drop-time cleanup. Re-polling
+a pending direction keeps the stored waker when `will_wake` is true and replaces
+it otherwise.
 
 Event dispatch marks a direction ready and extracts its waiter while holding
 the registration lock. It drops the lock before it invokes `wake`. The code
@@ -158,9 +154,9 @@ a custom `Waker`.
 
 Readiness polling uses a two-lock update. The first lock checks a pending
 signal and decides whether to replace the waiter. The code then clones a
-replacement outside the lock. The second lock repeats readiness, closure, and
-concurrent-waiter checks so a concurrent event cannot be lost. Any unused or
-displaced waker is dropped after unlock.
+replacement outside the lock. The second lock repeats readiness and closure
+checks so a concurrent event cannot be lost. Any unused or displaced waker is
+dropped after unlock.
 
 Wake guards continue invoking remaining waiters if one waker panics. This
 preserves the first panic and still performs the cleanup owned by the other
@@ -176,7 +172,7 @@ before closure remains valid for its Rust lifetime.
 Closure then takes the readiness mutex, marks readiness closed, and extracts
 pending waiters. Readiness polling consumes an existing signal before it checks
 closure. A task can therefore observe one signal recorded before shutdown, but
-later polls return `ReadinessError`.
+later polls return `RegistrationClosed`.
 
 ## First-cause failure retention and telemetry
 

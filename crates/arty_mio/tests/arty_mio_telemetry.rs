@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, ReadinessError, Registered};
+use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
 use mio::event::Source;
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
@@ -205,10 +205,10 @@ fn successful_registration_and_readiness_emit_no_events() {
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let sender = StdUdpSocket::bind("127.0.0.1:0").unwrap();
     sender.connect(receiver.local_addr().unwrap()).unwrap();
-    let registration = io.register(receiver, Interest::READABLE).unwrap();
+    let mut registration = io.register(receiver, Interest::READABLE).unwrap();
 
     sender.send(&[1]).unwrap();
-    while !matches!(poll_read_ready(&registration), Poll::Ready(Ok(()))) {
+    while !matches!(poll_read_ready(&mut registration), Poll::Ready(Ok(()))) {
         driver.execute_cycle(&mut Cycle::new(Duration::from_mins(1))).unwrap();
     }
     drop(registration);
@@ -228,7 +228,7 @@ fn driver(options: MioOptions, role: DriverRole) -> (MioContext, MioDriver) {
 }
 
 /// Polls `Registered::poll_read_ready` with a no-op task waker.
-fn poll_read_ready<S>(registration: &Registered<S>) -> Poll<Result<(), ReadinessError>>
+fn poll_read_ready<S>(registration: &mut Registered<S>) -> Poll<Result<(), RegistrationClosed>>
 where
     S: Source + Send + 'static,
 {

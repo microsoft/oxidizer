@@ -54,12 +54,15 @@ native source deregistration errors when the owner drops a `Registered<S>`.
 
 ## Readiness contract
 
-Read and write readiness are tracked independently. Each direction supports at
-most one pending waiter at a time, allowing full-duplex protocols to wait on
-read and write readiness concurrently without interfering with one another.
-Attempting to start a second concurrent wait in the same direction fails
-immediately with `ReadinessError` without disturbing the existing waiter.
-Dropping a pending readiness future releases the direction for a later waiter.
+Read and write readiness are tracked independently, and each direction stores
+at most one pending waiter at a time. Readiness methods (`read_ready`,
+`write_ready`, `poll_read_ready`, and `poll_write_ready`) require `&mut self`
+so the Rust borrow checker statically prevents concurrent waiters on the same
+`Registered<S>`. Callers that drive both directions simultaneously (for
+example, a custom full-duplex `Future` over one socket) can interleave
+`poll_read_ready` and `poll_write_ready` without one direction disturbing the
+other. Re-polling a direction with a new waker replaces the stored waker for
+that direction.
 
 Callers follow a try-then-wait loop:
 
@@ -75,10 +78,10 @@ readiness signals can occur and a retry may encounter `WouldBlock` again.
 
 Driver shutdown terminates all registrations.
 
-Once shutdown has started, new registrations fail with `RegisterError`,
-source borrows (`source()` and `source_mut()`) fail with `RegistrationClosed`,
-and readiness waits fail with `ReadinessError`. Source borrows already acquired
-before driver shutdown may continue to be used for their normal Rust lifetime.
+Once shutdown has started, new registrations fail with `RegisterError`, and
+source borrows (`source()` and `source_mut()`) and readiness waits fail with
+`RegistrationClosed`. Source borrows already acquired before driver shutdown
+may continue to be used for their normal Rust lifetime.
 
 Shutdown is eventually consistent. Ongoing awaits may still complete with `Ok(())`
 during or shortly after shutdown.

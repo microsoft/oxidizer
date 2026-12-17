@@ -33,15 +33,16 @@ registration and readiness delivery.
 * [`Registered`][__link6] owns a registered source and lets a task wait for read or
   write readiness.
 * [`RegisterError`][__link7] reports registration failures.
-  [`ReadinessError`][__link8] reports readiness wait failures, including registration
-  closure and concurrent waiters in the same direction.
-  [`RegistrationClosed`][__link9] reports driver shutdown on source borrows.
+  [`RegistrationClosed`][__link8] reports driver shutdown on source borrows and
+  readiness waits.
 
 Register the source with the required
-[`Interest`][__link10], attempt the I/O operation, and wait for the matching
-readiness after [`std::io::ErrorKind::WouldBlock`][__link11]. Readiness is only a
-progress hint. A retry can also return `WouldBlock`. Read and write each allow
-at most one pending waiter.
+[`Interest`][__link9], attempt the I/O operation, and wait for the matching
+readiness after [`std::io::ErrorKind::WouldBlock`][__link10]. Readiness is only a
+progress hint. A retry can also return `WouldBlock`. Read and write
+readiness track independent waiters; readiness methods require `&mut self`,
+so only one waiter can be active on a registration at a time through the
+async methods, while direct polling can interleave read and write waits.
 
 Custom Mio source callbacks must not wait for progress from the associated
 worker. The driver invokes registration callbacks on the registering thread
@@ -96,16 +97,15 @@ async fn receive(context: &Context, socket: UdpSocket) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbLu2NjbNle18bLnbtF-pc2KkbbNAXGLJavSEbsw3_7E3DV7xhZIGCaGFydHlfbWlvZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbMHwTiGdLCe0bAoYSut1-i4Yb6lHdq0nNUv4bWFfbh2fZTmNhZIGCaGFydHlfbWlvZTAuMS4w
  [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
  [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
- [__link10]: https://docs.rs/mio/latest/mio/struct.Interest.html
- [__link11]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
+ [__link10]: https://doc.rust-lang.org/stable/std/?search=io::ErrorKind::WouldBlock
  [__link2]: https://docs.rs/mio/latest/mio/event/trait.Source.html
  [__link3]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
  [__link4]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioOptions
  [__link5]: https://docs.rs/observed/latest/observed/struct.Sink.html
  [__link6]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
  [__link7]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegisterError
- [__link8]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=ReadinessError
- [__link9]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegistrationClosed
+ [__link8]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegistrationClosed
+ [__link9]: https://docs.rs/mio/latest/mio/struct.Interest.html

@@ -117,7 +117,7 @@ async fn read_exact(registration: &mut Registered<TcpStream>, mut destination: &
 }
 
 /// Waits for read readiness.
-fn wait_read_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_read_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
@@ -126,7 +126,7 @@ where
 }
 
 /// Waits for write readiness.
-fn wait_write_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_write_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {

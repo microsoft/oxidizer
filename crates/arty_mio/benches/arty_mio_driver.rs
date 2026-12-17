@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioOptions, ReadinessError, Registered};
+use arty_mio::{MioContext, MioOptions, Registered, RegistrationClosed};
 use criterion::{BenchmarkId, Criterion, Throughput};
 use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
@@ -199,7 +199,7 @@ impl UdpReadyState {
     }
 
     /// Runs the measured zero-timeout driver cycle and polls UDP read readiness.
-    fn execute(&mut self) -> Poll<Result<(), ReadinessError>> {
+    fn execute(&mut self) -> Poll<Result<(), RegistrationClosed>> {
         self.driver
             .as_mut()
             .unwrap()
@@ -332,7 +332,7 @@ impl TcpRoundtripState {
         loop {
             let poll = self
                 .registration
-                .as_ref()
+                .as_mut()
                 .unwrap()
                 .poll_write_ready(&mut Context::from_waker(Waker::noop()));
             if poll.is_ready() {
@@ -352,7 +352,7 @@ impl TcpRoundtripState {
         loop {
             let poll = self
                 .registration
-                .as_ref()
+                .as_mut()
                 .unwrap()
                 .poll_read_ready(&mut Context::from_waker(Waker::noop()));
             if poll.is_ready() {
@@ -538,28 +538,28 @@ fn wakeup_secondary_high<S: BorrowMut<DriverState>>(mut state: S) -> ((), S) {
 
 #[metabench::benchmark(UDP_PRIMARY_LOW, UDP_READY_PRIMARY_GROUP, "1")]
 #[bench::state(udp_ready_state(DriverRole::Primary, LOW_REGISTRATIONS))]
-fn udp_primary_low<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), ReadinessError>>, S) {
+fn udp_primary_low<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), RegistrationClosed>>, S) {
     let result = state.borrow_mut().execute();
     (result, state)
 }
 
 #[metabench::benchmark(UDP_PRIMARY_HIGH, UDP_READY_PRIMARY_GROUP, "1024")]
 #[bench::state(udp_ready_state(DriverRole::Primary, HIGH_REGISTRATIONS))]
-fn udp_primary_high<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), ReadinessError>>, S) {
+fn udp_primary_high<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), RegistrationClosed>>, S) {
     let result = state.borrow_mut().execute();
     (result, state)
 }
 
 #[metabench::benchmark(UDP_SECONDARY_LOW, UDP_READY_SECONDARY_GROUP, "1")]
 #[bench::state(udp_ready_state(DriverRole::Secondary, LOW_REGISTRATIONS))]
-fn udp_secondary_low<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), ReadinessError>>, S) {
+fn udp_secondary_low<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), RegistrationClosed>>, S) {
     let result = state.borrow_mut().execute();
     (result, state)
 }
 
 #[metabench::benchmark(UDP_SECONDARY_HIGH, UDP_READY_SECONDARY_GROUP, "1024")]
 #[bench::state(udp_ready_state(DriverRole::Secondary, HIGH_REGISTRATIONS))]
-fn udp_secondary_high<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), ReadinessError>>, S) {
+fn udp_secondary_high<S: BorrowMut<UdpReadyState>>(mut state: S) -> (Poll<Result<(), RegistrationClosed>>, S) {
     let result = state.borrow_mut().execute();
     (result, state)
 }

@@ -27,15 +27,16 @@
 //! - [`Registered`] owns a registered source and lets a task wait for read or
 //!   write readiness.
 //! - [`RegisterError`] reports registration failures.
-//!   [`ReadinessError`] reports readiness wait failures, including registration
-//!   closure and concurrent waiters in the same direction.
-//!   [`RegistrationClosed`] reports driver shutdown on source borrows.
+//!   [`RegistrationClosed`] reports driver shutdown on source borrows and
+//!   readiness waits.
 //!
 //! Register the source with the required
 //! [`Interest`](https://docs.rs/mio/latest/mio/struct.Interest.html), attempt the I/O operation, and wait for the matching
 //! readiness after [`std::io::ErrorKind::WouldBlock`]. Readiness is only a
-//! progress hint. A retry can also return `WouldBlock`. Read and write each allow
-//! at most one pending waiter.
+//! progress hint. A retry can also return `WouldBlock`. Read and write
+//! readiness track independent waiters; readiness methods require `&mut self`,
+//! so only one waiter can be active on a registration at a time through the
+//! async methods, while direct polling can interleave read and write waits.
 //!
 //! Custom Mio source callbacks must not wait for progress from the associated
 //! worker. The driver invokes registration callbacks on the registering thread
@@ -85,7 +86,7 @@
 //! ```
 
 pub use context::MioContext;
-pub use error::{ReadinessError, RegisterError, RegistrationClosed};
+pub use error::{RegisterError, RegistrationClosed};
 pub use options::MioOptions;
 pub use registration::Registered;
 

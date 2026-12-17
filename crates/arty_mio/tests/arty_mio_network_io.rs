@@ -78,7 +78,7 @@ fn udp_worker_cycle_records_readiness_before_polling() {
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
     peer.connect(receiver.local_addr().unwrap()).unwrap();
-    let registration = io.register(receiver, Interest::READABLE).unwrap();
+    let mut registration = io.register(receiver, Interest::READABLE).unwrap();
 
     peer.send(UDP_REQUEST).unwrap();
     let polled = loop {
@@ -134,7 +134,7 @@ async fn accept(listener: &mut Registered<TcpListener>) -> io::Result<(TcpStream
         match result {
             Ok(connection) => return Ok(connection),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_read_ready(&*listener).await?;
+                wait_read_ready(listener).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -156,7 +156,7 @@ async fn read_to_end(stream: &mut Registered<TcpStream>) -> io::Result<Vec<u8>> 
             Ok(0) => return Ok(result),
             Ok(length) => result.extend_from_slice(&buffer[..length]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_read_ready(&*stream).await?;
+                wait_read_ready(stream).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -175,7 +175,7 @@ async fn write_all(stream: &mut Registered<TcpStream>, mut bytes: &[u8]) -> io::
             Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "the TCP stream accepted no bytes")),
             Ok(length) => bytes = &bytes[length..],
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_write_ready(&*stream).await?;
+                wait_write_ready(stream).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -200,7 +200,7 @@ async fn send_datagram(socket: &mut Registered<UdpSocket>, bytes: &[u8], address
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_write_ready(&*socket).await?;
+                wait_write_ready(socket).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -218,7 +218,7 @@ async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8])
         match received {
             Ok(received) => return Ok(received),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_read_ready(&*socket).await?;
+                wait_read_ready(socket).await?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -227,7 +227,7 @@ async fn receive_datagram(socket: &mut Registered<UdpSocket>, buffer: &mut [u8])
 }
 
 /// Waits for read readiness through `Registered::read_ready`.
-fn wait_read_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_read_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
@@ -236,7 +236,7 @@ where
 }
 
 /// Waits for write readiness through `Registered::write_ready`.
-fn wait_write_ready<S>(registration: &Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
+fn wait_write_ready<S>(registration: &mut Registered<S>) -> impl Future<Output = io::Result<()>> + Send + use<'_, S>
 where
     S: Source + Send + 'static,
 {
