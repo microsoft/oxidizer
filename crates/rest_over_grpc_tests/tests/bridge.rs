@@ -252,6 +252,10 @@ fn tonic_bridge_rejects_unauthenticated_unary_and_stream_before_invocation() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    all(miri, windows),
+    ignore = "Tokio opens Windows IOCP for the transport parity test; native Windows tests retain the bridge transport coverage"
+)]
 #[expect(
     clippy::too_many_lines,
     reason = "one end-to-end authorization parity scenario across both transports"

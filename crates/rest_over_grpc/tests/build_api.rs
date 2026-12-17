@@ -5,7 +5,7 @@
 //! service definitions, generating/writing code, the descriptor pipeline, and
 //! the smaller building blocks.
 
-#![cfg(all(feature = "build", not(miri)))] // filesystem I/O is unsupported under Miri.
+#![cfg(feature = "build")]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -26,6 +26,10 @@ fn rule(rpc: &str, method: HttpMethod, pattern: &str) -> HttpRule {
     )
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_renders_and_inspects_services() {
     let mut library = ServiceDefinition::new("Library", None);
@@ -49,6 +53,10 @@ fn generator_renders_and_inspects_services() {
     assert!(library.service_trait().to_string().contains("pub trait Library"));
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_writes_one_file_per_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -67,6 +75,10 @@ fn generator_writes_one_file_per_module() {
     assert!(written.contains("trait Library"));
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generator_concatenates_services_sharing_a_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -117,6 +129,10 @@ fn binding_exposes_method_and_template() {
 }
 
 #[cfg(feature = "private-test-util")]
+#[cfg_attr(
+    miri,
+    ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+)]
 #[test]
 fn generate_router_is_standalone_and_covers_additional_bindings() {
     let rule = rule("GetShelf", HttpMethod::GET, "/v1/shelves/{shelf}").add_binding(Binding::new(
@@ -164,6 +180,10 @@ mod descriptor {
     "#;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "proto compilation requires temporary filesystem access unavailable under Miri; native and cargo careful retain descriptor decoding"
+    )]
     fn from_fds_decodes_annotated_services() {
         let descriptor = descriptor_set(PROTO);
         let options = DescriptorOptions::new()
@@ -174,6 +194,10 @@ mod descriptor {
         assert_eq!(services[0].trait_name(), "ThingService");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn compile_fds_writes_generated_code() {
         let descriptor = descriptor_set(PROTO);
@@ -185,6 +209,10 @@ mod descriptor {
         assert!(written.contains("trait ThingService"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn compile_fds_reports_a_write_error() {
         let descriptor = descriptor_set(PROTO);
@@ -197,6 +225,10 @@ mod descriptor {
     }
 
     #[cfg(feature = "build-openapi")]
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn write_emits_openapi_document_for_named_package() {
         use rest_over_grpc::build::OpenApiInfo;
@@ -221,6 +253,10 @@ mod descriptor {
     }
 
     #[cfg(feature = "build-openapi")]
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn write_emits_openapi_document_for_default_package() {
         use rest_over_grpc::build::OpenApiInfo;
@@ -249,6 +285,10 @@ mod descriptor {
     }
 
     #[cfg(feature = "build-openapi")]
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn write_merges_openapi_documents_for_services_sharing_a_package() {
         use rest_over_grpc::build::OpenApiInfo;
@@ -279,6 +319,10 @@ mod descriptor {
     }
 
     #[cfg(feature = "build-openapi")]
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn write_merges_different_verbs_on_one_openapi_path_and_rejects_duplicate_verb() {
         use rest_over_grpc::build::OpenApiInfo;
@@ -312,6 +356,10 @@ mod descriptor {
     }
 
     #[cfg(feature = "build-openapi")]
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn generate_reports_conflicting_operations_in_one_service() {
         use rest_over_grpc::build::OpenApiInfo;
@@ -338,6 +386,10 @@ mod descriptor {
     }
 
     #[cfg(feature = "build-openapi")]
+    #[cfg_attr(
+        miri,
+        ignore = "filesystem, protoc, or full code generation is unavailable or exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn generate_exposes_the_openapi_spec_per_service() {
         use rest_over_grpc::build::{HttpRule, OpenApiInfo};

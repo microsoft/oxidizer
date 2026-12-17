@@ -21,6 +21,10 @@ fn compile(source: &str) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "temporary directory and generated-file I/O are unavailable under Miri; native and cargo careful retain the write pipeline"
+)]
 fn compile_fds_writes_module_and_transcoder_files() {
     let descriptor = compile(
         r#"
@@ -45,6 +49,10 @@ fn compile_fds_writes_module_and_transcoder_files() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "temporary directory and generated-file I/O are unavailable under Miri; native and cargo careful retain OpenAPI merge writes"
+)]
 fn write_merges_openapi_specs_for_services_sharing_a_module() {
     let descriptor = compile(
         r#"

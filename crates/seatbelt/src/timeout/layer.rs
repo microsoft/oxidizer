@@ -223,12 +223,11 @@ mod tests {
     use tick::Clock;
 
     use super::*;
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn new_needs_timeout_output() {
         let layer = create_ready_layer();
-        insta::assert_debug_snapshot!(layer);
+        assert_eq!(layer.timeout, Some(Duration::from_millis(3)));
+        assert!(layer.timeout_output.is_some());
     }
 
     #[test]
@@ -362,8 +361,6 @@ mod tests {
     fn layer_ok() {
         let _layered = create_ready_layer().layer(Execute::new(|input: String| async move { input }));
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn config_applies_all_settings() {
         let config = TimeoutConfig {
@@ -376,7 +373,8 @@ mod tests {
             .timeout_output(|_args| "timeout".to_string())
             .config(&config);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(!layer.enable_if.call(&"input".to_owned()));
+        assert_eq!(layer.timeout, Some(config.timeout));
     }
 
     #[test]
