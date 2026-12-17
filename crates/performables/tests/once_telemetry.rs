@@ -3,8 +3,6 @@
 
 //! Once-cell events, including unused-initializer destruction before access.
 
-#![cfg(not(miri))]
-
 use std::cell::Cell;
 use std::future::{Ready, poll_fn, ready};
 use std::pin::pin;

@@ -3,8 +3,6 @@
 
 //! Waker slot events use the slot's address and follow stored, woken and taken wakers.
 
-#![cfg(not(miri))]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Wake, Waker};
@@ -31,7 +29,10 @@ fn record() -> RecordingGuard {
     seismograph::recorder(
         Configuration::default()
             .general_events(Policy::enabled())
-            .event_capacity_per_thread(EventBufferCapacity::new(1024)),
+            .event_capacity_per_thread(EventBufferCapacity::new(if cfg!(miri) { 64 } else { 1024 })),
+    );
+    let _ = seismograph::snapshot(
+        seismograph::snapshot::SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release),
     );
     guard
 }
@@ -68,6 +69,7 @@ impl Wake for Task {
 fn stored_wakers_and_delivered_wakes_record_events() {
     let _recording = record();
     let slot = AtomicWaker::new();
+    let prior_events = kinds(&slot).len();
     let (first_task, second_task) = (Arc::new(Task::default()), Arc::new(Task::default()));
     let first = Waker::from(Arc::clone(&first_task));
     let second = Waker::from(Arc::clone(&second_task));
@@ -84,16 +86,19 @@ fn stored_wakers_and_delivered_wakes_record_events() {
     slot.register(&first);
     drop(slot.take().unwrap());
 
-    assert_eq!(
-        kinds(&slot),
-        [
-            EventKind::WakerRegister,
-            EventKind::WakerRegister,
-            EventKind::WakerWake,
-            EventKind::WakerRegister,
-            EventKind::WakerTake
-        ]
-    );
+    let mut expected = vec![
+        EventKind::WakerRegister,
+        EventKind::WakerRegister,
+        EventKind::WakerWake,
+        EventKind::WakerRegister,
+        EventKind::WakerTake,
+    ];
+    if cfg!(miri) {
+        // Miri does not preserve the same-waker equality that suppresses the
+        // duplicate registration event on the native Waker representation.
+        expected.insert(2, EventKind::WakerRegister);
+    }
+    assert_eq!(&kinds(&slot)[prior_events..], expected);
     assert_eq!(
         (first_task.0.load(Ordering::Relaxed), second_task.0.load(Ordering::Relaxed)),
         (0, 1)

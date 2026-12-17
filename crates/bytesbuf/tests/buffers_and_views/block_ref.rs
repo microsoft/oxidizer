@@ -134,11 +134,8 @@ fn without_meta_returns_none_meta() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn from_trait_with_meta_vtable_handles_clone_correctly() {
-    // Create vtable at runtime to ensure we measure test coverage.
-    // We leak the Box to get a 'static reference, which is okay as long as Miri is not looking.
-    let vtable: &'static BlockRefVTable<TestBlock> = Box::leak(Box::new(BlockRefVTable::from_trait_with_meta()));
+    const VTABLE: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait_with_meta();
 
     let block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
         ref_count: AtomicUsize::new(1),
@@ -148,7 +145,7 @@ fn from_trait_with_meta_vtable_handles_clone_correctly() {
 
     // SAFETY: block_ptr must remain valid for reads and writes until drop()
     // is called via the dynamic fns. It is - we clean it up at the end.
-    let block_ref = unsafe { BlockRef::new(block_ptr, vtable) };
+    let block_ref = unsafe { BlockRef::new(block_ptr, &VTABLE) };
 
     // Clone the block ref
     let block_ref_clone = block_ref.clone();
@@ -172,11 +169,8 @@ fn from_trait_with_meta_vtable_handles_clone_correctly() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn from_trait_vtable_handles_clone_correctly() {
-    // Create vtable at runtime to ensure we measure test coverage.
-    // We leak the Box to get a 'static reference, which is okay as long as Miri is not looking.
-    let vtable: &'static BlockRefVTable<TestBlock> = Box::leak(Box::new(BlockRefVTable::from_trait()));
+    const VTABLE: BlockRefVTable<TestBlock> = BlockRefVTable::from_trait();
 
     let block_ptr = NonNull::new(Box::into_raw(Box::new(TestBlock {
         ref_count: AtomicUsize::new(1),
@@ -186,7 +180,7 @@ fn from_trait_vtable_handles_clone_correctly() {
 
     // SAFETY: block_ptr must remain valid for reads and writes until drop()
     // is called via the dynamic fns. It is - we clean it up at the end.
-    let block_ref = unsafe { BlockRef::new(block_ptr, vtable) };
+    let block_ref = unsafe { BlockRef::new(block_ptr, &VTABLE) };
 
     // Clone the block ref
     let block_ref_clone = block_ref.clone();

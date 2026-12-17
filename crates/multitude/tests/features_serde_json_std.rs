@@ -64,7 +64,10 @@ mod multitude_serialization {
     use serde::de::value::*;
     use serde::de::{DeserializeSeed as _, Deserializer, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
     #[test]
-    #[cfg_attr(miri, ignore)] // std backtrace capture calls readlink, unsupported under Miri isolation
+    #[cfg_attr(
+        miri,
+        ignore = "spawns the native test executable and captures a std backtrace that calls readlink, unsupported by Miri isolation; native and cargo careful runs cover this subprocess path"
+    )]
     fn limited_json_error_captures_an_enabled_backtrace() {
         const CHILD: &str = "MULTITUDE_BACKTRACE_TEST_CHILD";
 
