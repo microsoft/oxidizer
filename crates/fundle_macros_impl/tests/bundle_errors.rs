@@ -10,6 +10,10 @@ use fundle_macros_impl_testing::expand_fundle_bundle;
 use proc_macro2::TokenStream;
 use syn::{ItemMacro, ItemStruct, LitStr, parse_quote, parse2};
 
+// Expansion and diagnostic snapshots intentionally depend on generated implementation
+// details to provide broad coverage at a practical test cost. Generated identifiers and
+// formatting are not public API guarantees.
+
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
 struct Diagnostic {
