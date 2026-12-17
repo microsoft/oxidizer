@@ -6,8 +6,114 @@
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use syn::spanned::Spanned;
+use syn::visit::Visit as _;
 use syn::{Expr, ExprCall, Member, Stmt};
 use templated_uri_macros_impl::{raw_derive_impl, templated_paq_impl, uri_param_derive_impl};
+
+/// Collects generated expressions without naming the local bindings they use.
+#[derive(Default)]
+struct GeneratedExpressions {
+    calls: Vec<syn::ExprCall>,
+    ifs: Vec<syn::ExprIf>,
+    methods: Vec<syn::ExprMethodCall>,
+    macros: Vec<syn::ExprMacro>,
+    redaction_bounds: bool,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for GeneratedExpressions {
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        self.calls.push(i.clone());
+        syn::visit::visit_expr_call(self, i);
+    }
+
+    fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
+        self.methods.push(i.clone());
+        syn::visit::visit_expr_method_call(self, i);
+    }
+
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.ifs.push(i.clone());
+        syn::visit::visit_expr_if(self, i);
+    }
+
+    fn visit_expr_macro(&mut self, i: &'ast syn::ExprMacro) {
+        self.macros.push(i.clone());
+        syn::visit::visit_expr_macro(self, i);
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        if let Some(clause) = &i.generics.where_clause {
+            self.redaction_bounds |= clause.predicates.iter().any(|predicate| {
+                let syn::WherePredicate::Type(bound) = predicate else {
+                    return false;
+                };
+                bound.bounds.iter().any(|bound| {
+                    let syn::TypeParamBound::Trait(bound) = bound else {
+                        return false;
+                    };
+                    bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
+                })
+            });
+        }
+        syn::visit::visit_item_impl(self, i);
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "test fixtures fail fast when macro output is not valid Rust")]
+fn generated_expressions(tokens: TokenStream) -> GeneratedExpressions {
+    let file: syn::File = syn::parse2(tokens).unwrap();
+    let mut expressions = GeneratedExpressions::default();
+    expressions.visit_file(&file);
+    expressions
+}
+
+fn call_name(call: &syn::ExprCall) -> Option<&syn::Ident> {
+    let syn::Expr::Path(path) = &*call.func else {
+        return None;
+    };
+    path.path.segments.last().map(|segment| &segment.ident)
+}
+
+fn is_single_segment_path(value: &syn::Expr) -> bool {
+    matches!(
+        value,
+        syn::Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1
+    )
+}
+
+/// Reports whether an expression is a single-segment path with the expected identifier.
+fn is_path_named(value: &syn::Expr, name: &str) -> bool {
+    matches!(
+        value,
+        syn::Expr::Path(path) if path.qself.is_none()
+            && path.path.segments.len() == 1
+            && path.path.segments[0].ident == name
+    )
+}
+
+/// Reports whether an expression reads the named field from the rendered receiver.
+fn is_self_field(value: &syn::Expr, name: &str) -> bool {
+    let syn::Expr::Field(field) = value else {
+        return false;
+    };
+    is_path_named(&field.base, "self") && matches!(&field.member, Member::Named(member) if member == name)
+}
+
+/// Recognizes the generated condition that emits a separator after the first value.
+fn is_not_first(value: &syn::Expr) -> bool {
+    matches!(
+        value,
+        syn::Expr::Unary(unary)
+            if matches!(unary.op, syn::UnOp::Not(_)) && is_path_named(&unary.expr, "__first")
+    )
+}
+
+/// Collects the generated expressions nested in one syntax block.
+fn block_expressions(block: &syn::Block) -> GeneratedExpressions {
+    let mut expressions = GeneratedExpressions::default();
+    expressions.visit_block(block);
+    expressions
+}
 
 #[test]
 fn struct_wide_unredacted_applies_to_optional_group() {
@@ -21,9 +127,31 @@ fn struct_wide_unredacted_applies_to_optional_group() {
         ),
     );
     syn::parse2::<syn::File>(output.clone()).unwrap();
-    let text = output.to_string();
-    assert!(text.contains(&quote!(::std::write!(f, "{}", __val)?;).to_string()));
-    assert!(!text.contains("as :: templated_uri :: __private :: RedactedDisplay"));
+    let expressions = generated_expressions(output);
+    let formats_inner_value = expressions
+        .ifs
+        .iter()
+        .filter_map(|expression| {
+            let syn::Expr::Let(binding) = &*expression.cond else {
+                return None;
+            };
+            is_self_field(&binding.expr, "a").then_some(&expression.then_branch)
+        })
+        .any(|optional_branch| {
+            let optional_expressions = block_expressions(optional_branch);
+            optional_expressions.macros.iter().any(|expression| {
+                expression.mac.path.segments.last().is_some_and(|segment| segment.ident == "write")
+                    && expression.mac.tokens.to_string().contains("__val")
+            })
+        });
+    assert!(
+        formats_inner_value,
+        "the optional field's guarded branch must format the inner value"
+    );
+    assert!(
+        !expressions.redaction_bounds,
+        "the unredacted container must not require a redaction bound"
+    );
 }
 
 #[test]
@@ -49,17 +177,35 @@ fn optional_simple_group_omits_empty_prefix_tokens() {
                 b: String,
             }
         ),
-    )
-    .to_string();
-    assert!(
-        output.contains(
-            &quote!(if !__first {
-                __out.push_str(",");
-            })
-            .to_string()
-        )
     );
-    assert!(!output.contains(&quote!(__out.push_str("")).to_string()));
+    let expressions = generated_expressions(output);
+    assert!(
+        expressions.ifs.iter().any(|expression| {
+            let writes_comma = |block: &syn::Block| {
+                let expressions = block_expressions(block);
+                expressions.methods.iter().any(|call| {
+                    matches!(
+                        call.args.first(),
+                        Some(syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(value),
+                            ..
+                        })) if value.value() == ","
+                    )
+                })
+            };
+            if is_path_named(&expression.cond, "__first") {
+                expression
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, branch)| matches!(&**branch, syn::Expr::Block(branch) if writes_comma(&branch.block)))
+            } else if is_not_first(&expression.cond) {
+                writes_comma(&expression.then_branch)
+            } else {
+                false
+            }
+        }),
+        "the comma must be emitted only when another group value is present"
+    );
 }
 
 #[cfg(test)]
@@ -198,11 +344,40 @@ fn required_reference_and_optional_raw_receivers() {
                 b: Option<String>,
             }
         ),
-    )
-    .to_string();
-    assert!(output.contains(&quote!(::templated_uri::Escape::escape_into(self.a, __out)).to_string()));
-    assert!(output.contains(&quote!(::templated_uri::Raw::raw_into(__val, __out)).to_string()));
-    assert!(!output.contains(&quote!(::templated_uri::Escape::escape_into(&self.a, __out)).to_string()));
+    );
+    let expressions = generated_expressions(output);
+    let escape = expressions
+        .calls
+        .iter()
+        .filter(|call| call_name(call).is_some_and(|name| name == "escape_into"))
+        .collect::<Vec<_>>();
+    assert!(escape.iter().any(|call| {
+        matches!(
+            call.args.first(),
+            Some(Expr::Field(field))
+                if matches!(&*field.base, Expr::Path(path) if path.path.is_ident("self"))
+                    && matches!(&field.member, Member::Named(name) if name == "a")
+        ) && call.args.get(1).is_some_and(is_single_segment_path)
+    }));
+    let raw = expressions
+        .calls
+        .iter()
+        .find(|call| call_name(call).is_some_and(|name| name == "raw_into"))
+        .unwrap();
+    assert!(raw.args.first().is_some_and(is_single_segment_path));
+    assert!(raw.args.get(1).is_some_and(is_single_segment_path));
+    assert!(escape.iter().all(|call| {
+        !matches!(
+            call.args.first(),
+            Some(Expr::Reference(reference))
+                if matches!(
+                    &*reference.expr,
+                    Expr::Field(field)
+                        if matches!(&*field.base, Expr::Path(path) if path.path.is_ident("self"))
+                            && matches!(&field.member, Member::Named(name) if name == "a")
+                )
+        )
+    }));
 }
 
 #[test]

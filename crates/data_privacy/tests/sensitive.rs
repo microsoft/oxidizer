@@ -4,10 +4,11 @@
 #![expect(missing_docs, reason = "Test code")]
 
 use std::cmp::Ordering;
+use std::fmt::Write;
 use std::hash::{Hash, Hasher};
 
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
-use data_privacy::{Classified, RedactionEngine, Sensitive};
+use data_privacy::{Classified, DataClass, RedactedDebug, RedactedDisplay, RedactedToString, RedactionEngine, Redactor, Sensitive};
 use data_privacy_macros::taxonomy;
 
 #[taxonomy(test)]
@@ -15,7 +16,51 @@ use data_privacy_macros::taxonomy;
 #[expect(clippy::upper_case_acronyms, reason = "PII is a well-known acronym")]
 enum TestTaxonomy {
     PII,
-    EUII,
+}
+
+/// Preserves redaction input in a form that identifies which value reached the redactor.
+struct TagRedactor;
+
+impl Redactor for TagRedactor {
+    fn redacts(&self, _data_class: &DataClass) -> bool {
+        true
+    }
+
+    fn redact(&self, data_class: &DataClass, value: &str, output: &mut dyn Write) -> std::fmt::Result {
+        write!(output, "<{}/{}:{}>", data_class.taxonomy(), data_class.name(), value)
+    }
+}
+
+#[test]
+fn sensitive_redaction_traits_forward_the_value_representation() {
+    let sensitive = Sensitive::new("secret", DataClass::new("test", "pii"));
+    let redactor: &dyn Redactor = &TagRedactor;
+
+    let debug = std::fmt::from_fn(|f| RedactedDebug::fmt(&sensitive, redactor, f)).to_string();
+    let display = std::fmt::from_fn(|f| RedactedDisplay::fmt(&sensitive, redactor, f)).to_string();
+
+    assert_eq!(debug, r#"<test/pii:"secret">"#);
+    assert_eq!(display, "<test/pii:secret>");
+    assert_eq!(sensitive.to_redacted_string(redactor), "<test/pii:secret>");
+}
+
+#[test]
+fn sensitive_redaction_traits_handle_exact_stack_buffer_boundary() {
+    let redactor: &dyn Redactor = &TagRedactor;
+    let display_value = "x".repeat(128);
+    let display_sensitive = Sensitive::new(display_value, DataClass::new("test", "pii"));
+    let display = display_sensitive.to_redacted_string(redactor);
+    assert_eq!(
+        display,
+        "<test/pii:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>"
+    );
+
+    let debug_sensitive = Sensitive::new("x".repeat(126), DataClass::new("test", "pii"));
+    let debug = std::fmt::from_fn(|f| RedactedDebug::fmt(&debug_sensitive, redactor, f)).to_string();
+    assert_eq!(
+        debug,
+        r#"<test/pii:"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx">"#
+    );
 }
 
 #[test]
@@ -38,8 +83,9 @@ fn test_declassification() {
 
 #[test]
 fn test_reclassify() {
-    let classified = Sensitive::new(42, TestTaxonomy::PII).reclassify(TestTaxonomy::EUII);
-    assert_eq!(classified.data_class(), TestTaxonomy::EUII);
+    let classified = Sensitive::new(42, DataClass::new("original", "old_name")).reclassify(DataClass::new("updated", "new_name"));
+    assert_eq!(classified.data_class().taxonomy(), "updated");
+    assert_eq!(classified.data_class().name(), "new_name");
 }
 
 #[test]

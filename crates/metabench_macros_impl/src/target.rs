@@ -473,8 +473,73 @@ mod tests {
         assert!(!output.contains("::metabench"));
     }
 
+    fn expand_tokens(input: proc_macro2::TokenStream) -> syn::Result<proc_macro2::TokenStream> {
+        syn::parse2::<Target>(input).map(|target| expand_target(target, &quote!(::metabench)))
+    }
+
     fn expand(input: proc_macro2::TokenStream) -> syn::Result<String> {
-        syn::parse2::<Target>(input).map(|target| compact(&expand_target(target, &quote!(::metabench))))
+        expand_tokens(input).map(|tokens| compact(&tokens))
+    }
+
+    fn strip_reference(mut expression: &syn::Expr) -> &syn::Expr {
+        loop {
+            expression = match expression {
+                syn::Expr::Reference(reference) => &reference.expr,
+                syn::Expr::Paren(paren) => &paren.expr,
+                syn::Expr::Group(group) => &group.expr,
+                _ => return expression,
+            };
+        }
+    }
+
+    fn field<'a>(value: &'a syn::ExprStruct, name: &str) -> Option<&'a syn::Expr> {
+        value
+            .fields
+            .iter()
+            .find_map(|field| matches!(&field.member, syn::Member::Named(member) if member == name).then_some(&field.expr))
+    }
+
+    fn struct_items(expression: &syn::Expr) -> impl Iterator<Item = &syn::ExprStruct> {
+        let array = match strip_reference(expression) {
+            syn::Expr::Array(array) => Some(&array.elems),
+            _ => None,
+        };
+        array
+            .into_iter()
+            .flatten()
+            .filter_map(|expression| match strip_reference(expression) {
+                syn::Expr::Struct(value) => Some(value),
+                _ => None,
+            })
+    }
+
+    fn probe_group(file: &syn::File) -> &syn::ExprStruct {
+        file.items
+            .iter()
+            .find_map(|item| {
+                let syn::Item::Const(item) = item else {
+                    return None;
+                };
+                struct_items(&item.expr).find(|value| value.path.segments.last().unwrap().ident == "ProbeGroup")
+            })
+            .expect("target expansion must register a probe group")
+    }
+
+    /// Finds macro bodies at every nested module level in an expansion.
+    fn macro_tokens(items: &[syn::Item]) -> Vec<&proc_macro2::TokenStream> {
+        let mut tokens = Vec::new();
+        for item in items {
+            match item {
+                syn::Item::Macro(item) => tokens.push(&item.mac.tokens),
+                syn::Item::Mod(item) => {
+                    if let Some((_, items)) = &item.content {
+                        tokens.extend(macro_tokens(items));
+                    }
+                }
+                _ => {}
+            }
+        }
+        tokens
     }
 
     #[test]
@@ -642,14 +707,38 @@ mod tests {
         assert!(simple.contains("ONE.__in_gungraun_group"));
         assert!(simple.contains("TWO.__in_gungraun_group"));
         assert!(simple.contains("ProbeGroup{benchmarks:&["));
-        let probe = super::support_ident("probe", "ONE");
-        let benchmark = super::native_ident("benchmark", "ONE");
-        let group = super::native_ident("group", "ONE");
-        assert!(simple.contains(&format!("cases:{probe}::{benchmark}::__BENCHES")));
-        assert!(simple.contains(&format!("setup:{group}::__run_setup")));
-        assert!(simple.contains(&format!("teardown:{group}::__run_teardown")));
+        let parsed: syn::File = syn::parse2(
+            expand_tokens(quote!(
+                criterion = criterion_benches,
+                benchmarks = [ONE, TWO],
+                allocator = std::alloc::System
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let group = probe_group(&parsed);
+        let benchmarks = struct_items(field(group, "benchmarks").unwrap()).collect::<Vec<_>>();
+        assert_eq!(benchmarks.len(), 1);
+        assert!(matches!(field(benchmarks[0], "identity").unwrap(), syn::Expr::MethodCall(_)));
+        assert!(matches!(
+            strip_reference(field(benchmarks[0], "cases").unwrap()),
+            syn::Expr::Field(_) | syn::Expr::Path(_)
+        ));
+        let syn::Expr::Path(setup_path) = strip_reference(field(group, "setup").unwrap()) else {
+            panic!("ProbeGroup.setup must be a callback path");
+        };
+        let syn::Expr::Path(teardown_path) = strip_reference(field(group, "teardown").unwrap()) else {
+            panic!("ProbeGroup.teardown must be a callback path");
+        };
+        assert_eq!(setup_path.path.segments.last().unwrap().ident, "__run_setup");
+        assert_eq!(teardown_path.path.segments.last().unwrap().ident, "__run_teardown");
+        assert_eq!(
+            setup_path.path.segments.first().unwrap().ident,
+            teardown_path.path.segments.first().unwrap().ident,
+            "ProbeGroup setup and teardown must target the same generated group"
+        );
 
-        let configured = expand(quote! {
+        let configured = expand_tokens(quote! {
             criterion = {
                 factory = configured_criterion,
                 benchmarks = criterion_benches,
@@ -666,12 +755,21 @@ mod tests {
                     gungraun_config = group_config(),
                     gungraun_compare_by_id = true,
                     gungraun_max_parallel = 2,
-                    gungraun_setup = group_setup(),
-                    gungraun_teardown = group_teardown(),
+                    gungraun_setup = my_setup(),
+                    gungraun_teardown = my_teardown(),
                 },
             },
         })
         .unwrap();
+        let configured_file = syn::parse2::<syn::File>(configured.clone()).unwrap();
+        assert!(
+            macro_tokens(&configured_file.items)
+                .into_iter()
+                .map(compact)
+                .any(|tokens| tokens.contains("setup=my_setup();teardown=my_teardown();")),
+            "generated group macro must route setup and teardown to the configured callbacks"
+        );
+        let configured = compact(&configured);
         assert!(configured.contains("factory=configured_criterion"));
         assert!(configured.contains("unit=\"cycles\""));
         assert!(configured.contains("compare_by_id=true"));

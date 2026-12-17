@@ -8,6 +8,10 @@ use insta::assert_snapshot;
 use quote::quote;
 use testing::render_expansion;
 
+// Expansion and diagnostic snapshots intentionally depend on generated implementation
+// details to provide broad coverage at a practical test cost. Generated identifiers and
+// formatting are not public API guarantees.
+
 #[test]
 fn test_classified_impl_empty_args() {
     let attr_args = quote! {};

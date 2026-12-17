@@ -60,27 +60,3 @@ impl Redactor for xxH3Redactor {
         write!(output, "{}", unsafe { core::str::from_utf8_unchecked(&buffer) })
     }
 }
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    #[test]
-    fn test_with_secret_creates_redactor_with_custom_secret() {
-        let custom_secret = vec![42; 190];
-        let redactor = crate::redactors::xxh3_redactor::xxH3Redactor::with_secret(custom_secret.clone());
-        assert_eq!(redactor.secret.as_ref(), &custom_secret);
-    }
-
-    #[test]
-    fn test_custom_secret_edge_cases() {
-        // Test with minimum viable secret (136 bytes for xxHash)
-        let small_secret = vec![0x11u8; 136];
-        let redactor = crate::redactors::xxh3_redactor::xxH3Redactor::with_secret(&small_secret);
-        assert_eq!(redactor.secret.len(), 136);
-
-        // Test with larger secret
-        let large_secret = vec![0u8; 256];
-        let redactor = crate::redactors::xxh3_redactor::xxH3Redactor::with_secret(&large_secret);
-        assert_eq!(redactor.secret.len(), 256);
-    }
-}

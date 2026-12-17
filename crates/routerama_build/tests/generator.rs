@@ -9,6 +9,10 @@ use http_path_template::{Grammar, PathTemplate};
 use quote::quote;
 use routerama_build::{Generator, Route};
 
+// Generated-code snapshots intentionally depend on implementation details to provide broad
+// coverage at a practical test cost. Generated identifiers and formatting are not public
+// API guarantees.
+
 fn rule(name: &str, template: &str) -> Route {
     Route::new(
         name,

@@ -6,6 +6,10 @@
 use fundle_macros_impl_testing::expand_fundle_bundle;
 use syn::{ItemStruct, parse_quote};
 
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
+
 #[test]
 #[cfg_attr(
     miri,

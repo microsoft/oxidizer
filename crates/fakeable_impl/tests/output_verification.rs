@@ -6,6 +6,9 @@ use quote::quote;
 
 use crate as fakeable_impl;
 
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
 macro_rules! assert_expansion {
     ($tokens:expr) => {
         assert_snapshot!(testing::render_expansion($tokens));
