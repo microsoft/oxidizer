@@ -7,8 +7,9 @@
 //! leave descendants behind, so these tests are an exception to the repository
 //! rule against spawning processes. Each child is this test executable, started
 //! again with the ignored `helper` test and a role in `OFFSPRING_TEST_ROLE`.
-//! Every child stops on its own after `LIFETIME`, so a broken kill slows a test
-//! down but never leaves a process behind for long.
+//! Every child exits on its own after `LIFETIME`, whatever it is doing, so a
+//! broken kill or pipe slows a test down but never hangs the test run or
+//! leaves a process behind for long.
 
 #![cfg(not(miri))]
 
@@ -23,11 +24,12 @@ const ROLE: &str = "OFFSPRING_TEST_ROLE";
 /// Runs only the ignored `helper` test, with its output going to the parent.
 const HELPER_ARGS: [&str; 6] = ["--ignored", "--exact", "helper", "--nocapture", "--quiet", "--test-threads=1"];
 
-/// How long a child that hangs keeps running when nothing kills it.
+/// How long a child runs at most when nothing kills it.
 const LIFETIME: Duration = Duration::from_secs(30);
 
-/// A short timeout that a hung child always reaches.
-const TIMEOUT: Duration = Duration::from_millis(200);
+/// A timeout that a hung child always reaches, and that leaves a loaded host
+/// enough time to start the child and let it write its first line.
+const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Long enough for a stop request and the end of the output, and much shorter
 /// than `LIFETIME`, so that a pipe held open by a live descendant shows up as
@@ -161,6 +163,12 @@ fn helper() {
     let Some(role) = std::env::var_os(ROLE) else {
         return;
     };
+    // A child blocked on a pipe, such as a read of stdin or a write of a full
+    // output pipe, still exits.
+    std::thread::spawn(|| {
+        std::thread::sleep(LIFETIME);
+        std::process::exit(101);
+    });
     match role.to_str().expect("roles are ASCII") {
         "echo" => {
             let mut input = String::new();
