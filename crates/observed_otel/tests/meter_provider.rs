@@ -13,7 +13,7 @@ use observed::enrichment::EnrichFnExt;
 use observed::{Enrichment, emit, event};
 use observed_destination_core::{DestinationResult, FlushableMetricsProvider};
 use observed_otel::MetricEventProcessor;
-use opentelemetry::metrics::{InstrumentProvider, Meter, MeterProvider};
+use opentelemetry::metrics::{Counter, InstrumentBuilder, InstrumentProvider, Meter, MeterProvider, SyncInstrument};
 use opentelemetry::{InstrumentationScope, KeyValue};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
@@ -362,6 +362,134 @@ fn metric_processor_interest_follows_the_metric_signal() {
     assert_eq!(processor.interest(&Counted::DESCRIPTION), Interest::Always);
     assert_eq!(processor.interest(&LogOnly::DESCRIPTION), Interest::Never);
     assert_eq!(processor.interest(&Disabled::DESCRIPTION), Interest::Never);
+}
+
+/// Keeps the attributes of every measurement of the counters it creates.
+#[derive(Debug, Clone, Default)]
+struct CapturedAttributes(Arc<Mutex<Vec<Vec<KeyValue>>>>);
+
+impl SyncInstrument<f64> for CapturedAttributes {
+    fn measure(&self, _measurement: f64, attributes: &[KeyValue]) {
+        self.0.lock().push(attributes.to_vec());
+    }
+}
+
+impl InstrumentProvider for CapturedAttributes {
+    fn f64_counter(&self, _builder: InstrumentBuilder<'_, Counter<f64>>) -> Counter<f64> {
+        Counter::new(StdArc::new(self.clone()))
+    }
+}
+
+impl MeterProvider for CapturedAttributes {
+    fn meter_with_scope(&self, _scope: InstrumentationScope) -> Meter {
+        Meter::new(StdArc::new(self.clone()))
+    }
+}
+
+impl FlushableMetricsProvider for CapturedAttributes {
+    fn force_flush(&self) -> DestinationResult<()> {
+        Ok(())
+    }
+}
+
+/// Eight dimensions that a service attaches to every record of a process.
+#[derive(Enrichment)]
+struct ProcessDimensions {
+    #[unredacted]
+    #[dimension(metric = "service")]
+    service: &'static str,
+    #[unredacted]
+    #[dimension(metric = "version")]
+    version: &'static str,
+    #[unredacted]
+    #[dimension(metric = "region")]
+    region: &'static str,
+    #[unredacted]
+    #[dimension(metric = "cluster")]
+    cluster: &'static str,
+    #[unredacted]
+    #[dimension(metric = "node")]
+    node: &'static str,
+    #[unredacted]
+    #[dimension(metric = "role")]
+    role: &'static str,
+    #[unredacted]
+    #[dimension(metric = "environment")]
+    environment: &'static str,
+    #[unredacted]
+    #[dimension(metric = "instance")]
+    instance: i64,
+}
+
+#[test]
+fn records_with_more_than_8_dimensions_keep_every_attribute_in_order() {
+    #[event("test.wide_request")]
+    #[counter(name = "test.wide_requests")]
+    struct WideRequest {
+        #[unredacted]
+        #[dimension(metric = "status")]
+        status: i64,
+        #[unredacted]
+        #[dimension(metric = "method")]
+        method: &'static str,
+        #[unredacted]
+        #[dimension(metric = "route")]
+        route: &'static str,
+        #[unredacted]
+        #[dimension(metric = "attempt")]
+        attempt: i64,
+    }
+
+    let captured = CapturedAttributes::default();
+    let processor = MetricEventProcessor::new(captured.clone(), RedactionEngine::builder().build(), None);
+    let sink = observed::Sink::builder("wide")
+        .processors(vec![StdArc::new(processor)])
+        .clock(SimpleClock::new_frozen())
+        .build();
+
+    (|| {
+        emit!(
+            sink,
+            WideRequest {
+                status: 200,
+                method: "GET",
+                route: "/items",
+                attempt: 2,
+            }
+        );
+    })
+    .enrich(
+        &sink,
+        ProcessDimensions {
+            service: "store",
+            version: "1.2.3",
+            region: "westeurope",
+            cluster: "c7",
+            node: "n42",
+            role: "reader",
+            environment: "production",
+            instance: 3,
+        },
+    )();
+
+    // The fields of the event come first, then the enrichment, each in declaration order.
+    assert_eq!(
+        *captured.0.lock(),
+        [vec![
+            KeyValue::new("status", 200_i64),
+            KeyValue::new("method", "GET"),
+            KeyValue::new("route", "/items"),
+            KeyValue::new("attempt", 2_i64),
+            KeyValue::new("service", "store"),
+            KeyValue::new("version", "1.2.3"),
+            KeyValue::new("region", "westeurope"),
+            KeyValue::new("cluster", "c7"),
+            KeyValue::new("node", "n42"),
+            KeyValue::new("role", "reader"),
+            KeyValue::new("environment", "production"),
+            KeyValue::new("instance", 3_i64),
+        ]]
+    );
 }
 
 #[test]

@@ -17,6 +17,9 @@ use rustc_hash::FxHashMap;
 use thread_local::ThreadLocal;
 
 /// A cached `OTel` metric instrument.
+///
+/// Cloning shares the underlying `OTel` instrument.
+#[derive(Clone)]
 enum Instrument {
     // TODO: we need to support all numeric types
     Histogram(opentelemetry::metrics::Histogram<f64>),
@@ -41,9 +44,9 @@ impl Instrument {
 /// Copied from `opentelemetry_sdk` 0.31.0 (`metrics::instrument::InstrumentId`),
 /// which is not exported from the crate. The SDK lowercases the name before it
 /// compares two keys, because instrument names are case-insensitive. This key
-/// keeps the name as declared, so that the lookup on every recording does not
-/// allocate. Names that differ only in case get separate cache entries, and the
-/// SDK records both into the instrument that it created first.
+/// keeps the name as declared, so that a lookup does not allocate. Names that
+/// differ only in case get separate cache entries, and the SDK records both
+/// into the instrument that it created first.
 ///
 /// Source: <https://github.com/open-telemetry/opentelemetry-rust/blob/v0.31.0/opentelemetry-sdk/src/metrics/instrument.rs#L331-L358>
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -84,13 +87,57 @@ impl InstrumentId {
     }
 }
 
-/// Thread-local cache of `OTel` metric instruments, keyed by [`InstrumentId`].
+/// Identifies a [`MetricDescription`] by the addresses and lengths of its
+/// static strings and by its kind.
 ///
-/// Each thread maintains its own `FxHashMap` of cached instruments.
-/// No locks or atomics on the hot path.
+/// Static strings never move, so equal addresses and lengths mean equal text.
+/// Hashing and comparing these few words is cheaper than hashing and comparing
+/// the text, which [`InstrumentId`] does. Equal text at another address gets
+/// its own key, but it resolves to the same instrument through
+/// [`InstrumentId`].
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct DescriptionAddress {
+    name: (usize, usize),
+    description: (usize, usize),
+    unit: (usize, usize),
+    kind: InstrumentKind,
+}
+
+impl DescriptionAddress {
+    fn of(metric: &MetricDescription) -> Self {
+        Self {
+            name: address(metric.instrument_name()),
+            description: address(metric.description()),
+            unit: address(metric.unit()),
+            kind: metric.kind(),
+        }
+    }
+}
+
+/// Returns the address and the length of `text`.
+fn address(text: &'static str) -> (usize, usize) {
+    (text.as_ptr().addr(), text.len())
+}
+
+/// The instruments that one thread found, by description address and by
+/// [`InstrumentId`].
+#[derive(Default)]
+struct Instruments {
+    by_address: FxHashMap<DescriptionAddress, Instrument>,
+    by_id: FxHashMap<InstrumentId, Instrument>,
+}
+
+/// Thread-local cache of `OTel` metric instruments.
+///
+/// Each thread keeps its own instruments, so the hot path takes no locks and
+/// no atomics. A recording first looks up the instrument by the addresses of
+/// the description's strings. On a miss, it looks up or creates the instrument
+/// by [`InstrumentId`], so equal descriptions at different addresses share one
+/// instrument, and remembers it by address. Descriptions are compile-time
+/// constants, so both maps stay small.
 pub(crate) struct InstrumentCache {
     meter: Meter,
-    cache: ThreadLocal<RefCell<FxHashMap<InstrumentId, Instrument>>>,
+    cache: ThreadLocal<RefCell<Instruments>>,
 }
 
 impl InstrumentCache {
@@ -105,14 +152,22 @@ impl InstrumentCache {
     /// Resolves the instrument for the given metric description (creating and
     /// caching it on first use per thread), then records the data point.
     pub(crate) fn record(&self, metric: &MetricDescription, value: f64, attributes: &[opentelemetry::KeyValue]) {
-        let cell = self.cache.get_or(|| RefCell::new(FxHashMap::default()));
+        let cell = self.cache.get_or(|| RefCell::new(Instruments::default()));
         let mut cache = cell.borrow_mut();
 
-        let instrument = cache
-            .entry(InstrumentId::from_metric(metric))
-            .or_insert_with(|| self.create(metric));
+        let address = DescriptionAddress::of(metric);
+        if let Some(instrument) = cache.by_address.get(&address) {
+            instrument.record(value, attributes);
+            return;
+        }
 
+        let instrument = cache
+            .by_id
+            .entry(InstrumentId::from_metric(metric))
+            .or_insert_with(|| self.create(metric))
+            .clone();
         instrument.record(value, attributes);
+        cache.by_address.insert(address, instrument);
     }
 
     fn create(&self, metric: &MetricDescription) -> Instrument {
@@ -164,10 +219,12 @@ impl std::fmt::Debug for InstrumentCache {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, LazyLock};
     use std::time::Duration;
 
-    use opentelemetry::metrics::MeterProvider;
     use opentelemetry::metrics::noop::NoopMeterProvider;
+    use opentelemetry::metrics::{Counter, InstrumentBuilder, InstrumentProvider, MeterProvider};
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
     use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 
@@ -236,6 +293,59 @@ mod tests {
         let cache = InstrumentCache::new(NoopMeterProvider::new().meter("cache"));
 
         assert!(format!("{cache:?}").contains("InstrumentCache"));
+    }
+
+    /// Counts the counters that a cache creates, and creates counters that record nothing.
+    #[derive(Debug)]
+    struct CountingInstruments(Arc<AtomicUsize>);
+
+    impl InstrumentProvider for CountingInstruments {
+        fn f64_counter(&self, _builder: InstrumentBuilder<'_, Counter<f64>>) -> Counter<f64> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            NoopMeterProvider::new().meter("noop").f64_counter("noop").build()
+        }
+    }
+
+    #[test]
+    fn equal_descriptions_at_other_addresses_share_an_instrument() {
+        // A heap copy never shares its address with a string literal. A static
+        // with the same bytes can, because optimized builds merge equal
+        // constants.
+        static NAME: LazyLock<String> = LazyLock::new(|| "test.requests".to_owned());
+        let created = Arc::new(AtomicUsize::new(0));
+        let cache = InstrumentCache::new(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))));
+        let literal = md("test.requests", InstrumentKind::Counter);
+        let copy = md(NAME.as_str(), InstrumentKind::Counter);
+        assert_ne!(literal.instrument_name().as_ptr(), copy.instrument_name().as_ptr());
+
+        for _ in 0..2 {
+            cache.record(&literal, 1.0, &[]);
+            cache.record(&copy, 1.0, &[]);
+        }
+
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        let instruments = cache.cache.get().unwrap().borrow();
+        assert_eq!(instruments.by_address.len(), 2);
+        assert_eq!(instruments.by_id.len(), 1);
+    }
+
+    #[test]
+    fn descriptions_that_differ_only_in_description_or_unit_get_their_own_instruments() {
+        // Statics share one address for every use, so only the differing text tells the descriptions apart.
+        static NAME: &str = "test.requests";
+        static UNSET: &str = "";
+        let created = Arc::new(AtomicUsize::new(0));
+        let cache = InstrumentCache::new(Meter::new(Arc::new(CountingInstruments(Arc::clone(&created)))));
+
+        for metric in [
+            MetricDescription::new(NAME, InstrumentKind::Counter, UNSET, UNSET),
+            MetricDescription::new(NAME, InstrumentKind::Counter, "Requests", UNSET),
+            MetricDescription::new(NAME, InstrumentKind::Counter, UNSET, "{request}"),
+        ] {
+            cache.record(&metric, 1.0, &[]);
+        }
+
+        assert_eq!(created.load(Ordering::Relaxed), 3);
     }
 
     #[test]

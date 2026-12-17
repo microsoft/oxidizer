@@ -3924,6 +3924,9 @@ dependencies = [
 name = "observed_otel"
 version = "0.1.1"
 dependencies = [
+ "alloc_tracker",
+ "benchmarking",
+ "criterion",
  "data_privacy",
  "log",
  "observed",
