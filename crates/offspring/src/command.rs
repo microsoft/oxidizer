@@ -313,6 +313,12 @@ impl Command {
     }
 }
 
+impl AsRef<Self> for Command {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
 impl fmt::Display for Command {
     /// Writes the command line, with secret arguments shown as `***`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -39,17 +39,15 @@
 //! ```no_run
 //! use std::time::Duration;
 //!
-//! use offspring::{Command, Launcher};
+//! use offspring::Launcher;
 //!
 //! # fn main() -> Result<(), offspring::Error> {
-//! let launcher = Launcher::new();
-//! let output = launcher
-//!     .run(
-//!         &Command::new("git")
-//!             .args(["status", "--porcelain"])
-//!             .current_dir("/repo")
-//!             .timeout(Duration::from_secs(30)),
-//!     )?
+//! let output = Launcher::new()
+//!     .cmd("git")
+//!     .args(["status", "--porcelain"])
+//!     .current_dir("/repo")
+//!     .timeout(Duration::from_secs(30))
+//!     .run()?
 //!     .ensure_success()?;
 //! println!("{}", output.stdout().to_string_lossy());
 //! # Ok(())
@@ -57,7 +55,8 @@
 //! ```
 //!
 //! Send a secret on stdin instead of in an argument, and give the child only
-//! the variables that it needs:
+//! the variables that it needs. A [`Command`] built apart from the launcher
+//! runs with [`Launcher::run`]:
 //!
 //! ```no_run
 //! use offspring::{Command, Launcher, Stdin};
@@ -102,5 +101,5 @@ pub use error::{Error, ErrorKind};
 #[cfg(any(feature = "test-util", test))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub use fake::{FakeInvocation, FakeLauncher, FakeResponse, FakeSignal};
-pub use launcher::Launcher;
+pub use launcher::{BoundCommand, Launcher};
 pub use output::{ExitStatus, Output};

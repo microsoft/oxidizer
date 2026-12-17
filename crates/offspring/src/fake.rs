@@ -38,14 +38,16 @@ const KILLED_SIGNAL: i32 = 9;
 /// # Examples
 ///
 /// ```
-/// use offspring::{Command, FakeLauncher, FakeResponse, Launcher};
+/// use offspring::{FakeLauncher, FakeResponse, Launcher};
 ///
 /// let fake = FakeLauncher::new();
 /// fake.respond("git", FakeResponse::new().stdout("main\n"));
 ///
 /// let launcher = Launcher::fake(&fake);
 /// let output = launcher
-///     .run(&Command::new("git").args(["branch", "--show-current"]))
+///     .cmd("git")
+///     .args(["branch", "--show-current"])
+///     .run()
 ///     .unwrap();
 ///
 /// assert_eq!(output.stdout().to_string_lossy(), "main\n");

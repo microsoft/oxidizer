@@ -28,7 +28,7 @@ fn captures_output_and_records_invocation() {
     let fake = FakeLauncher::new();
     fake.respond("git", FakeResponse::new().stdout("clean\n").stderr("note\n"));
 
-    let output = Launcher::fake(&fake).run(&Command::new("git").args(["status", "--short"])).unwrap();
+    let output = Launcher::fake(&fake).run(Command::new("git").args(["status", "--short"])).unwrap();
 
     assert!(output.status().success());
     assert_eq!(output.stdout().to_string_lossy(), "clean\n");
@@ -50,11 +50,29 @@ fn captures_output_and_records_invocation() {
 }
 
 #[test]
+fn bound_command_runs_on_its_launcher() {
+    let fake = FakeLauncher::new();
+    fake.respond("git", FakeResponse::new().stdout("clean\n"));
+    let launcher = Launcher::fake(&fake);
+
+    let output = launcher.cmd("git").args(["status", "--short"]).run().unwrap();
+    assert_eq!(output.stdout().to_string_lossy(), "clean\n");
+
+    // An owned command and a bound command also run with `Launcher::run`.
+    launcher.run(Command::new("git").arg("fetch")).unwrap();
+    launcher.run(launcher.cmd("git").arg("pull")).unwrap();
+
+    let invocations = fake.invocations();
+    let all_args: Vec<_> = invocations.iter().map(offspring::FakeInvocation::args).collect();
+    assert_eq!(all_args, [args(&["status", "--short"]), args(&["fetch"]), args(&["pull"])]);
+}
+
+#[test]
 fn non_zero_exit_is_output_until_ensure_success() {
     let fake = FakeLauncher::new();
     fake.respond("cargo", FakeResponse::new().exit_code(101).stderr("error: could not compile\n"));
 
-    let output = Launcher::fake(&fake).run(&Command::new("cargo").arg("build")).unwrap();
+    let output = Launcher::fake(&fake).run(Command::new("cargo").arg("build")).unwrap();
     assert_eq!(output.status().code(), Some(101));
 
     let error = output.ensure_success().unwrap_err();
@@ -68,7 +86,7 @@ fn signal_exit_is_reported() {
     let fake = FakeLauncher::new();
     fake.respond("worker", FakeResponse::new().exit_signal(11));
 
-    let output = Launcher::fake(&fake).run(&Command::new("worker")).unwrap();
+    let output = Launcher::fake(&fake).run(Command::new("worker")).unwrap();
     assert_eq!(output.status().signal(), Some(11));
     assert!(!output.status().success());
 }
@@ -79,7 +97,7 @@ fn missing_program_fails_before_spawn() {
     fake.respond("az", FakeResponse::new());
     fake.remove_program("az");
 
-    let error = Launcher::fake(&fake).run(&Command::new("az").arg("login")).unwrap_err();
+    let error = Launcher::fake(&fake).run(Command::new("az").arg("login")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ProgramNotFound);
     assert_eq!(error.message(), "`az login`: the program `az` was not found");
     assert!(fake.invocations().is_empty());
@@ -91,7 +109,7 @@ fn empty_path_finds_no_bare_program() {
     fake.respond("git", FakeResponse::new());
     fake.set_parent_env([("HOME", "/home/user")]);
 
-    let error = Launcher::fake(&fake).run(&Command::new("git")).unwrap_err();
+    let error = Launcher::fake(&fake).run(Command::new("git")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ProgramNotFound);
 }
 
@@ -101,7 +119,7 @@ fn missing_working_directory_is_its_own_error() {
     fake.respond("git", FakeResponse::new());
     fake.remove_dir("/gone");
 
-    let error = Launcher::fake(&fake).run(&Command::new("git").current_dir("/gone")).unwrap_err();
+    let error = Launcher::fake(&fake).run(Command::new("git").current_dir("/gone")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::WorkingDirectoryNotFound);
     assert!(error.message().contains("/gone"));
 }
@@ -111,7 +129,7 @@ fn spawn_failure_keeps_os_error() {
     let fake = FakeLauncher::new();
     fake.respond("tool", FakeResponse::new().fails_to_spawn(io::ErrorKind::PermissionDenied));
 
-    let error = Launcher::fake(&fake).run(&Command::new("tool")).unwrap_err();
+    let error = Launcher::fake(&fake).run(Command::new("tool")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Spawn);
     let source = std::error::Error::source(&error).unwrap();
     assert_eq!(source.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::PermissionDenied);
@@ -120,7 +138,7 @@ fn spawn_failure_keeps_os_error() {
 #[test]
 fn program_without_response_fails_to_spawn() {
     let fake = FakeLauncher::new();
-    let error = Launcher::fake(&fake).run(&Command::new("unknown")).unwrap_err();
+    let error = Launcher::fake(&fake).run(Command::new("unknown")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Spawn);
 }
 
@@ -131,8 +149,8 @@ fn exact_arguments_take_precedence() {
     fake.respond_to("git", ["rev-parse", "HEAD"], FakeResponse::new().stdout("abc123"));
     let launcher = Launcher::fake(&fake);
 
-    let head = launcher.run(&Command::new("git").args(["rev-parse", "HEAD"])).unwrap();
-    let other = launcher.run(&Command::new("git").arg("status")).unwrap();
+    let head = launcher.run(Command::new("git").args(["rev-parse", "HEAD"])).unwrap();
+    let other = launcher.run(Command::new("git").arg("status")).unwrap();
     assert_eq!(head.stdout().to_string_lossy(), "abc123");
     assert_eq!(other.stdout().to_string_lossy(), "any");
 }
@@ -143,7 +161,7 @@ fn exact_arguments_match_only_their_program() {
     fake.respond("cargo", FakeResponse::new().stdout("cargo"));
     fake.respond_to("git", ["build"], FakeResponse::new().stdout("git"));
 
-    let output = Launcher::fake(&fake).run(&Command::new("cargo").arg("build")).unwrap();
+    let output = Launcher::fake(&fake).run(Command::new("cargo").arg("build")).unwrap();
     assert_eq!(output.stdout().to_string_lossy(), "cargo");
 }
 
@@ -152,7 +170,7 @@ fn relative_program_path_defaults_to_fake_working_directory() {
     let fake = FakeLauncher::new();
     fake.respond("./tool", FakeResponse::new());
 
-    Launcher::fake(&fake).run(&Command::new("./tool")).unwrap();
+    Launcher::fake(&fake).run(Command::new("./tool")).unwrap();
     assert_eq!(fake.invocations()[0].resolved_program(), Path::new("/fake/cwd/./tool"));
 }
 
@@ -237,7 +255,7 @@ fn cancelled_token_prevents_spawn() {
     let token = CancelToken::new();
     token.cancel();
 
-    let error = Launcher::fake(&fake).run(&Command::new("tool").cancel_token(&token)).unwrap_err();
+    let error = Launcher::fake(&fake).run(Command::new("tool").cancel_token(&token)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Cancelled);
     assert!(error.output().is_none());
     assert!(fake.invocations().is_empty());
@@ -304,7 +322,7 @@ fn inherited_stdin_sends_no_bytes() {
     let fake = FakeLauncher::new();
     fake.respond("tool", FakeResponse::new());
 
-    let output = Launcher::fake(&fake).run(&Command::new("tool").stdin(Stdin::inherit())).unwrap();
+    let output = Launcher::fake(&fake).run(Command::new("tool").stdin(Stdin::inherit())).unwrap();
 
     assert!(output.status().success());
     assert!(fake.invocations()[0].stdin().is_empty());
@@ -343,7 +361,7 @@ fn inherited_environment_keeps_parent_variables() {
     fake.set_parent_env([("PATH", "/bin"), ("RUSTFLAGS", "-Dwarnings")]);
 
     Launcher::fake(&fake)
-        .run(&Command::new("tool").env_remove("RUSTFLAGS").env("CI", "1"))
+        .run(Command::new("tool").env_remove("RUSTFLAGS").env("CI", "1"))
         .unwrap();
 
     let invocation = &fake.invocations()[0];
@@ -359,9 +377,9 @@ fn relative_program_path_follows_working_directory() {
     fake.set_current_dir("/parent");
     let launcher = Launcher::fake(&fake);
 
-    launcher.run(&Command::new("./build.sh").current_dir("/repo")).unwrap();
-    launcher.run(&Command::new("./build.sh")).unwrap();
-    launcher.run(&Command::new("./build.sh").current_dir("sub")).unwrap();
+    launcher.run(Command::new("./build.sh").current_dir("/repo")).unwrap();
+    launcher.run(Command::new("./build.sh")).unwrap();
+    launcher.run(Command::new("./build.sh").current_dir("sub")).unwrap();
 
     let resolved: Vec<_> = fake
         .invocations()
@@ -420,7 +438,7 @@ fn clones_share_one_fake() {
     let launcher = Launcher::fake(&fake);
     let shared = launcher.clone();
 
-    shared.run(&Command::new("tool")).unwrap();
-    launcher.run(&Command::new("tool")).unwrap();
+    shared.run(Command::new("tool")).unwrap();
+    launcher.run(Command::new("tool")).unwrap();
     assert_eq!(other.invocations().len(), 2);
 }

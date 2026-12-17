@@ -48,22 +48,21 @@ Run a program, stop it after 30 seconds, and fail on a non-zero exit:
 ```rust
 use std::time::Duration;
 
-use offspring::{Command, Launcher};
+use offspring::Launcher;
 
-let launcher = Launcher::new();
-let output = launcher
-    .run(
-        &Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir("/repo")
-            .timeout(Duration::from_secs(30)),
-    )?
+let output = Launcher::new()
+    .cmd("git")
+    .args(["status", "--porcelain"])
+    .current_dir("/repo")
+    .timeout(Duration::from_secs(30))
+    .run()?
     .ensure_success()?;
 println!("{}", output.stdout().to_string_lossy());
 ```
 
 Send a secret on stdin instead of in an argument, and give the child only
-the variables that it needs:
+the variables that it needs. A [`Command`][__link4] built apart from the launcher
+runs with [`Launcher::run`][__link5]:
 
 ```rust
 use offspring::{Command, Launcher, Stdin};
@@ -79,7 +78,7 @@ Launcher::new().run(&command)?.ensure_success()?;
 
 ## Testing
 
-Accept a [`Launcher`][__link4] in the code that runs commands. In tests, enable the
+Accept a [`Launcher`][__link6] in the code that runs commands. In tests, enable the
 `test-util` feature and pass `Launcher::fake`. See `FakeLauncher` for an
 example.
 
@@ -89,9 +88,11 @@ example.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/offspring">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbwrmtoS48iRsb5IyZbhbyumkbaPDQ5nXjf6sbF3AL3qGX-SVhZIGCaW9mZnNwcmluZ2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbxAOeGTDHSGcbdBSDAoRSR_YbMjnMRkH6nscbbjzExf9nvu9hZIGCaW9mZnNwcmluZ2UwLjEuMA
  [__link0]: https://docs.rs/offspring/0.1.0/offspring/?search=CaptureLimit
  [__link1]: https://docs.rs/offspring/0.1.0/offspring/?search=Command
  [__link2]: https://docs.rs/offspring/0.1.0/offspring/?search=CancelToken
  [__link3]: https://docs.rs/offspring/0.1.0/offspring/?search=ErrorKind
- [__link4]: https://docs.rs/offspring/0.1.0/offspring/?search=Launcher
+ [__link4]: https://docs.rs/offspring/0.1.0/offspring/?search=Command
+ [__link5]: https://docs.rs/offspring/0.1.0/offspring/?search=Launcher::run
+ [__link6]: https://docs.rs/offspring/0.1.0/offspring/?search=Launcher

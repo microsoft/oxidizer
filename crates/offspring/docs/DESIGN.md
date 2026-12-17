@@ -58,16 +58,14 @@ The same problems occur in each of these crates:
 
 ```rust,ignore
 use std::time::Duration;
-use offspring::{Command, Launcher};
+use offspring::Launcher;
 
-let launcher = Launcher::new();
-let output = launcher
-    .run(
-        &Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir("/repo")
-            .timeout(Duration::from_secs(30)),
-    )?
+let output = Launcher::new()
+    .cmd("git")
+    .args(["status", "--porcelain"])
+    .current_dir("/repo")
+    .timeout(Duration::from_secs(30))
+    .run()?
     .ensure_success()?;
 println!("{}", output.stdout().to_string_lossy());
 ```
@@ -80,7 +78,10 @@ The main types are:
   more than once.
 - `Launcher` runs a `Command` and returns an `Output`. `Launcher::new` uses the
   operating system. `Launcher::fake` uses a `FakeLauncher` (feature
-  `test-util`).
+  `test-util`). `Launcher::run` takes a `Command` or a reference to one.
+- `BoundCommand` is a `Command` together with the `Launcher` that runs it.
+  `Launcher::cmd` creates it, so that one expression can build and run a
+  command. It has the builder methods of `Command`, which forward to them.
 - `Output` holds the exit status and the captured stdout and stderr.
 - `Captured` holds the bytes of one captured stream, inside its limits.
 - `Error` has an `ErrorKind`. A timeout, a cancellation, and a failed exit
