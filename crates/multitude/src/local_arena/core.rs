@@ -622,6 +622,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
         // SAFETY: `acquire` returns a live chunk with one strong reference,
         // which transfers exclusively into the mutator.
         let new_mutator = unsafe { ChunkMutator::<A, LocalChunk<A>>::from_owned(new_chunk) };
+        // SAFETY: `new_chunk` is owned by `new_mutator` and remains live here.
+        debug_assert_eq!(
+            new_mutator.free_bytes(),
+            unsafe { new_chunk.as_ref() }.capacity(),
+            "fresh local chunk mutator capacity must match the acquired chunk's payload capacity"
+        );
 
         let reentrant = self.current.replace(new_mutator);
         if self.current_has_reference.replace(false) {
@@ -675,6 +681,12 @@ impl<A: Allocator + Clone> LocalArena<A> {
         let chunk = self.provider.acquire_oversized(min_payload)?;
         // SAFETY: `acquire_oversized` returns a refcount-1 chunk.
         let mutator = unsafe { ChunkMutator::<A, LocalChunk<A>>::from_owned(chunk) };
+        // SAFETY: `chunk` is owned by `mutator` and remains live here.
+        debug_assert_eq!(
+            mutator.free_bytes(),
+            unsafe { chunk.as_ref() }.capacity(),
+            "fresh oversized local chunk mutator capacity must match the acquired chunk's payload capacity"
+        );
         Ok((mutator, chunk))
     }
 

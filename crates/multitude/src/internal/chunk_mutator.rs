@@ -118,10 +118,10 @@ impl<A: Allocator + Clone, C: ?Sized + ChunkOps<A>> ChunkMutator<A, C> {
     }
 
     /// Free byte count between the bump cursor and the payload end.
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     #[inline]
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn free_bytes(&self) -> usize {
+    pub(crate) fn free_bytes(&self) -> usize {
         let top = self.end.get().as_ptr() as usize;
         let cur = self.bump.get().as_ptr() as usize;
         top.saturating_sub(cur)
