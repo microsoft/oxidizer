@@ -67,10 +67,27 @@ fn same_name(left: &OsStr, right: &OsStr, case_insensitive: bool) -> bool {
     if !case_insensitive {
         return left == right;
     }
-    match (left.to_str(), right.to_str()) {
-        (Some(left), Some(right)) => left.chars().map(simple_uppercase).eq(right.chars().map(simple_uppercase)),
-        _ => left.eq_ignore_ascii_case(right),
-    }
+    name_key(left).eq(name_key(right))
+}
+
+/// One unit of a variable name that Windows compares.
+#[derive(PartialEq)]
+enum NameUnit {
+    Char(char),
+    /// A byte that is not part of valid Unicode, such as one of an unpaired
+    /// surrogate on Windows.
+    Byte(u8),
+}
+
+/// Returns the units that Windows compares for `name`.
+///
+/// Each character gives its one-character uppercase form. Each byte that is
+/// not part of valid Unicode matches only itself.
+fn name_key(name: &OsStr) -> impl Iterator<Item = NameUnit> + '_ {
+    name.as_encoded_bytes().utf8_chunks().flat_map(|chunk| {
+        let valid = chunk.valid().chars().map(|c| NameUnit::Char(simple_uppercase(c)));
+        valid.chain(chunk.invalid().iter().map(|byte| NameUnit::Byte(*byte)))
+    })
 }
 
 /// Returns the one-character uppercase form of `c`, as Windows compares
@@ -79,9 +96,8 @@ fn same_name(left: &OsStr, right: &OsStr, case_insensitive: bool) -> bool {
 /// Windows uses a one-to-one uppercase mapping, so `ä` matches `Ä`, but `ß`
 /// does not match `SS`. When the full uppercase form of `c` has more than one
 /// character, the first character of the lowercase form of `c` stands for it
-/// instead. This keeps `ß`
-/// apart from `SS`, and matches a letter such as `ᾈ` with its lowercase form
-/// `ᾀ`, which Windows uppercases to `ᾈ`.
+/// instead. This keeps `ß` apart from `SS`, and matches a letter such as `ᾈ`
+/// with its lowercase form `ᾀ`, which Windows maps to `ᾈ`.
 fn simple_uppercase(c: char) -> char {
     let mut upper = c.to_uppercase();
     match (upper.next(), upper.next()) {
@@ -167,7 +183,7 @@ mod tests {
         assert!(!same_name(OsStr::new("ß"), OsStr::new("S"), true));
         // The Kelvin sign lowercases to `k`, but Windows compares uppercase forms.
         assert!(!same_name(OsStr::new("\u{212a}"), OsStr::new("k"), true));
-        // Windows uppercases `ᾀ` to `ᾈ`, although the full uppercase form of
+        // Windows maps `ᾀ` to `ᾈ`, although the full uppercase form of
         // both is `ἈΙ`.
         let parent = vec![var("\u{1f80}_TOKEN", "1"), var("\u{1f08}\u{399}_TOKEN", "2")];
         let changes = [EnvChange::Remove("\u{1f88}_TOKEN".into())];
@@ -177,23 +193,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn invalid_unicode_names_compare_ascii_case() {
+    fn invalid_unicode_names_compare_unicode_case() {
         use std::os::unix::ffi::OsStrExt;
 
-        let name = OsStr::from_bytes(b"a\xff");
-        assert!(same_name(name, OsStr::from_bytes(b"A\xff"), true));
-        assert!(!same_name(name, OsStr::new("a"), true));
+        let with_byte = |text: &str, byte: u8| [text.as_bytes(), &[byte]].concat();
+        let name = with_byte("aä", 0xFF);
+        let name = OsStr::from_bytes(&name);
+        assert!(same_name(name, OsStr::from_bytes(&with_byte("AÄ", 0xFF)), true));
+        assert!(!same_name(name, OsStr::from_bytes(&with_byte("aä", 0xFE)), true));
+        assert!(!same_name(name, OsStr::new("aä"), true));
     }
 
     #[cfg(windows)]
     #[test]
-    fn invalid_unicode_names_compare_ascii_case() {
+    fn invalid_unicode_names_compare_unicode_case() {
         use std::os::windows::ffi::OsStringExt;
 
-        let name = OsString::from_wide(&[u16::from(b'a'), 0xD800]);
-        let upper = OsString::from_wide(&[u16::from(b'A'), 0xD800]);
+        let name = OsString::from_wide(&[u16::from(b'a'), 0xE4, 0xD800]);
+        let upper = OsString::from_wide(&[u16::from(b'A'), 0xC4, 0xD800]);
+        let other = OsString::from_wide(&[u16::from(b'a'), 0xE4, 0xD801]);
         assert!(same_name(&name, &upper, true));
-        assert!(!same_name(&name, OsStr::new("a"), true));
+        assert!(!same_name(&name, &other, true));
+        assert!(!same_name(&name, OsStr::new("aä"), true));
     }
 
     #[test]
