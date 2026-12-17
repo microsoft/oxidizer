@@ -171,34 +171,30 @@ struct NativeProcess {
 }
 
 impl Process for NativeProcess {
-    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "native-adapter", reason = "Only a real child reads stdin.")]
-    fn start_stdin(&mut self, bytes: Vec<u8>) {
+    // #[gamma::skip(fn_value.ok, parameter.default_shadow, tag = "native-adapter", reason = "Only a real child reads stdin.")]
+    fn start_stdin(&mut self, bytes: Vec<u8>) -> io::Result<()> {
         if let Some(mut stdin) = self.child.stdin().take() {
-            // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child reads stdin.")]
-            std::thread::spawn(move || {
+            // #[gamma::skip(stmt.delete_call, try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child reads stdin, and only a real host runs out of threads.")]
+            std::thread::Builder::new().spawn(move || {
                 // The child can exit without reading stdin. The run reports the
                 // child status, so a broken pipe here is not an error.
                 let _ignored = stdin.write_all(&bytes);
-            });
+            })?;
         }
+        Ok(())
     }
 
-    // #[gamma::skip(fn_value.unit, tag = "native-adapter", reason = "Only a real child writes output.")]
-    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) {
-        match stream {
-            Stream::Stdout => {
-                if let Some(stdout) = self.child.stdout().take() {
-                    // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child writes output.")]
-                    std::thread::spawn(move || sink.drain(stdout));
-                }
-            }
-            Stream::Stderr => {
-                if let Some(stderr) = self.child.stderr().take() {
-                    // #[gamma::skip(stmt.delete_call, tag = "native-adapter", reason = "Only a real child writes output.")]
-                    std::thread::spawn(move || sink.drain(stderr));
-                }
-            }
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child writes output.")]
+    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) -> io::Result<()> {
+        let reader: Option<Box<dyn std::io::Read + Send>> = match stream {
+            Stream::Stdout => self.child.stdout().take().map(|stdout| Box::new(stdout) as _),
+            Stream::Stderr => self.child.stderr().take().map(|stderr| Box::new(stderr) as _),
+        };
+        if let Some(reader) = reader {
+            // #[gamma::skip(stmt.delete_call, try.propagate_to_unwrap, tag = "native-adapter", reason = "Only a real child writes output, and only a real host runs out of threads.")]
+            std::thread::Builder::new().spawn(move || sink.drain(reader))?;
         }
+        Ok(())
     }
 
     // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "Only a real child exits.")]

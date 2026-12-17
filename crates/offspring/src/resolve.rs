@@ -146,16 +146,23 @@ fn join_windows(base: &str, path: &str) -> Option<PathBuf> {
                 return Some(PathBuf::from(path));
             }
             let (drive, rest) = path.split_at(2);
-            windows_drive(base)?.eq_ignore_ascii_case(drive).then(|| Path::new(base).join(rest))
+            let base_drive = windows_drive(base)?;
+            base_drive[base_drive.len() - 2..]
+                .eq_ignore_ascii_case(drive)
+                .then(|| Path::new(base).join(rest))
         }
         _ => Some(Path::new(base).join(path)),
     }
 }
 
 /// Returns the drive of `path`, such as `C:`, if it starts with one.
+///
+/// An extended-length prefix stays with the drive, so `\\?\C:\work` gives
+/// `\\?\C:`.
 fn windows_drive(path: &str) -> Option<&str> {
+    let start = if path.starts_with(r"\\?\") { 4 } else { 0 };
     let bytes = path.as_bytes();
-    (bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':')).then(|| &path[..2])
+    (bytes.get(start).is_some_and(u8::is_ascii_alphabetic) && bytes.get(start + 1) == Some(&b':')).then(|| &path[..start + 2])
 }
 
 /// Returns `true` if the last component of `path` has the extension `.exe`, in any case.
@@ -350,6 +357,21 @@ mod tests {
         // An absolute path on another drive is kept.
         assert_eq!(join_windows("C:/work", "D:/x"), Some(PathBuf::from("D:/x")));
         assert_eq!(join_windows("C:/work", "D:\\x"), Some(PathBuf::from("D:\\x")));
+    }
+
+    #[test]
+    fn windows_extended_length_base_keeps_its_prefix_and_drive() {
+        let base = r"\\?\C:\work";
+        assert_eq!(windows_drive(base), Some(r"\\?\C:"));
+        assert_eq!(
+            join_windows(base, r"\tools\tool.exe"),
+            Some(PathBuf::from(r"\\?\C:\tools\tool.exe"))
+        );
+        assert_eq!(join_windows(base, "c:tool.exe"), Some(Path::new(base).join("tool.exe")));
+        assert_eq!(join_windows(base, "D:tool.exe"), None);
+        // The prefix needs the backslashes and a drive after it.
+        assert_eq!(windows_drive(r"\\?\UNC\srv\share"), None);
+        assert_eq!(windows_drive("//?/C:/work"), None);
     }
 
     #[test]

@@ -100,7 +100,8 @@ sequence:
    See "Program resolution".
 4. Start the child inside a new process tree container.
 5. Start one thread for each piped stream: one writes stdin, and one reads each
-   captured output stream.
+   captured output stream. If a thread does not start, kill the tree, and the
+   run fails with `ErrorKind::Io`.
 6. Wait for the child to exit. While it waits, the supervisor checks the
    deadline and the cancellation token every 10 ms, and wakes at the deadline
    and at the kill time, so that no stop comes late.
@@ -184,7 +185,8 @@ the operating system. These rules apply:
   of that working directory. A drive-relative path, such as `C:tool.exe`, is
   relative to that working directory if it names the same drive. For another
   drive, the working directory of the child on that drive is not known, so
-  Offspring does not use the path. The same rules apply to `PATH` entries.
+  Offspring does not use the path. The same rules apply to `PATH` entries. An
+  extended-length working directory, such as `\\?\C:\work`, keeps its prefix.
 - On Windows, the standard library starts `<file>.exe` instead of a file
   without the `.exe` extension when both exist. Offspring does not select
   such a file, so that the file it resolves is the file that runs.
@@ -226,7 +228,9 @@ stdin. Use it for secrets, because other processes can read arguments.
 `***`. Offspring never shows environment values or stdin bytes. Offspring does
 not redact what the child writes: a `Failed` error message contains the end of
 stderr as the child wrote it. Do not use `ensure_success` messages in logs if
-the child can print a secret.
+the child can print a secret. `Debug` of `Captured`, and so of `Output` and
+`Error`, shows the sizes of the captured streams and not their bytes, which
+can be large or hold secrets. Read the bytes with the `Captured` accessors.
 
 ## Errors
 
@@ -237,7 +241,7 @@ the child can print a secret.
 | `ProgramNotFound` | No file for the program was found. |
 | `WorkingDirectoryNotFound` | The working directory does not exist. |
 | `Spawn` | The operating system did not start the child. |
-| `Io` | A wait or stop operation failed after the spawn, or the rest of the tree could not be killed. |
+| `Io` | A thread for a stream did not start, a wait or stop operation failed after the spawn, or the rest of the tree could not be killed. |
 | `TimedOut` | The deadline passed. The error holds the partial `Output`. |
 | `Cancelled` | The token was cancelled. The error holds the partial `Output`. |
 | `Failed` | Returned by `Output::ensure_success` for a non-zero exit. |

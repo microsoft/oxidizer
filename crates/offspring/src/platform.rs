@@ -80,13 +80,15 @@ pub(crate) trait Process: Send {
     /// Starts to write `bytes` to the piped stdin, then closes it.
     ///
     /// The platform must not block the caller. A write error, such as a child
-    /// that exits without reading, is ignored.
-    fn start_stdin(&mut self, bytes: Vec<u8>);
+    /// that exits without reading, is ignored. An error means that the writer
+    /// did not start, for example because the host has no thread left.
+    fn start_stdin(&mut self, bytes: Vec<u8>) -> io::Result<()>;
 
     /// Starts to read the piped `stream` into `sink` until the stream closes.
     ///
-    /// The platform must not block the caller.
-    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>);
+    /// The platform must not block the caller. An error means that the reader
+    /// did not start.
+    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) -> io::Result<()>;
 
     /// Returns the exit status of the main child, if it exited.
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;

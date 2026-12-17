@@ -13,8 +13,8 @@ use tick::{ClockControl, SimpleClock};
 
 use crate::capture::CaptureSink;
 use crate::env::EnvVar;
-use crate::platform::{Platform, Process, SpawnRequest, Stream};
-use crate::{CancelToken, ExitStatus, Launcher};
+use crate::platform::{Pipe, Platform, Process, SpawnRequest, Stream};
+use crate::{CancelToken, ExitStatus, Launcher, Stdin};
 
 /// The signal number that a fake child reports after a graceful stop.
 const TERMINATED_SIGNAL: i32 = 15;
@@ -29,7 +29,10 @@ const KILLED_SIGNAL: i32 = 9;
 /// each invocation, so that tests can make sure that the command was correct.
 ///
 /// Time in the fake moves only when Offspring waits, so timeouts are
-/// deterministic and take no real time.
+/// deterministic and take no real time. All runs on one `FakeLauncher` share
+/// its clock, so a wait in one run also moves time for the others. For
+/// deterministic timing, run commands on one `FakeLauncher` one at a time, or
+/// give each thread its own `FakeLauncher`.
 ///
 /// The fake uses the Unix rules for names and paths. By default, the parent
 /// environment has `PATH=/fake/bin`, the parent working directory is
@@ -324,6 +327,7 @@ pub struct FakeInvocation {
     args: Vec<OsString>,
     env: Vec<EnvVar>,
     current_dir: Option<PathBuf>,
+    stdin_pipe: Pipe,
     stdin: Vec<u8>,
     signals: Vec<FakeSignal>,
 }
@@ -336,6 +340,7 @@ impl fmt::Debug for FakeInvocation {
             .field("args", &format_args!("<{} arguments>", self.args.len()))
             .field("env", &env_names(&self.env))
             .field("current_dir", &self.current_dir)
+            .field("stdin_pipe", &self.stdin_pipe)
             .field("stdin", &format_args!("<{} bytes>", self.stdin.len()))
             .field("signals", &self.signals)
             .finish()
@@ -383,6 +388,20 @@ impl FakeInvocation {
     #[must_use]
     pub fn stdin(&self) -> &[u8] {
         &self.stdin
+    }
+
+    /// Returns how the child got its stdin.
+    ///
+    /// This is [`Stdin::null`], [`Stdin::inherit`], or [`Stdin::bytes`] with
+    /// the bytes that the child got, so that a test can tell an inherited stdin
+    /// from an empty one.
+    #[must_use]
+    pub fn stdin_mode(&self) -> Stdin {
+        match self.stdin_pipe {
+            Pipe::Null => Stdin::null(),
+            Pipe::Inherit => Stdin::inherit(),
+            Pipe::Piped => Stdin::bytes(self.stdin.clone()),
+        }
     }
 
     /// Returns the stop requests that the process tree received, in sequence.
@@ -447,6 +466,7 @@ impl Platform for FakePlatform {
             args: request.args.clone(),
             env: request.env.clone(),
             current_dir: request.current_dir.clone(),
+            stdin_pipe: request.stdin,
             stdin: Vec::new(),
             signals: Vec::new(),
         });
@@ -499,11 +519,12 @@ impl FakeProcess {
 }
 
 impl Process for FakeProcess {
-    fn start_stdin(&mut self, bytes: Vec<u8>) {
+    fn start_stdin(&mut self, bytes: Vec<u8>) -> io::Result<()> {
         self.record(|invocation| invocation.stdin = bytes);
+        Ok(())
     }
 
-    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) {
+    fn start_capture(&mut self, stream: Stream, sink: Arc<CaptureSink>) -> io::Result<()> {
         let bytes = match stream {
             Stream::Stdout => &self.response.stdout,
             Stream::Stderr => &self.response.stderr,
@@ -513,13 +534,19 @@ impl Process for FakeProcess {
         } else {
             sink.drain(bytes.as_slice());
         }
+        Ok(())
     }
 
     // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "The mutant makes a wait loop never end, so the test times out.")]
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         let now = self.state.clock.instant();
+        // A cancellation that is due after the child exits never happens, so
+        // that it cannot reach a later run that shares the token.
         if let Some((token, _)) = &self.response.cancel
-            && self.cancel_at.is_some_and(|cancel_at| now >= cancel_at)
+            && self.exited.is_none()
+            && self
+                .cancel_at
+                .is_some_and(|cancel_at| now >= cancel_at && self.exit_at.is_none_or(|exit_at| cancel_at < exit_at))
         {
             token.cancel();
         }
@@ -592,6 +619,40 @@ mod tests {
         fake.clock_control().advance(Duration::from_secs(1));
         process.try_wait().unwrap();
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn token_is_not_cancelled_after_the_child_exits() {
+        let fake = FakeLauncher::new();
+        let token = CancelToken::new();
+        // The child exits before the cancel time. The next poll sees both times passed.
+        let response = FakeResponse::new()
+            .runs_for(Duration::from_millis(1))
+            .cancels(&token, Duration::from_millis(5));
+        let mut process = start(&fake, response);
+        fake.clock_control().advance(Duration::from_millis(10));
+        assert_eq!(process.try_wait().unwrap(), Some(ExitStatus::from_code(0)));
+        assert!(!token.is_cancelled());
+
+        // At the same time, the exit comes first.
+        let response = FakeResponse::new()
+            .runs_for(Duration::from_millis(5))
+            .cancels(&token, Duration::from_millis(5));
+        let mut process = start(&fake, response);
+        fake.clock_control().advance(Duration::from_millis(5));
+        assert_eq!(process.try_wait().unwrap(), Some(ExitStatus::from_code(0)));
+        assert!(!token.is_cancelled());
+
+        // A child that a stop request ended does not cancel the token either.
+        let token = CancelToken::new();
+        let response = FakeResponse::new()
+            .runs_for(Duration::from_mins(1))
+            .cancels(&token, Duration::from_secs(1));
+        let mut process = start(&fake, response);
+        process.kill().unwrap();
+        fake.clock_control().advance(Duration::from_secs(1));
+        process.try_wait().unwrap();
+        assert!(!token.is_cancelled());
     }
 
     #[test]

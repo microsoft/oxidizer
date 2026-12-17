@@ -56,12 +56,18 @@ pub(crate) fn run(platform: &dyn Platform, command: &Command) -> Result<Output, 
         .spawn(&request)
         .map_err(|error| Error::io(ErrorKind::Spawn, format!("`{command_line}` failed to start"), error))?;
 
-    if let StdinKind::Bytes(bytes) = &command.stdin.0 {
-        process.start_stdin(bytes.clone());
-    }
-    let sinks = Sinks {
-        stdout: start_capture(process.as_mut(), Stream::Stdout, command.stdout.0),
-        stderr: start_capture(process.as_mut(), Stream::Stderr, command.stderr.0),
+    let sinks = match start_streams(process.as_mut(), command) {
+        Ok(sinks) => sinks,
+        Err(error) => {
+            // The start error is the one that the caller needs, so a failed
+            // kill is not reported over it.
+            let _ignored = process.kill();
+            return Err(Error::io(
+                ErrorKind::Io,
+                format!("`{command_line}` could not start the threads for its streams"),
+                error,
+            ));
+        }
     };
 
     let waited = wait(platform, process.as_mut(), command);
@@ -179,13 +185,24 @@ const fn pipe(kind: StdioKind) -> Pipe {
     }
 }
 
-fn start_capture(process: &mut dyn Process, stream: Stream, kind: StdioKind) -> Option<Arc<CaptureSink>> {
+/// Starts the stdin writer and the readers of the captured streams.
+fn start_streams(process: &mut dyn Process, command: &Command) -> std::io::Result<Sinks> {
+    if let StdinKind::Bytes(bytes) = &command.stdin.0 {
+        process.start_stdin(bytes.clone())?;
+    }
+    Ok(Sinks {
+        stdout: start_capture(process, Stream::Stdout, command.stdout.0)?,
+        stderr: start_capture(process, Stream::Stderr, command.stderr.0)?,
+    })
+}
+
+fn start_capture(process: &mut dyn Process, stream: Stream, kind: StdioKind) -> std::io::Result<Option<Arc<CaptureSink>>> {
     let StdioKind::Capture(limit) = kind else {
-        return None;
+        return Ok(None);
     };
     let sink = Arc::new(CaptureSink::new(limit));
-    process.start_capture(stream, Arc::clone(&sink));
-    Some(sink)
+    process.start_capture(stream, Arc::clone(&sink))?;
+    Ok(Some(sink))
 }
 
 /// Waits for the main child to exit. Stops the tree at the deadline or on cancellation.
@@ -283,6 +300,8 @@ mod tests {
         CleanupKill,
         /// The child exits only on the third poll after a kill.
         SlowKill,
+        /// No thread for a stream starts.
+        StartThread,
     }
 
     #[derive(Debug)]
@@ -361,10 +380,23 @@ mod tests {
         kills: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    impl Process for FailingProcess {
-        fn start_stdin(&mut self, _bytes: Vec<u8>) {}
+    impl FailingProcess {
+        fn start_thread(&self) -> io::Result<()> {
+            if self.fault == Fault::StartThread {
+                return Err(io::Error::from(io::ErrorKind::OutOfMemory));
+            }
+            Ok(())
+        }
+    }
 
-        fn start_capture(&mut self, _stream: Stream, _sink: Arc<CaptureSink>) {}
+    impl Process for FailingProcess {
+        fn start_stdin(&mut self, _bytes: Vec<u8>) -> io::Result<()> {
+            self.start_thread()
+        }
+
+        fn start_capture(&mut self, _stream: Stream, _sink: Arc<CaptureSink>) -> io::Result<()> {
+            self.start_thread()
+        }
 
         fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
             if self.fault == Fault::TryWait {
@@ -459,6 +491,24 @@ mod tests {
     }
 
     #[test]
+    fn stream_thread_failure_kills_the_tree_and_is_io_error() {
+        // The first thread to start is the stdin writer, then the stdout
+        // reader, then the stderr reader.
+        let commands = [
+            Command::new("tool").stdin(crate::Stdin::bytes("in")),
+            Command::new("tool"),
+            Command::new("tool").stdout(crate::Stdio::null()),
+        ];
+        for command in commands {
+            let platform = Failing::new(Fault::StartThread);
+            let error = run(&platform, &command).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Io);
+            assert!(error.message().starts_with("`tool` could not start the threads for its streams"));
+            assert_eq!(platform.kills(), 1);
+        }
+    }
+
+    #[test]
     fn deadline_between_polls_is_not_missed() {
         let fake = crate::FakeLauncher::new();
         fake.respond("tool", crate::FakeResponse::new().runs_for(Duration::from_millis(8)));
@@ -544,10 +594,13 @@ mod tests {
     struct LateCloseProcess(Arc<std::sync::Mutex<Option<Arc<CaptureSink>>>>);
 
     impl Process for LateCloseProcess {
-        fn start_stdin(&mut self, _bytes: Vec<u8>) {}
+        fn start_stdin(&mut self, _bytes: Vec<u8>) -> io::Result<()> {
+            Ok(())
+        }
 
-        fn start_capture(&mut self, _stream: Stream, sink: Arc<CaptureSink>) {
+        fn start_capture(&mut self, _stream: Stream, sink: Arc<CaptureSink>) -> io::Result<()> {
             *self.0.lock().unwrap() = Some(sink);
+            Ok(())
         }
 
         fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {

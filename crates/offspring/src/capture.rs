@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::fmt;
 use std::io::{self, Read};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,7 +68,11 @@ impl Default for CaptureLimit {
 /// If the stream was larger than its [`CaptureLimit`], the head and the tail
 /// hold the kept bytes, and [`omitted_len`](Self::omitted_len) gives the number
 /// of bytes that were not kept.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+///
+/// `Debug` shows the sizes and not the bytes, which can be large or hold
+/// secrets. This also applies to an [`Output`](crate::Output) or an
+/// [`Error`](crate::Error) that holds the capture.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Captured {
     head: Vec<u8>,
     tail: Vec<u8>,
@@ -183,6 +188,16 @@ impl Captured {
         let text = text.trim_end();
         let count = text.chars().count();
         text.chars().skip(count.saturating_sub(max)).collect()
+    }
+}
+
+impl fmt::Debug for Captured {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Captured")
+            .field("total_len", &self.total)
+            .field("omitted_len", &self.omitted_len())
+            .field("complete", &self.complete)
+            .finish_non_exhaustive()
     }
 }
 
@@ -432,5 +447,14 @@ mod tests {
         let captured = Captured::not_captured();
         assert!(captured.is_empty());
         assert!(captured.is_complete());
+    }
+
+    #[test]
+    fn debug_shows_sizes_and_not_bytes() {
+        let captured = Captured::from_parts(b"token".to_vec(), Vec::new(), 9, false);
+        assert_eq!(
+            format!("{captured:?}"),
+            "Captured { total_len: 9, omitted_len: 4, complete: false, .. }"
+        );
     }
 }

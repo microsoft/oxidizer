@@ -315,17 +315,24 @@ fn stdin_bytes_reach_child() {
     Launcher::fake(&fake).run(&command).unwrap();
 
     assert_eq!(fake.invocations()[0].stdin(), b"secret-token");
+    assert_eq!(fake.invocations()[0].stdin_mode(), Stdin::bytes("secret-token"));
 }
 
 #[test]
 fn inherited_stdin_sends_no_bytes() {
     let fake = FakeLauncher::new();
     fake.respond("tool", FakeResponse::new());
+    let launcher = Launcher::fake(&fake);
 
-    let output = Launcher::fake(&fake).run(Command::new("tool").stdin(Stdin::inherit())).unwrap();
+    let output = launcher.run(Command::new("tool").stdin(Stdin::inherit())).unwrap();
+    launcher.run(Command::new("tool")).unwrap();
 
     assert!(output.status().success());
-    assert!(fake.invocations()[0].stdin().is_empty());
+    let invocations = fake.invocations();
+    assert!(invocations[0].stdin().is_empty());
+    // The mode tells an inherited stdin from the default null stdin.
+    assert_eq!(invocations[0].stdin_mode(), Stdin::inherit());
+    assert_eq!(invocations[1].stdin_mode(), Stdin::null());
 }
 
 #[test]
