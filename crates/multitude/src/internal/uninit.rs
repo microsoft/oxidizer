@@ -309,6 +309,10 @@ impl<'a, T> Uninit<'a, [T]> {
                 dst.add(guard.initialized).write(f(guard.initialized));
                 guard.initialized += 1;
             }
+            // Drop the callback while `guard` is still armed so a panic in
+            // `f`'s destructor drops every initialized element instead of
+            // leaking them.
+            drop(f);
             mem::forget(guard);
         }
         slice_ptr
@@ -337,7 +341,7 @@ impl<'a, T> Uninit<'a, [T]> {
     where
         I: Iterator<Item = T>,
     {
-        self.init_with_ptr(|_| {
+        self.init_with_ptr(move |_| {
             iter.next()
                 .expect("iterator yielded fewer elements than ExactSizeIterator::len() reported")
         })

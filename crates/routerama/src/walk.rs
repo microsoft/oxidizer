@@ -186,6 +186,10 @@ mod tests {
     use crate::route_match::RouteMatch;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "deep path segment-limit sweep is covered natively; other Miri tests exercise route walking"
+    )]
     fn deep_paths_beyond_max_segments_return_none_without_panicking() {
         // Exercise paths well beyond each resolver's configured depth.
         let mk = |name: &str, pattern: &str| {

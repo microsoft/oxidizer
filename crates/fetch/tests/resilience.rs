@@ -3,6 +3,7 @@
 
 //! Integration tests for HTTP retry and circuit-breaker middleware.
 
+#![cfg(not(miri))] // pure safe retry and circuit-breaker middleware tests are covered natively and under cargo careful; fetch::lib and core tests cover Miri.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use fetch::fake::{FakeDeps, FakeHandler};

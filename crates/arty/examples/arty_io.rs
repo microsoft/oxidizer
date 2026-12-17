@@ -5,8 +5,9 @@
 
 use std::task::Waker;
 
-use arty::io::Io;
-use arty::task::{Context, JoinError};
+use arty::io::{ContextHandle, Io};
+use arty::runtime::Error;
+use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
 use thread_aware::ThreadAware;
 
@@ -14,16 +15,17 @@ use thread_aware::ThreadAware;
 struct ExampleContext;
 
 /// An application-facing endpoint that keeps the Arty context internal.
+#[derive(Clone, ThreadAware)]
 struct ExampleEndpoint {
-    context: ExampleContext,
+    context: ContextHandle<ExampleContext>,
 }
 
 impl ExampleEndpoint {
     /// Builds the endpoint from the runtime's I/O access.
-    fn new(io: &Io) -> Self {
-        Self {
-            context: io.context::<ExampleContext>(&()),
-        }
+    fn new(io: &Io) -> Result<Self, Error> {
+        Ok(Self {
+            context: io.context::<ExampleContext>(|| Ok(()))?,
+        })
     }
 
     /// Submits work through the endpoint without exposing its context.
@@ -64,19 +66,20 @@ impl Driver for ExampleDriver {
 }
 
 #[arty::main(workers = 2)]
-async fn main(cx: Context) -> Result<(), JoinError> {
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     let tasks: Vec<_> = cx
         .control()
         .workers()
         .map(|worker| {
             cx.scheduler().spawn_at(&worker, cx.clone(), |worker| async move {
-                ExampleEndpoint::new(worker.io()).submit("request");
+                ExampleEndpoint::new(worker.io())?.submit("request");
+                Ok::<_, Error>(())
             })
         })
         .collect();
 
     for task in tasks {
-        task.await?;
+        task.await??;
     }
     Ok(())
 }

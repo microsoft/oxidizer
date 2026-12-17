@@ -102,6 +102,7 @@ multitude_macros = { path = "../multitude_macros" }
 ptr_meta = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["alloc", "raw_value"] }
+static_assertions = { workspace = true }
 widestring = { workspace = true, features = ["alloc"] }
 zerocopy = { workspace = true, features = ["derive"] }
 
@@ -115,6 +116,13 @@ required-features = ["serde_json"]
 
 [[example]]
 name = "multitude_basic"
+
+[[example]]
+name = "local_arena"
+
+[[example]]
+name = "local_serde"
+required-features = ["serde_json"]
 
 [[example]]
 name = "strings"
@@ -139,6 +147,22 @@ path = "tests/loom_arena.rs"
 required-features = ["loom", "dst", "bytesbuf"]
 
 [[test]]
+name = "local_arena"
+required-features = ["stats"]
+
+[[test]]
+name = "local_box"
+required-features = ["dst", "serde", "utf16"]
+
+[[test]]
+name = "local_rc"
+required-features = ["dst", "serde", "utf16"]
+
+[[test]]
+name = "local_collections"
+required-features = ["bytemuck", "hashbrown", "serde", "stats", "utf16", "zerocopy", "dst"]
+
+[[test]]
 name = "alloc_ref"
 required-features = ["stats"]
 
@@ -147,12 +171,12 @@ name = "arena_arc"
 required-features = ["dst"]
 
 [[test]]
-name = "arena_box"
-required-features = ["dst"]
+name = "multitude_arena_box"
+path = "tests/multitude_arena_box.rs"
 
 [[test]]
-name = "arena_rc"
-required-features = ["serde", "utf16", "dst", "bytemuck", "zerocopy"]
+name = "multitude_arena_rc"
+path = "tests/multitude_arena_rc.rs"
 
 [[test]]
 name = "arena_string"
@@ -160,15 +184,13 @@ required-features = ["utf16"]
 
 [[test]]
 name = "arena_vec"
-required-features = ["std", "stats"]
 
 [[test]]
-name = "arena"
-required-features = ["stats", "utf16", "dst", "bytesbuf", "std"]
+name = "multitude_arena"
+path = "tests/multitude_arena.rs"
 
 [[test]]
 name = "bolero_arena"
-required-features = ["utf16", "stats"]
 
 [[test]]
 name = "bytemuck_integration"
@@ -211,8 +233,8 @@ name = "reservation_failures"
 required-features = ["serde"]
 
 [[test]]
-name = "arena_collections"
-required-features = ["stats", "utf16", "dst", "bytesbuf"]
+name = "multitude_arena_collections"
+path = "tests/multitude_arena_collections.rs"
 
 [[test]]
 name = "serde_callbacks"
@@ -235,7 +257,8 @@ name = "serialization_coverage"
 required-features = ["serde_json"]
 
 [[test]]
-name = "serialization"
+name = "multitude_serialization"
+path = "tests/multitude_serialization.rs"
 required-features = ["serde_json"]
 
 [[test]]

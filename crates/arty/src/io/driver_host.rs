@@ -1,11 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::error::Error as StdError;
 use std::task::Waker;
 use std::time::Duration;
 
 use arty_io_core::IoContext;
-use arty_io_host::{DriverHost, IoRuntime};
+use arty_io_host::{ContextError, DriverHost, IoRuntime};
 use thread_aware::Thread;
 
 use super::handle::{fail_runtime, runtime_error};
@@ -53,18 +54,47 @@ impl RuntimeDriverHost {
         LocalWorker::with_driver_host(|current| current.host.has_primary())
     }
 
-    pub(crate) fn try_context_current<C>(runtime: &IoRuntime, thread: &Thread, options: &C::ContextOptions) -> Option<Result<C, Error>>
+    /// Resolves a context on a matching thread-local host.
+    ///
+    /// A missing host returns `options_provider` for dispatch to the assigned
+    /// worker.
+    pub(crate) fn try_context_current<C, F>(runtime: &IoRuntime, thread: &Thread, options_provider: F) -> ContextLookup<C, F>
     where
         C: IoContext,
-        C::ContextOptions: Clone,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
     {
-        Self::with_current(runtime, thread, |host| {
-            let context = host
-                .host
-                .context::<C>(options.clone())
-                .map_err(|error| fail_runtime(&host.dispatcher, error))?;
-            runtime_error(&host.dispatcher).map_or(Ok(context), Err)
-        })
+        let mut options_provider = Some(options_provider);
+        match Self::with_current(runtime, thread, |host| {
+            let options_provider = options_provider.take().expect("a matching host consumes the options provider once");
+            host.resolve_context::<C, _>(options_provider)
+        }) {
+            Some(result) => ContextLookup::Resolved(result),
+            None => ContextLookup::NoMatchingHost(options_provider.expect("a non-matching host leaves the options provider available")),
+        }
+    }
+
+    /// Resolves a context on the host assigned to `thread`.
+    pub(crate) fn context_current_assigned<C, F>(runtime: &IoRuntime, thread: &Thread, options_provider: F) -> Result<C, Error>
+    where
+        C: IoContext,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
+    {
+        Self::with_current(runtime, thread, |host| host.resolve_context::<C, _>(options_provider))
+            .expect("the dispatcher runs I/O access on the worker assigned to the supplied thread coordinate")
+    }
+
+    /// Applies the shared result and runtime-failure policy to a local lookup.
+    fn resolve_context<C, F>(&self, options_provider: F) -> Result<C, Error>
+    where
+        C: IoContext,
+        F: FnOnce() -> Result<C::ContextOptions, Box<dyn StdError + Send + Sync>>,
+    {
+        let context = self.host.context::<C, _>(options_provider).map_err(|error| match error {
+            ContextError::Options(error) => Error::new(error),
+            ContextError::Unavailable => runtime_error(&self.dispatcher).unwrap_or_else(Error::io_context_unavailable),
+            ContextError::Driver(error) => fail_runtime(&self.dispatcher, error),
+        })?;
+        runtime_error(&self.dispatcher).map_or(Ok(context), Err)
     }
 
     fn with_current<R>(runtime: &IoRuntime, thread: &Thread, f: impl FnOnce(&Self) -> R) -> Option<R> {
@@ -82,10 +112,23 @@ impl RuntimeDriverHost {
     }
 }
 
+/// Describes whether a context lookup consumed the options provider.
+///
+/// A matching worker-local host owns resolution. A miss returns the unused
+/// provider so the caller can dispatch it to the worker selected by the thread
+/// coordinate supplied to the lookup.
+pub(crate) enum ContextLookup<C, F> {
+    /// The matching host attempted resolution and owns the final outcome.
+    Resolved(Result<C, Error>),
+    /// No host matched, so the caller can dispatch the unused provider.
+    NoMatchingHost(F),
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public I/O access cannot manually install hosts or inspect their primary-driver bookkeeping.
 mod tests {
+    use std::cell::Cell;
     use std::error::Error as _;
 
     use arty_executor::Executor;
@@ -209,11 +252,32 @@ mod tests {
     fn current_context_is_returned_from_the_matching_host() {
         let (runtime, thread, _host) = host();
 
-        let context = RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &false)
-            .unwrap()
-            .unwrap();
+        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(false))
+        else {
+            panic!("matching host lookup returned the options provider");
+        };
+        let context = result.unwrap();
 
         assert_eq!(context, TestContext { fail_cycle: false });
+    }
+
+    #[test]
+    fn non_matching_host_returns_unused_provider() {
+        let (runtime, thread, _host) = host();
+        let provider_calls = Cell::new(0);
+
+        let ContextLookup::NoMatchingHost(provider) =
+            RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &ThreadBuilder::default().build(thread.id()), || {
+                provider_calls.set(provider_calls.get() + 1);
+                Ok(false)
+            })
+        else {
+            panic!("a different thread coordinate must not consume the provider");
+        };
+
+        assert_eq!(provider_calls.get(), 0);
+        assert!(!provider().unwrap());
+        assert_eq!(provider_calls.get(), 1);
     }
 
     #[test]
@@ -221,9 +285,11 @@ mod tests {
         let (runtime, thread, _host) = host();
         let before_initialization = RuntimeDriverHost::has_primary_current();
 
-        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &false)
-            .unwrap()
-            .unwrap();
+        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(false))
+        else {
+            panic!("matching host lookup returned the options provider");
+        };
+        _ = result.unwrap();
 
         assert_eq!((before_initialization, RuntimeDriverHost::has_primary_current()), (false, true));
     }
@@ -231,12 +297,36 @@ mod tests {
     #[test]
     fn driver_cycle_failures_are_returned() {
         let (runtime, thread, _host) = host();
-        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &true)
-            .unwrap()
-            .unwrap();
+        let ContextLookup::Resolved(result) = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(true))
+        else {
+            panic!("matching host lookup returned the options provider");
+        };
+        _ = result.unwrap();
 
         let error = RuntimeDriverHost::execute_cycle_current(Duration::ZERO).unwrap_err();
 
         assert_eq!(error.source().unwrap().to_string(), "cycle failed");
+    }
+
+    #[test]
+    fn unavailable_context_returns_existing_runtime_failure() {
+        let (runtime, thread, _host) = host();
+        let unavailable = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || {
+            Err(Box::new(std::io::Error::other("options failed")) as Box<dyn std::error::Error + Send + Sync>)
+        });
+        let ContextLookup::Resolved(result) = unavailable else {
+            panic!("matching host lookup returned the options provider");
+        };
+        assert_eq!(result.unwrap_err().to_string(), "options failed");
+
+        RuntimeDriverHost::with_current(&runtime, &thread, |host| {
+            host.dispatcher.stop(Error::worker_panicked().into_shutdown_cause());
+        });
+
+        let error = RuntimeDriverHost::try_context_current::<TestContext, _>(&runtime, &thread, || Ok(false));
+        let ContextLookup::Resolved(Err(error)) = error else {
+            panic!("unavailable context should return the existing runtime failure");
+        };
+        assert_eq!(error.to_string(), "a runtime worker panicked");
     }
 }

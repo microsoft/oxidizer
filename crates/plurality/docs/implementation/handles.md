@@ -1,39 +1,59 @@
 # Handles
 
-This document covers the four owning handle flavors: how each is represented,
+This document covers the atomic and local owning handle flavors: how each is represented,
 what its drop path does, how its auto-trait and variance behaviour arises, and
 the shared surface they are generated from. Back to the
 [implementation hub](../IMPLEMENTATION.md). For the user-visible model see
 [the handle design](../design/handles.md).
 
-## The four flavors
+## The atomic flavors
 
 | | `Box<T: ?Sized, A>` | `Arc<T: ?Sized, A>` | `Rc<T: ?Sized, A>` | `Alloc<'pool, T, A>` |
 |---|---|---|---|---|
 | Ownership | Unique, detached | Shared, atomic, detached | Shared, non-atomic, detached | Unique, bound to the pool borrow |
-| Payload | `NonNull<T>` | `NonNull<T>` | `NonNull<T>` | `NonNull<SlotCell<T>>` |
+| Payload | `NonNull<T>` | `NonNull<T>` | `NonNull<T>` | `NonNull<SlotCell<T, AtomicU32>>` |
 | Slot counter | Untouched | Reference count | Reference count | Untouched |
 | Pool refcount | One unit | One unit | One unit | None |
 | `?Sized` | Yes | Yes | Yes | No |
 | Pinning | Full | At construction | At construction | None |
 
-Plurality's pinning operations on detachable handles require `A: 'static`;
-ordinary allocation and `core::pin::Pin::new` on an existing owner whose
-target is `Unpin` do not. Each detachable allocation holds one unit of the
-pool-level reference count; cloning an `Arc` or `Rc` adds only a per-slot
-reference. Forgetting a detachable owner leaks its slot and leaves the
-allocation's pool-level reference outstanding, preventing pool teardown and
-keeping `PoolInner`, its stored allocator (the layout pool's clone in
-`MultiPool`), and the backing chunks alive. `A: 'static` separately excludes
-shorter-lived allocator borrows. See the
-[Rust pinning model](../design/handles.md#rust-pinning-model) for the detailed
-rationale.
+## The local counterparts
 
-The three detachable flavors store a pointer to the **value**, not to the
-slot. That is possible because the value is field 0 of a `#[repr(C)]` slot, so
-the two addresses coincide, and it is what keeps a handle to a sized value one
-pointer wide: everything else the handle needs is recovered by arithmetic (see
-[the pool body](./pool-body.md)).
+`LocalBox`, `LocalRc`, and `LocalAlloc` expose the same ownership shapes as
+`Box`, `Rc`, and `Alloc`. Their slot metadata is `Cell<u32>`, and an
+`Rc<()>` marker makes every local handle and its pool `!Send + !Sync`. This is
+the static thread-confinement guarantee. It also removes crate-owned atomic
+operations from clone, drop, pop, push, pool-reference, chunk-count, and
+statistics paths.
+
+| | `LocalBox<T: ?Sized, A>` | `LocalRc<T: ?Sized, A>` | `LocalAlloc<'pool, T, A>` |
+|---|---|---|---|
+| Ownership | Unique, detached | Shared, detached | Unique, pool-borrowed |
+| Slot counter | Untouched | `Cell<u32>` reference count | Untouched |
+| Pool refcount | `Cell<usize>` unit | `Cell<usize>` unit | None |
+| `?Sized` | Yes | Yes | No |
+| Auto traits | `!Send + !Sync` | `!Send + !Sync` | `!Send + !Sync` |
+
+Local detached handles may outlive `LocalPool` or `LocalMultiPool` on the same
+thread. Their value may be any `T`, including a `!Send` payload; this is not
+the distinction from `Pool`, which can also hold `!Send` payloads. The local
+family additionally confines the pool and allocator bookkeeping and removes
+the atomic and allocator `Send + Sync` machinery.
+
+There is no `LocalArc`: a shared local owner is `LocalRc`, and cross-thread
+reclamation is intentionally outside the local contract.
+
+All detached handles, atomic and local, store a private erased pointer to the
+**value**, not to the slot. The pointer contains the value address and a
+zero-sized marker for the originating core type. That marker preserves the
+atomic or local slot metadata and bookkeeping choice through unsizing and
+conversion. It prevents a local handle from selecting the atomic reclamation
+path, or the reverse.
+
+The value is field 0 of a `#[repr(C)]` slot, so the two addresses coincide.
+The zero-sized marker keeps a handle to a sized value one pointer wide.
+Everything else the handle needs is recovered by arithmetic (see [the pool
+body](./pool-body.md)).
 
 ## `Box`
 
@@ -54,7 +74,11 @@ an owned to a pinned handle. `DerefMut` is available when `T: Unpin`, which is
 what keeps a pinned `Box` from handing out a mutable reference to a value whose
 address was promised to be stable. Ordinary allocation does not require
 `A: 'static`, and neither does `core::pin::Pin::new` on an existing owner whose
-target is `Unpin`. Plurality's pinning entry points require it.
+target is `Unpin`. Plurality's pinning entry points require it. Forgetting a
+pinned owner permanently leaks its slot and pool claim, retaining `PoolInner`,
+its stored allocator (the layout pool's clone in `MultiPool`), and the chunks.
+No later pool or handle drop releases that claim. The bound separately
+excludes allocator types with shorter-lived borrows.
 
 ## `Arc`
 
@@ -69,17 +93,22 @@ consideration above.
 pointer identity — and offers no `DerefMut`, because sharing is the point.
 Fresh pinned construction and pinned unsizing are Plurality pinning operations
 and therefore require `A: 'static`; `core::pin::Pin::new` on an existing `Arc`
-whose target is `Unpin` does not.
+whose target is `Unpin` does not. A pinned operation's retained pool claim keeps
+`PoolInner`, its stored allocator (the `MultiPool` layout clone where
+applicable), and the chunks alive if the owner is forgotten.
 
 ## `Rc`
 
 The non-atomically shared detached owner. Fresh pinned construction and pinned
 unsizing are Plurality pinning operations and require `A: 'static`;
-`core::pin::Pin::new` on an existing `Rc` whose target is `Unpin` does not.
-`Rc` performs the identical sharing protocol through the atomic's raw pointer,
-with no atomic operation and no fence, which is sound because `Rc` is
-unconditionally `!Send` and `!Sync` and therefore cannot participate in a
-cross-thread transfer of the value.
+`core::pin::Pin::new` on an existing `Rc` whose target is `Unpin` does not. The retained pool
+claim can keep `PoolInner`, its stored allocator (the `MultiPool` layout clone
+where applicable), and the chunks alive if the owner is forgotten. The bound
+excludes allocator types with shorter-lived borrows. `Rc` performs the
+identical sharing protocol through the atomic's raw pointer, with no atomic
+operation and no fence, which is sound because `Rc` is unconditionally
+`!Send` and `!Sync` and therefore cannot participate in a cross-thread
+transfer of the value.
 
 The counter word itself must remain an atomic in the slot: while the slot is
 free, that word is the free-list link, and the free list is a cross-thread
@@ -101,7 +130,7 @@ allocating and freeing skip the pool reference count entirely, because the
 
 ```rust
 pub struct Alloc<'pool, T, A: Allocator = Global> {
-    slot: NonNull<SlotCell<T>>,
+    slot: NonNull<SlotCell<T, AtomicU32>>,
     _pool: PhantomData<&'pool Pool<T, A>>,
 }
 ```
@@ -118,12 +147,12 @@ marker. The auto-trait assertions in the test suite are what hold this in
 place.
 
 `Alloc` is invariant in `T`, and that invariance comes from the payload rather
-than from the markers: `SlotCell<T>` contains an `UnsafeCell`, and `UnsafeCell`
+than from the markers: `SlotCell<T, S>` contains an `UnsafeCell`, and `UnsafeCell`
 is invariant in its parameter. Any phantom that supplies the lifetime therefore
 leaves the variance alone.
 
 Its drop path is monomorphized over `T` and reads the slot through the
-compiler's layout of `SlotCell<T>` rather than through a geometry provider.
+compiler's layout of `SlotCell<T, S>` rather than through a geometry provider.
 That choice is deliberate. It preserves the invariance
 above, because reaching the slot through a value pointer would mean storing
 `NonNull<T>` and silently widening the handle to covariant in `T`. And it keeps
@@ -133,7 +162,7 @@ geometry formulas fails a test rather than hiding behind its own consistency
 
 One path serves both pool forms. A layout pool built
 from `Layout::new::<T>()` has, by definition, the geometry the compiler
-computes for `SlotCell<T>`, so a bound owner obtained from a multi pool reads
+computes for `SlotCell<T, S>`, so a bound owner obtained from a multi pool reads
 its slot at the offsets that pool used.
 
 `Alloc` takes `T: Sized`, offers an unconditional `DerefMut`, and cannot be
@@ -162,7 +191,8 @@ through atomics that cannot be left in a broken state by an unwind.
 
 The forwarding impls that every handle owes — reference conversions, borrowing,
 formatting, equality and ordering, hashing, pointer formatting, `Unpin` and the
-raw-pointer accessors — are emitted by macros rather than written four times.
+raw-pointer accessors — are emitted by macros rather than repeated across the
+atomic and local wrappers.
 There are two variants: one for sized payloads, used by the bound owner, and
 one admitting `?Sized`, used by the detachable handles. Each has a companion
 that adds the mutable half for the unique owners. The unsized mutable variant
@@ -177,8 +207,8 @@ adding an impl a single edit.
 Unsizing a user-defined smart pointer is not expressible on stable, so the
 crate delegates the coercion to the compiler and carries the result as a token
 holding a `fn(*const T) -> *const U`. Applying the token to a value pointer
-yields the fat pointer with its metadata attached, and the handle is rebuilt
-around it.
+yields the fat pointer with its metadata attached. The handle is rebuilt with
+the same core marker around the new pointer.
 
 Three constructors cover the ground: a macro that produces the token from a
 plain coercion expression, a dedicated constructor for the array-to-slice case,

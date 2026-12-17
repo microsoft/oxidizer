@@ -49,6 +49,6 @@ from, and free into, the pool they serve. Cold growth and directory-reservation
 paths are ordered so such reentry is safe, and `Clone::clone` on a multi pool's
 allocator is covered by the same ordering. Pooled values' destructors and
 `_with` construction closures run with no pool state in flight and are
-unrestricted. An allocator that re-enters unconditionally recurses until the
-stack is exhausted; the pool does not bound recursion depth. See
-[allocator reentrancy](../implementation/reentrancy.md).
+unrestricted. Nested allocator calls must terminate. A reentry guard or
+non-recursive fallback satisfies this requirement. See [allocator
+reentrancy](../implementation/reentrancy.md).

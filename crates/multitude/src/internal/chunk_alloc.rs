@@ -11,6 +11,67 @@ use allocator_api2::alloc::Allocator;
 
 use crate::AllocError;
 
+/// Records one-shot acquisition in the capacity word's reserved high bit.
+///
+/// The bit follows the provider's allocation route even when a rounded
+/// one-shot footprint happens to equal a normal cache size class.
+const ONE_SHOT_CAPACITY_BIT: usize = 1 << (usize::BITS - 1);
+
+/// Encodes a payload capacity and its acquisition route in one chunk-header word.
+///
+/// A validated chunk layout bounds the complete rounded allocation by
+/// `isize::MAX`, so the payload remains below the reserved high bit.
+pub(in crate::internal) const fn encode_capacity(payload_size: usize, one_shot: bool) -> usize {
+    debug_assert!(
+        payload_size < ONE_SHOT_CAPACITY_BIT,
+        "layout-validated payload capacity must not overlap the reserved one-shot flag"
+    );
+    if one_shot {
+        payload_size | ONE_SHOT_CAPACITY_BIT
+    } else {
+        payload_size
+    }
+}
+
+/// Decodes the payload byte count from a packed chunk capacity.
+pub(in crate::internal) const fn decode_capacity(capacity: usize) -> usize {
+    capacity & !ONE_SHOT_CAPACITY_BIT
+}
+
+/// Reports whether a packed chunk capacity came from the one-shot route.
+pub(in crate::internal) const fn is_one_shot(capacity: usize) -> bool {
+    capacity & ONE_SHOT_CAPACITY_BIT != 0
+}
+
+/// Refunds a reserved allocation while an in-flight operation has not committed.
+///
+/// The guard refunds on an ordinary allocation error and on unwinding. The
+/// caller disarms it only after the backing allocation succeeds and its charge
+/// becomes part of the provider's live accounting.
+pub(in crate::internal) struct ReservationGuard<F: FnOnce()> {
+    refund: Option<F>,
+}
+
+impl<F: FnOnce()> ReservationGuard<F> {
+    /// Arms `refund` immediately after a successful byte reservation.
+    pub(in crate::internal) fn new(refund: F) -> Self {
+        Self { refund: Some(refund) }
+    }
+
+    /// Commits the reservation so the guard retains the provider charge.
+    pub(in crate::internal) fn disarm(&mut self) {
+        self.refund = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for ReservationGuard<F> {
+    fn drop(&mut self) {
+        if let Some(refund) = self.refund.take() {
+            refund();
+        }
+    }
+}
+
 /// Computes the canonical `Layout` for a chunk allocation.
 ///
 /// Two alignments are distinct:

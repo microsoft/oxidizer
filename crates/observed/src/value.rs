@@ -514,6 +514,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe large-string scratch-buffer release test is covered natively; other Miri tests exercise Value redaction"
+    )]
     fn from_redacted_releases_an_outsized_scratch_buffer() {
         let engine = data_privacy::RedactionEngine::builder()
             .set_fallback_redactor(data_privacy::simple_redactor::SimpleRedactor::new())
@@ -527,6 +531,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure safe large-string scratch-buffer retention test is covered natively; other Miri tests exercise Value redaction"
+    )]
     fn from_redacted_retains_a_buffer_at_the_retention_limit() {
         // The limit is inclusive: a buffer grown to exactly `MAX_RETAINED_BUFFER`
         // is kept for reuse, and only a larger one is released.

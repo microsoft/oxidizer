@@ -276,6 +276,21 @@ fn box_into_pin_and_from_are_preserved() {
 }
 
 #[test]
+fn box_into_pin_preserves_nonzero_pointee_address() {
+    let pool = Pool::<PinnedValue>::builder().chunk_size(1).build();
+    let boxed = pool.alloc_box(PinnedValue {
+        value: 1,
+        _pin: PhantomPinned,
+    });
+    let address = from_ref(&*boxed);
+
+    let pinned = Box::into_pin(boxed);
+
+    assert_eq!(address, pinned.as_ref().get_ref());
+    assert_eq!(pinned.value, 1);
+}
+
+#[test]
 fn box_assume_init_pin_round_trips() {
     let pool = Pool::<u32>::new();
     let mut ub = pool.alloc_uninit_box();
@@ -285,10 +300,16 @@ fn box_assume_init_pin_round_trips() {
     assert_eq!(*b, 11);
 }
 
+#[derive(Debug)]
 struct PinnedValue {
     value: u32,
     _pin: PhantomPinned,
 }
+
+static_assertions::assert_impl_all!(Alloc<'static, PinnedValue>: Unpin);
+static_assertions::assert_impl_all!(Box<PinnedValue>: Unpin);
+static_assertions::assert_impl_all!(Rc<PinnedValue>: Unpin);
+static_assertions::assert_impl_all!(Arc<PinnedValue>: Unpin);
 
 #[test]
 fn box_pins_phantom_pinned_value() {

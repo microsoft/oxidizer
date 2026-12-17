@@ -3,11 +3,13 @@
 
 //! Basic inherent methods.
 
+use core::mem::MaybeUninit;
+
 use allocator_api2::alloc::Allocator;
 
-use super::Vec;
-use crate::arena::{ExpectAlloc, panic_alloc};
-use crate::internal::arena_buf::ArenaBuf;
+use crate::arena::ExpectAlloc;
+use crate::vec::Vec;
+use crate::vec::capacity::{extend_needs_growth, grow_target};
 use crate::{AllocError, Arena};
 
 impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
@@ -15,7 +17,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     #[inline]
     #[must_use]
     pub(crate) const fn new_in(arena: &'a Arena<A>) -> Self {
-        Self::from_buf(ArenaBuf::new(), arena)
+        Self::from_empty(arena)
     }
 
     /// Create an empty vector with capacity for at least `cap` elements.
@@ -64,8 +66,8 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// ```
     pub fn push(&mut self, value: T) {
         if let Err(value) = self.buf.push_within_cap(value) {
-            if self.try_grow_one().is_err() {
-                panic_alloc!();
+            if let Err(error) = self.try_grow_one() {
+                panic_alloc_error(error);
             }
             self.buf.push_within_cap(value).ok().expect("capacity grown above to fit one push");
         }
@@ -84,7 +86,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     )]
     #[expect(
         clippy::missing_panics_doc,
-        reason = "fallible API: the internal `.expect` guards capacity just grown above and is unreachable; a `# Panics` section would contradict the `try_` contract"
+        reason = "the internal `.expect` is guarded by the capacity growth immediately above"
     )]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -123,8 +125,8 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     ///
     /// # Panics
     ///
-    /// Panics if the backing allocator fails or if the data alignment is at least 32 KiB.
-    /// Use [`Self::try_reserve`] for a fallible variant.
+    /// Panics if the backing allocator fails, the data alignment is at least
+    /// 32 KiB, or `len + additional` exceeds the addressable capacity.
     #[inline]
     /// ```
     /// use multitude::Arena;
@@ -135,8 +137,8 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// assert!(values.capacity() >= 8);
     /// ```
     pub fn reserve(&mut self, additional: usize) {
-        if self.try_reserve(additional).is_err() {
-            panic_alloc!();
+        if let Err(error) = self.try_reserve(additional) {
+            panic_alloc_error(error);
         }
     }
 
@@ -144,8 +146,9 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     ///
     /// # Errors
     ///
-    /// Returns [`AllocError`] if the backing allocator fails or if the data
-    /// alignment is at least 32 KiB.
+    /// Returns [`AllocError`] if the backing allocator fails, the data
+    /// alignment is at least 32 KiB, or `len + additional` exceeds the
+    /// addressable capacity.
     #[inline]
     /// ```
     /// # fn main() -> Result<(), multitude::AllocError> {
@@ -270,12 +273,12 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     where
         T: Copy,
     {
-        let src = other.as_ref();
+        let other = other.as_ref();
         // #[gamma::skip(cond.always_true, reason = "When the slice already fits, the slow helper's try_reserve returns immediately without allocation, mutation, or error")]
-        if extend_needs_growth(self.buf.remaining_cap(), src.len()) {
-            self.extend_from_slice_slow(src.len());
+        if extend_needs_growth(self.buf.remaining_cap(), other.len()) {
+            self.extend_from_slice_slow(other.len());
         }
-        self.buf.extend_copy(src);
+        self.buf.extend_copy(other);
     }
 
     /// Fallible variant of [`Self::extend_from_slice`].
@@ -300,24 +303,24 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     where
         T: Copy,
     {
-        let src = other.as_ref();
+        let other = other.as_ref();
         let cap = self.buf.cap();
         let len = self.buf.len();
         // `len <= cap` is a Vec invariant, so this subtraction never underflows
         // and avoids the `checked_add` overflow guard on the hot fast path.
-        if cap - len < src.len() {
-            let needed = len.checked_add(src.len()).ok_or(AllocError::CAPACITY_OVERFLOW)?;
+        if cap - len < other.len() {
+            let needed = len.checked_add(other.len()).ok_or(AllocError::CAPACITY_OVERFLOW)?;
             self.try_grow_to(grow_target(cap, needed))?;
         }
-        self.buf.extend_copy(src);
+        self.buf.extend_copy(other);
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
     fn extend_from_slice_slow(&mut self, additional: usize) {
-        if self.try_reserve(additional).is_err() {
-            panic_alloc!();
+        if let Err(error) = self.try_reserve(additional) {
+            panic_alloc_error(error);
         }
     }
 
@@ -344,7 +347,10 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
         v
     }
 
-    /// Returns a raw pointer to the vector's buffer.
+    /// Returns a raw pointer to the vector's current element buffer.
+    ///
+    /// Acquiring the pointer is safe. A later operation that grows or moves the
+    /// vector can invalidate it as a pointer to the current elements.
     #[must_use]
     #[inline]
     /// ```
@@ -353,13 +359,20 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
     /// values.push(9);
-    /// assert_eq!(values.as_ptr(), values.as_slice().as_ptr());
+    /// let pointer = values.as_ptr();
+    /// // SAFETY: `push` initialized the first element and no operation moved
+    /// // the buffer before this read.
+    /// assert_eq!(unsafe { pointer.read() }, 9);
     /// ```
     pub const fn as_ptr(&self) -> *const T {
         self.buf.as_ptr()
     }
 
-    /// Returns an unsafe mutable pointer to the vector's buffer.
+    /// Returns a mutable raw pointer to the vector's current element buffer.
+    ///
+    /// Acquiring the pointer is safe; dereferencing it is not. A later operation
+    /// that grows or moves the vector can invalidate it as a pointer to the
+    /// current elements.
     #[must_use]
     #[inline]
     /// ```
@@ -368,8 +381,9 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// let arena = Arena::new();
     /// let mut values = arena.alloc_vec();
     /// values.push(1);
+    /// let pointer = values.as_mut_ptr();
     /// // SAFETY: the pointer addresses the initialized first element.
-    /// unsafe { values.as_mut_ptr().write(2) };
+    /// unsafe { pointer.write(2) };
     /// assert_eq!(values.as_slice(), &[2]);
     /// ```
     pub const fn as_mut_ptr(&mut self) -> *mut T {
@@ -391,7 +405,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
     /// unsafe { values.set_len(1) };
     /// assert_eq!(values.as_slice(), &[5]);
     /// ```
-    pub fn spare_capacity_mut(&mut self) -> &mut [core::mem::MaybeUninit<T>] {
+    pub fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<T>] {
         self.buf.spare_capacity_mut()
     }
 }
@@ -408,31 +422,11 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
     }
 }
 
-/// Amortized-doubling growth target: at least `needed`, at least `4`, at
-/// least `2 * cur`. Saturates on overflow; the caller's `try_grow_to`
-/// rejects requests whose layout overflows.
-#[inline]
-fn grow_target(cur: usize, needed: usize) -> usize {
-    needed.max(4).max(cur.saturating_mul(2))
-}
-
-#[inline]
-const fn extend_needs_growth(remaining: usize, additional: usize) -> bool {
-    remaining < additional
-}
-
-#[cfg(test)]
-mod growth_policy_tests {
-    use super::*;
-
-    #[test]
-    fn growth_policy_exact_floor_and_saturation() {
-        for current in [0_usize, 1, 2, 3, 4, 127, usize::MAX / 2, usize::MAX] {
-            for needed in [0_usize, 1, 2, 3, 4, 5, 128, usize::MAX] {
-                let wide = ((current as u128) * 2).max(needed as u128).max(4);
-                assert_eq!(grow_target(current, needed), usize::try_from(wide).unwrap_or(usize::MAX));
-                assert_eq!(extend_needs_growth(current, needed), needed > current);
-            }
-        }
-    }
+/// Panics through the infallible vector API while preserving the allocation cause.
+#[cold]
+#[inline(never)]
+#[track_caller]
+#[expect(clippy::panic, reason = "documented panic path of the infallible vector API")]
+fn panic_alloc_error(error: AllocError) -> ! {
+    panic!("multitude: vector allocation failed: {error}")
 }

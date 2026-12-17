@@ -29,6 +29,16 @@
 //! seismograph hotspot capture.seismograph        # write a Markdown hotspot report
 //! ```
 //!
+//! # Finding live monitors on Unix
+//!
+//! `seismograph list` and `seismograph monitor` search both the runtime
+//! directory and `/tmp`. If a monitor cannot write to `$XDG_RUNTIME_DIR/seismograph`,
+//! it tries a private directory under `/tmp` and prints the path to standard error.
+//!
+//! The CLI must see the same `/tmp` as the application to find that monitor.
+//! Containers and services with `PrivateTmp=true` can have a separate `/tmp`.
+//! In that case, run the CLI in the same environment as the application.
+//!
 //! # Human vs AI Analysis
 //!
 //! The interactive `monitor` and `view` commands are for human inspection of
