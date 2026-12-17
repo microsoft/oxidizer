@@ -24,7 +24,6 @@ use mio::Interest;
 use mio::event::Source;
 use mio::net::{TcpListener, TcpStream, UdpSocket};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 /// Supplies a distinct request payload for bidirectional loopback UDP tests
 /// without approaching datagram size limits.
@@ -73,7 +72,6 @@ async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
 fn udp_worker_cycle_records_readiness_before_polling() {
     let mut io = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &worker);
     let mut driver = io
         .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
         .unwrap();

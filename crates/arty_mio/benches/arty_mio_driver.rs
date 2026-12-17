@@ -30,7 +30,6 @@ use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 type MioDriver = <MioContext as IoContext>::Driver;
 
@@ -411,7 +410,6 @@ impl Drop for TcpRoundtripState {
 fn context(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let thread = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &thread);
     let driver = io.driver(DriverOptions::new(thread, owner_waker, role)).unwrap();
     (io, driver)
 }

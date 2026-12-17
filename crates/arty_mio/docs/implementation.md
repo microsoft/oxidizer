@@ -4,25 +4,16 @@ This guide explains how `arty_mio` implements the behavior in
 [`design.md`](design.md). It focuses on the choices that protect ownership,
 readiness, and shutdown across threads.
 
-## Worker lookup and attachment
+## Worker attachment
 
-All clones of a `MioContext` share a map from Arty worker thread IDs to worker
-drivers, and each `MioContext` retains one worker driver directly.
+Each worker receives its own `MioContext` bound directly to that worker's
+`WorkerState` when `IoContext::driver` succeeds. Registration uses that
+retained `WorkerState` directly without any shared worker map or lookup lock.
 
-Registration uses the retained worker directly without locking the shared map
-on the hot path when that worker is still open. It falls back to looking up the
-calling thread's active driver only when no open driver is retained yet.
-Context relocation uses a blocking lookup on the shared map to switch the
-retained driver to the destination worker's driver when that worker already has
-one, so lock contention never silently retains the wrong driver. Because Arty
-initializes drivers lazily per worker, higher-level I/O libraries that hold an
-`arty::io::Io` handle relocate that handle and call `Io::context::<MioContext>`
-during relocation to ensure the destination worker's driver is initialized and
-attached.
-
-The worker map protects driver installation, lookup, and removal. Removal uses
-the worker's identity, so an old driver cannot remove a newer driver for the
-same thread.
+Because Arty initializes drivers lazily per worker, higher-level I/O libraries
+store the `arty::io::ContextHandle<MioContext>` returned by
+`Io::context::<MioContext>` so that `ThreadAware::relocate` initializes and
+switches to the destination worker's `MioContext` automatically.
 
 ## Driver roles, bounded dispatch, and backpressure
 

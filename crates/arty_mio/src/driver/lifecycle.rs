@@ -10,6 +10,7 @@ use std::task::Waker;
 use std::thread::{self, ThreadId};
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole};
+use observed::Sink;
 use performables::arc::Arc;
 
 use crate::driver::poll_wake::PollWake;
@@ -18,7 +19,7 @@ use crate::driver::secondary::SecondaryDriver;
 use crate::driver::{clone_registry, new_poll};
 use crate::error::{PollCreationFailed, RegistryCloneFailed, WakerCreationFailed, WrongDriverThread};
 use crate::telemetry::{self, DriverOperation, DriverOutcome};
-use crate::worker::{ContextState, WorkerState};
+use crate::worker::WorkerState;
 
 /// Hosts Mio readiness processing for one Arty worker.
 ///
@@ -47,7 +48,7 @@ impl std::fmt::Debug for MioDriver {
 
 impl MioDriver {
     /// Creates a driver and worker state on the configured worker thread.
-    pub(crate) fn new(state: Arc<ContextState>, options: &DriverOptions) -> Result<(Self, Arc<WorkerState>), DriverError> {
+    pub(crate) fn new(sink: Sink, options: &DriverOptions) -> Result<(Self, Arc<WorkerState>), DriverError> {
         if options.thread().id() != thread::current().id() {
             return Err(DriverError::from_source(WrongDriverThread::new()));
         }
@@ -77,30 +78,13 @@ impl MioDriver {
 
         let role = options.role();
         let thread_id = options.thread().id();
-        let worker = Arc::new(WorkerState::new(thread_id, registry, owner_waker, state.sink().clone()));
+        let worker = Arc::new(WorkerState::new(registry, owner_waker, sink));
         if let DriverMode::Secondary(driver) = &mode {
             driver.attach(Arc::clone(&worker));
-        }
-        if let Err(error) = state.install(Arc::clone(&worker)) {
-            let mut cleanup = ShutdownCleanup::new(&mode, &poll_waker);
-            // #[gamma::skip(stmt.delete_call, reason = "The failed construction owns no registrations, so closing the provisional registry has no caller-observable behavior.")]
-            worker.close_registrations();
-            // #[gamma::skip(stmt.delete_call, reason = "Dropping the cleanup guard immediately after this call performs the same idempotent cleanup.")]
-            cleanup.finish();
-            drop(cleanup);
-            let cleanup_result = match mode {
-                DriverMode::Primary(_) => Ok(()),
-                DriverMode::Secondary(driver) => driver.shutdown(&poll_waker, &worker),
-            };
-            // Preserve the install failure as the first cause if cleanup also reports an error.
-            // #[gamma::skip(stmt.delete_assign, reason = "Explicitly observing the discarded cleanup result does not change the first install error returned to the caller.")]
-            _ = cleanup_result;
-            return Err(DriverError::from_source(error));
         }
 
         let driver = Self {
             inner: Some(DriverInner {
-                context: state,
                 worker: Arc::clone(&worker),
                 poll_waker,
                 mode,
@@ -157,8 +141,6 @@ impl Drop for MioDriver {
 
 /// Coordinates one worker's polling mode and shutdown.
 struct DriverInner {
-    /// Removes this worker from context lookup during shutdown.
-    context: Arc<ContextState>,
     /// Owns registrations and the first worker failure.
     worker: Arc<WorkerState>,
     /// Lets Arty interrupt a blocked native poll.
@@ -193,7 +175,6 @@ impl DriverInner {
     /// Closes registrations and stops the worker's polling resources.
     fn shutdown(self) -> Result<(), DriverError> {
         let Self {
-            context,
             worker,
             poll_waker,
             mode,
@@ -201,7 +182,6 @@ impl DriverInner {
             thread_id,
             failure_reported,
         } = self;
-        context.remove(&worker);
         let mut cleanup = ShutdownCleanup::new(&mode, &poll_waker);
         // Registration callbacks must finish without worker progress because shutdown waits for their permits before registry cleanup can complete.
         worker.close_registrations();

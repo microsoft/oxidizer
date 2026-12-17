@@ -5,7 +5,7 @@
 
 use std::task::Waker;
 
-use arty::io::Io;
+use arty::io::{ContextHandle, Io};
 use arty::runtime::Error;
 use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
@@ -15,8 +15,9 @@ use thread_aware::ThreadAware;
 struct ExampleContext;
 
 /// An application-facing endpoint that keeps the Arty context internal.
+#[derive(Clone, ThreadAware)]
 struct ExampleEndpoint {
-    context: ExampleContext,
+    context: ContextHandle<ExampleContext>,
 }
 
 impl ExampleEndpoint {

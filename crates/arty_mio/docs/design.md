@@ -30,6 +30,14 @@ async tasks to perform this await.
 
 Every Arty worker gets its own driver. One driver services registrations of one worker.
 
+Arty initializes drivers lazily per worker. Libraries built on `arty_mio` should
+store the `arty::io::ContextHandle<MioContext>` returned by `arty::io::Io::context`
+inside their `ThreadAware` endpoints and clients rather than unwrapping a bare
+`MioContext`. When an endpoint relocates to another worker in the same runtime,
+`ContextHandle<MioContext>` initializes that worker's driver if needed and
+switches to it so subsequent registrations attach to the destination worker.
+Existing `Registered<S>` handles remain with their original driver.
+
 ## Source ownership
 
 `MioContext::register` takes ownership of a `Source + Send + 'static` and returns

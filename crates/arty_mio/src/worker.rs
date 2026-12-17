@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(test)]
 use std::sync::mpsc::Sender;
 use std::task::Waker;
-use std::thread::ThreadId;
 
 use mio::event::Event;
 use mio::{Registry, Token};
@@ -18,73 +17,15 @@ use performables::arc::Arc;
 use performables::sync::condition::Condvar;
 use performables::sync::mutex::Mutex;
 
-use crate::error::{DriverClosed, DuplicateWorkerDriver, TokenSpaceExhausted, WorkerFailure};
+use crate::error::{DriverClosed, TokenSpaceExhausted, WorkerFailure};
 use crate::registration::{RegistrationEntry, wake_waiters};
 use crate::telemetry::{self, SourceOperation};
 
 /// Reserves the token used to interrupt a driver's native poll.
 pub(crate) const DRIVER_WAKE_TOKEN: Token = Token(usize::MAX);
 
-/// Shares worker lookup and diagnostics across one context's clones.
-pub(crate) struct ContextState {
-    /// Stores active drivers by worker thread.
-    workers: Mutex<HashMap<ThreadId, Arc<WorkerState>>>,
-    /// Receives context and driver lifecycle events.
-    sink: Sink,
-}
-
-impl ContextState {
-    /// Creates empty worker lookup state.
-    pub(crate) fn new(sink: Sink) -> Self {
-        Self {
-            workers: Mutex::new(HashMap::new()),
-            sink,
-        }
-    }
-
-    /// Borrows the telemetry sink.
-    pub(crate) const fn sink(&self) -> &Sink {
-        &self.sink
-    }
-
-    /// Reports an unattached-context failure.
-    pub(crate) fn report_attachment_failure(&self, error: &crate::RegisterError) {
-        telemetry::report_context_attachment_failed(&self.sink, error);
-    }
-
-    /// Finds the active driver for a worker thread.
-    pub(crate) fn worker(&self, thread_id: ThreadId) -> Option<Arc<WorkerState>> {
-        self.workers.lock().get(&thread_id).cloned()
-    }
-
-    /// Installs one driver for a worker thread.
-    pub(crate) fn install(&self, worker: Arc<WorkerState>) -> Result<(), DuplicateWorkerDriver> {
-        let mut workers = self.workers.lock();
-        if workers.contains_key(&worker.thread_id) {
-            return Err(DuplicateWorkerDriver::new());
-        }
-        workers.insert(worker.thread_id, worker);
-        Ok(())
-    }
-
-    /// Removes a driver if the stored value is the same instance.
-    pub(crate) fn remove(&self, worker: &Arc<WorkerState>) {
-        let removed = {
-            let mut workers = self.workers.lock();
-            workers
-                .get(&worker.thread_id)
-                .is_some_and(|current| Arc::ptr_eq(current, worker))
-                .then(|| workers.remove(&worker.thread_id))
-                .flatten()
-        };
-        drop(removed);
-    }
-}
-
 /// Owns one worker's registrations, shutdown state, and first failure.
 pub(crate) struct WorkerState {
-    /// Identifies the worker that owns this driver.
-    pub(crate) thread_id: ThreadId,
     /// Wakes the Arty worker when it has more driver work.
     owner_waker: Waker,
     /// Allocates unique, non-reused registration tokens.
@@ -103,19 +44,14 @@ pub(crate) struct WorkerState {
     failure: Mutex<Option<WorkerFailure>>,
     /// Receives source-operation failure events.
     sink: Sink,
-    /// Tracks whether this worker has closed its registrations so
-    /// `MioContext::registration_worker` can check liveness without locking
-    /// the context's worker map or this worker's registration table.
-    closed: AtomicBool,
     /// Elects one deregistration-failure event.
     deregistration_failure_reported: AtomicBool,
 }
 
 impl WorkerState {
     /// Creates state for one worker and cloned native registry.
-    pub(crate) fn new(thread_id: ThreadId, registry: Registry, owner_waker: Waker, sink: Sink) -> Self {
+    pub(crate) fn new(registry: Registry, owner_waker: Waker, sink: Sink) -> Self {
         Self {
-            thread_id,
             owner_waker,
             // #[gamma::skip(literal.int_increment, reason = "The public token contract requires uniqueness and non-reuse, not a particular first numeric value.")]
             next_token: AtomicUsize::new(0),
@@ -123,14 +59,8 @@ impl WorkerState {
             registrations_idle: Condvar::new(),
             failure: Mutex::new(None),
             sink,
-            closed: AtomicBool::new(false),
             deregistration_failure_reported: AtomicBool::new(false),
         }
-    }
-
-    /// Reports whether this worker still accepts registrations.
-    pub(crate) fn is_open(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
     }
 
     /// Clones the native registry while it remains available to the worker.
@@ -294,7 +224,6 @@ impl WorkerState {
         let (registry, registrations) = {
             let mut registrations = self.registrations.lock();
             registrations.closed = true;
-            self.closed.store(true, Ordering::Release);
             #[cfg(test)]
             if let Some(checkpoint) = registrations.close_checkpoint.take() {
                 _ = checkpoint.send(registrations.closed);
@@ -452,19 +381,14 @@ mod tests {
     use observed::Sink;
     use performables::arc::Arc;
 
-    use super::{ContextState, WorkerState};
+    use super::WorkerState;
     use crate::registration::RegistrationEntry;
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn token_allocation_stops_before_the_reserved_waker_token() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         worker.next_token.store(usize::MAX - 2, Ordering::Relaxed);
 
         assert_eq!(worker.allocate_token().unwrap(), Token(usize::MAX - 2));
@@ -475,12 +399,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn closing_worker_drops_its_registry_immediately() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         let registry = worker.registry().unwrap();
         let weak = Arc::downgrade(&registry);
         drop(registry);
@@ -493,34 +412,9 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-    fn context_state_rejects_duplicates_and_removes_exact_worker() {
-        let poll = Poll::new().unwrap();
-        let context = ContextState::new(Sink::noop());
-        let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        ));
-        context.install(Arc::clone(&worker)).unwrap();
-        assert!(context.install(Arc::clone(&worker)).is_err());
-        assert!(Arc::ptr_eq(&context.worker(worker.thread_id).unwrap(), &worker));
-
-        context.remove(&worker);
-        assert!(context.worker(worker.thread_id).is_none());
-        context.install(Arc::clone(&worker)).unwrap();
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn closing_worker_wakes_read_and_write_waiters() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         let entry = Arc::new(RegistrationEntry::default());
         let token = worker.allocate_token().unwrap();
         worker.begin_registration(token, Arc::clone(&entry)).unwrap();
@@ -541,12 +435,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn closing_worker_continues_waking_waiters_after_one_wake_panics() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         let entry = Arc::new(RegistrationEntry::default());
         let token = worker.allocate_token().unwrap();
         worker.begin_registration(token, Arc::clone(&entry)).unwrap();
@@ -566,12 +455,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registration_transaction_cleanup_releases_active_operations() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         let first = Arc::new(RegistrationEntry::default());
         let first_token = worker.allocate_token().unwrap();
         worker.begin_registration(first_token, Arc::clone(&first)).unwrap();
@@ -591,12 +475,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registration_cleanup_allows_another_active_operation_to_finish() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
 
         let first = Arc::new(RegistrationEntry::default());
         let second = Arc::new(RegistrationEntry::default());
@@ -636,12 +515,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn failed_and_closed_registration_transitions_reject_active_state() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         let entry = Arc::new(RegistrationEntry::default());
         let token = worker.allocate_token().unwrap();
         worker.begin_registration(token, Arc::clone(&entry)).unwrap();
@@ -671,12 +545,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn dispatch_batch_does_not_reuse_resolutions_from_an_earlier_batch() {
         let poll = Poll::new().unwrap();
-        let worker = WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            Sink::noop(),
-        );
+        let worker = WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), Sink::noop());
         let first = Arc::new(RegistrationEntry::default());
         let second = Arc::new(RegistrationEntry::default());
         let first_token = worker.allocate_token().unwrap();

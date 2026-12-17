@@ -306,7 +306,8 @@ impl Future for ReadinessFuture<'_> {
     #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.as_mut().get_mut();
-        this.entry.poll_future_direction(cx.waker(), this.direction, &mut this.waiter_id)
+        this.entry
+            .poll_direction(cx.waker(), this.direction, WaiterSlot::Future(&mut this.waiter_id))
     }
 }
 
@@ -580,12 +581,12 @@ impl RegistrationEntry {
 
     /// Delivers stored read readiness before reporting registration closure.
     pub(crate) fn poll_read(&self, waker: &Waker) -> Poll<Result<(), ReadinessError>> {
-        self.poll_direct_direction(waker, Direction::Read)
+        self.poll_direction(waker, Direction::Read, WaiterSlot::Direct)
     }
 
     /// Delivers stored write readiness before reporting registration closure.
     pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), ReadinessError>> {
-        self.poll_direct_direction(waker, Direction::Write)
+        self.poll_direction(waker, Direction::Write, WaiterSlot::Direct)
     }
 
     /// Clears a pending [`ReadinessFuture`] waiter if it still owns `direction`.
@@ -601,8 +602,9 @@ impl RegistrationEntry {
         drop(displaced);
     }
 
-    /// Polls one readiness direction on behalf of a [`ReadinessFuture`].
-    fn poll_future_direction(&self, waker: &Waker, direction: Direction, waiter_id: &mut Option<u64>) -> Poll<Result<(), ReadinessError>> {
+    /// Polls one readiness direction for either a [`ReadinessFuture`] or a
+    /// direct `poll_read_ready` / `poll_write_ready` call.
+    fn poll_direction(&self, waker: &Waker, direction: Direction, mut slot: WaiterSlot<'_>) -> Poll<Result<(), ReadinessError>> {
         loop {
             let replace = {
                 let mut inner = self.inner.lock();
@@ -611,19 +613,19 @@ impl RegistrationEntry {
                 match state {
                     DirectionState::Ready => {
                         *state = DirectionState::Idle;
-                        *waiter_id = None;
+                        slot.clear();
                         return Poll::Ready(Ok(()));
                     }
                     // #[gamma::skip(match_guard.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
                     _ if closed => {
-                        *waiter_id = None;
+                        slot.clear();
                         return Poll::Ready(Err(ReadinessError::from(RegistrationClosed::new())));
                     }
                     DirectionState::Waiting { id, waker: waiter } => {
-                        if waiter_id.is_some() && *id == *waiter_id {
+                        if slot.owns(*id) {
                             !waiter.will_wake(waker)
                         } else {
-                            *waiter_id = None;
+                            slot.clear();
                             return Poll::Ready(Err(ReadinessError::from(ConcurrentReadinessWaiter::new())));
                         }
                     }
@@ -639,31 +641,27 @@ impl RegistrationEntry {
             let update = {
                 let mut inner = self.inner.lock();
                 let closed = inner.closed;
-                let next_id = *waiter_id;
+                let owned = slot.stored_id();
                 match inner.direction_mut(direction) {
                     DirectionState::Ready => WaiterUpdate::Ready(replacement),
                     _ if closed => {
-                        *waiter_id = None;
+                        slot.clear();
                         WaiterUpdate::Closed(replacement)
                     }
                     // #[gamma::skip(match_guard.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
-                    DirectionState::Waiting { id, waker: waiter } if next_id.is_some() && *id == next_id && waiter.will_wake(waker) => {
+                    DirectionState::Waiting { id, waker: waiter } if *id == owned && waiter.will_wake(waker) => {
                         WaiterUpdate::Unchanged(replacement)
                     }
-                    DirectionState::Waiting { id, waker: waiter } if next_id.is_some() && *id == next_id => {
+                    DirectionState::Waiting { id, waker: waiter } if *id == owned => {
                         WaiterUpdate::Replaced(Some(std::mem::replace(waiter, replacement)))
                     }
                     DirectionState::Waiting { .. } => {
-                        *waiter_id = None;
+                        slot.clear();
                         WaiterUpdate::Concurrent(replacement)
                     }
                     DirectionState::Idle => {
-                        let id = next_id.unwrap_or_else(|| inner.allocate_waiter_id());
-                        *waiter_id = Some(id);
-                        *inner.direction_mut(direction) = DirectionState::Waiting {
-                            id: Some(id),
-                            waker: replacement,
-                        };
+                        let id = slot.assign(&mut inner);
+                        *inner.direction_mut(direction) = DirectionState::Waiting { id, waker: replacement };
                         WaiterUpdate::Replaced(None)
                     }
                 }
@@ -693,79 +691,52 @@ impl RegistrationEntry {
             }
         }
     }
+}
 
-    /// Polls one readiness direction via `poll_read_ready` / `poll_write_ready`.
-    fn poll_direct_direction(&self, waker: &Waker, direction: Direction) -> Poll<Result<(), ReadinessError>> {
-        loop {
-            let replace = {
-                let mut inner = self.inner.lock();
-                let closed = inner.closed;
-                let state = inner.direction_mut(direction);
-                match state {
-                    DirectionState::Ready => {
-                        *state = DirectionState::Idle;
-                        return Poll::Ready(Ok(()));
-                    }
-                    // #[gamma::skip(match_guard.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
-                    _ if closed => return Poll::Ready(Err(ReadinessError::from(RegistrationClosed::new()))),
-                    DirectionState::Waiting { id: Some(_), .. } => {
-                        return Poll::Ready(Err(ReadinessError::from(ConcurrentReadinessWaiter::new())));
-                    }
-                    DirectionState::Waiting { id: None, waker: waiter } => !waiter.will_wake(waker),
-                    DirectionState::Idle => true,
-                }
-            };
-            // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
-            if !replace {
-                return Poll::Pending;
-            }
+/// Identifies whether a readiness poll belongs to a [`ReadinessFuture`] or a
+/// direct `poll_read_ready` / `poll_write_ready` call.
+enum WaiterSlot<'a> {
+    /// A [`ReadinessFuture`]'s mutable waiter-id slot.
+    Future(&'a mut Option<u64>),
+    /// A stateless direct `poll_read_ready` / `poll_write_ready` call.
+    Direct,
+}
 
-            let replacement = waker.clone();
-            let update = {
-                let mut inner = self.inner.lock();
-                let closed = inner.closed;
-                let state = inner.direction_mut(direction);
-                match state {
-                    DirectionState::Ready => WaiterUpdate::Ready(replacement),
-                    _ if closed => WaiterUpdate::Closed(replacement),
-                    DirectionState::Waiting { id: Some(_), .. } => WaiterUpdate::Concurrent(replacement),
-                    // #[gamma::skip(match_guard.always_false, reason = "Replacing an equivalent waiter is permitted and preserves the returned Pending result.")]
-                    DirectionState::Waiting { id: None, waker: waiter } if waiter.will_wake(waker) => WaiterUpdate::Unchanged(replacement),
-                    DirectionState::Waiting { id: None, waker: waiter } => {
-                        WaiterUpdate::Replaced(Some(std::mem::replace(waiter, replacement)))
-                    }
-                    DirectionState::Idle => {
-                        *state = DirectionState::Waiting {
-                            id: None,
-                            waker: replacement,
-                        };
-                        WaiterUpdate::Replaced(None)
-                    }
-                }
-            };
-            match update {
-                WaiterUpdate::Ready(unused) => {
-                    // Keep Ready set until this drop succeeds. A panic allows a
-                    // later poll to consume the readiness hint.
-                    drop(unused);
-                }
-                WaiterUpdate::Unchanged(unused) => {
-                    drop(unused);
-                    return Poll::Pending;
-                }
-                WaiterUpdate::Closed(unused) => {
-                    drop(unused);
-                    return Poll::Ready(Err(ReadinessError::from(RegistrationClosed::new())));
-                }
-                WaiterUpdate::Concurrent(unused) => {
-                    drop(unused);
-                    return Poll::Ready(Err(ReadinessError::from(ConcurrentReadinessWaiter::new())));
-                }
-                WaiterUpdate::Replaced(displaced) => {
-                    drop(displaced);
-                    return Poll::Pending;
-                }
+impl WaiterSlot<'_> {
+    /// Returns whether this caller owns a stored waiter with `stored_id`.
+    fn owns(&self, stored_id: Option<u64>) -> bool {
+        match self {
+            Self::Future(id) => id.is_some() && stored_id == **id,
+            Self::Direct => stored_id.is_none(),
+        }
+    }
+
+    /// Returns the `DirectionState::Waiting::id` value owned by this caller,
+    /// using a sentinel `Some(0)` when an uninitialized [`ReadinessFuture`]
+    /// cannot own any existing waiter (`allocate_waiter_id` starts at `1`).
+    fn stored_id(&self) -> Option<u64> {
+        match self {
+            Self::Future(id) => Some(id.unwrap_or(0)),
+            Self::Direct => None,
+        }
+    }
+
+    /// Clears a future's waiter id when it completes or is rejected.
+    fn clear(&mut self) {
+        if let Self::Future(id) = self {
+            **id = None;
+        }
+    }
+
+    /// Assigns and returns the waiter id for installing into an `Idle` slot.
+    fn assign(&mut self, inner: &mut RegistrationInner) -> Option<u64> {
+        match self {
+            Self::Future(slot) => {
+                let id = slot.unwrap_or_else(|| inner.allocate_waiter_id());
+                **slot = Some(id);
+                Some(id)
             }
+            Self::Direct => None,
         }
     }
 }
@@ -902,6 +873,7 @@ mod tests {
     use std::cell::Cell;
     use std::marker::PhantomData;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc as StdArc, Mutex as StdMutex, mpsc};
     use std::task::{Poll as StdPoll, RawWaker, RawWakerVTable, Wake, Waker};
@@ -912,7 +884,10 @@ mod tests {
     use observed_testing::{MockProcessor, TEST_ID, test_emitter};
     use performables::arc::Arc;
 
-    use super::{AIO, ERROR, LIO, PRIORITY, READ_CLOSED, READABLE, RegistrationEntry, WRITABLE, WRITE_CLOSED, readiness_signals, register};
+    use super::{
+        AIO, Direction, ERROR, LIO, PRIORITY, READ_CLOSED, READABLE, ReadinessFuture, RegistrationEntry, WRITABLE, WRITE_CLOSED,
+        WaiterSlot, readiness_signals, register,
+    };
     use crate::worker::WorkerState;
 
     #[test]
@@ -1009,12 +984,7 @@ mod tests {
     fn token_exhaustion_reports_registration_failure_without_registering() {
         let (sink, processor) = test_emitter(TEST_ID);
         let poll = Poll::new().unwrap();
-        let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            sink,
-        ));
+        let worker = Arc::new(WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), sink));
         worker.exhaust_token_space();
 
         let error = register(PanickingDeregisterSource, Interest::READABLE, worker).err().unwrap();
@@ -1127,6 +1097,45 @@ mod tests {
             let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
             assert!(matches!(result, StdPoll::Ready(Err(_))));
         }
+    }
+
+    #[test]
+    fn poll_rechecks_concurrent_waiter_after_cloning_replacement_waker() {
+        let state = StdArc::new(RegistrationEntry::default());
+        let waker = clone_hook_waker({
+            let state = StdArc::clone(&state);
+            move |_| {
+                let mut concurrent_id = None;
+                assert!(
+                    state
+                        .poll_direction(Waker::noop(), Direction::Read, WaiterSlot::Future(&mut concurrent_id))
+                        .is_pending()
+                );
+            }
+        });
+
+        let result = state.poll_read(&waker);
+        assert!(matches!(result, StdPoll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn dropping_pending_readiness_future_after_readiness_preserves_ready_state() {
+        let state = RegistrationEntry::default();
+        let mut future = ReadinessFuture {
+            entry: &state,
+            direction: Direction::Read,
+            waiter_id: None,
+        };
+        assert!(
+            Pin::new(&mut future)
+                .poll(&mut std::task::Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+
+        state.notify_signals(READABLE);
+        drop(future);
+
+        assert!(matches!(state.poll_read(Waker::noop()), StdPoll::Ready(Ok(()))));
     }
 
     #[test]
@@ -1287,7 +1296,6 @@ mod tests {
     fn panicking_deregistration_still_closes_the_registration() {
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1310,7 +1318,6 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1356,7 +1363,6 @@ mod tests {
         let (deregister_tx, deregister_rx) = mpsc::channel();
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1409,7 +1415,6 @@ mod tests {
 
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
             observed::Sink::noop(),
@@ -1433,12 +1438,7 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let (deregister_tx, deregister_rx) = mpsc::channel();
         let poll = Poll::new().unwrap();
-        let worker = Arc::new(WorkerState::new(
-            std::thread::current().id(),
-            poll.registry().try_clone().unwrap(),
-            Waker::noop().clone(),
-            sink,
-        ));
+        let worker = Arc::new(WorkerState::new(poll.registry().try_clone().unwrap(), Waker::noop().clone(), sink));
         let registration_thread = std::thread::spawn({
             let worker = Arc::clone(&worker);
             move || {

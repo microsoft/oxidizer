@@ -24,7 +24,6 @@ use mio::{Interest, Registry, Token};
 use observed::Value;
 use observed_testing::{CapturedEvent, MockProcessor, TEST_ID, test_emitter};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 type MioDriver = <MioContext as IoContext>::Driver;
 
@@ -57,7 +56,6 @@ fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
     let (sink, processor) = test_emitter(TEST_ID);
     let mut io = MioContext::new(MioOptions::default().sink(sink));
     let current = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &current);
     let driver = io
         .driver(DriverOptions::new(current, Waker::noop().clone(), DriverRole::Primary))
         .unwrap();
@@ -220,12 +218,11 @@ fn successful_registration_and_readiness_emit_no_events() {
     assert_eq!(event_names(&processor), ["arty.mio.driver.started", "arty.mio.driver.stopped"]);
 }
 
-/// Creates a context with `options`, relocates it to the current thread, and
-/// starts a driver for `role`.
+/// Creates a context with `options` and starts a driver for `role` on the
+/// current thread.
 fn driver(options: MioOptions, role: DriverRole) -> (MioContext, MioDriver) {
     let mut io = MioContext::new(options);
     let worker = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &worker);
     let driver = io.driver(DriverOptions::new(worker, Waker::noop().clone(), role)).unwrap();
     (io, driver)
 }

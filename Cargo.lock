@@ -372,7 +372,6 @@ dependencies = [
  "performables",
  "static_assertions",
  "thread_aware",
- "thread_aware_core",
 ]
 
 [[package]]

@@ -33,11 +33,10 @@ use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use thread_aware::ThreadBuilder;
-use thread_aware_core::ThreadAware;
 
 type MioDriver = <MioContext as IoContext>::Driver;
 
-assert_impl_all!(MioContext: Clone, Send, Sync, ThreadAware);
+assert_impl_all!(MioContext: Clone, Send, Sync);
 assert_impl_all!(MioContext: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioOptions: Clone, Send, Sync, Default, Debug);
 assert_impl_all!(MioOptions: UnwindSafe, RefUnwindSafe);
@@ -97,30 +96,18 @@ fn driver_rejects_creation_on_another_thread() {
     );
 }
 
-/// Verifies duplicate-driver cleanup and replacement for primary and secondary
-/// workers.
+/// Verifies duplicate-driver rejection for primary and secondary workers.
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
+fn duplicate_driver_creation_rejects_second_driver_on_initialized_context() {
     for role in [DriverRole::Primary, DriverRole::Secondary] {
         let (mut io, first) = driver(role, Waker::noop().clone());
-        let stale = io.clone();
         let worker = ThreadBuilder::default().build(std::thread::current().id());
 
         let error = io.driver(DriverOptions::new(worker, Waker::noop().clone(), role)).err().unwrap();
         assert!(error.to_string().contains("already has an Arty Mio driver"));
 
         first.shutdown().unwrap();
-        let replacement = io
-            .driver(DriverOptions::new(
-                ThreadBuilder::default().build(std::thread::current().id()),
-                Waker::noop().clone(),
-                role,
-            ))
-            .unwrap();
-        let registration = stale.register(recording_source(), Interest::READABLE).unwrap();
-        drop(registration);
-        replacement.shutdown().unwrap();
     }
 }
 
@@ -349,39 +336,6 @@ fn context_clone_registers_on_the_calling_thread() {
     driver.shutdown().unwrap();
 }
 
-/// Verifies that `ThreadAware::relocate` attaches an otherwise local
-/// context so later registrations use the destination worker.
-#[test]
-#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn relocation_updates_a_context_that_has_no_local_worker() {
-    let io = MioContext::new(MioOptions::default());
-    let (destination_tx, destination_rx) = mpsc::channel();
-
-    std::thread::scope(|scope| {
-        let (release_tx, release_rx) = mpsc::channel();
-        let helper = scope.spawn({
-            let mut io = io.clone();
-            move || {
-                let destination = ThreadBuilder::default().build(std::thread::current().id());
-                let retained = ThreadBuilder::default().build(std::thread::current().id());
-                let driver = io
-                    .driver(DriverOptions::new(destination, Waker::noop().clone(), DriverRole::Primary))
-                    .unwrap();
-                destination_tx.send(retained).unwrap();
-                _ = release_rx.recv();
-                driver.shutdown().unwrap();
-            }
-        });
-
-        let mut relocated = io.clone();
-        relocated.relocate(None, &destination_rx.recv().unwrap());
-        let registration = relocated.register(recording_source(), Interest::READABLE);
-        release_tx.send(()).unwrap();
-        drop(registration.unwrap());
-        helper.join().unwrap();
-    });
-}
-
 /// Verifies that registration on an unattached context fails and releases the
 /// source on the calling thread.
 #[test]
@@ -401,55 +355,6 @@ fn unattached_context_rejects_registration_and_releases_the_source() {
             .starts_with("the Arty Mio context is not attached to a worker driver")
     );
     assert_eq!(drop_rx.recv().unwrap(), std::thread::current().id());
-}
-
-/// Verifies that relocation affects future registrations only and leaves
-/// existing handles attached to their original drivers.
-#[test]
-#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-fn relocation_keeps_existing_sources_on_their_original_poller() {
-    let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
-    let (old_source, old_sender) = udp_pair();
-    let old_registration = io.register(old_source, Interest::READABLE).unwrap();
-    assert!(poll_read_ready(&old_registration, Waker::noop()).is_pending());
-    let (destination_ready_tx, destination_ready_rx) = mpsc::channel();
-
-    std::thread::scope(|scope| {
-        let (release_tx, release_rx) = mpsc::channel();
-        let destination = scope.spawn({
-            let mut io = io.clone();
-            move || {
-                let thread = ThreadBuilder::default().build(std::thread::current().id());
-                let destination_driver = io
-                    .driver(DriverOptions::new(thread.clone(), Waker::noop().clone(), DriverRole::Primary))
-                    .unwrap();
-                destination_ready_tx.send(thread).unwrap();
-                _ = release_rx.recv();
-                destination_driver.shutdown().unwrap();
-            }
-        });
-
-        let mut relocated = io.clone();
-        relocated.relocate(None, &destination_ready_rx.recv().unwrap());
-        let registration = scope
-            .spawn(move || relocated.register(recording_source(), Interest::READABLE))
-            .join()
-            .unwrap()
-            .unwrap();
-
-        old_sender.send(&[1]).unwrap();
-        poll_until(&mut driver, || {
-            matches!(poll_read_ready(&old_registration, Waker::noop()), Poll::Ready(Ok(())))
-        });
-        driver.shutdown().unwrap();
-        _ = registration.source().unwrap();
-
-        drop(registration);
-        release_tx.send(()).unwrap();
-        destination.join().unwrap();
-    });
-
-    drop(old_registration);
 }
 
 /// Verifies that shutdown closes access without taking source ownership and
@@ -682,19 +587,15 @@ fn shutdown_reports_accumulated_readiness_before_closure() {
     driver.shutdown().unwrap();
 
     expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
-    assert!(
-        expect_ready(poll_read_ready(&registration, Waker::noop()))
-            .unwrap_err()
-            .to_string()
-            .starts_with("the Arty Mio registration is closed")
-    );
+    let error = expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap_err();
+    assert!(error.to_string().starts_with("the Arty Mio registration is closed"));
+    assert!(format!("{error:?}").contains("ReadinessError"));
 }
 
-/// Starts a relocated `MioContext` and `MioDriver` for one contract test.
+/// Starts a `MioContext` and `MioDriver` on the current thread for one contract test.
 fn driver(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
     let mut io = MioContext::new(MioOptions::default());
     let worker = ThreadBuilder::default().build(std::thread::current().id());
-    io.relocate(None, &worker);
     let driver = io.driver(DriverOptions::new(worker, owner_waker, role)).unwrap();
     (io, driver)
 }

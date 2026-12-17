@@ -602,7 +602,6 @@ fn worker_thread_identity_is_used_for_relocation_and_driver_creation() {
 
     interrupt.wake_by_ref();
     assert_eq!(state.interrupts.load(Ordering::SeqCst), 1);
-    assert_eq!(state.relocations.lock().unwrap().as_slice(), [(Kind::First, thread.clone())]);
     assert_eq!(state.driver_threads.lock().unwrap().as_slice(), [(Kind::First, thread)]);
 
     release_tx.send(()).unwrap();
