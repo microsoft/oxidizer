@@ -41,18 +41,21 @@ pub(crate) type RemovalObserver = Arc<dyn Fn(RemovalCause) + Send + Sync + 'stat
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
 /// use std::time::Duration;
 ///
 /// use cachet_memory::InMemoryCache;
 ///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let cache = InMemoryCache::<String, i32>::builder()
 ///     .max_capacity(1000)
 ///     .time_to_live(Duration::from_secs(300))
 ///     .time_to_idle(Duration::from_secs(60))
 ///     .initial_capacity(100)
 ///     .name("my-cache")
-///     .build();
+///     .build()?;
+/// # Ok(())
+/// # }
 /// ```
 pub struct InMemoryCacheBuilder<K, V, H = RandomState> {
     pub(crate) max_capacity: Option<u64>,
@@ -132,12 +135,15 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .max_capacity(10_000)
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn max_capacity(mut self, capacity: u64) -> Self {
@@ -152,13 +158,16 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .initial_capacity(100)
     ///     .max_capacity(10_000)
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn initial_capacity(mut self, capacity: usize) -> Self {
@@ -177,14 +186,17 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .time_to_live(Duration::from_secs(300))
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn time_to_live(mut self, duration: Duration) -> Self {
@@ -202,14 +214,17 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .time_to_idle(Duration::from_secs(60))
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn time_to_idle(mut self, duration: Duration) -> Self {
@@ -229,12 +244,15 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .name("user-cache")
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn name(mut self, name: &'static str) -> Self {
@@ -249,15 +267,17 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use cachet_memory::InMemoryCacheBuilder;
     /// use cachet_memory::policy::EvictionPolicy;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCacheBuilder::<String, i32>::new()
     ///     .max_capacity(1000)
     ///     .eviction_policy(EvictionPolicy::lru())
-    ///     .build()
-    ///     .expect("Failed to build cache");
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn eviction_policy(mut self, policy: EvictionPolicy) -> Self {
@@ -284,12 +304,13 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::sync::Arc;
     /// use std::sync::atomic::{AtomicUsize, Ordering};
     ///
     /// use cachet_memory::{InMemoryCache, RemovalCause};
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let evictions = Arc::new(AtomicUsize::new(0));
     /// let counter = Arc::clone(&evictions);
     ///
@@ -300,8 +321,9 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///             counter.fetch_add(1, Ordering::Relaxed);
     ///         }
     ///     })
-    ///     .build()
-    ///     .expect("Failed to build cache");
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn on_eviction<F>(mut self, listener: F) -> Self
@@ -368,15 +390,18 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use std::collections::hash_map::RandomState;
+    /// ```
+    /// use std::hash::{BuildHasherDefault, DefaultHasher};
     ///
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
-    ///     .with_hasher(RandomState::new())
+    ///     .with_hasher(BuildHasherDefault::<DefaultHasher>::default())
     ///     .max_capacity(1000)
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     #[must_use]
     pub fn with_hasher<H2>(self, hasher: H2) -> InMemoryCacheBuilder<K, V, H2> {
@@ -399,15 +424,18 @@ impl<K, V, H> InMemoryCacheBuilder<K, V, H> {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use std::time::Duration;
     ///
     /// use cachet_memory::InMemoryCache;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let cache = InMemoryCache::<String, i32>::builder()
     ///     .max_capacity(1000)
     ///     .time_to_live(Duration::from_secs(300))
-    ///     .build();
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Errors

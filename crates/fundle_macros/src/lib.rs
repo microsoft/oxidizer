@@ -12,13 +12,8 @@
 //!
 //! Transforms structs into type-safe builders with dependency injection support.
 //!
-//! ```rust,ignore
-//! #[fundle::bundle]
-//! pub struct AppState {
-//!    logger: Logger,
-//!    database: Database,
-//! }
-//! ```
+//! See the [`fundle` bundle example](https://docs.rs/fundle/latest/fundle/#bundle)
+//! for a runnable consumer example.
 //!
 //! Generates builder methods and a select macro for dependency access.
 //!
@@ -26,13 +21,8 @@
 //!
 //! Creates dependency parameter structs with automatic `From<T>` implementations.
 //!
-//! ```rust,ignore
-//! #[fundle::deps]
-//! pub struct ServiceDeps {
-//!     logger: Logger,
-//!     database: Database,
-//! }
-//! ```
+//! See the [`fundle` dependency example](https://docs.rs/fundle/latest/fundle/#dependencies)
+//! for a runnable consumer example.
 //!
 //! Generates `From<T>` where `T: AsRef<Logger> + AsRef<Database>`.
 //!
@@ -40,10 +30,8 @@
 //!
 //! Creates newtype wrappers with automatic trait implementations.
 //!
-//! ```rust,ignore
-//! #[newtype]
-//! pub struct DatabaseLogger(Logger);
-//! ```
+//! See the [`fundle` newtype example](https://docs.rs/fundle/latest/fundle/#newtypes)
+//! for a runnable consumer example.
 //!
 //! Generates `Clone`, `From<T: AsRef<Logger>>`, `Deref`, and `DerefMut`.
 
@@ -73,54 +61,14 @@ use proc_macro::TokenStream;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// # use fundle_proc as fundle;
-/// # struct Database;
-/// # impl Database { fn connect(_: &str) -> Database { Database } }
-/// # struct Logger;
-/// # impl Logger { fn new() -> Logger { Logger } }
-/// # struct Config;
-/// # impl Config { fn new<T>(t: T) -> Config { Config } }
-/// #[fundle::bundle]
-/// pub struct AppState {
-///     database: Database,
-///     config: Config,
-///     logger_1: Logger,
-///     logger_2: Logger,
-/// }
-///
-/// // Usage
-/// let app = AppState::builder()
-///     .logger(|_| Logger::new())
-///     .database(|_| Database::connect("db://localhost"))
-///     .config(|x| {
-///         let with_logger = AppState!(select(x) => Logger(logger_1));
-///         Config::new(with_logger)
-///     })
-///     .build();
-/// ```
+/// See the [`fundle` bundle example](https://docs.rs/fundle/latest/fundle/#bundle).
 ///
 /// # Forward Attribute
 ///
 /// Use `#[forward]` on fields to forward their `AsRef` implementations to the main struct:
 ///
-/// ```rust,ignore
-/// # use fundle_proc as fundle;
-/// # pub mod db {
-/// #     pub struct Connection;
-/// # }
-/// # struct Database;
-/// #     impl AsRef<db::Connection> for Database {
-/// #         fn as_ref(&self) -> &db::Connection { self }
-/// #     }
-/// # struct Logger;
-/// #[fundle::bundle]
-/// pub struct AppState {
-///     #[forward(db::Connection)]
-///     database: Database,  // AppState will impl AsRef<Connection> if Database does
-///     logger: Logger,
-/// }
-/// ```
+/// See the [`fundle` forwarding example](https://docs.rs/fundle/latest/fundle/#forwarding)
+/// for a complete consumer.
 #[proc_macro_attribute]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub fn bundle(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -138,34 +86,11 @@ pub fn bundle(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # Example
 ///
-/// ```rust
-/// # use fundle_macros as fundle;
-/// # #[derive(Clone)]
-/// # struct Config {}
-/// # #[derive(Clone)]
-/// # struct Database {}
-/// # #[derive(Clone)]
-/// # struct Logger {}
-/// # #[derive(Clone)]
-/// # struct Service {}
-/// #[fundle::deps]
-/// pub struct ServiceDeps {
-///     logger: Logger,
-///     database: Database,
-///     config: Config,
-/// }
-///
-/// impl Service {
-///     fn new(deps: impl Into<ServiceDeps>) -> Service {
-///         let deps = deps.into();
-/// #       Self {}
-///     }
-/// }
-/// ```
+/// See the [`fundle` dependency example](https://docs.rs/fundle/latest/fundle/#dependencies).
 /// # Generated Implementation
 ///
 /// For a struct with fields of types `T1`, `T2`, etc., generates:
-/// ```rust,ignore
+/// ```text
 /// impl<T> From<T> for ServiceDeps where T: AsRef<T1> + AsRef<T2> + ...
 /// {
 ///     fn from(value: T) -> Self {
@@ -198,22 +123,8 @@ pub fn deps(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// wrappers around existing types while maintaining easy conversion and access patterns.
 ///
 /// # Example
-/// ```rust
-/// # use fundle_macros as fundle;
-/// # #[derive(Clone)]
-/// # pub struct Logger;
-/// #[fundle::newtype]
-/// pub struct DatabaseLogger(Logger);
 ///
-/// #[fundle::newtype]
-/// pub struct FileLogger(Logger);
-///
-/// #[fundle::deps]
-/// pub struct ServiceDeps {
-///     db_logger: DatabaseLogger,
-///     file_logger: FileLogger,
-/// }
-/// ```
+/// See the [`fundle` newtype example](https://docs.rs/fundle/latest/fundle/#newtypes).
 /// # Generated Implementations
 ///
 /// For a newtype `Wrapper(Inner)`, the following traits are automatically implemented:

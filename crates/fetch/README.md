@@ -532,7 +532,13 @@ Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`][_
 
 ```rust
 // Create one client and reuse it.
-let client = HttpClient::new_tokio();
+let response = HttpResponseBuilder::new_fake()
+    .bytes(bytesbuf::BytesView::copied_from_slice(
+        b"binary data",
+        &fetch::HttpBodyBuilder::new_fake(),
+    ))
+    .build()?;
+let client = HttpClient::new_fake(response);
 
 // Parse repeated URIs once.
 let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -713,7 +719,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbw1OXuGgssbsbCbsA0KhADugb64rfl7LUF9IbDa87pp_6XWJhZIaCaGJ5dGVzYnVmZjAuMTYuMYJlZmV0Y2hmMC4yMy4xgm9odHRwX2V4dGVuc2lvbnNmMC4xNy4xgmdsYXllcmVkZjAuMy4xMoJoc2VhdGJlbHRmMC4xNC4xgm10ZW1wbGF0ZWRfdXJpZTAuOC4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbvLXQAHuPQYobXTht0kTlM5kb5LPGHaClZScbmluu0I8nK9VhZIaCaGJ5dGVzYnVmZjAuMTYuMYJlZmV0Y2hmMC4yMy4xgm9odHRwX2V4dGVuc2lvbnNmMC4xNy4xgmdsYXllcmVkZjAuMy4xMoJoc2VhdGJlbHRmMC4xNC4xgm10ZW1wbGF0ZWRfdXJpZTAuOC4x
  [__link0]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.17.1/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient::post

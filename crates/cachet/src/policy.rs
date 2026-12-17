@@ -83,10 +83,15 @@ impl<V> InsertPolicy<V> {
     ///
     /// The closure can capture external state if needed.
     ///
-    /// ```no_run
+    /// ```
     /// use cachet::{Cache, CacheEntry, InsertPolicy};
     /// use tick::Clock;
     ///
+    /// # #[cfg(not(feature = "memory"))]
+    /// # fn main() {}
+    /// # #[cfg(feature = "memory")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
     /// let min_len = 3;
     /// let clock = Clock::new_tokio();
     /// let l2 = Cache::builder::<String, String>(clock.clone()).memory();
@@ -97,6 +102,7 @@ impl<V> InsertPolicy<V> {
     ///     }))
     ///     .fallback(l2)
     ///     .build();
+    /// # }
     /// ```
     pub fn when<F>(predicate: F) -> Self
     where

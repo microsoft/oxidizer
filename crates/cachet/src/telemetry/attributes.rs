@@ -16,10 +16,11 @@
 //!
 //! # Example
 //!
-//! ```ignore
+//! ```
 //! use cachet::telemetry::attributes;
 //!
 //! // In a tracing Visit impl, match on field values:
+//! let event_value = attributes::EVENT_HIT;
 //! if event_value == attributes::EVENT_HIT {
 //!     // handle cache hit
 //! }
@@ -30,10 +31,14 @@
 /// All cachet telemetry events use the module path as the tracing target (e.g.,
 /// `cachet::telemetry::cache`), which starts with this prefix. Consumers can
 /// filter for all cachet events using prefix matching with `tracing_subscriber`:
-/// ```ignore
+/// ```
+/// # fn main() {
+/// # #[cfg(feature = "logs")] {
 /// use tracing_subscriber::filter;
 /// let filter = filter::Targets::new()
 ///     .with_target(cachet::telemetry::attributes::TARGET, tracing::Level::DEBUG);
+/// # }
+/// # }
 /// ```
 pub const TARGET: &str = "cachet";
 

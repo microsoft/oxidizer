@@ -79,10 +79,11 @@
 //! [`custom`] module.
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # {
 //! use fetch::{HttpClient, HttpError};
 //!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! #[tokio::main]
 //! async fn main() -> Result<(), HttpError> {
 //!     // Create a client with the bundled Tokio transport.
@@ -95,7 +96,6 @@
 //!
 //!     Ok(())
 //! }
-//! # }
 //! ```
 //!
 //! > **Note**: Use [`HttpClient::builder_tokio`] to add handlers or change timeouts and other
@@ -619,12 +619,20 @@
 //!
 //! Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`]:
 //!
-//! ```rust,no_run
-//! # use fetch::{HttpClient, Uri};
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! ```
+//! # #[cfg(not(feature = "test-util"))] fn main() {}
+//! # #[cfg(feature = "test-util")]
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # use fetch::{HttpClient, HttpResponseBuilder, Uri};
 //! // Create one client and reuse it.
-//! let client = HttpClient::new_tokio();
+//! let response = HttpResponseBuilder::new_fake()
+//!     .bytes(bytesbuf::BytesView::copied_from_slice(
+//!         b"binary data",
+//!         &fetch::HttpBodyBuilder::new_fake(),
+//!     ))
+//!     .build()?;
+//! let client = HttpClient::new_fake(response);
 //!
 //! // Parse repeated URIs once.
 //! let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -682,10 +690,11 @@
 //! The default client applies the selected TLS backend:
 //!
 //! ```rust,no_run
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! # {
 //! use fetch::HttpClient;
 //!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let client = HttpClient::new_tokio();
@@ -695,7 +704,6 @@
 //!
 //!     Ok(())
 //! }
-//! # }
 //! ```
 //!
 //! Enable `tls` and `tokio` to use the default rustls transport:
