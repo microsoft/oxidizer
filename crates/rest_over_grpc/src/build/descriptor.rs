@@ -750,10 +750,6 @@ mod tests {
         assert_eq!(compact.matches("TranscodeResponse::Streaming(").count(), 1, "{compact}");
         syn::parse2::<syn::File>(output).unwrap();
     }
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
     #[test]
     fn missing_nested_descriptor_paths_preserve_the_dotted_diagnostic() {
         let pool = nested_descriptor_pool();
@@ -765,10 +761,6 @@ mod tests {
         assert_eq!(enum_field_rust_type(&input, &path, "nested_fields", &[]), None);
         assert_eq!(enum_field_rust_type(&input, &["absent".to_owned()], "nested_fields", &[]), None);
     }
-    #[cfg_attr(
-        miri,
-        ignore = "full descriptor-to-code generation and token/OpenAPI rendering exceed the Miri budget; native and cargo careful cover generation, while pure rule and binding checks run under Miri"
-    )]
     #[test]
     fn binding_parse_failures_remain_recoverable_before_construction() {
         let pool = nested_descriptor_pool();
@@ -790,10 +782,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn root_path_prefixes_only_unrooted_paths() {
         assert_eq!(root_path("shelf::Book"), "::shelf::Book");
@@ -919,7 +907,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn unknown_body_field_is_rejected() {
@@ -946,7 +934,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn unknown_response_body_field_is_rejected() {
@@ -973,7 +961,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn nested_additional_bindings_are_rejected() {
@@ -1006,7 +994,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn snake_case_body_field_is_accepted() {
@@ -1035,7 +1023,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn transcoder_resolves_cross_package_request_types() {
@@ -1075,7 +1063,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn proto_leading_comments_are_correct_across_multiple_files() {
@@ -1127,7 +1115,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn proto_leading_comments_become_method_docs() {
@@ -1161,7 +1149,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn proto_service_leading_comment_documents_the_trait() {
@@ -1194,10 +1182,6 @@ mod tests {
         assert!(!undocumented_code.contains("[doc"), "{undocumented_code}");
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn maps_type_paths() {
         assert_eq!(relative_type_path("library.GetShelfRequest", "library", &[]), "GetShelfRequest");
@@ -1205,10 +1189,6 @@ mod tests {
         assert_eq!(relative_type_path("NoPackage", "", &[]), "NoPackage");
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn decode_error_is_reported() {
         let err = definitions_from_descriptor(b"not a descriptor set", &opts()).expect_err("invalid descriptor bytes");
@@ -1217,7 +1197,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn reads_annotated_unary_services() {
@@ -1244,7 +1224,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn skips_services_when_http_extension_is_absent() {
@@ -1270,7 +1250,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn rejects_streaming_annotated_methods() {
@@ -1303,7 +1283,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn reports_rules_without_patterns() {
@@ -1336,7 +1316,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn surfaces_invalid_path_template() {
@@ -1369,7 +1349,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn malformed_extension_values_are_reported() {
@@ -1406,7 +1386,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn extensions_without_additional_bindings_field_are_supported() {
@@ -1448,7 +1428,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn malformed_http_message_fields_are_reported() {
@@ -1566,7 +1546,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn field_helpers_distinguish_absent_empty_and_non_string_values() {
@@ -1612,7 +1592,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn from_fds_produces_service_code() {
@@ -1645,7 +1625,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn from_fds_classifies_an_enum_path_variable() {
@@ -1676,7 +1656,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn from_fds_classifies_a_nested_enum_path_variable() {
@@ -1708,7 +1688,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn path_variable_cannot_descend_through_a_scalar() {
@@ -1735,7 +1715,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn path_variable_must_name_an_existing_field() {
@@ -1763,7 +1743,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn path_variable_rejects_unsupported_leaf_shapes() {
@@ -1796,7 +1776,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn optional_primitive_path_variable_is_accepted() {
@@ -1822,7 +1802,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn prost_keyword_field_identifiers_match_generated_messages() {
@@ -1858,7 +1838,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn response_body_default_json_covers_every_field_kind() {
@@ -1908,7 +1888,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn enum_field_rust_type_is_none_for_an_empty_field_path() {
@@ -1927,7 +1907,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn enum_field_rust_type_is_none_for_non_enum_leaf_and_scalar_intermediate() {
@@ -1968,7 +1948,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn leading_comment_ignores_a_blank_comment() {
@@ -1982,7 +1962,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn prefix_filters_services_by_package() {
@@ -1999,10 +1979,6 @@ mod tests {
         );
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn relative_type_path_is_package_relative() {
         assert_eq!(relative_type_path("library.Shelf", "library", &[]), "Shelf");
@@ -2011,10 +1987,6 @@ mod tests {
         assert_eq!(relative_type_path("a.b.Deep", "a.b", &[]), "Deep");
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn extern_path_overrides_type_resolution() {
         let externs = vec![
@@ -2032,10 +2004,6 @@ mod tests {
         assert_eq!(relative_type_path("library.Shelf", "library", &externs), "Shelf");
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn extern_resolution_prefers_the_longest_matching_prefix() {
         let externs = vec![
@@ -2051,10 +2019,6 @@ mod tests {
         assert_eq!(relative_type_path("a.b.Thing", "library", &dup), "::first::Thing");
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
-    )]
     #[test]
     fn extern_prefix_snake_cases_intermediate_module_segments() {
         let externs = vec![(".root".to_owned(), "::root".to_owned())];
@@ -2063,7 +2027,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn every_http_method_is_emitted_with_its_verb() {
@@ -2078,7 +2042,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn server_streaming_generates_a_stream_method() {
@@ -2109,7 +2073,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn send_bounds_emit_send_and_supertrait() {
@@ -2120,7 +2084,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "the proto compiler and filesystem are unavailable under Miri; native and cargo careful cover descriptor generation"
+        ignore = "in-memory protox::Compiler execution exceeds Miri's duration budget; native and cargo careful cover descriptor generation"
     )]
     #[test]
     fn tonic_generator_option_emits_the_bridge() {

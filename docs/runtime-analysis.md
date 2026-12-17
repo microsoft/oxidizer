@@ -126,9 +126,11 @@ The following package-level exclusions are intentional:
   `seismograph`. The unsafe recorder and snapshot implementations remain in the
   Miri-selected `seismograph` package.
 - `rest_over_grpc` keeps its runtime transcoding tests and fast pure build-time
-  unit tests under Miri, while ignoring slow `protox` descriptor, OpenAPI, and
-  code-generation tests per test. Those build-time tests are safe Rust and
-  remain covered by native tests and `cargo careful`.
+  unit tests under Miri, including path, decode-error, accessor, resolver,
+  binding, and token checks. It ignores slow in-memory `protox::Compiler`,
+  OpenAPI schema generation, and code-generation tests per test. Those
+  build-time tests are safe Rust and remain covered by native tests and
+  `cargo careful`.
 - `rallocator` provides Rust snmalloc and mimalloc backends for Windows x64/ARM64 MSVC, Linux
   x64/AArch64 with 4-KiB kernel pages, and macOS 14.4+ on x64/native ARM64
   with 4/16-KiB pages respectively. Darwin reclamation is lazy.
