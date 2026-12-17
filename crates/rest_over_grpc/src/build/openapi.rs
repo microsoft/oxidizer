@@ -695,10 +695,6 @@ impl Schema {
 
 #[cfg(test)]
 mod tests {
-    #[cfg_attr(
-        miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
-    )]
     #[test]
     fn status_reference_preserves_an_existing_schema() {
         let mut builder = super::Builder::default();
@@ -721,10 +717,6 @@ mod tests {
     use super::*;
     use crate::build::{DescriptorOptions, Generator, ServiceDefinition};
 
-    #[cfg_attr(
-        miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
-    )]
     #[test]
     fn message_and_enum_cache_hits_retain_the_exact_preexisting_schema() {
         use prost_types::{DescriptorProto, EnumDescriptorProto, EnumValueDescriptorProto, FileDescriptorProto, FileDescriptorSet};
@@ -772,10 +764,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation"
-    )]
     #[test]
     fn body_field_exclusion_applies_only_at_the_request_root() {
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -835,10 +823,6 @@ mod tests {
         );
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
-    )]
     #[test]
     fn unresolved_parameter_paths_use_string_schema_without_panicking() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
@@ -878,10 +862,6 @@ mod tests {
         assert!(builder.schemas.is_empty());
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation"
-    )]
     #[test]
     fn capture_representation_requires_at_most_one_single_segment() {
         for (pattern, representable) in [("/v1/{name=items/*}", true), ("/v1/{name=*/*}", false)] {
