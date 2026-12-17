@@ -5,11 +5,14 @@ ownership, and Hyper stream adaptation.
 
 ## Worker-bound construction and testability
 
-`MioConnector::new` accepts a `MioContext`, an Arty `Scheduler`, a `tick::Clock`,
-and `MioConnectorOptions`. The connector therefore uses runtime primitives
-owned by its caller instead of process-wide state. `MioContext` selects a
-matching active driver for the calling thread and otherwise uses its retained
-attachment. `MioConnector` cloning preserves that attachment. The resulting
+`MioConnector::new` accepts a `ContextHandle<MioContext>`, an Arty `Scheduler`,
+a `tick::Clock`, and `MioConnectorOptions`. The connector therefore uses
+runtime primitives owned by its caller instead of process-wide state.
+`ContextHandle<MioContext>` holds a single worker-bound `MioContext` and
+dereferences to it for registrations. `MioConnector`'s `ThreadAware::relocate`
+delegates to `ContextHandle<MioContext>`, `Scheduler`, and `Clock` so moving a
+connector to another worker in the same runtime initializes and binds that
+worker's driver. Cloning preserves the current attachment. The resulting
 `MioStream` keeps its `Registered<TcpStream>` until the stream is dropped.
 
 Private `Resolver` and `Dialer` traits separate external I/O from the shared
@@ -75,8 +78,9 @@ This transfer gives either the future or the completed `MioStream` sole
 ownership of the registration. A poll after `Ready` violates the future
 contract and reaches the terminal panic branch.
 
-The dialer and active futures borrow the connector's `MioContext`. They do not
-clone its shared worker state during the race.
+The dialer and active futures borrow `&MioContext` through the connector's
+`ContextHandle` dereference. They do not clone the handle or worker state
+during the race.
 
 ## Socket option staging and nonblocking connect completion
 

@@ -16,11 +16,11 @@ use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyspawn::Spawner;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
-use arty_io_core::{Cycle, Driver as _, DriverOptions, DriverRole, IoContext};
 use arty_mio::{MioContext, MioOptions, RegistrationClosed};
 use fetch_hyper::{HyperIo, HyperTransportBuilder};
 use fetch_mio::{MioConnector, MioConnectorOptions, MioStream};
@@ -31,16 +31,17 @@ use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
 use hyper::rt::{Read as _, ReadBuf, Write as _};
 use layered::Service as _;
 use observed::Sink;
+use observed_testing::{TEST_ID, test_emitter};
 use ohno::Labeled as _;
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use seatbelt::{Recovery as _, RecoveryKind};
 use socket2::{Domain, Socket, Type};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use templated_uri::BaseUri;
-use thread_aware::{ThreadAware, ThreadBuilder};
+use thread_aware::ThreadAware;
 use tick::FutureExt as _;
 
-assert_impl_all!(MioConnector: Clone, Send, Sync);
+assert_impl_all!(MioConnector: Clone, Send, Sync, ThreadAware);
 assert_impl_all!(MioConnectorOptions: Clone, Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MioStream: Send, Unpin, HyperIo);
 assert_impl_all!(MioStream: UnwindSafe, RefUnwindSafe);
@@ -48,7 +49,6 @@ assert_impl_all!(MioOptions: Clone, Send, Sync, Default);
 // The connector retains Arty's scheduler, whose externally coordinated runtime
 // state does not promise a consistent observable state across unwind.
 assert_not_impl_any!(MioConnector: UnwindSafe, RefUnwindSafe);
-assert_not_impl_any!(MioConnector: ThreadAware);
 assert_not_impl_any!(MioConnectorOptions: Copy);
 assert_not_impl_any!(MioOptions: Copy);
 assert_not_impl_any!(MioStream: ThreadAware);
@@ -308,40 +308,24 @@ async fn mio_stream_supports_writes_shutdown_and_vectored_io(context: Context) {
     assert_eq!(&read, b"read");
 }
 
-#[arty::test]
+#[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
-async fn closed_registration_propagates_through_all_stream_operations(context: Context) {
-    let (io, mut driver) = manual_driver();
-    let connector = MioConnector::new(
-        io,
-        context.scheduler().clone(),
-        context.clock().clone(),
-        MioConnectorOptions::default(),
-    );
+fn closed_registration_propagates_through_all_stream_operations() {
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let mut connection = Box::pin(connector.execute(format!("http://{address}/").parse().unwrap()));
-    let deadline = Instant::now() + LOOPBACK_TIMEOUT;
-    // This test owns the primary driver instead of an Arty runtime. Drive it
-    // after each pending poll so the OS can publish connection completion.
-    let mut stream = poll_fn(|cx| {
-        loop {
-            match connection.as_mut().poll(cx) {
-                Poll::Ready(result) => return Poll::Ready(result),
-                Poll::Pending => {
-                    let remaining = deadline
-                        .checked_duration_since(Instant::now())
-                        .expect("loopback connection did not complete before deadline");
-                    let mut cycle = Cycle::new(remaining);
-                    driver.execute_cycle(&mut cycle).unwrap();
-                }
-            }
-        }
-    })
-    .await
-    .unwrap();
-    let (peer, _) = listener.accept().unwrap();
-    driver.shutdown().unwrap();
+    let (mut stream, peer) = runtime
+        .scheduler()
+        .block_on(async move |context| {
+            let stream = connector(&context, SocketOptions::default())
+                .execute(format!("http://{address}/").parse().unwrap())
+                .await
+                .unwrap();
+            let (peer, _) = listener.accept().unwrap();
+            (stream, peer)
+        })
+        .unwrap();
+    runtime.stop().unwrap();
 
     let mut bytes = [0; 1];
     let mut bytes = ReadBuf::new(&mut bytes);
@@ -370,6 +354,128 @@ async fn closed_registration_propagates_through_all_stream_operations(context: C
             .unwrap_err(),
     );
     drop(peer);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn relocating_connector_to_another_worker_connects_over_loopback() {
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sink, processor) = test_emitter(TEST_ID);
+    let server = thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut request = [0; 4];
+        peer.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"ping");
+        peer.write_all(b"pong").unwrap();
+    });
+
+    let (source, scheduler, connector, workers) = runtime
+        .scheduler()
+        .block_on(async move |context| {
+            let connector = MioConnector::new(
+                context
+                    .io()
+                    .context::<MioContext>(move || Ok(MioOptions::default().sink(sink)))
+                    .unwrap(),
+                context.scheduler().clone(),
+                context.clock().clone(),
+                MioConnectorOptions::default(),
+            );
+            (
+                context.thread().id(),
+                context.scheduler().clone(),
+                connector,
+                context.control().workers().collect::<Vec<_>>(),
+            )
+        })
+        .unwrap();
+    // Creating the connector requests Mio only on its source worker. The sole
+    // startup event therefore establishes that the destination driver is still
+    // uninitialized before relocation.
+    assert_eq!(
+        processor
+            .events()
+            .iter()
+            .filter(|event| event.name() == "arty.mio.driver.started")
+            .count(),
+        1
+    );
+
+    let destination = workers.into_iter().find(|worker| worker.id() != source).unwrap();
+    let destination_id = destination.id();
+    let worker_id = runtime
+        .scheduler()
+        .block_on(async move |_| scheduler.spawn_at(&destination, (connector, port), connect_relocated).await)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(worker_id, destination_id);
+    // A destination connection can use the source worker's active driver even
+    // when relocation is a no-op. A second startup event proves relocation
+    // initialized the destination worker's own Mio driver.
+    assert_eq!(
+        processor
+            .events()
+            .iter()
+            .filter(|event| event.name() == "arty.mio.driver.started")
+            .count(),
+        2
+    );
+    server.join().unwrap();
+    runtime.stop().unwrap();
+}
+
+/// Connects and exchanges bytes after Arty relocates the connector.
+async fn connect_relocated((connector, port): (MioConnector, u16)) -> thread::ThreadId {
+    let mut stream = connector
+        .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
+        .await
+        .unwrap();
+    let mut written = 0;
+    poll_fn(|cx| {
+        loop {
+            match Pin::new(&mut stream).poll_write(cx, &b"ping"[written..]) {
+                Poll::Ready(Ok(length)) => {
+                    assert!(length > 0, "a nonempty stream write must make progress");
+                    written += length;
+                    if written == b"ping".len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut response = [0; 4];
+    let mut read = 0;
+    poll_fn(|cx| {
+        loop {
+            let mut buffer = ReadBuf::new(&mut response[read..]);
+            match Pin::new(&mut stream).poll_read(cx, buffer.unfilled()) {
+                Poll::Ready(Ok(())) => {
+                    let length = buffer.filled().len();
+                    assert!(length > 0, "a connected stream read must make progress");
+                    read += length;
+                    if read == response.len() {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(&response, b"pong");
+
+    thread::current().id()
 }
 
 /// Executes an HTTP/1.1 request with the supplied TLS backend.
@@ -454,17 +560,6 @@ async fn connect_loopback(context: &Context, socket: SocketOptions) -> (MioStrea
         .unwrap();
     let (peer, _) = listener.accept().unwrap();
     (stream, peer)
-}
-
-/// Creates a Mio context and primary driver for direct control.
-fn manual_driver() -> (MioContext, <MioContext as IoContext>::Driver) {
-    let mut context = MioContext::new(MioOptions::default());
-    let worker = ThreadBuilder::default().build(thread::current().id());
-    context.relocate(None, &worker);
-    let driver = context
-        .driver(DriverOptions::new(worker, Waker::noop().clone(), DriverRole::Primary))
-        .unwrap();
-    (context, driver)
 }
 
 /// Searches an error source chain for an I/O kind.

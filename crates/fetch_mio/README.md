@@ -25,8 +25,10 @@ the transport layer for `https`; [`fetch_hyper`][__link2] can provide that layer
 `TCP_NODELAY`. Unset socket options keep the operating-system defaults.
 
 Construct and invoke the connector on the intended Arty worker. Clones keep
-the same retained Mio context and do not move existing registrations.
-A connected stream keeps its registration for its lifetime.
+the current worker attachment without moving existing registrations.
+Relocating a connector via `ThreadAware` to another worker in the same
+runtime switches subsequent connections to that worker’s driver. A
+connected [`MioStream`][__link4] keeps its registration for its lifetime.
 
 ## Examples
 
@@ -49,7 +51,7 @@ fn worker_connector(context: &Context) -> Result<MioConnector, arty::runtime::Er
 ```
 
 Pass the connector and
-`Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`][__link4]
+`Spawner::new_arty(context.scheduler().clone())` to [`HyperTransportBuilder`][__link5]
 to integrate it with a transport, then select the TLS backend on that
 transport.
 
@@ -59,9 +61,10 @@ transport.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkd8GDQu8pFAbc8pqtfPu1Jcb2I1-GEOK3Zobzmf7pu2Z2zBhZIGCaWZldGNoX21pb2UwLjEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbTMFYFxJAP5cbJGHqDEeGsgIb51zDTky1ah4bOhecq2z8K5FhZIGCaWZldGNoX21pb2UwLjEuMA
  [__link0]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
  [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
  [__link2]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
  [__link3]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnectorOptions
- [__link4]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
+ [__link4]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
+ [__link5]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html

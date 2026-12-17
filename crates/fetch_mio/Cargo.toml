@@ -25,6 +25,7 @@ private-api = true
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
+    "arty::io::handle::ContextHandle",
     "arty::task::scheduler::Scheduler",
     "arty_mio::context::MioContext",
     "fetch_options::socket::SocketOptions",
@@ -34,6 +35,7 @@ allowed_external_types = [
     "hyper_util::client::legacy::connect::Connection",
     "layered::service::Service",
     "templated_uri::base_uri::BaseUri",
+    "thread_aware_core::thread_aware::ThreadAware",
     "tick::clock::Clock",
 ]
 
@@ -80,6 +82,7 @@ http_extensions = { path = "../http_extensions", features = ["test-util"] }
 metabench = { path = "../metabench", default-features = false }
 native-tls = { workspace = true, features = ["alpn"] }
 observed = { path = "../observed" }
+observed_testing = { path = "../observed_testing" }
 ohno = { workspace = true, features = ["app-err", "test-util"] }
 rcgen = { workspace = true, features = ["aws_lc_rs"] }
 rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
