@@ -74,9 +74,8 @@ fn piece_by_piece() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // Miri runtime scales with memory access size, so this takes forever.
 fn large_content_survives_trip() {
-    const SIZE_10MB: usize = 10 * 1024 * 1024;
+    const SIZE_10MB: usize = if cfg!(miri) { 65_536 + 257 } else { 10 * 1024 * 1024 };
 
     let pattern = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 
@@ -94,9 +93,8 @@ fn large_content_survives_trip() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // Miri runtime scales with memory access size, so this takes forever.
 fn two_large_views_different_patterns() {
-    const SIZE_10MB: usize = 10 * 1024 * 1024;
+    const SIZE_10MB: usize = if cfg!(miri) { 65_536 + 257 } else { 10 * 1024 * 1024 };
 
     let pattern1 = testing::repeating_incrementing_bytes().take(SIZE_10MB).collect::<Vec<_>>();
 

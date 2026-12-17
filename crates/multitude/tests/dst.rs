@@ -514,7 +514,10 @@ mod dst_box {
     #[test]
     // Skipped under Miri: building + dropping ~65K elements exceeds
     // Miri's test budget; native + cargo-careful runs cover it.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter DST Box ownership tests run under Miri"
+    )]
     fn try_alloc_dst_box_accepts_drop_slice_with_overflowing_len() {
         struct DropCounter(std::sync::Arc<AtomicUsize>);
         impl Drop for DropCounter {
@@ -939,7 +942,10 @@ mod alloc_unsized_extras {
     // (~65K) to exercise the slice-length boundary exceeds Miri's test
     // budget; the lifted restriction is a runtime property, not a
     // memory-safety one, so native + cargo-careful runs cover it.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter DST Box ownership tests run under Miri"
+    )]
     fn try_alloc_dst_box_slice_drop_metadata_too_large_succeeds() {
         // Like the `Arc` path, the `Box` path stores slice metadata
         // full-width in the chunk prefix and drops via
@@ -970,7 +976,10 @@ mod alloc_unsized_extras {
     // budget (~8 min observed). The lifted-restriction behavior is a
     // runtime property, not a memory-safety one; native + cargo-careful
     // runs verify it on every CI execution.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter DST Arc ownership tests run under Miri"
+    )]
     fn try_alloc_dst_arc_slice_drop_metadata_too_large_succeeds() {
         // Unlike the `Box` path, the `Arc` path stores slice metadata
         // verbatim (not in the `u16` drop-list slot), so a `T: Drop`
