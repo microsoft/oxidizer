@@ -15,11 +15,11 @@ use fetch_hyper::HyperTransportBuilder;
 use fetch_options::{PoolIndex, RequestFilter, TransportOptions};
 use fetch_tls::TlsBackend;
 use http::{Method, StatusCode, Version};
-use http_extensions::{HttpBodyBuilder, HttpRequestBuilder, Result};
+use http_extensions::{HttpBodyBuilder, HttpError, HttpRequestBuilder, Result};
 use hyper_util::rt::TokioIo;
 use layered::Service as _;
 use observed::Sink;
-use ohno::ErrorExt;
+use ohno::{ErrorExt as _, Labeled as _};
 use templated_uri::BaseUri;
 use tick::{Clock, ClockControl};
 use wiremock::matchers::{method, path};
@@ -151,7 +151,8 @@ async fn https_only_filter_rejects_http_request() {
 
     let error = handler.execute(request).await.unwrap_err();
 
-    assert!(error.message().contains("https required but URI was not https"));
+    let cause = error.find_source::<HttpError>().unwrap();
+    assert_eq!(cause.label(), "connect");
 }
 
 #[cfg_attr(
@@ -184,15 +185,8 @@ async fn http2_only_rejected_when_server_negotiates_http1() {
 
     let error = handler.execute(request).await.unwrap_err();
 
-    // Wiremock listens on a dynamic port, so the trailing `server: <uri>`
-    // segment is non-deterministic; assert on the deterministic prefix.
-    let message = error.message();
-    let expected_prefix =
-        "the connection was established with unsupported HTTP version: HTTP/1.1, supported versions are: [HTTP/2.0, HTTP/3.0]";
-    assert!(
-        message.contains(expected_prefix),
-        "expected error message to contain {expected_prefix:?}, got: {message}"
-    );
+    let cause = error.find_source::<HttpError>().unwrap();
+    assert_eq!(cause.label(), "http_version_unsupported");
 }
 
 #[cfg_attr(

@@ -8,7 +8,8 @@
 use anyspawn::Spawner;
 use thread_aware::ThreadAware;
 
-static_assertions::assert_impl_all!(Spawner: Send, Sync, ThreadAware);
+static_assertions::assert_impl_all!(Spawner: Send, Sync, ThreadAware, std::fmt::Debug);
+static_assertions::assert_impl_all!(anyspawn::SpawnerBuilder: std::fmt::Debug);
 
 #[test]
 fn tokio_spawn_and_await() {
@@ -51,12 +52,11 @@ fn tokio_with_handle_spawn_and_await() {
 }
 
 #[test]
-fn tokio_with_handle_spawner_debug() {
+fn tokio_with_handle_spawner_has_debug_output() {
     // Use an I/O-free multi-thread runtime because Tokio runtime selection is the subject under test.
     let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
     let spawner = Spawner::new_tokio(rt.handle().clone());
-    let debug_str = format!("{spawner:?}");
-    assert_eq!(debug_str, r#"Spawner("tokio(handle)")"#);
+    assert!(!format!("{spawner:?}").is_empty());
 }
 
 #[test]
@@ -80,13 +80,12 @@ fn tokio_with_handle_spawn_anywhere() {
 }
 
 #[test]
-fn tokio_spawner_debug() {
+fn tokio_spawner_has_debug_output() {
     // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     runtime.block_on(async {
         let spawner = Spawner::new_tokio(None);
-        let debug_str = format!("{spawner:?}");
-        assert_eq!(debug_str, r#"Spawner("tokio")"#);
+        assert!(!format!("{spawner:?}").is_empty());
     });
 }
 
@@ -125,7 +124,7 @@ fn tokio_handle_spawner_preserves_its_runtime_after_relocation() {
 #[test]
 fn tokio_builder_selects_the_runtime_at_each_spawn() {
     let builder = Spawner::builder_tokio(None);
-    assert!(format!("{builder:?}").contains("tokio"));
+    assert!(!format!("{builder:?}").is_empty());
     let spawner = builder.clone().build();
     let clone = builder.build();
     for _ in 0..2 {

@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
+use std::time::Duration;
 
 use anyspawn::Spawner;
 use fetch_options::{ConnectionIdleTimeout, ConnectionKeepAlive, ConnectionPoolOptions, Http2Options, PoolIndex, TransportOptions};
@@ -249,15 +250,30 @@ fn configure_hyper_builder(spawner: Spawner, clock: &Clock, options: &TransportO
     hyper_builder
 }
 
-fn apply_pool_options(hyper_builder: &mut legacy::Builder, pool: &ConnectionPoolOptions) {
+/// Adapts pool configuration for Hyper and test doubles.
+trait HyperPoolBuilder {
+    fn set_pool_idle_timeout(&mut self, timeout: Option<Duration>);
+    fn set_pool_max_idle_per_host(&mut self, max: usize);
+}
+
+impl HyperPoolBuilder for legacy::Builder {
+    fn set_pool_idle_timeout(&mut self, timeout: Option<Duration>) {
+        self.pool_idle_timeout(timeout);
+    }
+
+    fn set_pool_max_idle_per_host(&mut self, max: usize) {
+        self.pool_max_idle_per_host(max);
+    }
+}
+
+fn apply_pool_options(hyper_builder: &mut impl HyperPoolBuilder, pool: &ConnectionPoolOptions) {
     let pool_idle_timeout = match pool.connection_idle_timeout {
         ConnectionIdleTimeout::Unlimited => None,
         ConnectionIdleTimeout::Limited(timeout) => Some(timeout),
     };
 
-    hyper_builder
-        .pool_idle_timeout(pool_idle_timeout)
-        .pool_max_idle_per_host(pool.max_connections);
+    hyper_builder.set_pool_idle_timeout(pool_idle_timeout);
+    hyper_builder.set_pool_max_idle_per_host(pool.max_connections);
 }
 
 fn apply_http2_options(hyper_builder: &mut legacy::Builder, http_2: &Http2Options) {
@@ -317,32 +333,16 @@ fn apply_http_version_preference(hyper_builder: &mut legacy::Builder, versions: 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex};
 
     use bytes::Bytes;
     use fetch_options::{ConnectionLifetime, RequestFilter};
     use observed::Value;
     use observed_testing::{TEST_ID, test_emitter};
+    use ohno::Labeled as _;
 
     use super::*;
     use crate::testing::FakeConnector;
-
-    fn raw_builder() -> legacy::Builder {
-        legacy::Client::builder(SpawnerExecutor(Spawner::new_tokio(None)))
-    }
-
-    #[test]
-    fn pool_settings_match_explicit_hyper_configuration() {
-        for timeout in [None, Some(Duration::from_secs(17))] {
-            let pool = ConnectionPoolOptions::default().max_connections(3).connection_idle_timeout(timeout);
-            let mut actual = raw_builder();
-            let mut expected = actual.clone();
-            expected.pool_idle_timeout(timeout).pool_max_idle_per_host(3);
-            apply_pool_options(&mut actual, &pool);
-            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-        }
-    }
 
     struct ScriptedH2Io(hyper_util::rt::TokioIo<tokio::io::DuplexStream>);
 
@@ -392,6 +392,55 @@ mod tests {
 
         fn call(&mut self, _request: http::Uri) -> Self::Future {
             let io = self.0.lock().unwrap().take().unwrap();
+            std::future::ready(Ok(ScriptedH2Io(hyper_util::rt::TokioIo::new(io))))
+        }
+    }
+
+    /// Supplies reusable HTTP/1.1 connections and records each connection establishment.
+    #[derive(Clone)]
+    struct CountingHttp1Connector(Arc<Mutex<usize>>);
+
+    impl CountingHttp1Connector {
+        fn new() -> Self {
+            Self(Arc::new(Mutex::new(0)))
+        }
+
+        fn connection_count(&self) -> usize {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    impl tower::Service<http::Uri> for CountingHttp1Connector {
+        type Response = ScriptedH2Io;
+        type Error = std::io::Error;
+        type Future = std::future::Ready<std::result::Result<ScriptedH2Io, std::io::Error>>;
+
+        fn poll_ready(&mut self, _cx: &mut std::task::Context<'_>) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _request: http::Uri) -> Self::Future {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            *self.0.lock().unwrap() += 1;
+            let (io, mut peer) = tokio::io::duplex(8192);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut bytes = [0; 1024];
+                loop {
+                    let count = peer.read(&mut bytes).await.unwrap();
+                    if count == 0 {
+                        return;
+                    }
+
+                    request.extend_from_slice(&bytes[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                        request.clear();
+                    }
+                }
+            });
+
             std::future::ready(Ok(ScriptedH2Io(hyper_util::rt::TokioIo::new(io))))
         }
     }
@@ -656,26 +705,106 @@ mod tests {
         });
     }
 
-    #[test]
-    fn configuration_composes_pool_and_version_options() {
-        let clock = Clock::new_frozen();
-        let mut options = TransportOptions::default();
-        options.supported_http_versions = vec![Version::HTTP_2, Version::HTTP_11];
-        options.connection_pool = ConnectionPoolOptions::default()
-            .max_connections(7)
-            .connection_idle_timeout(Duration::from_secs(11));
-        let actual = configure_hyper_builder(Spawner::new_tokio(None), &clock, &options);
-        let mut expected = raw_builder();
-        expected.pool_idle_timeout(Duration::from_secs(11)).pool_max_idle_per_host(7);
-        assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+    #[derive(Default)]
+    struct PoolConfiguration {
+        idle_timeout: Option<Duration>,
+        max_connections: usize,
+    }
+
+    impl HyperPoolBuilder for PoolConfiguration {
+        fn set_pool_idle_timeout(&mut self, timeout: Option<Duration>) {
+            self.idle_timeout = timeout;
+        }
+
+        fn set_pool_max_idle_per_host(&mut self, max: usize) {
+            self.max_connections = max;
+        }
     }
 
     #[test]
-    fn body_builder_constructor_keeps_the_supplied_limits() {
-        let body = HttpBodyBuilder::new_fake().with_options(http_extensions::HttpBodyOptions::default().buffer_limit(17));
-        let expected = format!("{body:?}");
-        let builder = make_builder_with_body(body);
-        assert_eq!(format!("{:?}", builder.body_builder), expected);
+    fn apply_pool_options_forwards_timeout_and_idle_limit() {
+        for (idle_timeout, expected) in [
+            (
+                ConnectionIdleTimeout::Limited(Duration::from_secs(11)),
+                Some(Duration::from_secs(11)),
+            ),
+            (ConnectionIdleTimeout::Unlimited, None),
+        ] {
+            let mut options = ConnectionPoolOptions::default();
+            options.connection_idle_timeout = idle_timeout;
+            options.max_connections = 7;
+            let mut builder = PoolConfiguration::default();
+
+            apply_pool_options(&mut builder, &options);
+
+            assert_eq!(builder.idle_timeout, expected);
+            assert_eq!(builder.max_connections, 7);
+        }
+    }
+
+    #[test]
+    fn configured_per_host_idle_limit_is_applied_to_hyper() {
+        crate::testing::run_async(async {
+            for (max_connections, expected_connections) in [(1, 3), (2, 2)] {
+                let mut options = TransportOptions::default();
+                options.supported_http_versions = vec![Version::HTTP_11];
+                options.connection_pool.max_connections = max_connections;
+                let builder = configure_hyper_builder(Spawner::new_tokio(None), &Clock::new_frozen(), &options);
+                let connector = CountingHttp1Connector::new();
+                let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector.clone());
+
+                let (first, second) = tokio::join!(
+                    client.get("http://in-memory.invalid/one".parse().unwrap()),
+                    client.get("http://in-memory.invalid/two".parse().unwrap())
+                );
+                drop((first.unwrap(), second.unwrap()));
+
+                let (first, second) = tokio::join!(
+                    client.get("http://in-memory.invalid/three".parse().unwrap()),
+                    client.get("http://in-memory.invalid/four".parse().unwrap())
+                );
+                drop((first.unwrap(), second.unwrap()));
+
+                assert_eq!(connector.connection_count(), expected_connections);
+            }
+        });
+    }
+
+    #[test]
+    fn configured_pool_idle_timeout_is_applied_to_hyper() {
+        crate::testing::run_async(async {
+            for (idle_timeout, elapsed, expected_connections) in [
+                (ConnectionIdleTimeout::Limited(Duration::from_secs(11)), Duration::from_secs(12), 2),
+                (ConnectionIdleTimeout::Unlimited, Duration::from_mins(2), 1),
+            ] {
+                let control = tick::ClockControl::new();
+                let mut options = TransportOptions::default();
+                options.supported_http_versions = vec![Version::HTTP_11];
+                options.connection_pool.connection_idle_timeout = idle_timeout;
+                let (sleeps, _observed) = futures::channel::mpsc::unbounded();
+                let mut builder = configure_hyper_builder(Spawner::new_tokio(None), &control.to_clock(), &options);
+                builder.pool_timer(ControlledH2Timer {
+                    clock: control.to_clock(),
+                    sleeps,
+                });
+                let connector = CountingHttp1Connector::new();
+                let client = builder.build::<_, http_body_util::Empty<Bytes>>(connector.clone());
+
+                drop(client.get("http://in-memory.invalid/one".parse().unwrap()).await.unwrap());
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+
+                control.advance(elapsed);
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+
+                drop(client.get("http://in-memory.invalid/two".parse().unwrap()).await.unwrap());
+
+                assert_eq!(connector.connection_count(), expected_connections);
+            }
+        });
     }
 
     fn tls() -> TlsBackend {
@@ -690,10 +819,6 @@ mod tests {
 
     fn make_builder_with(options: TransportOptions) -> HyperTransportBuilder<FakeConnector, crate::testing::FakeStream> {
         make_builder_with_body_and_options(HttpBodyBuilder::new_fake(), options)
-    }
-
-    fn make_builder_with_body(body_builder: HttpBodyBuilder) -> HyperTransportBuilder<FakeConnector, crate::testing::FakeStream> {
-        make_builder_with_body_and_options(body_builder, TransportOptions::default())
     }
 
     fn make_builder_with_body_and_options(
@@ -740,6 +865,8 @@ mod tests {
         options.supported_http_versions = vec![Version::HTTP_2];
         options.connect_timeout = Duration::from_secs(7);
         options.connection_pool.connection_lifetime = ConnectionLifetime::fixed(Duration::from_mins(1));
+        options.connection_pool.max_connections = 7;
+        options.connection_pool.connection_idle_timeout = ConnectionIdleTimeout::Limited(Duration::from_secs(11));
         options.http_2 = fetch_options::Http2Options::default().initial_stream_window_size(1024 * 1024);
         let configured = make_builder_with(options).pool_index(PoolIndex::new(42));
 
@@ -749,6 +876,11 @@ mod tests {
         assert_eq!(
             configured.options.connection_pool.connection_lifetime.resolve(),
             Some(Duration::from_mins(1))
+        );
+        assert_eq!(configured.options.connection_pool.max_connections, 7);
+        assert_eq!(
+            configured.options.connection_pool.connection_idle_timeout,
+            ConnectionIdleTimeout::Limited(Duration::from_secs(11))
         );
         assert_eq!(configured.options.http_2.initial_stream_window_size, Some(1024 * 1024));
         assert_eq!(configured.pool_index, PoolIndex::new(42));
@@ -900,7 +1032,6 @@ mod tests {
             )
             .build(tls());
             let cloned = handler.clone();
-            let _ = format!("{cloned:?}");
             let resp = cloned.execute(crate::testing::create_test_request()).await.unwrap();
             assert_eq!(resp.status(), 200);
         });
@@ -936,22 +1067,22 @@ mod tests {
         miri,
         ignore = "constructing the rustls hyper connector initializes aws-lc-rs crypto FFI; native transport tests retain body-builder coverage"
     )]
-    fn build_uses_constructor_body_builder() {
+    fn build_uses_constructor_body_builder_options() {
         crate::testing::run_async(async {
-            // Pin the constructor-owned body builder path through transport construction.
-            let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n012345678901234567");
             let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
             let handler = HyperTransportBuilder::new(
                 FakeConnector::new_success(response_bytes, clock.clone()),
                 Spawner::new_tokio(None),
                 clock,
-                HttpBodyBuilder::new_fake(),
+                HttpBodyBuilder::new_fake().with_options(http_extensions::HttpBodyOptions::default().buffer_limit(17)),
                 http_and_https_options(),
                 Sink::noop(),
             )
             .build(tls());
             let resp = handler.execute(crate::testing::create_test_request()).await.unwrap();
-            assert_eq!(resp.status(), 200);
+            let error = resp.into_body().into_bytes().await.unwrap_err();
+            assert_eq!(error.label(), "body_size_limit");
         });
     }
 

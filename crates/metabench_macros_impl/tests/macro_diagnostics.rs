@@ -14,41 +14,35 @@ fn missing_dependency_errors_name_metabench_without_panicking() {
             fn measured() {}
         ),
     )
-    .unwrap_err()
-    .to_string();
-    let main_error = main(quote!(criterion = benches, benchmarks = [ID])).unwrap_err().to_string();
-    assert_eq!(benchmark_error, main_error);
-    assert!(benchmark_error.contains("`metabench`"), "{benchmark_error}");
-    assert!(benchmark_error.contains("dependencies"), "{benchmark_error}");
+    .unwrap_err();
+    let main_error = main(quote!(criterion = benches, benchmarks = [ID])).unwrap_err();
+    for error in [benchmark_error, main_error] {
+        let error = error.to_string();
+        assert!(error.contains("`metabench`"), "{error}");
+        assert!(error.contains("dependencies"), "{error}");
+    }
 }
 
 #[test]
 fn public_macro_errors_are_results() {
-    assert_eq!(
-        benchmark(
-            quote!(identity = ID, benchmark_name = "b"),
-            quote!(
-                fn f() {}
-            )
-        )
-        .unwrap_err()
-        .to_string(),
-        "unexpected end of input, missing `group_name`"
-    );
-    main(quote!(criterion = c, benchmarks = [1])).unwrap_err();
+    _ = benchmark(
+        quote!(identity = ID, benchmark_name = "b"),
+        quote!(
+            fn f() {}
+        ),
+    )
+    .unwrap_err();
+    _ = main(quote!(criterion = c, benchmarks = [1])).unwrap_err();
     let oversized = std::iter::repeat_n(quote!(x), 129).collect();
-    let error = benchmark(
+    let benchmark_error = benchmark(
         oversized,
         quote!(
             fn f() {}
         ),
     )
-    .unwrap_err()
-    .to_string();
-    assert_eq!(
-        error,
-        "macro arguments are too complex (nested too deeply, or a single field's value has too many tokens); simplify the invocation"
-    );
+    .unwrap_err();
+    assert!(benchmark_error.to_string().contains("macro arguments are too complex"));
     let oversized = std::iter::repeat_n(quote!(x), 129).collect();
-    assert_eq!(main(oversized).unwrap_err().to_string(), error);
+    let main_error = main(oversized).unwrap_err();
+    assert!(main_error.to_string().contains("macro arguments are too complex"));
 }
