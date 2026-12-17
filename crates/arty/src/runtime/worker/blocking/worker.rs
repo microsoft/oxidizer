@@ -192,6 +192,7 @@ impl JoinableThreadPool {
         self.workers.len()
     }
 
+    // #[gamma::skip(fn_value.zero, tag = "timeout", reason = "Returning zero disables pool growth and stalls integration tests waiting for a second blocking worker.")]
     fn in_flight_count(&self) -> usize {
         self.in_flight_count.load(Ordering::SeqCst)
     }
@@ -740,6 +741,7 @@ mod tests {
 
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
         pool.join();
+        assert_eq!(pool.in_flight_count.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1079,6 +1081,15 @@ mod tests {
 
         assert_eq!(pool.stack_size, Some(65_536));
         drop(pool);
+
+        let wrapped = Pool::new(
+            RuntimeName::default(),
+            Some(65_536),
+            None,
+            crate::runtime::monitoring::LateWorkers::closed(),
+        );
+        assert_eq!(wrapped.inner.lock_result().unwrap().as_ref().unwrap().stack_size, Some(65_536));
+        wrapped.join();
     }
 
     #[test]
@@ -1281,6 +1292,7 @@ mod tests {
         assert!(!invoked.load(Ordering::Acquire));
         worker.remote_results.shutdown().begin(ShutdownCause::default());
         worker.builtin_pool().join();
+        assert_eq!(worker.builtin_pool().in_flight_count.load(Ordering::SeqCst), 0);
     }
 
     #[test]
