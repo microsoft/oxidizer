@@ -6,7 +6,7 @@
 //!
 //! Uses `mio`'s own `Read`/`Write`/`recv_from`/`send_to` methods so Windows
 //! `AFD_POLL` readiness always re-arms on `WouldBlock`. Supports both
-//! caller-owned `BytesBuf<A>` buffers and zero-allocation [`RecvPool`] slots.
+//! caller-owned `BytesBuf<A>` buffers and zero-allocation [`RecvPool`](arty_io_slab::RecvPool) slots.
 
 #![deny(missing_docs)]
 #![allow(clippy::missing_errors_doc, reason = "I/O methods return standard std::io::Result")]

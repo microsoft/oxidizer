@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use arty_io_slab::{RecvPool, SlabRegistry};
 use bytes::BytesMut;
 use bytesbuf::BytesBuf;
-use rallocator::pinned::PinnedSlabPool;
+use arty_io_slab::PinnedSlabPool;
 
 fn measure_ns<F: FnMut()>(iters: u64, mut f: F) -> f64 {
     let warmup = (iters / 10).max(10);
@@ -44,30 +44,22 @@ pub(crate) fn run(alloc_label: &str) {
         (1024 * 1024, 4_000, "1 MiB"),
     ];
 
-    let snmalloc = rallocator::Rallocator::snmalloc();
     let slab_64k = PinnedSlabPool::new(64 * 1024, 256).unwrap();
     let recv_64k = RecvPool::new(slab_64k.clone());
     let registry = Arc::new(SlabRegistry::<u32>::new());
     let _ = registry.register_pool(&slab_64k, 7).unwrap();
 
     println!(
-        "\n{:<10} {:>12} {:>14} {:>14} {:>14} {:>14} {:>12}",
-        "Size", "Buf<Global>", "Buf<Snmalloc>", "Buf<Slab64K>", "reserve_in", "RecvPool(Raw)", "BytesMut"
+        "\n{:<10} {:>12} {:>14} {:>14} {:>14} {:>12}",
+        "Size", "Buf<Global>", "Buf<Slab64K>", "reserve_in", "RecvPool(Raw)", "BytesMut"
     );
-    println!("{}", "-".repeat(96));
+    println!("{}", "-".repeat(80));
 
     for &(size, iters, name) in sizes {
         let payload = vec![0xA5u8; size];
 
         let ns_global = measure_ns(iters, || {
             let mut b = BytesBuf::with_capacity(size);
-            b.put_slice(&payload);
-            let v = b.into_view();
-            black_box(v);
-        });
-
-        let ns_sn = measure_ns(iters, || {
-            let mut b = BytesBuf::with_capacity_in(size, snmalloc);
             b.put_slice(&payload);
             let v = b.into_view();
             black_box(v);
@@ -124,7 +116,7 @@ pub(crate) fn run(alloc_label: &str) {
         });
 
         println!(
-            "{name:<10} {ns_global:>9.1} ns {ns_sn:>11.1} ns {ns_slab:>14} {ns_reserve_in:>14} {ns_recv:>14} {ns_bytesmut:>9.1} ns"
+            "{name:<10} {ns_global:>9.1} ns {ns_slab:>14} {ns_reserve_in:>14} {ns_recv:>14} {ns_bytesmut:>9.1} ns"
         );
     }
 
@@ -190,15 +182,6 @@ pub(crate) fn run(alloc_label: &str) {
             }
             black_box(v);
         });
-        let ns_sn = measure_ns(rounds, || {
-            let mut v = Vec::with_capacity(32);
-            for _ in 0..32 {
-                let mut b = BytesBuf::with_capacity_in(size, snmalloc);
-                b.put_byte_repeated(0x42, 64);
-                v.push(b.into_view());
-            }
-            black_box(v);
-        });
         let ns_bm = measure_ns(rounds, || {
             let mut v = Vec::with_capacity(32);
             for _ in 0..32 {
@@ -209,10 +192,9 @@ pub(crate) fn run(alloc_label: &str) {
             black_box(v);
         });
         println!(
-            "  {label:<12}: BytesBuf<Global> = {:>7.1} ns/buf ({:>6.1} us/batch) | Buf<Snmalloc> = {:>7.1} ns/buf | BytesMut = {:>7.1} ns/buf",
+            "  {label:<12}: BytesBuf<Global> = {:>7.1} ns/buf ({:>6.1} us/batch) | BytesMut = {:>7.1} ns/buf",
             ns_g / 32.0,
             ns_g / 1000.0,
-            ns_sn / 32.0,
             ns_bm / 32.0
         );
     }

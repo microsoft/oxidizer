@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Native Windows 11 `IoRing` v3 File engine sharing ONE
-//! [`rallocator::pinned::PinnedSlabPool`] with Winsock RIO for verified
+//! [`arty_io_slab::PinnedSlabPool`] with Winsock RIO for verified
 //! Disk (`IoRing`) -> Network (`RIO`) zero-copy transfers!
 //!
 //! Dynamically loads `kernelbase.dll` `IoRing` v3 APIs and strictly honors the
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use arty_io_slab::{RecvPool, SlabRegistry};
 use bytesbuf::{BytesBuf, BytesView};
 use parking_lot::Mutex;
-use rallocator::pinned::PinnedSlabPool;
+use arty_io_slab::PinnedSlabPool;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS,

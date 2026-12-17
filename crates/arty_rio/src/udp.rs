@@ -16,7 +16,7 @@ use arty::io::ContextHandle;
 use arty::task::Context;
 use bytesbuf::{BytesBuf, BytesView};
 use parking_lot::Mutex;
-use rallocator::pinned::PinnedRegion;
+use arty_io_slab::PinnedRegion;
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, IPPROTO_UDP, RIO_BUF, RIO_BUFFERID, RIO_RQ, SOCK_DGRAM, SOCKADDR, SOCKADDR_IN, SOCKADDR_INET,
     SOCKET, SOCKET_ERROR, WSA_FLAG_OVERLAPPED, WSA_FLAG_REGISTERED_IO, WSASocketW, bind, closesocket, getsockname,

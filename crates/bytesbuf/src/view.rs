@@ -80,7 +80,7 @@ impl BytesView {
         unsafe { Self::from_handle_slices(BlockHandle::static_handle(), ptr, bytes.len()) }
     }
 
-    /// Creates a view by copying `bytes` into a fresh [`Global`]-backed allocation.
+    /// Creates a view by copying `bytes` into a fresh [`alloc::alloc::Global`]-backed allocation.
     #[must_use]
     #[inline]
     pub fn copied_from_slice(bytes: &[u8]) -> Self {

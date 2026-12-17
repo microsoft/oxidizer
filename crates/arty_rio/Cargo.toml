@@ -20,7 +20,6 @@ arty_io_slab = { path = "../arty_io_slab" }
 bytesbuf = { path = "../bytesbuf" }
 bytesbuf_io = { path = "../bytesbuf_io" }
 parking_lot = { workspace = true }
-rallocator = { path = "../rallocator" }
 smallvec = { workspace = true }
 thread_aware = { workspace = true }
 

@@ -2,12 +2,12 @@
 // Licensed under the MIT License.
 
 //! Native Winsock Registered I/O (RIO) TCP/UDP + Windows 11 `IoRing` v3 File
-//! driver for Arty, sharing ONE [`rallocator::pinned::PinnedSlabPool`] across
+//! driver for Arty, sharing ONE [`arty_io_slab::PinnedSlabPool`] across
 //! BOTH kernel rings via [`arty_io_slab::SlabRegistry`] with zero `bytesbuf`
 //! coupling.
 //!
 //! Features:
-//! - One contiguous OS-pinned [`PinnedSlabPool`](rallocator::pinned::PinnedSlabPool)
+//! - One contiguous OS-pinned [`PinnedSlabPool`](arty_io_slab::PinnedSlabPool)
 //!   registered once with Winsock RIO (`RIORegisterBuffer`) AND simultaneously
 //!   with Windows 11 `IoRing` v3 (`BuildIoRingRegisterBuffers`), enabling
 //!   verified Disk (`IoRing`) -> Network (`RIO`) zero-copy transfers.

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Zero-allocation intrusive receive pool built on [`rallocator::pinned::PinnedSlabPool`]
+//! Zero-allocation intrusive receive pool built on [`arty_io_slab::PinnedSlabPool`]
 //! and [`bytesbuf::RawBlockHeader`].
 
 use std::fmt;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use bytesbuf::{BytesBuf, RawBlockHeader};
-use rallocator::pinned::PinnedSlabPool;
+use crate::pinned::PinnedSlabPool;
 
 /// Per-slot intrusive header linking a `bytesbuf::RawBlockHeader` directly to a
 /// [`PinnedSlabPool`] slot index.
@@ -39,7 +39,7 @@ struct RecvPoolInner {
 /// to the pool.
 ///
 /// Because every slot lives inside the pool's single contiguous
-/// [`PinnedRegion`](rallocator::pinned::PinnedRegion), the same pool can be
+/// [`PinnedRegion`](crate::PinnedRegion), the same pool can be
 /// registered with [`SlabRegistry`](crate::SlabRegistry) for Winsock RIO,
 /// Windows `IoRing`, or Linux `io_uring` fixed buffers without `bytesbuf`
 /// knowing anything about kernel registrations.

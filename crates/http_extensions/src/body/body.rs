@@ -693,6 +693,11 @@ impl Body for HttpBody {
     }
 }
 
+#[allow(
+    clippy::allow_attributes,
+    clippy::large_enum_variant,
+    reason = "BytesView is 208 B by default and 224 B with bytesbuf/seismograph; keeping it inline avoids per-body boxing"
+)]
 #[derive(derive_more::Debug)]
 #[pin_project(project = BodyInnerProj)]
 pub(super) enum Kind {

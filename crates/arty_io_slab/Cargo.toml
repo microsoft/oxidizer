@@ -16,8 +16,13 @@ homepage.workspace = true
 [dependencies]
 bytesbuf = { path = "../bytesbuf" }
 parking_lot = { workspace = true }
-rallocator = { path = "../rallocator" }
 smallvec = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }
 
 [lints]
 workspace = true

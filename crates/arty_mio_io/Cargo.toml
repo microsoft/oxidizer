@@ -21,7 +21,6 @@ bytesbuf = { path = "../bytesbuf" }
 bytesbuf_io = { path = "../bytesbuf_io" }
 mio = { workspace = true, features = ["net", "os-poll"] }
 parking_lot = { workspace = true }
-rallocator = { path = "../rallocator" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

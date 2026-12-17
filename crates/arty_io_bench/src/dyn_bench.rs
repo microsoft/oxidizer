@@ -22,7 +22,7 @@ use arty_rio::{RioContext, RioTcpListener, RioTcpStream};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{DynReadWrite, DynStream, Read, Write};
 use futures::executor::block_on;
-use rallocator::pinned::PinnedSlabPool;
+use arty_io_slab::PinnedSlabPool;
 
 /// Minimal zero-syscall in-memory echo stream implementing `bytesbuf_io::{Read, Write}`
 /// to isolate pure static vs `DynStream` vs `Box<dyn DynReadWrite>` overhead.

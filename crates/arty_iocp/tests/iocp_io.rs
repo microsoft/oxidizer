@@ -17,7 +17,7 @@ use arty_io_slab::RecvPool;
 use arty_mio_io::MioUdpSocket;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{DynReadWrite, DynStream, Read as _, Write as _};
-use rallocator::pinned::PinnedSlabPool;
+use arty_io_slab::PinnedSlabPool;
 
 fn localhost_any() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)

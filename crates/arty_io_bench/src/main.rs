@@ -23,12 +23,10 @@ mod dyn_bench;
 mod io_bench;
 
 #[cfg(feature = "alloc-snmalloc")]
-#[global_allocator]
-static GLOBAL: rallocator::Rallocator<rallocator::backend::Snmalloc> = rallocator::Rallocator::snmalloc();
+rallocator::rallocator!(backend = snmalloc);
 
 #[cfg(all(feature = "alloc-mimalloc", not(feature = "alloc-snmalloc")))]
-#[global_allocator]
-static GLOBAL: rallocator::Rallocator<rallocator::backend::Mimalloc> = rallocator::Rallocator::mimalloc();
+rallocator::rallocator!(backend = mimalloc);
 
 #[cfg(all(feature = "alloc-system", not(feature = "alloc-snmalloc"), not(feature = "alloc-mimalloc")))]
 #[global_allocator]

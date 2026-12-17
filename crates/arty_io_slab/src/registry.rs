@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
-use rallocator::pinned::{PinnedRegion, PinnedSlabPool};
+use crate::pinned::{PinnedRegion, PinnedSlabPool};
 use smallvec::SmallVec;
 
 /// Maximum number of simultaneously registered slabs per [`SlabRegistry`].

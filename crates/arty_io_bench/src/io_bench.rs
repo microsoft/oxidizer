@@ -23,7 +23,7 @@ use arty_rio::{IoRingEngine, RioContext, RioOptions, RioTcpListener, RioTcpStrea
 use arty_uring::{UringContext, UringFile, UringTcpListener, UringTcpStream, UringUdpSocket};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read as _, Write as _};
-use rallocator::pinned::PinnedSlabPool;
+use arty_io_slab::PinnedSlabPool;
 
 const OX_SEND_RECV_PAYLOAD: usize = 10_485_760; // 10 MiB (exact match with ox-sdk!)
 const OX_CONCURRENT_PAYLOAD: usize = 104_857_600; // 100 MiB (exact match with ox-sdk!)

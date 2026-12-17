@@ -3,6 +3,8 @@
 
 use std::alloc::Allocator;
 
+#[cfg(feature = "json")]
+use bytesbuf::BytesBuf;
 use bytesbuf::{BytesView, DynAllocator};
 use futures::{Stream, TryStreamExt};
 use http_body::{Body, Frame};

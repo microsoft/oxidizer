@@ -2,12 +2,12 @@
 // Licensed under the MIT License.
 
 //! `io_uring` backend for Arty built on native Rust 1.100 `Allocator`
-//! [`bytesbuf`], [`bytesbuf_io`], [`rallocator::pinned::PinnedSlabPool`], and
+//! [`bytesbuf`], [`bytesbuf_io`], [`arty_io_slab::PinnedSlabPool`], and
 //! [`arty_io_slab`].
 //!
 //! Supports all 4 `io_uring` I/O modes plus cancellation safety:
 //! 1. **`READV` / `WRITEV`**: unregistered `BytesBuf<A>` / multi-slice `BytesView`.
-//! 2. **`READ_FIXED` / `WRITE_FIXED`**: registered [`PinnedSlabPool`](rallocator::pinned::PinnedSlabPool)
+//! 2. **`READ_FIXED` / `WRITE_FIXED`**: registered [`PinnedSlabPool`](arty_io_slab::PinnedSlabPool)
 //!    matched in ~1–2 ns via [`SlabRegistry`](arty_io_slab::SlabRegistry) with zero `bytesbuf` coupling.
 //! 3. **`PBUF_RING`**: kernel-owned provided buffer ring backed by [`RecvPool`](arty_io_slab::RecvPool)
 //!    / [`bytesbuf::RawBlockHeader`] with automatic zero-alloc re-provisioning on `BytesView` drop.

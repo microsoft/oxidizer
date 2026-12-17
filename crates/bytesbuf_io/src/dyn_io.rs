@@ -361,7 +361,7 @@ impl Drop for ReusableFutureSlot {
     }
 }
 
-/// Future living inside a [`ReusableFutureSlot`].
+/// Future living inside a `ReusableFutureSlot`.
 ///
 /// Implements [`Future`] + [`Send`] + [`Unpin`], and drops the contained future
 /// in place without freeing the underlying slot buffer.

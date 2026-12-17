@@ -18,7 +18,7 @@ use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoCont
 use arty_io_slab::{RecvPool, SlabRegistry};
 use bytesbuf::{BytesBuf, MemoryGuard};
 use parking_lot::{Condvar, Mutex};
-use rallocator::pinned::PinnedSlabPool;
+use arty_io_slab::PinnedSlabPool;
 use thread_aware::{Thread, ThreadAware};
 
 /// CQE flag indicating a provided buffer ID was selected from `PBUF_RING`.

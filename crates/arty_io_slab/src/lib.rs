@@ -10,8 +10,10 @@
 
 #![deny(missing_docs)]
 
+mod pinned;
 mod recv_pool;
 mod registry;
 
+pub use pinned::{DeregisterHook, MIN_SLOT_SIZE, PinnedRegion, PinnedSlabPool, PinnedSlot};
 pub use recv_pool::RecvPool;
 pub use registry::{BorrowedSlotLock, MAX_REGISTERED_SLABS, OwnedSlotLock, SlabMatch, SlabRegistry};

@@ -21,7 +21,7 @@ use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoCont
 use arty_io_slab::{BorrowedSlotLock, RecvPool, SlabRegistry};
 use bytesbuf::{BytesBuf, BytesView, MemoryGuard};
 use parking_lot::Mutex;
-use rallocator::pinned::{PinnedRegion, PinnedSlabPool};
+use arty_io_slab::{PinnedRegion, PinnedSlabPool};
 use smallvec::SmallVec;
 use thread_aware::{Thread, ThreadAware};
 use windows_sys::Win32::Foundation::{
