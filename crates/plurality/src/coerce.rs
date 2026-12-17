@@ -18,7 +18,9 @@ use core::ptr::NonNull;
 /// A proof that `*const T` can be unsized to `*const U`.
 ///
 /// Pass one to [`Box::unsize`](crate::Box::unsize),
-/// [`Arc::unsize`](crate::Arc::unsize) or [`Rc::unsize`](crate::Rc::unsize).
+/// [`LocalBox::unsize`](crate::LocalBox::unsize),
+/// [`Arc::unsize`](crate::Arc::unsize), [`Rc::unsize`](crate::Rc::unsize), or
+/// [`LocalRc::unsize`](crate::LocalRc::unsize).
 /// Construct it with the [`coerce!`](crate::coerce!) macro, with
 /// [`Coercion::to_slice`], or — for coercions those cannot express — with the
 /// `unsafe` [`Coercion::new`]. The safe constructors are compiler-checked;

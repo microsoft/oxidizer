@@ -28,7 +28,7 @@ use std::ptr::from_ref;
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use plurality::{Arc, Box, Pool, Rc};
+use plurality::{Arc, Box, LocalBox, LocalPool, LocalRc, Pool, Rc};
 
 /// Value that records its destruction into a shared counter.
 struct Tracked(StdArc<AtomicUsize>);
@@ -46,9 +46,22 @@ enum Handle {
     NonAtomic(Rc<Tracked>),
 }
 
+/// A local handle held by the operation stream.
+#[allow(dead_code, reason = "handles are held for their ownership/drop side effects")]
+enum LocalHandle {
+    Boxed(LocalBox<Tracked>),
+    Shared(LocalRc<Tracked>),
+}
+
 /// A handle and its allocation address tracked by the oracle.
 struct Entry {
     handle: Handle,
+    address: usize,
+}
+
+/// A local handle and its allocation address tracked by the oracle.
+struct LocalEntry {
+    handle: LocalHandle,
     address: usize,
 }
 
@@ -275,7 +288,140 @@ fn single_slot_exhaustion_and_reuse() {
     assert_eq!(pool.chunks_allocated(), 1);
 }
 
+/// Interprets `input` against the local-core counterpart of the pool.
+fn run_local(input: &[u8]) {
+    let counter = StdArc::new(AtomicUsize::new(0));
+    let pool = LocalPool::<Tracked>::builder()
+        .chunk_size(CHUNK_SIZE as u32)
+        .max_chunks(MAX_CHUNKS)
+        .build();
+    let mut handles: Vec<LocalEntry> = Vec::new();
+    let mut created = 0_usize;
+    let mut oracle = Oracle::default();
+
+    let mut bytes = input.iter().copied().take(MAX_INPUT_BYTES);
+    while let Some(cmd) = bytes.next() {
+        match cmd % 4 {
+            0 => {
+                created += 1;
+                let admitted = oracle.can_allocate();
+                match pool.try_alloc_box(Tracked(counter.clone())) {
+                    Ok(held) => {
+                        assert!(admitted, "allocation succeeded despite exhausted finite capacity");
+                        let address = from_ref(&*held) as usize;
+                        oracle.claim(address);
+                        handles.push(LocalEntry {
+                            handle: LocalHandle::Boxed(held),
+                            address,
+                        });
+                    }
+                    Err(err) => {
+                        assert!(!admitted, "allocation failed while finite capacity remained");
+                        assert!(err.is_capacity_exhausted());
+                    }
+                }
+            }
+            1 => {
+                created += 1;
+                let admitted = oracle.can_allocate();
+                match pool.try_alloc_rc(Tracked(counter.clone())) {
+                    Ok(held) => {
+                        assert!(admitted, "allocation succeeded despite exhausted finite capacity");
+                        let address = from_ref(&*held) as usize;
+                        oracle.claim(address);
+                        handles.push(LocalEntry {
+                            handle: LocalHandle::Shared(held),
+                            address,
+                        });
+                    }
+                    Err(err) => {
+                        assert!(!admitted, "allocation failed while finite capacity remained");
+                        assert!(err.is_capacity_exhausted());
+                    }
+                }
+            }
+            2 => {
+                if !handles.is_empty() {
+                    let idx = bytes.next().unwrap_or(0) as usize % handles.len();
+                    let entry = &handles[idx];
+                    if let LocalHandle::Shared(handle) = &entry.handle {
+                        oracle.retain(entry.address);
+                        handles.push(LocalEntry {
+                            handle: LocalHandle::Shared(handle.clone()),
+                            address: entry.address,
+                        });
+                    }
+                }
+            }
+            _ => {
+                if !handles.is_empty() {
+                    let idx = bytes.next().unwrap_or(0) as usize % handles.len();
+                    let entry = handles.swap_remove(idx);
+                    oracle.release(entry.address);
+                    drop(entry.handle);
+                }
+            }
+        }
+    }
+
+    while let Some(entry) = handles.pop() {
+        oracle.release(entry.address);
+        drop(entry.handle);
+    }
+
+    assert_eq!(
+        counter.load(Ordering::Relaxed),
+        created,
+        "expected {created} drops, saw {}",
+        counter.load(Ordering::Relaxed)
+    );
+    assert!(oracle.live.is_empty(), "every local handle was released");
+    assert_eq!(pool.len(), 0, "local pool should have no live allocations");
+    assert!(
+        u64::from(pool.chunks_allocated()) <= u64::from(MAX_CHUNKS),
+        "local pool should stay within its chunk cap"
+    );
+}
+
+#[test]
+fn single_slot_local_exhaustion_and_reuse() {
+    let counter = StdArc::new(AtomicUsize::new(0));
+    let pool = LocalPool::<Tracked>::builder().chunk_size(1).max_chunks(1).build();
+    let mut created = 0_usize;
+    let mut oracle = Oracle::default();
+
+    let first = pool.try_alloc_rc(Tracked(counter.clone())).unwrap();
+    let address = from_ref(&*first) as usize;
+    oracle.claim(address);
+    created += 1;
+    let clone = first.clone();
+    oracle.retain(address);
+    drop(first);
+    oracle.release(address);
+    assert_eq!(oracle.live.len(), 1);
+    let error = pool.try_alloc_box(Tracked(counter.clone())).err().unwrap();
+    assert!(error.is_capacity_exhausted());
+    created += 1;
+    drop(clone);
+    oracle.release(address);
+
+    let reused = pool.try_alloc_rc(Tracked(counter.clone())).unwrap();
+    assert_eq!(from_ref(&*reused) as usize, address);
+    oracle.claim(address);
+    created += 1;
+    drop(reused);
+    oracle.release(address);
+
+    assert_eq!(counter.load(Ordering::Relaxed), created);
+    assert!(oracle.live.is_empty());
+    assert_eq!(pool.len(), 0);
+    assert_eq!(pool.chunks_allocated(), 1);
+}
+
 #[test]
 fn pool_invariants() {
-    bolero::check!().for_each(|input: &[u8]| run(input));
+    bolero::check!().for_each(|input: &[u8]| {
+        run(input);
+        run_local(input);
+    });
 }

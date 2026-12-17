@@ -20,9 +20,4 @@
 mod metadata;
 mod operations;
 
-pub(crate) use operations::{
-    CAP, Obj, alloc_uninit, alloc_val, alloc_with, arc_clone, arc_uninit, arc_unsize, arc_val, arc_with, box_uninit, box_unsize, box_val,
-    box_with, multi_box_val, multi_box_val_miss, multi_box_val_spread, plurality_box, plurality_multi_box, rc_clone, rc_uninit, rc_val,
-    rc_with, setup_arc, setup_multi_pool, setup_multi_pool_miss, setup_multi_pool_spread, setup_plurality, setup_plurality_multi,
-    setup_pool, setup_rc, setup_std_box, std_box,
-};
+pub(crate) use operations::*;

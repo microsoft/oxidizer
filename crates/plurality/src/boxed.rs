@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+// Parallel family: keep this wrapper in parity with `local_box.rs` using the
+// checklist in `docs/IMPLEMENTATION.md`, "Parallel-family parity matrix &
+// maintenance checklist".
+
 #![expect(
     clippy::multiple_unsafe_ops_per_block,
     reason = "pointer-recovery and slot-lifecycle paths group tightly-coupled unsafe operations under a single documented safety invariant; one block per operation would duplicate that invariant and obscure it"
@@ -14,13 +18,13 @@ use core::ptr::NonNull;
 
 use allocator_api2::alloc::{Allocator, Global};
 
+use crate::atomic::AtomicU32;
 use crate::common::{impl_handle_common_unsized, impl_handle_mut_unsized};
-use crate::pool::drop_and_free_val;
+use crate::pool::{AtomicCore, ErasedSlot, drop_and_free_val};
 use crate::slot::SlotCell;
 use crate::{Coercion, coerce};
 
-/// A unique owner for a value allocated by [`Pool`](crate::Pool) or
-/// [`MultiPool`](crate::MultiPool).
+/// A unique, owning handle to a value in a [`Pool`](crate::Pool) or [`MultiPool`](crate::MultiPool).
 ///
 /// Dereferencing produces `&T`. It produces `&mut T` when `T: Unpin`;
 /// [`as_pin_mut`](Self::as_pin_mut) provides pinned mutable access and requires
@@ -38,7 +42,7 @@ pub struct Box<T: ?Sized, A: Allocator = Global> {
     /// moves, so this is stable. For a `Sized` `T` this is one word; for an
     /// unsized `T` it is a fat pointer. The free path recovers the slot's
     /// bookkeeping from the value's size/align.
-    slot: NonNull<T>,
+    slot: ErasedSlot<T, AtomicCore>,
     _marker: PhantomData<A>,
 }
 
@@ -54,21 +58,19 @@ impl<T: ?Sized + core::panic::RefUnwindSafe, A: Allocator + core::panic::RefUnwi
 impl<T: ?Sized + core::panic::UnwindSafe, A: Allocator + core::panic::RefUnwindSafe> core::panic::UnwindSafe for Box<T, A> {}
 
 impl<T, A: Allocator> Box<T, A> {
-    /// Constructs a detached owner from a claimed slot.
+    #[inline]
+    /// Constructs a detached owner from a claimed occupied slot.
     ///
     /// # Safety
-    /// `slot` must be a live, exclusively claimed occupied slot, initialized
-    /// for `T`. `A` must be the allocator type used by the originating pool,
-    /// including any lifetime carried by that type; a different `A` could
-    /// falsely grant cross-thread teardown or extend the allocator lifetime.
-    /// Its ownership and one pool reference claim must transfer exactly once
-    /// to the returned handle.
-    #[inline]
-    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T>>) -> Self {
+    /// The slot must be live, initialized, exclusively owned, and carry one
+    /// detached pool claim for the originating pool with allocator type `A`.
+    pub(crate) unsafe fn from_slot(slot: NonNull<SlotCell<T, AtomicU32>>) -> Self {
         Self {
             // The value is field 0 of `SlotCell<T>`, so its address is the slot
             // address.
-            slot: slot.cast::<T>(),
+            // SAFETY: `from_slot` transfers the pool's atomic-core slot claim
+            // to this unique owner exactly once.
+            slot: unsafe { ErasedSlot::from_value(slot.cast::<T>()) },
             _marker: PhantomData,
         }
     }
@@ -106,7 +108,7 @@ impl<T, A: Allocator> Box<T, A> {
     /// provenance is retained for reclamation.
     #[must_use]
     pub fn unsize<U: ?Sized>(this: Self, coercion: Coercion<T, U, impl FnOnce(*const T) -> *const U>) -> Box<U, A> {
-        let value = coerce::unsize(this.slot, coercion);
+        let value = coerce::unsize(this.slot.as_non_null(), coercion);
         // The returned box inherits ownership of the same slot.
         forget(this);
         // SAFETY: `coerce::unsize` preserves the live occupied slot address,
@@ -127,9 +129,11 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     /// teardown or extend the allocator lifetime. Its unique ownership and one
     /// pool reference claim must transfer exactly once.
     #[inline]
-    pub(crate) unsafe fn from_value(value: NonNull<T>) -> Self {
+    unsafe fn from_value(value: NonNull<T>) -> Self {
         Self {
-            slot: value,
+            // SAFETY: the caller transfers a payload and all ownership claims
+            // from a pool that uses `AtomicCore`.
+            slot: unsafe { ErasedSlot::from_value(value) },
             _marker: PhantomData,
         }
     }
@@ -143,10 +147,13 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     where
         A: 'static,
     {
-        // SAFETY: this uniquely owned value stays in its occupied slot. If this
-        // `Box` is forgotten, its outstanding pool-level reference retains the
-        // pool and backing chunks. `A: 'static` excludes shorter-lived allocator
-        // borrows. Ref: docs/design/handles.md, "Rust pinning model".
+        // SAFETY: the uniquely owned value remains in its occupied pool slot
+        // until dropped. If this owner is forgotten, its outstanding pool
+        // claim keeps `PoolInner` and its stored allocator (or the layout
+        // pool's cloned allocator for `MultiPool`) alive, prevents chunk
+        // teardown, and preserves the still-allocated chunk as guaranteed by
+        // `Allocator`. Separately, `A: 'static` excludes allocator types that
+        // carry shorter-lived borrows.
         unsafe { Pin::new_unchecked(this) }
     }
 
@@ -164,7 +171,7 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     #[must_use]
     #[inline]
     pub fn into_raw(this: Self) -> NonNull<T> {
-        let ptr = this.slot;
+        let ptr = this.slot.as_non_null();
         // Suppress the drop so the slot stays occupied; the caller now owns it.
         forget(this);
         ptr
@@ -199,9 +206,8 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     #[must_use]
     #[inline]
     pub unsafe fn from_raw(ptr: NonNull<T>) -> Self {
-        // SAFETY: `ptr` satisfies this function's raw-transfer contract, which
-        // is the ownership and accounting contract of `from_value`, including
-        // preservation of the originating pool's allocator type.
+        // SAFETY: the caller satisfies this raw-transfer function's contract,
+        // which is exactly the constructor's slot and accounting contract.
         unsafe { Self::from_value(ptr) }
     }
 
@@ -218,12 +224,14 @@ impl<T: ?Sized, A: Allocator> Box<T, A> {
     where
         A: 'static,
     {
-        // SAFETY: this unique borrow comes from a stable slot. `DerefMut`,
-        // `AsMut`, and `BorrowMut` are available only for `T: Unpin`, so the
-        // caller cannot move a `!Unpin` value after the borrow ends. If this
-        // `Box` is forgotten, its outstanding pool-level reference retains the
-        // pool and backing chunks. `A: 'static` excludes shorter-lived allocator
-        // borrows. Ref: docs/design/handles.md, "Rust pinning model".
+        // SAFETY: the slot is uniquely owned and stable, and `DerefMut`/
+        // `AsMut`/`BorrowMut` are implemented only when `T: Unpin`, so the
+        // caller cannot move a `!Unpin` value after this borrow ends. If the
+        // `Box` is forgotten, its outstanding pool claim retains `PoolInner`,
+        // the stored allocator (or `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe { Pin::new_unchecked(self.slot.as_mut()) }
     }
 }
@@ -253,7 +261,7 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
     /// [`MaybeUninit::write`]) before calling.
     #[must_use]
     pub unsafe fn assume_init(self) -> Box<T, A> {
-        let value = self.slot.cast::<T>();
+        let value = self.slot.as_non_null().cast::<T>();
         // Don't run the uninit box's destructor; transfer the slot as-is.
         forget(self);
         // SAFETY: the caller initialized the payload, and `forget` transfers
@@ -272,11 +280,13 @@ impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
     where
         A: 'static,
     {
-        // SAFETY: the caller guarantees initialization, and the conversion
-        // preserves the slot address. If the resulting `Box` is forgotten, its
-        // outstanding pool-level reference retains the pool and backing chunks.
-        // `A: 'static` excludes shorter-lived allocator borrows.
-        // Ref: docs/design/handles.md, "Rust pinning model".
+        // SAFETY: the caller guarantees the value is initialized; the slot
+        // address is unchanged, so re-pinning is sound. If the pinned owner is
+        // forgotten, its outstanding pool claim retains `PoolInner`, its
+        // stored allocator (or the `MultiPool` layout clone), and the chunk,
+        // preventing teardown. The `Allocator` contract guarantees the
+        // still-allocated chunk remains valid. `A: 'static` separately excludes
+        // allocator types with shorter-lived borrows.
         unsafe {
             let inner = Pin::into_inner_unchecked(this);
             Pin::new_unchecked(inner.assume_init())
@@ -289,7 +299,8 @@ impl<T: ?Sized, A: Allocator> Deref for Box<T, A> {
 
     #[inline]
     fn deref(&self) -> &T {
-        // SAFETY: the slot is occupied for as long as this `Box` is alive.
+        // SAFETY: this owning handle keeps the slot live and initialized for
+        // the borrow, and its `&self` borrow excludes an exclusive reference.
         unsafe { self.slot.as_ref() }
     }
 }
@@ -306,7 +317,7 @@ impl<T: ?Sized, A: Allocator> Drop for Box<T, A> {
     #[inline]
     fn drop(&mut self) {
         // SAFETY: unique owner; the last (only) handle to the occupied slot.
-        unsafe { drop_and_free_val::<T>(self.slot) };
+        unsafe { drop_and_free_val(self.slot) };
     }
 }
 

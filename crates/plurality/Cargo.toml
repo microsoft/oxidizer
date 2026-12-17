@@ -76,6 +76,9 @@ name = "multi_pool_basic"
 [[example]]
 name = "multi_pool_dyn_dispatch"
 
+[[example]]
+name = "local_pool"
+
 [[bench]]
 name = "plurality"
 harness = false

@@ -7,33 +7,30 @@ to the [implementation hub](../IMPLEMENTATION.md).
 
 ## Core data structures
 
-**`PoolCore`** is the type-erased shared state. It is the only part of the pool
-a reclaiming handle reaches, and it carries exactly what reclamation needs:
+**`PoolCore<C>`** is the shared state parameterized by the selected core. It is
+the only part of the pool a reclaiming handle reaches, and it carries exactly
+what reclamation needs:
 
 ```rust
 #[repr(C)]
-pub(crate) struct PoolCore {
-    pub(crate) free_head: AtomicU32,        // FREE_END when the pool must grow
-    pub(crate) pool_refcount: AtomicUsize,  // pool object + detached allocations
+pub(crate) struct PoolCore<C: PoolCoreOps> {
+    pub(crate) ops: C,
     pub(crate) teardown: unsafe fn(NonNull<Self>),
 }
 ```
 
-**`PoolInner<A, G>`** is the concrete heap state, generic over the allocator `A`
-and the geometry provider `G`:
+**`PoolInner<A, G, C>`** is the concrete heap state, generic over the allocator
+`A`, geometry provider `G`, and selected core `C`:
 
 ```rust
 #[repr(C)]
-pub(crate) struct PoolInner<A, G> {
-    pub(crate) core: PoolCore,        // first field — see below
-    pub(crate) me: NonNull<PoolCore>, // this allocation's own address
-    pub(crate) chunk_size: u32,       // slots per chunk, a power of two
-    pub(crate) shift: u32,            // log2(chunk_size)
-    pub(crate) mask: u32,             // chunk_size - 1
+pub(crate) struct PoolInner<A, G, C: PoolCoreOps> {
+    pub(crate) core: PoolCore<C>,       // first field — see below
+    pub(crate) me: NonNull<PoolCore<C>>, // this allocation's own address
+    pub(crate) chunk_size: u32,          // slots per chunk, a power of two
+    pub(crate) shift: u32,               // log2(chunk_size)
+    pub(crate) mask: u32,                // chunk_size - 1
     pub(crate) max_chunks: Option<u32>,
-    pub(crate) chunks_allocated: AtomicU32,
-    #[cfg(feature = "stats")]
-    pub(crate) bytes_allocated: AtomicUsize,
     pub(crate) chunk_layout: Layout,
     pub(crate) directory: UnsafeCell<Vec<NonNull<ChunkHeader>>>,
     pub(crate) allocator: A,
@@ -42,19 +39,22 @@ pub(crate) struct PoolInner<A, G> {
 ```
 
 `#[repr(C)]` with `core` first is load-bearing on both structures. A chunk
-header stores a `NonNull<PoolCore>` obtained by casting the *full* inner
-pointer, so the pointer's provenance covers the whole allocation; the teardown
-callback stored inside `core` casts it back to the concrete `PoolInner` it was
-monomorphized for. Neither cast is valid without the guaranteed field order.
-`me` is where that pointer comes from; see "Pointer recovery" below.
+header stores an erased `NonNull<()>` pointing to `PoolCore<C>`, obtained by
+casting the *full* inner pointer so its provenance covers the whole allocation.
+Each reclaiming handle supplies its originating core type `C` when casting back
+to `PoolCore<C>`, and the teardown callback stored inside `core` casts it back
+to the concrete `PoolInner` it was monomorphized for. Neither cast is valid
+without the guaranteed field order. `me` is where that pointer comes from; see
+"Pointer recovery" below.
 
 `chunk_layout` is the layout of one whole chunk, computed once at construction
 from the geometry and the chunk size and stored rather than recomputed, because
 it is needed on the growth path and again at teardown, which may run on a
 thread that never held the pool object.
 
-**`Pool<T, A>`** is one pointer, `NonNull<PoolInner<A, TypedGeometry<T>>>`.
-`MultiPool` and `LayoutPool` are described in
+**`Pool<T, A>`** is one pointer to
+`NonNull<PoolInner<A, TypedGeometry<T, AtomicU32>, AtomicCore>>`. `MultiPool`
+and `LayoutPool` are described in
 [the multi pool](./multi-pool.md).
 
 **`ChunkHeader`** sits at the start of every chunk allocation:
@@ -62,7 +62,7 @@ thread that never held the pool object.
 ```rust
 #[repr(C)]
 pub(crate) struct ChunkHeader {
-    pub(crate) pool: NonNull<PoolCore>,
+    pub(crate) pool: NonNull<()>, // erased NonNull<PoolCore<C>>
     pub(crate) base_index: u32,   // chunk_index * chunk_size
     pub(crate) chunk_index: u32,
 }
@@ -72,13 +72,14 @@ pub(crate) struct ChunkHeader {
 the directory, which is what allows the free path to run without touching
 allocation-path state.
 
-**`SlotCell<T>`** is the compiler's rendering of the slot geometry:
+**`SlotCell<T, S>`** is the compiler's rendering of the slot geometry. `S` is
+the selected core's slot-link storage:
 
 ```rust
 #[repr(C)]
-pub(crate) struct SlotCell<T> {
+pub(crate) struct SlotCell<T, S> {
     pub(crate) value: UnsafeCell<MaybeUninit<T>>,
-    pub(crate) refcount: AtomicU32,
+    pub(crate) refcount: S,
     pub(crate) index: u32,
 }
 ```
@@ -208,8 +209,9 @@ callback and publication ordering.
 A new chunk is fully initialized before it is published. The header is written
 first, then every slot's counter is set to the *next* global index, which
 pre-threads the whole chunk as a free chain. The chunk is then pushed into the
-directory, and only afterwards is the chunk count published with a `Release`
-store, which teardown pairs with. The push runs into capacity reserved after
+directory, and only afterwards is `chunks_allocated` updated (see "Teardown"
+below for how `release_pool_ref` establishes cross-thread visibility of the
+directory and chunk count). The push runs into capacity reserved after
 the chunk allocation, so it neither allocates nor fails; ownership of the chunk
 passes to the pool at that point, and every earlier exit deallocates it
 explicitly. Ref: [allocator reentrancy](./reentrancy.md).
@@ -329,12 +331,15 @@ that pointer. A handle therefore tears the pool down without naming the
 geometry, without naming the allocator, and without reaching the pool object,
 which may have been dropped long before and on another thread.
 
-Teardown itself begins by loading the chunk count with `Acquire`, pairing with
-the `Release` store in growth; the pool-level reference count's increments are
-`Relaxed` and do not by themselves make the directory visible to a thread that
-did not allocate. It then walks the directory, deallocating each chunk with the
-stored chunk layout, and finally reconstitutes the metadata allocation as a box
-and drops it.
+Allocation is confined to the pool's `!Sync` side, so growth writes the chunk
+count with `Relaxed`. Teardown becomes quiescent only after the final
+pool-reference owner calls `release_pool_ref`. Every decrement in that operation
+uses `Release`, and the final owner issues an `Acquire` fence. That
+Release/Acquire synchronization establishes happens-before for the preceding
+allocation-side chunk-count and directory writes. Teardown can therefore read
+`chunks_allocated()` with `Relaxed`, walk that many directory entries,
+deallocate each chunk with the stored chunk layout, and finally reconstitute the
+metadata allocation as a box and drop it.
 
 That last step runs the pool's own drop glue — the directory vector's buffer,
 the allocator instance, and under `loom` the instrumented atomics in the core —

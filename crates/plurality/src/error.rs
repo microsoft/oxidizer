@@ -19,7 +19,9 @@ enum ErrorKind {
 }
 
 /// The error returned by the fallible `try_alloc_*` methods of
-/// [`Pool`](crate::Pool) and [`MultiPool`](crate::MultiPool).
+/// [`Pool`](crate::Pool), [`LocalPool`](crate::LocalPool),
+/// [`MultiPool`](crate::MultiPool), and
+/// [`LocalMultiPool`](crate::LocalMultiPool).
 ///
 /// Capacity exhaustion covers growth and layout limits, plus unrepresentable
 /// routing layouts. Allocator failure covers missing pool memory and

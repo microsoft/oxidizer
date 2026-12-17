@@ -123,7 +123,7 @@ push into the first vector and consume exactly the room reserved for the
 caller. The caller would then push into a full vector, reallocating under the
 `&mut` it holds — the aliasing hazard the reservation exists to prevent.
 
-`MultiPool::try_reserve_one` therefore reserves both vectors and then confirms
+`route_try_reserve_one` therefore reserves both vectors and then confirms
 that both still have room, retrying until they do. Only a reentrant install
 consumes reserved room, and it consumes it by publishing a layout of its own,
 so the installed layout count strictly increases across attempts and the retry
@@ -133,14 +133,15 @@ reservation and the pushes.
 
 ## The multi pool
 
-`MultiPool::install` follows the same shape across its two directories, and
-predates the growth fix. It constructs the layout pool before reserving,
-reserves both directories after, re-scans for a pool a nested miss may have
-installed for the same layout, re-checks the layout cap, and pushes `pools`
-before `layouts` so that `layouts.len() <= pools.len()` holds at every point a
-nested call could observe. Its reservation covers two directories at once and
-returns two `Displaced` buffers, freed after both pushes, for the reasons given
-above.
+`route_install` follows the same shape across the two directories, and predates
+the growth fix. It constructs the layout pool before reserving, reserves both
+directories, re-scans for a pool a nested miss may have installed for the same
+layout, and re-checks the layout cap. It then delegates the final publication
+to `unsafe fn RouteDirectory::install`, which performs the two non-allocating
+pushes. That method pushes `pools` before `layouts` so that
+`layouts.len() <= pools.len()` holds at every point a nested call could observe.
+The reservation covers two directories at once and returns two `Displaced`
+buffers, freed after both pushes, for the reasons given above.
 
 ## Verification
 
