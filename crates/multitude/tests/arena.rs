@@ -2299,8 +2299,12 @@ mod fallible_allocation {
 
     // Per-value reference counting permits drop slices longer than `u16::MAX`.
 
-    #[cfg(all(feature = "std", not(miri)))]
     #[test]
+    #[cfg(feature = "std")]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     fn alloc_slice_fill_with_arc_drop_long_succeeds() {
         #[derive(Clone)]
         struct D;
@@ -2405,8 +2409,6 @@ mod fallible_allocation {
     }
 
     #[test]
-    // Miri's weak-memory model rejects this atomic sequence.
-    #[cfg_attr(miri, ignore)]
     fn refill_shared_oversized_chunk_capacity() {
         let arena = Arena::builder().with_capacity(128 * 1024).build();
         let _ = arena.alloc_arc::<u8>(0);
@@ -3100,7 +3102,10 @@ mod drop_slice_over_u16_max_succeeds {
 
     // These tests verify a runtime length boundary rather than memory safety.
     // Native CI retains the full boundary coverage without Miri's per-element cost.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     #[test]
     fn try_alloc_slice_clone_drop_over_u16_succeeds() {
         let a = Arena::new();
@@ -3108,7 +3113,10 @@ mod drop_slice_over_u16_max_succeeds {
         assert_eq!(a.try_alloc_slice_clone(&v[..]).unwrap().len(), TOO_LONG);
     }
 
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     #[test]
     fn try_alloc_slice_fill_with_drop_over_u16_succeeds() {
         let a = Arena::new();
@@ -3118,7 +3126,10 @@ mod drop_slice_over_u16_max_succeeds {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     #[test]
     fn try_alloc_slice_fill_iter_drop_over_u16_succeeds() {
         let a = Arena::new();
@@ -3134,8 +3145,11 @@ mod drop_slice_over_u16_max_succeeds {
     // with an allocation-local shared strong count (they drop via
     // `drop_in_place::<[T]>`, not a `u16`-counted chunk entry), so a
     // Drop-typed slice longer than `u16::MAX` now allocates successfully.
-    #[cfg(not(miri))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter Arc slice ownership tests run under Miri"
+    )]
     fn uninit_slice_arc_over_u16_succeeds() {
         struct D(u32);
         impl Drop for D {
@@ -3146,8 +3160,11 @@ mod drop_slice_over_u16_max_succeeds {
         assert_eq!(arc.len(), TOO_LONG);
     }
 
-    #[cfg(not(miri))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter Arc slice ownership tests run under Miri"
+    )]
     fn zeroed_slice_arc_over_u16_succeeds() {
         struct D(u32);
         impl Drop for D {
@@ -3495,7 +3512,10 @@ mod alloc_slice_overflow_paths {
     // type lowers to a single capacity allocation plus a bulk
     // initializing loop — much cheaper than `(0..N).map(...).collect()`
     // which runs the closure N times.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     #[test]
     fn alloc_slice_clone_drop_over_u16_succeeds() {
         let v: std::vec::Vec<D> = std::vec![D(0); u16::MAX as usize + 1];
@@ -3504,7 +3524,10 @@ mod alloc_slice_overflow_paths {
         assert_eq!(s.len(), u16::MAX as usize + 1);
     }
 
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     #[test]
     fn alloc_slice_fill_with_drop_over_u16_succeeds() {
         let arena = Arena::new();
@@ -3512,7 +3535,10 @@ mod alloc_slice_overflow_paths {
         assert_eq!(s.len(), u16::MAX as usize + 1);
     }
 
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter slice ownership tests run under Miri"
+    )]
     #[test]
     fn alloc_slice_fill_iter_drop_over_u16_succeeds() {
         let arena = Arena::new();
@@ -4182,13 +4208,19 @@ mod alloc_drop_behavior_2 {
         assert_eq!(&*s, &[1, 2, 3, 4, 5]);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn slice_shared_long_no_drop_succeeds() {
-        let arena = multitude::Arena::new();
-        let v = vec![7_u32; 70_000];
+        let arena = if cfg!(miri) {
+            multitude::Arena::builder().max_normal_alloc(4 * 1024).build()
+        } else {
+            multitude::Arena::new()
+        };
+        // Miri crosses the reduced normal-allocation boundary with a single
+        // full-width tail, while native coverage retains the original length.
+        let len = if cfg!(miri) { 4097 } else { 70_000 };
+        let v = vec![7_u32; len];
         let s: multitude::Arc<[u32]> = arena.alloc_slice_copy_arc(&v[..]);
-        assert_eq!(s.len(), 70_000);
+        assert_eq!(s.len(), len);
     }
 
     #[test]
@@ -4197,7 +4229,10 @@ mod alloc_drop_behavior_2 {
     // Miri's 10-minute test budget. The boundary itself is a runtime
     // assertion, not a memory-safety property; native test runs verify
     // it on every CI execution.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter Arc drop tests run under Miri"
+    )]
     fn slice_shared_drop_at_u16_max_succeeds() {
         let counter = StdArc::new(AtomicUsize::new(0));
         #[derive(Debug)]
@@ -4482,11 +4517,16 @@ mod alloc_hot_path_behavior {
         }
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn slice_fill_handles_large_and_drop_elements() {
-        let arena = Arena::new();
-        let big_len = u16::MAX as usize + 1;
+        let arena = if cfg!(miri) {
+            Arena::builder().max_normal_alloc(4 * 1024).build()
+        } else {
+            Arena::new()
+        };
+        // Miri still crosses the reduced normal-allocation boundary; native
+        // coverage retains the production-length input.
+        let big_len = if cfg!(miri) { 4097 } else { u16::MAX as usize + 1 };
         let result = arena.try_alloc_slice_fill_with(big_len, |i| i as u8);
         let arena2 = Arena::new();
         let empty_drop = arena2.alloc_slice_fill_with(0, |_| DropTracker(0));
@@ -4839,17 +4879,21 @@ mod alloc_hot_path_behavior {
         assert_eq!(drops, 0, "empty Drop slices should not produce drops");
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn non_drop_slices_can_exceed_drop_entry_length() {
-        let arena = Arena::new();
+        let arena = if cfg!(miri) {
+            Arena::builder().max_normal_alloc(4 * 1024).build()
+        } else {
+            Arena::new()
+        };
+        let len = if cfg!(miri) { 4097 } else { 65536 };
         // Non-Drop slices are not limited by the drop-entry length field.
-        let result = arena.try_alloc_slice_fill_with(65536, |i| i as u8);
+        let result = arena.try_alloc_slice_fill_with(len, |i| i as u8);
         assert!(result.is_ok(), "large non-Drop slice should succeed");
         let s = result.unwrap();
-        assert_eq!(s.len(), 65536);
+        assert_eq!(s.len(), len);
         assert_eq!(s[0], 0);
-        assert_eq!(s[65535], 255);
+        assert_eq!(s[len - 1], ((len - 1) % 256) as u8);
     }
 
     #[test]
@@ -4866,17 +4910,21 @@ mod alloc_hot_path_behavior {
         assert_eq!(drops, 0, "empty Drop arc slices should not produce drops");
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn large_nondrop_shared_slice() {
         // A non-Copy, non-Drop wrapper exercises initialized shared slices.
         #[derive(Clone, Debug, PartialEq)]
         struct W(u8);
-        let arena = Arena::new();
-        let result = arena.try_alloc_slice_fill_with_arc(65536, |i| W(i as u8));
+        let arena = if cfg!(miri) {
+            Arena::builder().max_normal_alloc(4 * 1024).build()
+        } else {
+            Arena::new()
+        };
+        let len = if cfg!(miri) { 4097 } else { 65536 };
+        let result = arena.try_alloc_slice_fill_with_arc(len, |i| W(i as u8));
         assert!(result.is_ok(), "large non-Drop non-Copy shared slice should succeed");
         let arc = result.unwrap();
-        assert_eq!(arc.len(), 65536);
+        assert_eq!(arc.len(), len);
         assert_eq!(arc[0], W(0));
     }
 
@@ -5534,8 +5582,11 @@ mod alloc_invariants_audit {
 
     // Per-`Arc` reference counting permits slices longer than `u16::MAX`.
 
-    #[cfg(not(miri))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter Arc drop tests run under Miri"
+    )]
     fn alloc_slice_shared_drop_aware_above_u16_max_succeeds() {
         use std::sync::Arc as StdArc;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -7083,7 +7134,10 @@ mod public_surface_behavior_2 {
     // (~65K) exceeds Miri's test budget. The lifted restriction is a
     // runtime property, not a memory-safety one, so native + cargo-careful
     // runs cover it.
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(
+        miri,
+        ignore = "crosses the u16 drop-count boundary; native and cargo careful runs cover the full length, while shorter Box drop tests run under Miri"
+    )]
     fn vec_into_box_drop_slice_longer_than_u16_succeeds() {
         // `Box<[T]>` drops via `drop_in_place::<[T]>` (no `u16`-counted
         // drop entry), so a `T: Drop` slice longer than `u16::MAX` freezes

@@ -1209,7 +1209,10 @@ fn limited_json_errors_classify_resources_and_preserve_json_errors() {
 
 #[test]
 #[cfg(feature = "std")]
-#[cfg_attr(miri, ignore)] // std backtrace capture calls readlink, unsupported under Miri isolation
+#[cfg_attr(
+    miri,
+    ignore = "spawns the native test executable and captures a std backtrace that calls readlink, unsupported by Miri isolation; native and cargo careful runs cover this subprocess path"
+)]
 fn limited_json_error_captures_an_enabled_backtrace() {
     const CHILD: &str = "MULTITUDE_BACKTRACE_TEST_CHILD";
 
@@ -1336,7 +1339,31 @@ fn array_cleanup_drops_remaining_elements_when_one_drop_panics() {
 
 #[cfg(feature = "serde_json")]
 #[test]
-#[cfg_attr(miri, ignore)]
+fn fixed_json_values_round_trip_into_arena_storage() {
+    for input in ["", "fixed", "quoted: \"value\"", "snowman: ☃"] {
+        let encoded = serde_json::to_vec(input).unwrap();
+        let arena = Arena::new();
+        let value: Box<Box<str>> = arena.deserialize_json(&encoded).unwrap();
+        assert_eq!(value.as_str(), input);
+    }
+}
+
+#[cfg(feature = "serde_json")]
+#[test]
+fn fixed_malformed_bytes_preserve_dynamic_value_errors() {
+    for input in [&b"{"[..], &b"[1,"[..], &b"\"unterminated"[..], &b"\xff"[..]] {
+        let arena = Arena::new();
+        let mut deserializer = serde_json::Deserializer::from_slice(input);
+        _ = <Value as DeserializeIn<'_, _>>::deserialize_in(&arena, &mut deserializer).unwrap_err();
+    }
+}
+
+#[cfg(feature = "serde_json")]
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and fixed JSON round-trip tests cover this target"
+)]
 fn arbitrary_json_strings_round_trip_into_arena_storage() {
     bolero::check!()
         .with_type::<std::string::String>()
@@ -1350,7 +1377,10 @@ fn arbitrary_json_strings_round_trip_into_arena_storage() {
 
 #[cfg(feature = "serde_json")]
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes corpus files, which Miri isolation blocks; native campaigns and fixed malformed-byte tests cover this target"
+)]
 fn arbitrary_input_does_not_break_dynamic_value_invariants() {
     bolero::check!()
         .with_type::<std::vec::Vec<u8>>()

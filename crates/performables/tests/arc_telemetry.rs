@@ -3,8 +3,6 @@
 
 //! Conditional drop recording preserves logical Arc lifetimes.
 
-#![cfg(not(miri))]
-
 use std::sync::{Mutex, MutexGuard};
 
 use performables::arc::{Arc, PerThread};
@@ -33,7 +31,15 @@ impl RecordingGuard {
     }
 
     fn enable() {
-        seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
+        seismograph::recorder(
+            Configuration::default()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(if cfg!(miri) {
+                    seismograph::recorder::EventBufferCapacity::new(64)
+                } else {
+                    seismograph::recorder::EventBufferCapacity::default()
+                }),
+        );
     }
 }
 

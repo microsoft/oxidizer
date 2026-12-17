@@ -4,7 +4,7 @@
 //! Native end-to-end telemetry workload for the monitor TUI.
 
 // Native IPC runs here; portable primitive and recorder tests retain Miri coverage.
-#![cfg(all(not(miri), not(loom)))]
+#![cfg(not(loom))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
@@ -117,6 +117,10 @@ mod tests {
 
     #[test]
     #[ignore = "interactive workload: run with --ignored --nocapture; press Enter to stop"]
+    #[cfg_attr(
+        miri,
+        ignore = "starts a native local-IPC monitor; native integration tests and portable recorder telemetry cover the workload"
+    )]
     fn live_monitor() {
         with_workload("manual", |monitor| {
             println!(
@@ -134,6 +138,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "connects to the monitor through native local IPC; native integration tests and portable recorder telemetry cover the workload"
+    )]
     fn records_real_primitive_data_over_native_transport() {
         with_workload("smoke", |monitor| {
             let io = MonitorIo::new_native();

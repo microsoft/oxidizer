@@ -41,7 +41,7 @@ impl RecordingGuard {
             Configuration::default()
                 .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
                 .arc_dereferences(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(4_096)),
+                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(if cfg!(miri) { 64 } else { 4_096 })),
         );
         guard
     }
@@ -120,7 +120,6 @@ fn join_with_timeout<T: Send + 'static>(worker: &mut WorkerGuard<T>) -> T {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 #[expect(clippy::too_many_lines, reason = "one scenario verifies all telemetry-enabled primitives")]
 fn ownership_and_lock_operations_emit_runtime_telemetry() {
     let _recording = RecordingGuard::start();
@@ -221,17 +220,23 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
         .iter()
         .map(|event| event.thread_id)
         .collect::<std::collections::HashSet<_>>();
-    assert!(
-        arc_events
-            .iter()
-            .any(|event| event.kind == EventKind::ArcCreate && !event.call_stack.is_empty())
-    );
+    assert!(arc_events.iter().any(|event| event.kind == EventKind::ArcCreate));
+    if !cfg!(miri) {
+        assert!(
+            arc_events
+                .iter()
+                .any(|event| event.kind == EventKind::ArcCreate && !event.call_stack.is_empty())
+        );
+    }
     assert!(arc_events.iter().any(|event| event.kind == EventKind::ArcClone));
-    assert!(
-        arc_events
-            .iter()
-            .any(|event| event.kind == EventKind::ArcDeref && !event.call_stack.is_empty())
-    );
+    assert!(arc_events.iter().any(|event| event.kind == EventKind::ArcDeref));
+    if !cfg!(miri) {
+        assert!(
+            arc_events
+                .iter()
+                .any(|event| event.kind == EventKind::ArcDeref && !event.call_stack.is_empty())
+        );
+    }
     assert!(arc_threads.len() >= 2);
     assert!(
         snapshot
@@ -273,19 +278,21 @@ fn ownership_and_lock_operations_emit_runtime_telemetry() {
         poison_events,
         vec![EventKind::LockPoisoned, EventKind::LockPoisonObserved, EventKind::LockPoisonCleared,]
     );
-    assert!(
-        snapshot
-            .events
-            .iter()
-            .filter(|event| event.object_id() == Some(mutex_id))
-            .filter(|event| {
-                matches!(
-                    event.kind,
-                    EventKind::LockPoisoned | EventKind::LockPoisonObserved | EventKind::LockPoisonCleared
-                )
-            })
-            .all(|event| !event.call_stack.is_empty())
-    );
+    if !cfg!(miri) {
+        assert!(
+            snapshot
+                .events
+                .iter()
+                .filter(|event| event.object_id() == Some(mutex_id))
+                .filter(|event| {
+                    matches!(
+                        event.kind,
+                        EventKind::LockPoisoned | EventKind::LockPoisonObserved | EventKind::LockPoisonCleared
+                    )
+                })
+                .all(|event| !event.call_stack.is_empty())
+        );
+    }
     assert!(
         snapshot
             .events
