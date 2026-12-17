@@ -464,6 +464,8 @@ mod tests {
         let captured = Captured::not_captured();
         assert!(captured.is_empty());
         assert!(captured.is_complete());
+        // A default capture is the same as a stream that was not captured.
+        assert_eq!(Captured::default(), captured);
     }
 
     /// A pipe whose reads come from a channel, so a test decides when each read returns.
