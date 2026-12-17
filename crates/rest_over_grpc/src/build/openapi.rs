@@ -697,7 +697,7 @@ impl Schema {
 mod tests {
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn status_reference_preserves_an_existing_schema() {
@@ -723,7 +723,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn message_and_enum_cache_hits_retain_the_exact_preexisting_schema() {
@@ -774,7 +774,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation"
     )]
     #[test]
     fn body_field_exclusion_applies_only_at_the_request_root() {
@@ -837,7 +837,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn unresolved_parameter_paths_use_string_schema_without_panicking() {
@@ -880,7 +880,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation"
     )]
     #[test]
     fn capture_representation_requires_at_most_one_single_segment() {
@@ -939,7 +939,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn document_header_and_info() {
@@ -959,7 +959,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn servers_are_emitted_when_configured() {
@@ -985,7 +985,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn path_verb_and_operation_id() {
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn fixed_prefix_capture_is_represented_but_rest_capture_is_explicitly_omitted() {
@@ -1058,7 +1058,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn multiple_methods_on_one_path_coexist_in_the_path_item() {
@@ -1080,7 +1080,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn path_parameters_resolve_field_types() {
@@ -1117,7 +1117,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn resolve_field_returns_none_for_missing_and_scalar_intermediate_segments() {
@@ -1145,7 +1145,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn query_parameters_use_json_names_and_nesting() {
@@ -1169,7 +1169,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn query_excludes_path_and_body_fields() {
@@ -1198,7 +1198,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn whole_body_binds_request_message_and_leaves_no_query() {
@@ -1222,7 +1222,7 @@ mod tests {
     }
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn unknown_body_field_is_rejected() {
@@ -1247,7 +1247,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn get_has_no_request_body() {
@@ -1264,7 +1264,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn response_body_whole_and_field() {
@@ -1287,7 +1287,7 @@ mod tests {
     }
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn unknown_response_body_field_is_rejected() {
@@ -1313,7 +1313,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn server_streaming_response_is_an_array() {
@@ -1334,7 +1334,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn error_response_references_status_schema() {
@@ -1362,7 +1362,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn user_message_named_status_does_not_collide_with_the_error_schema() {
@@ -1501,7 +1501,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn well_known_type_as_query_parameter_is_inline() {
@@ -1521,7 +1521,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn repeated_message_and_map_are_not_query_parameters() {
@@ -1542,7 +1542,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn repeated_scalar_is_an_array_query_parameter() {
@@ -1561,7 +1561,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn path_explicitly_omits_wildcards_but_renders_verbs() {
@@ -1596,7 +1596,7 @@ mod tests {
     }
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn client_streaming_is_rejected() {
@@ -1619,7 +1619,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn methods_without_http_rule_are_skipped() {
@@ -1641,7 +1641,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn recursive_request_query_params_terminate() {
@@ -1662,7 +1662,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn mutually_recursive_request_query_params_terminate() {
@@ -1684,7 +1684,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn one_document_per_package_and_filtering() {
@@ -1721,7 +1721,7 @@ mod tests {
 
     #[cfg_attr(
         miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
+        ignore = "in-memory protox::Compiler and OpenAPI schema generation exceed Miri's duration budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
     )]
     #[test]
     fn two_services_in_one_package_produce_a_spec_each() {
@@ -1747,20 +1747,12 @@ mod tests {
         };
         assert!(has_path("/a") && has_path("/b"));
     }
-    #[cfg_attr(
-        miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
-    )]
     #[test]
     fn invalid_descriptor_is_an_error() {
         let err = ServiceDefinition::from_fds(b"not a descriptor set", &DescriptorOptions::new()).expect_err("decode fails");
         assert!(!err.to_string().is_empty());
     }
 
-    #[cfg_attr(
-        miri,
-        ignore = "OpenAPI document rendering and descriptor fixtures exceed the Miri budget; native and cargo careful cover document generation, while pure path/body checks run under Miri"
-    )]
     #[test]
     fn info_accessors() {
         let info = OpenApiInfo::new("T", "v9");

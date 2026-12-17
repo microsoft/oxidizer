@@ -128,13 +128,15 @@ fn from_accept_values_considers_all_header_lines() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the production-sized spike exceeds Miri's per-test duration budget; native and cargo careful cover reservation retention above the 64-KiB cap"
+)]
 fn frame_reservation_adapts_to_steady_and_spiky_messages() {
     block_on(async {
-        let (steady_len, spike_len, retention_limit) = if cfg!(miri) {
-            (32, 4096, 8192)
-        } else {
-            (8192, 256 * 1024, 128 * 1024)
-        };
+        let steady_len = 8192;
+        let spike_len = 256 * 1024;
+        let retention_limit = 128 * 1024;
         let payloads = [
             "a".repeat(steady_len),
             "b".repeat(steady_len),

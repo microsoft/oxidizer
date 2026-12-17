@@ -60,10 +60,6 @@ pub(super) fn compile_files(files: &[(&str, &str)]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[cfg_attr(
-        miri,
-        ignore = "protox schema compilation exceeds the Miri duration budget; native and cargo careful runs cover the compiler-backed resolver"
-    )]
     #[test]
     fn resolver_rejects_unknown_imports() {
         let resolver = InMemoryResolver::new(&[]);

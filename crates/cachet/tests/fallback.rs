@@ -652,10 +652,6 @@ fn fallback_builder_time_to_refresh_does_not_panic() {
 }
 
 #[cfg_attr(
-    all(miri, windows),
-    ignore = "Tokio runtime initialization opens Windows IOCP; native and cargo careful runs cover spawned refresh promotion"
-)]
-#[cfg_attr(
     miri,
     ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
 )]
@@ -715,10 +711,6 @@ async fn do_refresh_updates_primary_from_fallback() {
     assert_eq!(*refreshed.unwrap().value(), 99);
 }
 
-#[cfg_attr(
-    all(miri, windows),
-    ignore = "Tokio runtime initialization opens Windows IOCP; native and cargo careful runs cover spawned refresh deduplication"
-)]
 #[cfg_attr(
     miri,
     ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"

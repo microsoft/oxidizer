@@ -399,7 +399,7 @@ fn threaded_hasher_can_reenter_during_growth() {
     ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
 )]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn freeze_races_writer_and_stays_prefix_consistent_with_watchdog() {
@@ -493,7 +493,7 @@ fn freeze_while_shared_copies_and_preserves_handles() {
     ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
 )]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn concurrent_intern_is_consistent() {
@@ -544,7 +544,7 @@ fn concurrent_intern_is_consistent() {
     ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
 )]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 fn concurrent_intern_then_concurrent_resolve() {
@@ -754,10 +754,6 @@ fn foreign_sym_resolves_to_none_without_panicking() {
 /// after) could surface a *non-prefix* set — e.g. `s9` present while `s3` is
 /// missing — so asserting the prefix property on every mid-flight snapshot
 /// guards the cross-shard consistency of `build_reader`.
-#[cfg_attr(
-    miri_strict_provenance,
-    ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
-)]
 fn freeze_races_writer_and_stays_prefix_consistent_impl() {
     use std::collections::BTreeSet;
 
@@ -944,7 +940,7 @@ fn threaded_intern_bytes_through_lexicon_trait() {
     ignore = "parking_lot_core calls unsupported GetModuleHandleA and Windows WaitAddress APIs under Miri; native Windows tests and Linux Miri retain this multithreaded schedule"
 )]
 #[cfg_attr(
-    miri_strict_provenance,
+    all(miri_strict_provenance, unix),
     ignore = "parking_lot_core uses integer-to-pointer casts on Unix, which strict-provenance Miri rejects"
 )]
 #[test]
