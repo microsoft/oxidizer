@@ -395,7 +395,7 @@ async fn request(context: &Context, uri: String, tls: TlsBackend) -> http_extens
 /// Creates a connector on the test task's Arty worker.
 fn connector(context: &Context, socket: SocketOptions) -> MioConnector {
     MioConnector::new(
-        context.io().context::<MioContext>(&MioOptions::default()),
+        context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
         context.scheduler().clone(),
         context.clock().clone(),
         MioConnectorOptions::default().socket(socket),

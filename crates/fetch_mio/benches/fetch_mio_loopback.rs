@@ -395,7 +395,7 @@ impl LoopbackRuntime {
             .scheduler()
             .block_on(async |context| {
                 MioConnector::new(
-                    context.io().context::<MioContext>(&MioOptions::default()),
+                    context.io().context::<MioContext>(|| Ok(MioOptions::default())).unwrap(),
                     context.scheduler().clone(),
                     context.clock().clone(),
                     MioConnectorOptions::default(),
