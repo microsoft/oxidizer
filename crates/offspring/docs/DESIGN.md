@@ -134,10 +134,12 @@ The native platform uses `process-wrap` 11.
   calls `setsid` leaves the group. Offspring does not stop such a process.
 - If the supervisor panics, the native process kills the tree when it drops.
 
-The supervisor waits for the main child, not for the whole tree. The job object
-wrapper of `process-wrap` reports an exit only when the job is empty, so on
-Windows Offspring asks the main child directly. A descendant that keeps running
-then cannot hang the run.
+Offspring always stops the whole tree, including grandchildren. Only the end
+of the run depends on the main child: when the main child exits, Offspring
+kills the rest of the tree (step 8), and does not wait for the descendants to
+exit first. The job object wrapper of `process-wrap` reports an exit only when
+the job is empty, so on Windows Offspring asks the main child directly. A
+descendant that keeps running then cannot hang the run.
 
 A process group ID can be reused after the group leader is reaped. If Offspring
 sent the final kill after that point, the kill could reach an unrelated group.
