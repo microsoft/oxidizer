@@ -81,19 +81,14 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
     /// use bytesbuf::BytesView;
     ///
-    /// let mut view = BytesView::copied_from_slice(b"ABC", &memory);
+    /// let mut view = BytesView::copied_from_slice(b"ABC");
     ///
     /// assert_eq!(view.get_byte(), b'A');
     /// assert_eq!(view.get_byte(), b'B');
     /// assert_eq!(view.get_byte(), b'C');
     /// assert!(view.is_empty());
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Panics
@@ -134,20 +129,15 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
     /// use bytesbuf::BytesView;
     ///
-    /// let mut view = BytesView::copied_from_slice(b"Hello, world!", &memory);
+    /// let mut view = BytesView::copied_from_slice(b"Hello, world!");
     ///
     /// let mut buffer = [0u8; 5];
     /// view.copy_to_slice(&mut buffer);
     ///
     /// assert_eq!(&buffer, b"Hello");
     /// assert_eq!(view.len(), 8);
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Panics
@@ -182,14 +172,11 @@ impl BytesView {
     /// # Example
     ///
     /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
     /// use std::mem::MaybeUninit;
     ///
     /// use bytesbuf::BytesView;
     ///
-    /// let mut view = BytesView::copied_from_slice(b"Hello", &memory);
+    /// let mut view = BytesView::copied_from_slice(b"Hello");
     ///
     /// let mut buffer = MaybeUninit::<[u8; 5]>::uninit();
     /// view.copy_to_uninit_slice(buffer.as_mut());
@@ -197,8 +184,6 @@ impl BytesView {
     /// // SAFETY: The buffer has been fully initialized by copy_to_uninit_slice.
     /// let buffer = unsafe { buffer.assume_init() };
     /// assert_eq!(&buffer, b"Hello");
-    /// # }
-    /// # }
     /// ```
     ///
     /// # Panics

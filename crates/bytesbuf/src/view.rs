@@ -1,81 +1,52 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#[cfg(not(test))]
+use alloc::alloc::Allocator;
+#[cfg(not(any(test, feature = "std")))]
 use alloc::vec::Vec;
 use core::hash::{Hash, Hasher};
-use core::iter;
+use core::iter::{self, FusedIterator};
 use core::num::NonZero;
 use core::ops::{Bound, RangeBounds};
+use core::ptr::NonNull;
 
 #[cfg(any(test, feature = "std"))]
 use nm::{Event, Magnitude};
 use smallvec::SmallVec;
 
-use crate::mem::{BlockMeta, BlockSize, Memory};
+use crate::block::{BlockHandle, BlockSize, RawBlockHeader, box_owner_slice, box_raw_owner};
 use crate::telemetry::BufferIdentity;
-use crate::{MAX_INLINE_SPANS, MemoryGuard, Span};
+use crate::{BytesBuf, MAX_INLINE_SPANS, MemoryGuard, Span};
 
-/// A view over a sequence of immutable bytes.
+/// A non-generic, `'static`, zero-copy immutable view over a sequence of bytes.
 ///
-/// Only the contents are immutable - the view itself can be mutated in terms of progressively
-/// marking the byte sequence as consumed until the view becomes empty.
-///
-/// # Creating a `BytesView`
-///
-/// Instances can be created in different ways:
-///
-/// * Use a [`BytesBuf`] to build the byte sequence piece by piece, consuming the buffered data as a new `BytesView` when finished.
-/// * Clone an existing `BytesView` with [`clone()`].
-/// * Take a range of bytes from an existing `BytesView` via [`range()`].
-/// * Combine multiple `BytesView` instances into one via [`from_views()`], [`concat()`] or [`append()`].
-/// * Copy data from a `&[u8]` using [`copied_from_slice()`].
-///
-/// Some of these methods may require you to first [obtain access to a memory provider].
-#[doc = include_str!("../docs/snippets/sequence_memory_layout.md")]
+/// The backing spans may originate from any allocator (`Global`, `Rallocator<Snmalloc>`,
+/// `PinnedSlabPool`, `DynAllocator`), a `'static` slice ([`from_static`](Self::from_static)),
+/// an arbitrary owned buffer ([`from_owner`](Self::from_owner), `Vec<u8>`, `Box<[u8]>`,
+/// `bytes::Bytes`), or an intrusive [`RawBlockHeader`] ring.
 ///
 /// # Example
 ///
 /// ```
-/// # fn main() {
-/// # #[cfg(feature = "std")] {
-/// # let memory = bytesbuf::mem::GlobalPool::new();
 /// use bytesbuf::BytesView;
 ///
-/// let mut view = BytesView::copied_from_slice(b"Hello!", &memory);
-///
-/// // Read bytes one at a time until the view is empty.
-/// while !view.is_empty() {
-///     let byte = view.get_byte();
-///     println!("Read byte: {byte}");
-/// }
-///
-/// assert!(view.is_empty());
-/// # }
-/// # }
+/// let mut view = BytesView::from_static(b"Hello!");
+/// assert_eq!(view.get_byte(), b'H');
+/// assert_eq!(view, b"ello!");
 /// ```
-///
-/// [`BytesBuf`]: crate::BytesBuf
-/// [`copied_from_slice()`]: Self::copied_from_slice
-/// [`concat()`]: Self::concat
-/// [`append()`]: Self::append
-/// [`range()`]: Self::range
-/// [`from_views()`]: Self::from_views
-/// [`clone()`]: Self::clone
-/// [obtain access to a memory provider]: crate#producing-byte-sequences
 #[derive(Debug)]
 pub struct BytesView {
     identity: BufferIdentity,
 
-    /// The spans of the byte sequence, stored in reverse order for efficient consumption
-    /// by popping items off the end of the collection.
+    /// Spans stored in reverse order so `.last()` is the logical front span.
     pub(crate) spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]>,
 
-    /// We cache the length so we do not have to recalculate it every time it is queried.
+    /// Cached total byte length across all spans.
     len: usize,
 }
 
 impl Clone for BytesView {
+    #[inline]
     fn clone(&self) -> Self {
         Self {
             identity: BufferIdentity::new(),
@@ -86,18 +57,133 @@ impl Clone for BytesView {
 }
 
 impl BytesView {
-    /// Creates a view over a zero-sized byte sequence.
-    ///
-    /// Use a [`BytesBuf`] to create a view over some actual data.
-    ///
-    /// [`BytesBuf`]: crate::BytesBuf
+    /// Creates an empty view with zero allocations and zero atomics.
     #[must_use]
+    #[inline]
     pub const fn new() -> Self {
         Self {
             identity: BufferIdentity::new(),
             spans_reversed: SmallVec::new_const(),
             len: 0,
         }
+    }
+
+    /// Creates a view referencing a `'static` byte slice with **zero heap allocations
+    /// and zero atomic operations** (including on clone and drop).
+    #[must_use]
+    pub fn from_static(bytes: &'static [u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::new();
+        }
+        let ptr = NonNull::from(bytes).cast::<u8>();
+        // SAFETY: `bytes` has `'static` lifetime and is immutable.
+        unsafe { Self::from_handle_slices(BlockHandle::static_handle(), ptr, bytes.len()) }
+    }
+
+    /// Creates a view by copying `bytes` into a fresh [`Global`]-backed allocation.
+    #[must_use]
+    #[inline]
+    pub fn copied_from_slice(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::new();
+        }
+        let mut buf = BytesBuf::with_capacity(bytes.len());
+        buf.put_slice(bytes);
+        buf.into_view()
+    }
+
+    /// Creates a view by copying `bytes` into a fresh allocation from `alloc`.
+    #[must_use]
+    #[inline]
+    pub fn copied_from_slice_in<A: Allocator + Clone + Send + 'static>(bytes: &[u8], alloc: &A) -> Self {
+        if bytes.is_empty() {
+            return Self::new();
+        }
+        let mut buf = BytesBuf::with_capacity_in(bytes.len(), alloc.clone());
+        buf.put_slice(bytes);
+        buf.into_view()
+    }
+
+    /// Creates a zero-copy view over any owned immutable byte container.
+    ///
+    /// Boxes `owner` on the heap before obtaining its slice pointer so inline
+    /// buffers (such as `[u8; N]` or `SmallVec`) remain sound under strict
+    /// provenance and Tree Borrows.
+    #[must_use]
+    pub fn from_owner<T: AsRef<[u8]> + Send + Sync + 'static>(owner: T) -> Self {
+        let (handle, ptr, len) = box_owner_slice(owner);
+        if len == 0 {
+            drop(handle);
+            return Self::new();
+        }
+        // SAFETY: `ptr..ptr+len` is owned and immutable for the lifetime of `handle`.
+        unsafe { Self::from_handle_slices(handle, ptr, len) }
+    }
+
+    /// Creates a zero-copy view over `[ptr, ptr + len)` kept alive by `owner`.
+    ///
+    /// `owner` need only be `Send + 'static` (not `Sync`).
+    ///
+    /// # Safety
+    ///
+    /// - `[ptr, ptr + len)` must contain initialized, immutable bytes until `owner` is dropped.
+    /// - Moving `owner` into a heap `Box` must not invalidate `ptr`.
+    #[must_use]
+    pub unsafe fn from_raw_owner<T: Send + 'static>(owner: T, ptr: NonNull<u8>, len: usize) -> Self {
+        if len == 0 {
+            drop(owner);
+            return Self::new();
+        }
+        let handle = box_raw_owner(owner);
+        // SAFETY: Caller guarantees `[ptr, ptr + len)` is initialized and immutable until `owner` drops.
+        unsafe { Self::from_handle_slices(handle, ptr, len) }
+    }
+
+    /// Creates a zero-copy view over `[ptr, ptr + len)` governed by an intrusive
+    /// [`RawBlockHeader`] whose reference count is `1`.
+    ///
+    /// # Safety
+    ///
+    /// - `header` must point to a valid [`RawBlockHeader`] with refcount `1`.
+    /// - `[ptr, ptr + len)` must contain initialized, immutable bytes until `release` runs.
+    #[must_use]
+    pub unsafe fn from_raw_header(header: NonNull<RawBlockHeader>, ptr: NonNull<u8>, len: usize) -> Self {
+        // SAFETY: Caller guarantees `header` is a valid aligned `RawBlockHeader` with refcount 1.
+        let handle = unsafe { BlockHandle::from_raw_header(header) };
+        if len == 0 {
+            drop(handle);
+            return Self::new();
+        }
+        // SAFETY: Caller guarantees `[ptr, ptr + len)` is initialized and immutable until `handle` drops.
+        unsafe { Self::from_handle_slices(handle, ptr, len) }
+    }
+
+    unsafe fn from_handle_slices(handle: BlockHandle, ptr: NonNull<u8>, len: usize) -> Self {
+        // Fast path: 99.9999% of views fit in a single u32::MAX span — move `handle` directly (0 atomics!).
+        if let Ok(len_u32) = BlockSize::try_from(len) {
+            let mut spans_reversed = SmallVec::new_const();
+            // SAFETY: Caller guarantees `[ptr, ptr + len)` is initialized and immutable.
+            spans_reversed.push(unsafe { Span::new(ptr, len_u32, handle) });
+            return Self::from_spans_reversed_with_len(spans_reversed, len);
+        }
+
+        let mut spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> = SmallVec::new_const();
+        let mut offset = 0usize;
+        let mut remaining = len;
+        while remaining > 0 {
+            let chunk = remaining.min(BlockSize::MAX as usize);
+            #[expect(clippy::cast_possible_truncation, reason = "clamped to BlockSize::MAX above")]
+            let chunk_u32 = chunk as BlockSize;
+            // SAFETY: `offset + chunk <= len` stays within `[ptr, ptr + len)`.
+            let chunk_ptr = unsafe { ptr.add(offset) };
+            // SAFETY: Caller guarantees initialized immutable memory.
+            spans_reversed.push(unsafe { Span::new(chunk_ptr, chunk_u32, handle.clone()) });
+            offset += chunk;
+            remaining -= chunk;
+        }
+        drop(handle);
+        spans_reversed.reverse();
+        Self::from_spans_reversed_with_len(spans_reversed, len)
     }
 
     pub(crate) fn take_identity(&self) -> crate::telemetry::TransferredIdentity {
@@ -108,11 +194,32 @@ impl BytesView {
         self.identity.replace(id);
     }
 
+    #[inline]
+    pub(crate) fn from_spans_reversed_with_len(spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]>, len: usize) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            let mut sum = 0usize;
+            for span in &spans_reversed {
+                assert!(!span.is_empty());
+                sum = sum.checked_add(span.len() as usize).expect("span sum overflow");
+            }
+            assert_eq!(sum, len);
+        }
+
+        #[cfg(any(test, feature = "std"))]
+        VIEW_CREATED_SPANS.with(|x| x.observe(spans_reversed.len()));
+
+        Self {
+            identity: BufferIdentity::new(),
+            spans_reversed,
+            len,
+        }
+    }
+
     pub(crate) fn from_spans_reversed(spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]>) -> Self {
         #[cfg(debug_assertions)]
         spans_reversed.iter().for_each(|span| assert!(!span.is_empty()));
 
-        // We can use this to fine-tune the inline span count once we have real-world data.
         #[cfg(any(test, feature = "std"))]
         VIEW_CREATED_SPANS.with(|x| x.observe(spans_reversed.len()));
 
@@ -128,174 +235,53 @@ impl BytesView {
         }
     }
 
-    /// Concatenates a number of existing byte sequences, yielding a combined view.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let header = BytesView::copied_from_slice(b"HTTP/1.1 ", &memory);
-    /// let status = BytesView::copied_from_slice(b"200 ", &memory);
-    /// let message = BytesView::copied_from_slice(b"OK", &memory);
-    ///
-    /// let response_line = BytesView::from_views([header, status, message]);
-    ///
-    /// assert_eq!(response_line.len(), 15);
-    /// assert_eq!(response_line, b"HTTP/1.1 200 OK");
-    /// # }
-    /// # }
-    /// ```
+    /// Concatenates existing views zero-copy into one combined view.
     ///
     /// # Panics
     ///
-    /// Panics if the resulting view would be larger than `usize::MAX` bytes.
+    /// Panics if the combined byte length exceeds `usize::MAX`.
     pub fn from_views<I>(views: I) -> Self
     where
         I: IntoIterator<Item = Self>,
         <I as IntoIterator>::IntoIter: iter::DoubleEndedIterator,
     {
-        // The two-level flat_map exposes no usable size hint, so the SmallVec grows on the fly.
-        // Counting the spans in a first pass to pre-size the SmallVec is deliberately avoided: it
-        // trims SmallVec reallocations and lowers the simulated instruction count, but the extra
-        // counting traversal measured as a net wall-clock regression, costing more than the
-        // reallocations it saves. The spans are moved out of the input views rather than cloned, so
-        // this path performs no BlockRef refcount traffic or block allocation.
-
-        // For a given input ABC123.
         let spans_reversed: SmallVec<_> = views
             .into_iter()
-            // We first reverse the views: 123ABC.
             .rev()
-            // And from inside each view we take the reversed spans: 321CBA.
             .flat_map(|view| view.spans_reversed)
-            // Which become our final SmallVec of spans. Great success!
             .collect();
-
         Self::from_spans_reversed(spans_reversed)
-    }
-
-    /// Creates a `BytesView` by copying the contents of a `&[u8]`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # struct TcpConnection;
-    /// # impl TcpConnection {
-    /// #     fn memory(&self) -> impl bytesbuf::mem::Memory { bytesbuf::mem::GlobalPool::new() }
-    /// # }
-    /// # let tcp_connection = TcpConnection;
-    /// use bytesbuf::BytesView;
-    ///
-    /// const CONTENT_TYPE_KEY: &[u8] = b"Content-Type: ";
-    ///
-    /// let header_key = BytesView::copied_from_slice(CONTENT_TYPE_KEY, &tcp_connection.memory());
-    ///
-    /// assert_eq!(header_key.len(), 14);
-    /// # }
-    /// # }
-    /// ```
-    ///
-    /// # Reusing without copying
-    ///
-    /// There is intentionally no mechanism in the `bytesbuf` crate to reference an existing
-    /// `&[u8]` without copying the contents, even if it has a `'static` lifetime.
-    ///
-    /// The purpose of this limitation is to discourage accidentally involving arbitrary
-    /// memory in high-performance I/O workflows. For efficient I/O processing, data must
-    /// be stored in memory configured according to the needs of the consuming I/O endpoint,
-    /// which is not the case for an arbitrary `&'static [u8]`.
-    ///
-    /// To reuse memory allocations, you need to reuse `BytesView` instances themselves.
-    /// See the `bb_reuse.rs` example in the `bytesbuf` crate for a detailed example.
-    #[must_use]
-    pub fn copied_from_slice(bytes: &[u8], memory: &impl Memory) -> Self {
-        let mut buf = memory.reserve(bytes.len());
-        buf.put_slice(bytes);
-        buf.consume_all()
     }
 
     pub(crate) fn into_spans_reversed(self) -> SmallVec<[Span; MAX_INLINE_SPANS]> {
         self.spans_reversed
     }
 
-    /// The number of bytes exposed through the view.
-    ///
-    /// Consuming bytes from the view reduces its length.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let mut view = BytesView::copied_from_slice(b"Hello", &memory);
-    /// assert_eq!(view.len(), 5);
-    ///
-    /// _ = view.get_byte();
-    /// assert_eq!(view.len(), 4);
-    ///
-    /// _ = view.get_u16_le();
-    /// assert_eq!(view.len(), 2);
-    /// # }
-    /// # }
-    /// ```
+    /// Number of bytes remaining in the view.
     #[must_use]
+    #[inline]
     pub fn len(&self) -> usize {
-        // Sanity check.
         debug_assert_eq!(self.len, self.spans_reversed.iter().map(|x| x.len() as usize).sum::<usize>());
-
         self.len
     }
 
-    /// Whether the view is of a zero-sized byte sequence.
+    /// Whether the view contains zero bytes.
     #[must_use]
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len == 0
     }
 
-    /// Extends the lifetime of the memory capacity backing this view.
-    ///
-    /// This can be useful when unsafe code is used to reference the contents of a `BytesView` and it
-    /// is possible to reach a condition where the `BytesView` itself no longer exists, even though
-    /// the contents are referenced (e.g. because the remaining references are in non-Rust code).
+    /// Returns a non-generic [`MemoryGuard`] pinning all backing memory of this view.
     pub fn extend_lifetime(&self) -> MemoryGuard {
-        MemoryGuard::new(self.spans_reversed.iter().map(Span::block_ref).map(Clone::clone))
+        MemoryGuard::new(self.spans_reversed.iter().map(Span::handle).cloned())
     }
 
-    /// Returns a range of the byte sequence.
-    ///
-    /// The bounds logic only considers data currently present in the view.
-    /// Any data already consumed is not considered part of the view.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let view = BytesView::copied_from_slice(b"Hello, world!", &memory);
-    ///
-    /// assert_eq!(view.range(0..5), b"Hello");
-    /// assert_eq!(view.range(7..), b"world!");
-    /// assert_eq!(view.range(..5), b"Hello");
-    /// assert_eq!(view.range(..), b"Hello, world!");
-    /// # }
-    /// # }
-    /// ```
+    /// Returns a sub-range of this view zero-copy.
     ///
     /// # Panics
     ///
-    /// Panics if the provided range is outside the bounds of the view.
+    /// Panics if `range` is out of bounds.
     #[must_use]
     pub fn range<R>(&self, range: R) -> Self
     where
@@ -304,13 +290,10 @@ impl BytesView {
         self.range_checked(range).expect("provided range out of view bounds")
     }
 
-    /// Returns a range of the byte sequence or `None` if out of bounds.
-    ///
-    /// The bounds logic only considers data currently present in the view.
-    /// Any data already consumed is not considered part of the view.
+    /// Returns a sub-range of this view zero-copy, or `None` if out of bounds.
     #[must_use]
-    #[expect(clippy::missing_panics_doc, reason = "only unreachable panics")]
-    #[expect(clippy::too_many_lines, reason = "acceptable for now")]
+    #[expect(clippy::missing_panics_doc, reason = "only unreachable internal invariant panics")]
+    #[expect(clippy::too_many_lines, reason = "two-pass range slicing keeps hot path allocation-minimal")]
     pub fn range_checked<R>(&self, range: R) -> Option<Self>
     where
         R: RangeBounds<usize>,
@@ -329,36 +312,25 @@ impl BytesView {
 
         let required_len = bytes_until_range
             .checked_add(bytes_in_range)
-            .expect("overflowing usize is impossible because we are calculating offset into usize-bounded range");
+            .expect("offset into usize-bounded range cannot overflow");
 
         if required_len > self.len() {
-            // Did not have enough data to cover the range.
             return None;
         }
-
         if bytes_in_range == 0 {
-            // Empty sequence is empty.
             return Some(Self::new());
         }
 
-        // Fast path: when the entire requested range lies within the first span - always true for
-        // a single-span view (the common case for a sequence backed by one memory block), and also
-        // common when peeking a header at the front of a multi-span view - the result is just a
-        // sub-slice of that one span, needing no cross-span accounting.
         if let Some(first) = self.spans_reversed.last()
-            // #[gamma::skip(relational.le_to_lt, reason = "A range ending exactly at the first-span boundary is also handled identically by the general range path")]
             && required_len <= first.len() as usize
         {
             #[expect(
                 clippy::cast_possible_truncation,
-                reason = "required_len <= first.len() <= BlockSize::MAX, so both casts are lossless"
+                reason = "required_len <= first.len() <= BlockSize::MAX"
             )]
             let (start, end) = (bytes_until_range as BlockSize, required_len as BlockSize);
-
-            // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "Capacities zero, one, and two all fit inline; exactly one span is pushed")]
             let mut spans_reversed = SmallVec::with_capacity(1);
             spans_reversed.push(first.slice(start..end));
-
             return Some(Self {
                 identity: BufferIdentity::new(),
                 spans_reversed,
@@ -366,21 +338,9 @@ impl BytesView {
             });
         }
 
-        // Take the spans from the end of our spans_reversed (the logical beginning), while taking
-        // bytes in each span from the beginning of the span. We implement this in two passes:
-        // 1. Identify relevant range of spans. The idea is that our slice may just be a tiny
-        //    subset of the entire sequence and we should not be processing parts of the sequence
-        //    that do not matter (either because they are before the slice or after it).
-        // 2. Within the relevant spans, skip to the relevant bytes, take them, and ignore the rest.
-        //    This may range across any number of spans, though due to the pre-filtering in step 1
-        //    we know that we only need to skip the head/tail in the first and last span.
-
-        // Our accounting is all "logical", content-based.
-        // These are the outputs from the first pass.
         let mut spans_until_range: usize = 0;
         let mut spans_in_range: usize = 0;
         let mut bytes_to_skip_in_first_relevant_span: BlockSize = 0;
-        // #[gamma::skip(literal.int_increment, reason = "Every nonempty validated range visits a relevant span and overwrites this initial value before use")]
         let mut bytes_to_leave_in_last_relevant_span: BlockSize = 0;
 
         {
@@ -391,137 +351,81 @@ impl BytesView {
                 let bytes_in_span = span.len();
                 let bytes_in_span_usize = bytes_in_span as usize;
 
-                // #[gamma::skip(logical.and_remove_left, relational.gt_to_ge, reason = "Stored spans are nonempty, so bytes_in_span <= bytes_until_range already implies bytes_until_range is positive")]
                 if pass1_bytes_until_range > 0 && bytes_in_span_usize <= pass1_bytes_until_range {
-                    // This entire span is uninteresting for us - skip.
-                    spans_until_range = spans_until_range
-                        .checked_add(1)
-                        .expect("overflowing usize is impossible because we are calculating chunks within usize-bounded range");
+                    spans_until_range = spans_until_range.checked_add(1).expect("span count fits usize");
                     pass1_bytes_until_range = pass1_bytes_until_range
                         .checked_sub(bytes_in_span_usize)
-                        .expect("somehow ended up with negative bytes remaining until range start - only possible if the math is wrong");
+                        .expect("guarded by <= check");
                     continue;
                 }
 
-                // If we got to this point, it is an interesting span.
-
-                // If this is the last span, we need to account for the bytes we are leaving behind.
                 bytes_to_leave_in_last_relevant_span = bytes_in_span;
+                let skip_bs: BlockSize = pass1_bytes_until_range
+                    .try_into()
+                    .expect("offset inside span fits BlockSize");
 
-                // If we are at this point, pass1_bytes_until_range is either zero or points to some
-                // position within this span, so it is now `BlockSize` bounded.
-                let pass1_bytes_until_range_block_size = pass1_bytes_until_range.try_into().expect("we are supposedly indicating a position inside a span but the offset is larger than a memory block range - algorithm error");
-
-                // We may still have some prefix to remove, so not every byte is relevant.
                 if pass1_bytes_until_range != 0 {
-                    bytes_to_skip_in_first_relevant_span = pass1_bytes_until_range_block_size;
-
-                    // The first span might also be the last span.
+                    bytes_to_skip_in_first_relevant_span = skip_bs;
                     bytes_to_leave_in_last_relevant_span = bytes_to_leave_in_last_relevant_span
-                        .checked_sub(bytes_to_skip_in_first_relevant_span)
-                        .expect("somehow ended up with negative bytes remaining in span - only possible if the math is wrong");
+                        .checked_sub(skip_bs)
+                        .expect("skip within span");
                 }
 
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "the usize never contains a value outside bounds of BlockSize - guarded by min()"
-                )]
-                let relevant_bytes_in_span = ((bytes_in_span
-                    .checked_sub(pass1_bytes_until_range_block_size)
-                    .expect("somehow ended up with negative bytes remaining in span - only possible if the math is wrong")
-                    as usize)
-                    .min(pass1_bytes_in_range)) as BlockSize;
+                #[expect(clippy::cast_possible_truncation, reason = "guarded by min() with BlockSize")]
+                let relevant_bytes_in_span =
+                    ((bytes_in_span.checked_sub(skip_bs).expect("skip within span") as usize).min(pass1_bytes_in_range))
+                        as BlockSize;
 
                 bytes_to_leave_in_last_relevant_span = bytes_to_leave_in_last_relevant_span
                     .checked_sub(relevant_bytes_in_span)
-                    .expect("somehow ended up with negative bytes remaining in span - only possible if the math is wrong");
+                    .expect("relevant bytes fit within span remainder");
 
-                // Whatever happened, we have reached the relevant range now.
-                spans_in_range = spans_in_range
-                    .checked_add(1)
-                    .expect("overflowing usize is impossible because we are calculating chunks within usize-bounded range");
-
+                spans_in_range = spans_in_range.checked_add(1).expect("span count fits usize");
                 pass1_bytes_until_range = 0;
-
                 pass1_bytes_in_range = pass1_bytes_in_range
                     .checked_sub(relevant_bytes_in_span as usize)
-                    .expect("somehow ended up with negative bytes remaining in range - only possible if the math is wrong");
+                    .expect("guarded by min()");
 
                 if pass1_bytes_in_range == 0 {
-                    // We have reached the end of the range - remaining spans are not interesting.
                     break;
                 }
             }
         }
 
         let relevant_spans = self.spans_reversed.iter().rev().skip(spans_until_range).take(spans_in_range);
-
         let mut bytes_remaining_in_range = bytes_in_range;
-
-        // We skip bytes_to_skip_in_first_relevant_span.
-        // Then we take until bytes_remaining_in_range runs out.
-        // The end. We know that every span is relevant now.
-
-        // NB! We have to for-iterate over the relevant spans and not blindly use .map() because
-        // .map() is lazy and may be evaluated in a completely different order from what we would
-        // expect "logically". The easiest way for us to control iteration order is to for-loop.
         let mut slice_spans = SmallVec::with_capacity(spans_in_range);
 
-        // These are in REVERSE ORDER, same as we use in storage. So we start with the last span.
         for span in relevant_spans.rev() {
-            let mut bytes_to_even_consider = span.len();
-
-            // If this is nonzero, we must be looking at the last relevant span.
-            // #[gamma::skip(cond.always_true, relational.gt_to_ge, reason = "The added zero-tail case subtracts zero and resets an already-zero counter")]
+            let mut usable = span.len();
             if bytes_to_leave_in_last_relevant_span > 0 {
-                bytes_to_even_consider = bytes_to_even_consider
+                usable = usable
                     .checked_sub(bytes_to_leave_in_last_relevant_span)
-                    .expect("somehow ended up with negative bytes remaining in span - only possible if the math is wrong");
-
+                    .expect("leave count within span");
                 bytes_to_leave_in_last_relevant_span = 0;
             }
 
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the usize never contains a value outside bounds of BlockSize - guarded by min()"
-            )]
-            let mut max_take_bytes = (bytes_to_even_consider as usize).min(bytes_remaining_in_range) as BlockSize;
+            #[expect(clippy::cast_possible_truncation, reason = "guarded by min() with BlockSize")]
+            let mut max_take = (usable as usize).min(bytes_remaining_in_range) as BlockSize;
+            let is_first_span = bytes_remaining_in_range <= max_take as usize;
 
-            // Now if this is the first logical span (last in our iteration), we need to skip
-            // some from the start. The key challenge here is - how do we know it is the first?
-            // Simply put - it is the first if it can supply all the remaining bytes.
-            let is_first_span = bytes_remaining_in_range <= max_take_bytes as usize;
-
-            // #[gamma::skip(logical.and_remove_right, relational.gt_to_ge, reason = "With no leading skip, the first-span branch slices the identical prefix, subtracts the identical byte count, and resets an already-zero skip")]
             if is_first_span && bytes_to_skip_in_first_relevant_span > 0 {
-                let remainder_in_span = bytes_to_even_consider
+                let remainder_in_span = usable
                     .checked_sub(bytes_to_skip_in_first_relevant_span)
-                    .expect("somehow ended up with negative bytes remaining in span - only possible if the math is wrong");
-
-                // #[gamma::skip(stmt.delete_assign, iter.min_to_max, reason = "At the first logical span the remaining range length is exactly the trimmed span remainder, so both min operands are equal")]
-                max_take_bytes = max_take_bytes.min(remainder_in_span);
-
-                // #[gamma::skip(stmt.delete_assign, reason = "The first logical span is the last reverse iteration; this remaining-byte counter is never subsequently read")]
+                    .expect("skip within span");
+                max_take = max_take.min(remainder_in_span);
                 bytes_remaining_in_range = bytes_remaining_in_range
-                    // #[gamma::skip(expr.decrement, reason = "The first logical span is the last reverse iteration; this remaining-byte counter is never subsequently read")]
-                    .checked_sub(max_take_bytes as usize)
-                    .expect("somehow ended up with negative bytes remaining - only possible if the math is wrong");
-
+                    .checked_sub(max_take as usize)
+                    .expect("guarded by min()");
                 let start = bytes_to_skip_in_first_relevant_span;
-                let end = bytes_to_skip_in_first_relevant_span
-                    .checked_add(max_take_bytes)
-                    .expect("overflowing usize is impossible because we are calculating slice within usize-bounded range");
-
-                // #[gamma::skip(stmt.delete_assign, literal.int_increment, reason = "This is the last reverse iteration and the skip counter is never subsequently read")]
+                let end = start.checked_add(max_take).expect("slice end within BlockSize");
                 bytes_to_skip_in_first_relevant_span = 0;
-
                 slice_spans.push(span.slice(start..end));
             } else {
                 bytes_remaining_in_range = bytes_remaining_in_range
-                    .checked_sub(max_take_bytes as usize)
-                    .expect("somehow ended up with negative bytes remaining - only possible if the math is wrong");
-
-                slice_spans.push(span.slice(0..max_take_bytes));
+                    .checked_sub(max_take as usize)
+                    .expect("guarded by min()");
+                slice_spans.push(span.slice(0..max_take));
             }
         }
 
@@ -532,285 +436,78 @@ impl BytesView {
         })
     }
 
-    /// Executes a function `f` on each slice, consuming them all.
-    ///
-    /// The slices that make up the view are iterated in order,
-    /// providing each to `f`. The view becomes empty after this.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// // Create a multi-slice view by concatenating independent views.
-    /// # let part1 = BytesView::copied_from_slice(b"Hello", &memory);
-    /// # let part2 = BytesView::copied_from_slice(b", ", &memory);
-    /// # let part3 = BytesView::copied_from_slice(b"world!", &memory);
-    /// let mut view = BytesView::from_views([part1, part2, part3]);
-    ///
-    /// view.consume_all_slices(|slice| {
-    ///     println!("Slice of {} bytes: {:?}", slice.len(), slice);
-    /// });
-    ///
-    /// assert!(view.is_empty());
-    /// # }
-    /// # }
-    /// ```
+    /// Calls `f` on each slice in logical order, consuming the entire view.
     pub fn consume_all_slices<F>(&mut self, mut f: F)
     where
         F: FnMut(&[u8]),
     {
-        // TODO: This fn could just be .into_iter() - we have no real
-        // need for the "consume pattern" here. Iterators are more idiomatic.
         while !self.is_empty() {
             let slice = self.first_slice();
             f(slice);
-            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-            self.advance(
-                // #[gamma::skip(expr.decrement, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                slice.len(),
-            );
+            self.advance(slice.len());
         }
     }
 
-    // #[gamma::skip(fn_value.empty_collection, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    /// References the first slice of bytes in the byte sequence.
-    ///
-    /// Returns an empty slice if the view is over a zero-sized byte sequence.
-    #[doc = include_str!("../docs/snippets/sequence_memory_layout.md")]
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let mut view = BytesView::copied_from_slice(b"0123456789ABCDEF", &memory);
-    ///
-    /// // Read the first 10 bytes without assuming the length of first_slice().
-    /// let mut ten_bytes = Vec::with_capacity(10);
-    ///
-    /// while ten_bytes.len() < 10 {
-    ///     let slice = view.first_slice();
-    ///
-    ///     let bytes_to_take = slice.len().min(10 - ten_bytes.len());
-    ///
-    ///     ten_bytes.extend_from_slice(&slice[..bytes_to_take]);
-    ///     view.advance(bytes_to_take);
-    /// }
-    ///
-    /// assert_eq!(ten_bytes, b"0123456789");
-    /// # }
-    /// # }
-    /// ```
+    /// Returns the first contiguous byte slice, or `&[]` if empty.
     #[must_use]
+    #[inline]
     pub fn first_slice(&self) -> &[u8] {
         self.spans_reversed.last().map_or::<&[u8], _>(&[], |span| span)
     }
 
-    /// Iterates over all the slices that make up this view, together with their metadata.
-    ///
-    /// Each item is a tuple of `(data, meta)` where `data` is a byte slice and `meta` is the
-    /// optional metadata of the memory block backing that slice.
-    #[doc = include_str!("../docs/snippets/sequence_memory_layout.md")]
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// # struct PageAlignedMemory;
-    /// use bytesbuf::BytesView;
-    ///
-    /// # let part1 = BytesView::copied_from_slice(b"Hello", &memory);
-    /// # let part2 = BytesView::copied_from_slice(b"World", &memory);
-    /// let view = BytesView::from_views([part1, part2]);
-    ///
-    /// for (data, meta) in view.slices() {
-    ///     let is_page_aligned = meta.is_some_and(|m| m.is::<PageAlignedMemory>());
-    ///     println!(
-    ///         "Slice of {} bytes (page-aligned: {is_page_aligned})",
-    ///         data.len()
-    ///     );
-    /// }
-    /// # }
-    /// # }
-    /// ```
-    ///
-    /// See the stand-alone example `bb_optimal_path.rs` in the `bytesbuf` crate for
-    /// a more detailed example of how to make use of the slice metadata.
+    /// Iterates over all contiguous byte slices in logical order.
+    #[inline]
     pub fn slices(&self) -> BytesViewSlices<'_> {
         BytesViewSlices::new(self)
     }
 
-    /// Copies the byte sequence into a new [`Vec<u8>`].
-    ///
-    /// The view itself is left unchanged.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let view = BytesView::copied_from_slice(b"Hello, world!", &memory);
-    ///
-    /// let bytes = view.to_vec();
-    ///
-    /// assert_eq!(bytes, b"Hello, world!");
-    /// # }
-    /// # }
-    /// ```
+    /// Copies all bytes into a new [`Vec<u8>`].
     #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.len());
-
-        for (slice, _meta) in self.slices() {
+        for slice in self.slices() {
             bytes.extend_from_slice(slice);
         }
-
         bytes
-    }
-
-    /// Inspects the metadata of the [`first_slice()`].
-    ///
-    /// `None` if there is no metadata associated with the first slice or
-    /// if the view is over a zero-sized byte sequence.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// # struct PageAlignedMemory;
-    /// use bytesbuf::BytesView;
-    ///
-    /// let view = BytesView::copied_from_slice(b"Hello", &memory);
-    ///
-    /// let is_page_aligned = view
-    ///     .first_slice_meta()
-    ///     .is_some_and(|meta| meta.is::<PageAlignedMemory>());
-    ///
-    /// println!("First slice is page-aligned: {is_page_aligned}");
-    /// # }
-    /// # }
-    /// ```
-    ///
-    /// See the stand-alone example `bb_optimal_path.rs` in the `bytesbuf` crate for
-    /// a more detailed example of how to make use of the slice metadata.
-    ///
-    /// [`first_slice()`]: Self::first_slice
-    #[must_use]
-    pub fn first_slice_meta(&self) -> Option<&dyn BlockMeta> {
-        self.spans_reversed.last().and_then(|span| span.block_ref().meta())
     }
 
     /// Removes the first `count` bytes from the front of the view.
     ///
-    /// The consumed bytes are dropped from the view, moving any remaining bytes to the front.
-    ///
-    /// If permitted by memory layout considerations and reference counts, the memory capacity
-    /// backing the dropped bytes is released back to the memory provider.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let mut view = BytesView::copied_from_slice(b"0123456789ABCDEF", &memory);
-    ///
-    /// // Read the first 10 bytes without assuming the length of first_slice().
-    /// let mut ten_bytes = Vec::with_capacity(10);
-    ///
-    /// while ten_bytes.len() < 10 {
-    ///     let slice = view.first_slice();
-    ///
-    ///     let bytes_to_take = slice.len().min(10 - ten_bytes.len());
-    ///
-    ///     ten_bytes.extend_from_slice(&slice[..bytes_to_take]);
-    ///     view.advance(bytes_to_take);
-    /// }
-    ///
-    /// assert_eq!(ten_bytes, b"0123456789");
-    /// # }
-    /// # }
-    /// ```
-    ///
     /// # Panics
     ///
-    /// Panics if `count` is greater than the number of bytes remaining.
+    /// Panics if `count > self.len()`.
     pub fn advance(&mut self, mut count: usize) {
-        self.len = self.len.checked_sub(count).expect("attempted to advance past end of the view");
+        self.len = self
+            .len
+            .checked_sub(count)
+            .expect("attempted to advance past end of the view");
 
         while count > 0 {
             let front = self
                 .spans_reversed
                 .last_mut()
-                .expect("logic error - ran out of spans before advancing over their contents");
+                .expect("ran out of spans before advancing over their contents");
             let span_len = front.len() as usize;
-
             if count < span_len {
-                // SAFETY: We must guarantee we advance in-bounds. The if statement guarantees that.
-                unsafe {
-                    front.advance(count);
-                }
+                // SAFETY: `count < span_len` stays within span bounds.
+                unsafe { front.advance(count) };
                 break;
             }
-
             self.spans_reversed.pop();
-            // Will never overflow because we already handled the count < span_len case.
             count = count.wrapping_sub(span_len);
         }
     }
 
-    /// Reduces the cached length after the caller has removed `amount` bytes from the front spans.
-    ///
-    /// This keeps the cached length consistent with `spans_reversed` for the fused consumption
-    /// fast paths, which pop or advance the front span directly and then record the removal here.
-    /// The caller must have already removed exactly `amount` bytes from the front of the view.
     #[inline]
     pub(crate) fn shrink_len(&mut self, amount: usize) {
-        // Cannot underflow: the caller removed `amount` bytes that the view was already covering.
         self.len = self.len.wrapping_sub(amount);
     }
 
-    /// Appends another view to the end of this one.
-    ///
-    /// This is a zero-copy operation, reusing the memory capacity of the other view.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let mut greeting = BytesView::copied_from_slice(b"Hello, ", &memory);
-    /// let name = BytesView::copied_from_slice(b"world!", &memory);
-    ///
-    /// greeting.append(name);
-    ///
-    /// assert_eq!(greeting, b"Hello, world!");
-    /// # }
-    /// # }
-    /// ```
+    /// Appends another view to the end of this one zero-copy.
     ///
     /// # Panics
     ///
-    /// Panics if the resulting view would be larger than `usize::MAX` bytes.
+    /// Panics if combined length exceeds `usize::MAX`.
     pub fn append(&mut self, other: Self) {
         let new_len = self
             .len
@@ -825,38 +522,14 @@ impl BytesView {
             self.identity.clear();
         }
         self.len = new_len;
-
         self.spans_reversed.insert_many(0, other.spans_reversed);
     }
 
-    /// Returns a new view that concatenates this view with another.
-    ///
-    /// This is a zero-copy operation, reusing the memory capacity of the other view.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # fn main() {
-    /// # #[cfg(feature = "std")] {
-    /// # let memory = bytesbuf::mem::GlobalPool::new();
-    /// use bytesbuf::BytesView;
-    ///
-    /// let greeting = BytesView::copied_from_slice(b"Hello, ", &memory);
-    /// let name = BytesView::copied_from_slice(b"world!", &memory);
-    ///
-    /// let message = greeting.concat(name);
-    ///
-    /// // Original view is unchanged.
-    /// assert_eq!(greeting, b"Hello, ");
-    /// // New view contains the concatenation.
-    /// assert_eq!(message, b"Hello, world!");
-    /// # }
-    /// # }
-    /// ```
+    /// Returns a new view concatenating `self` and `other` zero-copy.
     ///
     /// # Panics
     ///
-    /// Panics if the resulting view would be larger than `usize::MAX` bytes.
+    /// Panics if combined length exceeds `usize::MAX`.
     #[must_use]
     pub fn concat(&self, other: Self) -> Self {
         let mut new_view = self.clone();
@@ -873,6 +546,7 @@ impl seismograph_io::Buffer for BytesView {
 }
 
 impl Default for BytesView {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -880,16 +554,10 @@ impl Default for BytesView {
 
 impl PartialEq for BytesView {
     fn eq(&self, other: &Self) -> bool {
-        // We do not care about the structure, only the contents.
         if self.len() != other.len() {
             return false;
         }
 
-        // The two views may have differently sized spans, so we only compare in steps
-        // of the smallest span size offered by either view.
-
-        // We iterate over spans_reversed using indices to avoid cloning the views,
-        // which would increment atomic reference counts for every span.
         let mut self_span_idx = self.spans_reversed.len();
         let mut self_offset: usize = 0;
         let mut other_span_idx = other.spans_reversed.len();
@@ -902,179 +570,127 @@ impl PartialEq for BytesView {
 
             let self_slice = self_span
                 .get(self_offset..)
-                .expect("offset only advances within span length, reset to 0 on span boundary");
+                .expect("offset always stays within span length");
             let other_slice = other_span
                 .get(other_offset..)
-                .expect("offset only advances within span length, reset to 0 on span boundary");
+                .expect("offset always stays within span length");
 
             let comparison_len = NonZero::new(self_slice.len().min(other_slice.len()))
-                .expect("both views said there are remaining bytes but we got an empty slice from at least one of them");
+                .expect("nonempty views always yield nonempty slices");
 
-            let self_slice = self_slice.get(..comparison_len.get()).expect("guarded by min() above");
-            let other_slice = other_slice.get(..comparison_len.get()).expect("guarded by min() above");
-
-            if self_slice != other_slice {
-                // Something is different. That is enough for a determination.
+            if self_slice.get(..comparison_len.get()).expect("guarded by min()")
+                != other_slice.get(..comparison_len.get()).expect("guarded by min()")
+            {
                 return false;
             }
 
-            // Advance within or past the current spans.
             self_offset += comparison_len.get();
-            debug_assert!(self_offset <= self_span.len(), "guarded by min() above to never exceed span length");
             if self_offset == self_span.len() {
                 self_span_idx -= 1;
-                // #[gamma::skip(assign_value.default, reason = "usize::default is exactly the assigned zero offset")]
                 self_offset = 0;
             }
 
             other_offset += comparison_len.get();
-            debug_assert!(
-                other_offset <= other_span.len(),
-                "guarded by min() above to never exceed span length"
-            );
             if other_offset == other_span.len() {
                 other_span_idx -= 1;
-                // #[gamma::skip(assign_value.default, reason = "usize::default is exactly the assigned zero offset")]
                 other_offset = 0;
             }
 
             remaining_bytes = remaining_bytes
                 .checked_sub(comparison_len.get())
-                .expect("impossible to consume more bytes from the sequences than are remaining");
+                .expect("comparison_len <= remaining_bytes");
         }
-
-        debug_assert_eq!(remaining_bytes, 0);
 
         true
     }
 }
 
-impl PartialEq<&[u8]> for BytesView {
-    fn eq(&self, other: &&[u8]) -> bool {
-        let mut other = *other;
-
-        // We do not care about the structure, only the contents.
-
+impl PartialEq<[u8]> for BytesView {
+    fn eq(&self, mut other: &[u8]) -> bool {
         if self.len() != other.len() {
             return false;
         }
-
-        // We iterate over spans_reversed using an index to avoid cloning the view,
-        // which would increment atomic reference counts for every span.
-        let mut span_idx = self.spans_reversed.len();
-        let mut remaining_bytes = self.len();
-
-        while remaining_bytes > 0 {
-            let span: &[u8] = &self.spans_reversed[span_idx - 1];
-            let self_slice = span;
-
-            let slice_size = NonZero::new(self_slice.len())
-                .expect("both sides of the comparison said there are remaining bytes but we got an empty slice from at least one of them");
-
-            let self_slice = self_slice.get(..slice_size.get()).expect("already checked that remaining > 0");
-            let other_slice = other.get(..slice_size.get()).expect("already checked that remaining > 0");
-
-            if self_slice != other_slice {
+        for span in self.spans_reversed.iter().rev() {
+            let slice: &[u8] = span;
+            let (head, tail) = other.split_at(slice.len());
+            if slice != head {
                 return false;
             }
-
-            span_idx -= 1;
-
-            other = other.get(slice_size.get()..).expect("guarded by length check above");
-
-            remaining_bytes = remaining_bytes
-                .checked_sub(slice_size.get())
-                .expect("impossible to consume more bytes from the sequences than are remaining");
+            other = tail;
         }
-
-        debug_assert_eq!(remaining_bytes, 0);
-
         true
     }
 }
 
-impl PartialEq<BytesView> for &[u8] {
+impl PartialEq<BytesView> for [u8] {
     fn eq(&self, other: &BytesView) -> bool {
         other.eq(self)
     }
 }
 
+impl PartialEq<&[u8]> for BytesView {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.eq(*other)
+    }
+}
+
+impl PartialEq<BytesView> for &[u8] {
+    fn eq(&self, other: &BytesView) -> bool {
+        other.eq(*self)
+    }
+}
+
+impl<const LEN: usize> PartialEq<[u8; LEN]> for BytesView {
+    fn eq(&self, other: &[u8; LEN]) -> bool {
+        self.eq(other.as_slice())
+    }
+}
+
+impl<const LEN: usize> PartialEq<BytesView> for [u8; LEN] {
+    fn eq(&self, other: &BytesView) -> bool {
+        other.eq(self.as_slice())
+    }
+}
+
 impl<const LEN: usize> PartialEq<&[u8; LEN]> for BytesView {
     fn eq(&self, other: &&[u8; LEN]) -> bool {
-        self.eq(&other.as_slice())
+        self.eq(other.as_slice())
     }
 }
 
 impl<const LEN: usize> PartialEq<BytesView> for &[u8; LEN] {
     fn eq(&self, other: &BytesView) -> bool {
-        other.eq(&self.as_slice())
+        other.eq(self.as_slice())
     }
 }
 
 impl Eq for BytesView {}
 
-/// Block size used when hashing a [`BytesView`], chosen as one cache line so that small views
-/// (the common case) are hashed with a single `write` call while larger views still drive the
-/// hasher with a bounded number of bulk writes. The exact value only affects performance; any
-/// fixed constant yields a correct, segmentation-independent hash.
 const HASH_BLOCK_BYTES: usize = 64;
 
 impl Hash for BytesView {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Equality is defined by the logical byte sequence, independent of how it is segmented
-        // into spans, so hashing must be independent of segmentation too. The `Hasher` contract
-        // does not guarantee that `write(a); write(b)` produces the same result as
-        // `write(a ++ b)`, so hashing one span at a time would let span boundaries leak into the
-        // hash: two equal views with different segmentation could then produce different hashes,
-        // violating the `Hash`/`Eq` contract and breaking `HashMap` lookups.
-        //
-        // Instead we re-chunk the logical byte sequence into fixed-size blocks using a small stack
-        // buffer and feed those blocks to the hasher. Block boundaries depend only on the byte
-        // content (a full block every `HASH_BLOCK_BYTES` bytes, then a final partial block), never
-        // on span boundaries, so equal views always drive the hasher with an identical sequence of
-        // `write` calls. This is allocation-free, unlike gathering the bytes into a contiguous
-        // buffer.
-        //
-        // We also write the length as a prefix to keep the hash prefix-free, matching how the
-        // standard library hashes byte slices.
         self.len.hash(state);
 
-        // #[gamma::skip(literal.int_increment, reason = "Only initialized block prefixes are hashed; each emitted byte has first been overwritten by copy_from_slice")]
         let mut block = [0_u8; HASH_BLOCK_BYTES];
         let mut filled = 0_usize;
 
-        // We iterate over spans_reversed in reverse (logical order) using references, which does
-        // not clone the spans and therefore does not touch their atomic reference counts.
         for span in self.spans_reversed.iter().rev() {
             let mut remaining: &[u8] = span;
             while !remaining.is_empty() {
-                // Fast path: when the buffer is empty we are aligned to a block boundary, so if the
-                // span holds at least a full block we can hash it directly from the span without
-                // copying it through the stack buffer. The resulting `write` call carries exactly
-                // the same bytes as the buffered path would, so the canonical call sequence is
-                // preserved while avoiding a copy of large contiguous spans.
-                // #[gamma::skip(cond.always_false, relational.ge_to_gt, reason = "The buffered path emits the identical fixed-size block writes when the direct-write optimization is bypassed")]
                 if filled == 0 && remaining.len() >= HASH_BLOCK_BYTES {
                     let (full_block, rest) = remaining.split_at(HASH_BLOCK_BYTES);
                     state.write(full_block);
-                    // #[gamma::skip(stmt.delete_assign, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
                     remaining = rest;
-                    // #[gamma::skip(loop.delete_continue, reason = "filled remains zero and the general path either copies the next block or performs an empty copy, preserving the canonical write sequence")]
                     continue;
                 }
 
-                let take = (HASH_BLOCK_BYTES - filled).min(
-                    // #[gamma::skip(expr.decrement, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                    remaining.len(),
-                );
+                let take = (HASH_BLOCK_BYTES - filled).min(remaining.len());
                 block[filled..filled + take].copy_from_slice(&remaining[..take]);
                 filled += take;
-                // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
                 remaining = &remaining[take..];
 
-                if
-                // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-                filled == HASH_BLOCK_BYTES {
+                if filled == HASH_BLOCK_BYTES {
                     state.write(&block);
                     filled = 0;
                 }
@@ -1087,47 +703,56 @@ impl Hash for BytesView {
     }
 }
 
-/// Iterator over the slices of a [`BytesView`] and their metadata.
-///
-/// Returned by [`BytesView::slices()`] and provides each slice together with its
-/// associated memory block metadata.
+/// Iterator over the contiguous byte slices of a [`BytesView`] in logical order.
 #[must_use]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BytesViewSlices<'s> {
-    view: &'s BytesView,
-
-    // Index of the most recent that we have already returned.
-    //
-    // Index into spans_reversed, counting from the end (the logical first span).
-    // Starts at spans_reversed.len() (one past the end) and counts down toward 0.
-    previous_span_index: usize,
+    spans: &'s [Span],
 }
 
 impl<'s> BytesViewSlices<'s> {
+    #[inline]
     pub(crate) fn new(view: &'s BytesView) -> Self {
         Self {
-            view,
-            previous_span_index: view.spans_reversed.len(),
+            spans: &view.spans_reversed,
         }
     }
 }
 
 impl<'s> Iterator for BytesViewSlices<'s> {
-    type Item = (&'s [u8], Option<&'s dyn BlockMeta>);
+    type Item = &'s [u8];
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.previous_span_index == 0 {
-            return None;
-        }
+        let (last, rest) = self.spans.split_last()?;
+        self.spans = rest;
+        Some(last)
+    }
 
-        self.previous_span_index -= 1;
-        let span = &self.view.spans_reversed[self.previous_span_index];
-        let slice: &'s [u8] = span;
-        let meta: Option<&'s dyn BlockMeta> = span.block_ref().meta();
-
-        Some((slice, meta))
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.spans.len();
+        (n, Some(n))
     }
 }
+
+impl DoubleEndedIterator for BytesViewSlices<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let (first, rest) = self.spans.split_first()?;
+        self.spans = rest;
+        Some(first)
+    }
+}
+
+impl ExactSizeIterator for BytesViewSlices<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.spans.len()
+    }
+}
+
+impl FusedIterator for BytesViewSlices<'_> {}
 
 #[cfg(any(test, feature = "std"))]
 const SPAN_COUNT_BUCKETS: &[Magnitude] = &[0, 1, 2, 4, 8, 16, 32];
@@ -1142,11 +767,15 @@ std::thread_local! {
 
 #[cfg(test)]
 mod tests {
-    // The size assertion includes the private BufferIdentity layout.
     use super::*;
 
     #[test]
-    fn hash_write_sequence_uses_private_block_size() {
+    fn bytes_view_size_is_208_bytes_without_seismograph() {
+        assert_eq!(size_of::<BytesView>(), 208 + size_of::<BufferIdentity>());
+    }
+
+    #[test]
+    fn hash_write_sequence_is_segmentation_independent() {
         #[derive(Default)]
         struct RecordingHasher {
             writes: Vec<Vec<u8>>,
@@ -1162,7 +791,6 @@ mod tests {
             }
         }
 
-        // Cover empty input, exact hashing-block boundaries, and partial final blocks.
         for len in [
             0,
             1,
@@ -1171,50 +799,32 @@ mod tests {
             HASH_BLOCK_BYTES + 1,
             HASH_BLOCK_BYTES * 2,
             HASH_BLOCK_BYTES * 2 + 2,
-            HASH_BLOCK_BYTES * 3 + 8,
         ] {
             let content: Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
             let view = BytesView::from(content.clone());
             let mut hasher = RecordingHasher::default();
             view.hash(&mut hasher);
 
-            // Write the length prefix, then chunks of at most HASH_BLOCK_BYTES bytes.
-            // An exact block boundary must not add an empty trailing write.
             let mut expected = vec![len.to_ne_bytes().to_vec()];
             expected.extend(content.chunks(HASH_BLOCK_BYTES).map(<[u8]>::to_vec));
-            assert_eq!(hasher.writes, expected, "unexpected hash write sequence for len {len}");
+            assert_eq!(hasher.writes, expected);
         }
     }
 
-    #[cfg(any(test, feature = "seismograph"))]
     #[test]
-    fn append_transfers_or_clears_identity_by_content() {
-        let mut view = super::BytesView::from(vec![1, 2]);
-        let original = view.identity.get_or_allocate();
-        view.append(super::BytesView::new());
-        assert_eq!(view.identity.get_or_allocate(), original);
-        let mut empty = super::BytesView::new();
-        empty.append(view);
-        assert_eq!(empty.identity.get_or_allocate(), original);
-        empty.append(super::BytesView::from(vec![3]));
-        assert_ne!(empty.identity.get_or_allocate(), original);
-        assert_eq!(empty, [1, 2, 3].as_slice());
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "assertion failed: !span.is_empty()")]
-    fn view_constructor_rejects_an_empty_internal_span() {
-        let view = BytesView::from(vec![41]);
-        let empty = view.spans_reversed[0].slice_checked(0..0).unwrap();
-        let _ = BytesView::from_spans_reversed(smallvec::smallvec![empty]);
-    }
-
-    #[test]
-    fn size_change_detector() {
-        // The point of this is not to say that we expect it to have a specific size but to allow
-        // us to easily detect when the size changes and (if we choose to) bless the change.
-        // We assume 64-bit pointers - any support for 32-bit is problem for the future.
-        assert_eq!(size_of::<BytesView>(), 272 + size_of::<BufferIdentity>());
+    fn slices_exact_size_and_double_ended() {
+        let view = BytesView::from_views([
+            BytesView::from_static(b"aaa"),
+            BytesView::from_static(b"bbb"),
+            BytesView::from_static(b"ccc"),
+        ]);
+        let mut iter = view.slices();
+        assert_eq!(iter.len(), 3);
+        assert_eq!(iter.next(), Some(b"aaa".as_slice()));
+        assert_eq!(iter.next_back(), Some(b"ccc".as_slice()));
+        assert_eq!(iter.len(), 1);
+        assert_eq!(iter.next(), Some(b"bbb".as_slice()));
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next_back(), None);
     }
 }

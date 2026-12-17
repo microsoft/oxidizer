@@ -47,7 +47,7 @@ fn append_nonempty_view_preserves_prefix_and_span_order() {
     assert_eq!(left.len(), 11);
     assert_eq!(left.to_vec(), b"abcdeFGHIJK");
     assert_eq!(
-        left.slices().map(|(slice, _)| slice.to_vec()).collect::<Vec<_>>(),
+        left.slices().map(<[u8]>::to_vec).collect::<Vec<_>>(),
         [b"ab".to_vec(), b"cd".to_vec(), b"e".to_vec(), b"FGH".to_vec(), b"IJK".to_vec()]
     );
 }
@@ -166,46 +166,21 @@ fn every_range_matches_contiguous_bytes_across_unequal_spans() {
     }
 }
 
-#[cfg(feature = "test-util")]
 #[test]
 fn spare_split_writes_disjoint_tail_bytes() {
-    use std::num::NonZero;
-
-    use bytesbuf::mem::testing::FixedBlockMemory;
-
-    let memory = FixedBlockMemory::new(NonZero::new(11).unwrap());
-    let mut buffer = memory.reserve(33);
-    buffer.put_slice(*b"ABC");
+    let mut buffer = bytesbuf::BytesBuf::with_capacity(64);
+    buffer.put_slice(b"ABC");
+    let total_spare = buffer.remaining_capacity();
     let spare_start = buffer.first_unfilled_slice().as_ptr().addr();
-    let mut tail = buffer.split_off_remaining(25);
+    let split_len = total_spare - 5;
+    let mut tail = buffer.split_off_remaining(split_len);
     assert_eq!((buffer.len(), buffer.remaining_capacity()), (3, 5));
-    assert_eq!((tail.len(), tail.remaining_capacity()), (0, 25));
+    assert_eq!((tail.len(), tail.remaining_capacity()), (0, split_len));
     assert_eq!(tail.first_unfilled_slice().as_ptr().addr(), spare_start + 5);
-    tail.put_byte_repeated(0x71, 25);
-    buffer.put_slice(*b"defgh");
+    tail.put_byte_repeated(0x71, split_len);
+    buffer.put_slice(b"defgh");
     assert_eq!(buffer.peek().to_vec(), b"ABCdefgh");
-    assert_eq!(tail.peek().to_vec(), vec![0x71; 25]);
-}
-
-#[cfg(feature = "test-util")]
-#[test]
-fn spare_split_stops_at_a_large_tail_before_a_smaller_builder() {
-    use std::num::NonZero;
-
-    use bytesbuf::mem::testing::FixedBlockMemory;
-
-    let small = FixedBlockMemory::new(NonZero::new(5).unwrap());
-    let large = FixedBlockMemory::new(NonZero::new(11).unwrap());
-    let mut buffer = small.reserve(5);
-    buffer.reserve(16, &large);
-    assert_eq!(buffer.remaining_capacity(), 16);
-    let mut tail = buffer.split_off_remaining(6);
-    assert_eq!((buffer.remaining_capacity(), tail.remaining_capacity()), (10, 6));
-    buffer.put_slice(*b"abcdefghij");
-    tail.put_slice(*b"UVWXYZ");
-    assert_eq!(buffer.peek().to_vec(), b"abcdefghij");
-    assert_eq!(tail.peek().to_vec(), b"UVWXYZ");
-    assert_eq!((buffer.remaining_capacity(), tail.remaining_capacity()), (0, 0));
+    assert_eq!(tail.peek().to_vec(), vec![0x71; split_len]);
 }
 
 #[cfg(feature = "bytes-compat")]

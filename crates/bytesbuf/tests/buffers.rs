@@ -1,28 +1,277 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Buffer construction, writes, and standard I/O adapters.
+//! Integration tests for `BytesBuf` construction, writing, alignment, custom allocators,
+//! intrusive `RawBlockHeader`, `!Sync` raw owners, and `std::io::Write`.
 
-use core::sync::atomic as sync_fence;
-#[cfg(feature = "std")]
-use std::sync::LazyLock;
+#![cfg(feature = "std")]
 
-use bytesbuf::mem;
-#[cfg(feature = "std")]
-use bytesbuf::mem::GlobalPool;
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::cell::Cell;
+use std::io::Write;
+use std::marker::PhantomData;
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(feature = "std")]
-pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+use bytesbuf::{BytesBuf, BytesView, DynAllocator, RawBlockHeader};
+use static_assertions::assert_impl_all;
 
-// Shared fixture for integration tests and private unit tests.
-#[path = "../src/mem/testing/test_block.rs"]
-mod test_block;
+assert_impl_all!(BytesBuf: Send, Sync);
+assert_impl_all!(BytesBuf<DynAllocator>: Send, Sync);
+assert_impl_all!(DynAllocator: Allocator, Clone, Send, Sync, Default, std::fmt::Debug);
 
-mod test_memory;
+#[derive(Clone, Debug)]
+struct CountingAllocator {
+    allocs: Arc<AtomicUsize>,
+    deallocs: Arc<AtomicUsize>,
+}
 
-mod buffers {
-    mod buf;
-    mod put;
-    #[cfg(feature = "std")]
-    mod writer;
+impl CountingAllocator {
+    fn new() -> Self {
+        Self {
+            allocs: Arc::new(AtomicUsize::new(0)),
+            deallocs: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+// SAFETY: Delegates directly to `Global` while counting allocations and deallocations.
+unsafe impl Allocator for CountingAllocator {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocs.fetch_add(1, Ordering::Relaxed);
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.deallocs.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: Forwarding caller contract to `Global`.
+        unsafe { Global.deallocate(ptr, layout) };
+    }
+}
+
+#[test]
+fn auto_growing_put_and_into_view_round_trip() {
+    let mut buf = BytesBuf::new();
+    assert_eq!(buf.len(), 0);
+    assert!(buf.is_empty());
+    assert_eq!(buf.capacity(), 0);
+
+    buf.put_slice(b"hello");
+    buf.put_byte(b' ');
+    buf.put_u32_be(0x1234_5678);
+    buf.put_u64_le(0xDEAD_BEEF_CAFE_BABEu64);
+    buf.put_byte_repeated(b'z', 2048);
+
+    assert_eq!(buf.len(), 6 + 4 + 8 + 2048);
+    let mut view = buf.into_view();
+    assert_eq!(view.len(), 6 + 4 + 8 + 2048);
+
+    let mut head = [0u8; 6];
+    view.copy_to_slice(&mut head);
+    assert_eq!(&head, b"hello ");
+    assert_eq!(view.get_u32_be(), 0x1234_5678);
+    assert_eq!(view.get_u64_le(), 0xDEAD_BEEF_CAFE_BABEu64);
+    assert_eq!(view.to_vec(), vec![b'z'; 2048]);
+}
+
+#[test]
+fn std_io_write_auto_grows_across_large_payload() {
+    let mut buf = BytesBuf::new();
+    let payload: Vec<u8> = (0..100_000usize).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    for chunk in payload.chunks(137) {
+        buf.write_all(chunk).unwrap();
+    }
+    buf.flush().unwrap();
+    let view = buf.into_view();
+    assert_eq!(view.len(), payload.len());
+    assert_eq!(view.to_vec(), payload);
+}
+
+#[test]
+fn reserve_contiguous_and_aligned_guarantees_first_unfilled_slice() {
+    let mut buf = BytesBuf::with_capacity(64);
+    let cap = buf.remaining_capacity();
+    buf.put_byte_repeated(0xAA, cap - 3);
+    assert_eq!(buf.first_unfilled_slice().len(), 3);
+
+    // flate2 flush requires >= 7 contiguous bytes.
+    buf.reserve_contiguous(7);
+    assert!(buf.first_unfilled_slice().len() >= 7);
+    buf.put_slice(b"1234567");
+
+    // 4 KiB DMA alignment for FILE_FLAG_NO_BUFFERING.
+    buf.reserve_aligned(4096, 4096);
+    let slice = buf.first_unfilled_slice();
+    assert!(slice.len() >= 4096);
+    assert_eq!(slice.as_ptr().addr() % 4096, 0);
+
+    let view = buf.into_view();
+    assert_eq!(view.len(), (cap - 3) + 7);
+}
+
+#[test]
+fn custom_allocator_inline_out_of_line_and_reserve_in() {
+    let alloc = CountingAllocator::new();
+    // Inline block (< 64 KiB, align <= 16).
+    let mut small = BytesBuf::with_capacity_in(4096, alloc.clone());
+    small.put_byte_repeated(0x33, 4096);
+    let v_small = small.into_view();
+    assert_eq!(alloc.allocs.load(Ordering::Relaxed), 1);
+
+    // Out-of-line block (>= 64 KiB).
+    let mut large = BytesBuf::with_capacity_in(65_536, alloc.clone());
+    assert!(large.remaining_capacity() >= 65_536);
+    large.put_byte_repeated(0x55, 65_536);
+    let v_large = large.into_view();
+    assert_eq!(alloc.allocs.load(Ordering::Relaxed), 2);
+
+    // Growing a Global buffer with `reserve_in` from `alloc`.
+    let mut global_buf = BytesBuf::new();
+    global_buf.reserve_in(1024, &alloc);
+    global_buf.put_slice(b"from custom");
+    let v_mixed = global_buf.into_view();
+    assert_eq!(alloc.allocs.load(Ordering::Relaxed), 3);
+
+    assert_eq!(v_small.len(), 4096);
+    assert_eq!(v_large.len(), 65_536);
+    assert_eq!(v_mixed, b"from custom");
+
+    drop(v_small);
+    drop(v_large);
+    drop(v_mixed);
+    assert_eq!(alloc.deallocs.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn dyn_allocator_global_and_shared_round_trip() {
+    let g = DynAllocator::new(Global);
+    assert!(g.is_global());
+    let g2 = DynAllocator::new(g);
+    assert!(g2.is_global());
+
+    let counting = CountingAllocator::new();
+    let d = DynAllocator::new(counting.clone());
+    assert!(!d.is_global());
+    let d2 = DynAllocator::new(d.clone());
+    assert!(!d2.is_global());
+
+    let mut buf = BytesBuf::with_capacity_in(512, d);
+    buf.put_slice(b"dyn-backed");
+    let view = buf.into_view();
+    assert_eq!(view, b"dyn-backed");
+    assert_eq!(counting.allocs.load(Ordering::Relaxed), 1);
+    drop(view);
+    assert_eq!(counting.deallocs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn from_raw_owner_mut_accepts_non_sync_owner_and_drops_once() {
+    struct NonSyncOwner {
+        raw: NonNull<u8>,
+        layout: Layout,
+        dropped: Arc<AtomicUsize>,
+        _not_sync: PhantomData<Cell<()>>,
+    }
+
+    // SAFETY: Exclusively owns `raw` and only drops it once.
+    unsafe impl Send for NonSyncOwner {}
+
+    impl Drop for NonSyncOwner {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: Allocated from `Global` with `self.layout`.
+            unsafe { Global.deallocate(self.raw, self.layout) };
+        }
+    }
+
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let layout = Layout::from_size_align(128, 16).unwrap();
+    let raw = Global.allocate(layout).unwrap().cast::<u8>();
+    let owner = NonSyncOwner {
+        raw,
+        layout,
+        dropped: Arc::clone(&dropped),
+        _not_sync: PhantomData,
+    };
+
+    // SAFETY: `raw` owns 128 exclusive writable bytes until `owner` drops.
+    let mut buf = unsafe { BytesBuf::from_raw_owner_mut(owner, raw, 128) };
+    buf.put_slice(b"arena-style");
+    let guard = buf.extend_lifetime();
+    let view = buf.into_view();
+    assert_eq!(view, b"arena-style");
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    drop(view);
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    drop(guard);
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn intrusive_raw_block_header_recycles_slot_zero_alloc() {
+    #[repr(C)]
+    struct SlotHeader {
+        raw: RawBlockHeader,
+        recycled: Arc<AtomicUsize>,
+    }
+
+    unsafe fn release_slot(raw: NonNull<RawBlockHeader>) {
+        // SAFETY: `raw` is the first `#[repr(C)]` field of `SlotHeader`.
+        let slot = unsafe { &*raw.cast::<SlotHeader>().as_ptr() };
+        slot.recycled.fetch_add(1, Ordering::Release);
+    }
+
+    let recycled = Arc::new(AtomicUsize::new(0));
+    let mut backing = vec![0u8; 256];
+    let slot = Box::new(SlotHeader {
+        raw: RawBlockHeader::new(release_slot),
+        recycled: Arc::clone(&recycled),
+    });
+
+    let ptr = NonNull::new(backing.as_mut_ptr()).unwrap();
+    let hdr_ptr = NonNull::from(&slot.raw);
+
+    // SAFETY: `slot` outlives the buffer/views and `backing` is exclusively owned here.
+    let mut buf = unsafe { BytesBuf::from_raw_header_mut(hdr_ptr, ptr, 256) };
+    buf.put_slice(b"ring-payload");
+    let view1 = buf.into_view();
+    let view2 = view1.clone();
+    assert_eq!(slot.raw.ref_count(), 2);
+    drop(view1);
+    assert_eq!(recycled.load(Ordering::Acquire), 0);
+    drop(view2);
+    assert_eq!(recycled.load(Ordering::Acquire), 1);
+
+    // Reuse the same slot header without allocating.
+    // SAFETY: All prior views dropped.
+    unsafe { slot.raw.reset() };
+    // SAFETY: `backing[..12]` contains `"ring-payload"`.
+    let view3 = unsafe { BytesView::from_raw_header(hdr_ptr, ptr, 12) };
+    assert_eq!(view3, b"ring-payload");
+    drop(view3);
+    assert_eq!(recycled.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn vectored_write_and_split_off_remaining() {
+    let mut buf = BytesBuf::with_capacity(64);
+    let total = buf.remaining_capacity();
+    let mut split = buf.split_off_remaining(total / 2);
+
+    let mut vw = buf.begin_vectored_write(Some(8));
+    let mut written = 0;
+    for slice in vw.slices_mut() {
+        for slot in slice.iter_mut() {
+            slot.write(0x42);
+            written += 1;
+        }
+    }
+    // SAFETY: We initialized `written` sequential bytes.
+    unsafe { vw.commit(written) };
+    assert_eq!(buf.len(), 8);
+    assert_eq!(buf.consume_all(), &[0x42; 8]);
+
+    split.put_slice(b"tail");
+    assert_eq!(split.into_view(), b"tail");
 }
