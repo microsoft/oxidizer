@@ -10,7 +10,6 @@ use std::env;
 use std::time::Duration;
 
 use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
 use compressors::{CompressionStream, Resources, gzip};
 use tick::{Clock, ClockControl, Timer};
 use tokio::sync::mpsc;
@@ -24,7 +23,7 @@ const ARRIVAL_PERIOD: Duration = Duration::from_millis(1);
 ///
 /// The caller supplies the clock and can use simulated time. Input views and engines use the same
 /// caller-owned [`Resources`].
-fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesView, std::io::Error>> {
+fn body(clock: Clock, _resources: Resources) -> impl Stream<Item = Result<BytesView, std::io::Error>> {
     let (sender, receiver) = mpsc::channel(4);
 
     tokio::spawn(async move {
@@ -34,7 +33,7 @@ fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesVi
             let _tick = arrivals.next().await;
 
             let line = format!("{{\"event\":{event},\"message\":\"a log line\"}}\n");
-            let chunk = BytesView::copied_from_slice(line.as_bytes(), resources.memory());
+            let chunk = BytesView::copied_from_slice(line.as_bytes());
 
             if sender.send(Ok(chunk)).await.is_err() {
                 break;
@@ -48,7 +47,7 @@ fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesVi
 #[tokio::main]
 async fn main() -> Result<(), compressors::Error> {
     // Arriving chunks and both engines use this provider and its shared engine pool.
-    let resources = Resources::new(GlobalPool::new());
+    let resources = Resources::new();
 
     // Anvil runs this example as an automated test. An auto-advancing clock avoids two seconds of
     // wall time and removes a dependency on runtime scheduling.

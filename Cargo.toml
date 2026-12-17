@@ -426,9 +426,10 @@ wildcard_imports = "allow"
 
 # Repository-specific Clippy lint policy beyond the Anvil catalog.
 panic = "warn"
-# New Rust 1.100 clippy lints that trigger widely in pre-existing test code.
+# New Rust 1.100 clippy lints that trigger widely in pre-existing code.
 assert_is_empty = "allow"
 chunks_exact_to_as_chunks = "allow"
+unused_async_trait_impl = "allow"
 
 # >>> anvil-managed: anvil-workspace-spellotron
 [workspace.metadata.spellotron.vocabulary]

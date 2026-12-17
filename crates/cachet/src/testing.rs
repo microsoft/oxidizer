@@ -3,9 +3,10 @@
 
 //! Shared providers for the crate's unit tests.
 
-use std::sync::LazyLock;
+use bytesbuf::DynAllocator;
 
-use bytesbuf::mem::GlobalPool;
-
-/// Supplies the one general-purpose provider used by the unit-test binary.
-pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+/// Supplies the default allocator used by the unit-test binary.
+#[expect(dead_code, reason = "available to unit tests when serialize feature is enabled")]
+pub(crate) const fn default_allocator() -> DynAllocator {
+    DynAllocator::global()
+}

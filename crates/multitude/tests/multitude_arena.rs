@@ -1415,7 +1415,6 @@ mod large_alloc {
     #[cfg(feature = "bytesbuf")]
     #[test]
     fn bytesbuf_reserve_above_chunk_boundary() {
-        use bytesbuf::mem::Memory;
         #[cfg(miri)]
         let arena = Arena::builder().max_normal_alloc(4096).build();
         #[cfg(not(miri))]

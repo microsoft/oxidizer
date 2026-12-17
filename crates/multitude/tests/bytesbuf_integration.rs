@@ -10,7 +10,6 @@ mod common;
 
 use std::thread;
 
-use bytesbuf::mem::Memory;
 use multitude::Arena;
 
 #[test]
@@ -210,7 +209,6 @@ mod buffer_lifetimes_and_failures {
         use std::sync::Arc as StdArc;
 
         use allocator_api2::alloc::{AllocError, Allocator, Global, Layout};
-        use bytesbuf::mem::Memory;
 
         #[derive(Clone)]
         struct CountingAllocator {
@@ -250,7 +248,6 @@ mod buffer_lifetimes_and_failures {
 
     #[test]
     fn bytesbuf_reserve_refill_failure_through_allocate_shared_layout() {
-        use bytesbuf::mem::Memory;
         let alloc = common::SendFailingAllocator::new(1);
         let arena = Arena::builder_in(alloc).max_normal_alloc(4096).try_build().unwrap();
         // Reserve until a fresh chunk is required and allocator failure panics.

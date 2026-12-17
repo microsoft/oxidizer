@@ -88,12 +88,10 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::MEMORY;
 
     #[test]
     fn into_data_returns_bytes_only_for_data() {
-        let memory = MEMORY.clone();
-        let view = BytesView::copied_from_slice(b"hello", &memory);
+        let view = BytesView::copied_from_slice(b"hello");
 
         assert_eq!(Output::Data(view).into_data().map(|d| d.to_vec()), Some(b"hello".to_vec()));
         assert!(Output::Progress.into_data().is_none());
@@ -103,8 +101,7 @@ mod tests {
 
     #[test]
     fn predicates_identify_exactly_one_variant() {
-        let memory = MEMORY.clone();
-        let data = Output::Data(BytesView::copied_from_slice(b"x", &memory));
+        let data = Output::Data(BytesView::copied_from_slice(b"x"));
 
         assert!(data.is_data() && !data.is_progress() && !data.is_need_input() && !data.is_done());
         assert!(
@@ -124,8 +121,7 @@ mod tests {
 
     #[test]
     fn data_can_be_inspected_without_being_consumed() {
-        let memory = MEMORY.clone();
-        let output = Output::Data(BytesView::copied_from_slice(b"peek", &memory));
+        let output = Output::Data(BytesView::copied_from_slice(b"peek"));
 
         assert_eq!(output.as_data().map(BytesView::len), Some(4));
         assert_eq!(output.into_data().unwrap().to_vec(), b"peek".to_vec());

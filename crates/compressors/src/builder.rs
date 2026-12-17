@@ -44,13 +44,12 @@ pub(crate) const DEFAULT_CHUNK_SIZE: usize = 64 * 1024;
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::mem::GlobalPool;
 /// use compressors::format::Format;
 /// use compressors::{CompressorBuilder, Level, Resources};
 ///
 /// // Apply shared settings to a format selected at run time.
 /// let settings = CompressorBuilder::new().level(Level::HIGH);
-/// let resources = Resources::new(GlobalPool::new());
+/// let resources = Resources::new();
 /// let compressor = settings.build_format(Format::Gzip, &resources)?;
 /// # let _ = compressor;
 /// # }
