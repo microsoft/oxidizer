@@ -1990,7 +1990,7 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
     })
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(not(miri), test)))]
 const UNIX_STACK_SKIP: usize = 4;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
@@ -2003,7 +2003,7 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
     copy_unix_stack_frames(frames, &addresses, count)
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(not(miri), test)))]
 fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP], count: libc::c_int) -> usize {
     let count = usize::try_from(count).unwrap_or_default();
     let retained = count.saturating_sub(UNIX_STACK_SKIP).min(frames.len());
@@ -2016,7 +2016,7 @@ fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAM
 #[cfg(any(miri, not(any(target_os = "windows", target_os = "linux", target_os = "macos"))))]
 use self::capture_unsupported_stack as capture_platform_stack;
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn capture_windows_stack_with(frames: &mut [u64], capture: impl FnOnce(u32, u32, &mut [usize; MAX_STACK_FRAMES]) -> usize) -> usize {
     // #[gamma::skip(literal.int_increment, reason = "RtlCaptureStackBackTrace overwrites every address in its returned count and copy_captured_addresses never reads the unreported suffix")]
     let mut addresses = [0usize; MAX_STACK_FRAMES];
@@ -2036,12 +2036,12 @@ fn capture_unsupported_stack(frames: &mut [u64]) -> usize {
     0
 }
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn windows_stack_capture_parameters(capacity: usize) -> (u32, u32) {
     (4, u32::try_from(capacity).expect("the fixed frame buffer fits in u32"))
 }
 
-#[cfg(all(target_os = "windows", not(miri)))]
+#[cfg(all(target_os = "windows", any(not(miri), test)))]
 fn copy_captured_addresses(frames: &mut [u64], addresses: [usize; MAX_STACK_FRAMES], count: usize) -> usize {
     for (destination, address) in frames.iter_mut().zip(addresses).take(count) {
         *destination = address as u64;
@@ -2302,7 +2302,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "windows", not(miri)))]
+    #[cfg(target_os = "windows")]
     fn windows_stack_capture_forwards_exact_skip_capacity_and_reported_count_without_native_capture() {
         for count in [0, 1, MAX_STACK_FRAMES] {
             let mut frames = [u64::MAX; MAX_STACK_FRAMES];
@@ -2322,7 +2322,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn unix_stack_capture_discards_internal_frames_and_respects_the_destination() {
         let addresses = std::array::from_fn(|index| 20 + index);
         for (count, expected_count, expected) in [(-1, 0, [0, 0]), (3, 0, [0, 0]), (5, 1, [24, 0]), (7, 2, [24, 25])] {
@@ -2443,7 +2443,7 @@ mod tests {
         assert_eq!(captured_addresses(frames, 2), [Address::new(17), Address::new(23)]);
     }
 
-    #[cfg(all(target_os = "windows", not(miri)))]
+    #[cfg(target_os = "windows")]
     #[test]
     fn windows_stack_arguments_and_copy_count_are_exact_without_unwinding() {
         let mut addresses = [99; MAX_STACK_FRAMES];

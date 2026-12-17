@@ -117,10 +117,6 @@ mod tests {
 
     #[test]
     #[ignore = "interactive workload: run with --ignored --nocapture; press Enter to stop"]
-    #[cfg_attr(
-        miri,
-        ignore = "starts a native local-IPC monitor; native integration tests and portable recorder telemetry cover the workload"
-    )]
     fn live_monitor() {
         with_workload("manual", |monitor| {
             println!(

@@ -21,10 +21,6 @@ use tick::Clock;
 /// Inserting past the configured `max_capacity` of the underlying moka cache
 /// must eventually emit a `cache.eviction` event for the size-based removals.
 #[cfg_attr(
-    all(miri, windows),
-    ignore = "Tokio multi-thread runtime initialization opens Windows IOCP; native and cargo careful runs cover Moka eviction callbacks"
-)]
-#[cfg_attr(
     miri,
     ignore = "Moka enters crossbeam-epoch operations rejected by Miri Stacked Borrows; native and cargo careful runs cover backing-cache behavior"
 )]

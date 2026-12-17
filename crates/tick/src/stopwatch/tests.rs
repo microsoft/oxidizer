@@ -55,5 +55,5 @@ fn coarse_start_and_restart_preserve_lifecycle_invariants() {
     let StopwatchSource::Coarse { started_at } = stopwatch.source else {
         panic!("the test constructs a coarse stopwatch");
     };
-    assert!(started_at.is_some());
+    assert_ne!(started_at, Some(existing));
 }
