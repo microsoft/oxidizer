@@ -208,7 +208,12 @@ struct ArtyExtras {
 /// Builds the transport for one connection-pool slot on the current Arty worker.
 fn build_arty_handler(cx: CustomContext<ArtyExtras>) -> fetch_hyper::HyperTransport {
     let scheduler = cx.extras.scheduler.clone();
-    let context = cx.extras.io.context::<MioContext>(&MioOptions::default().sink(cx.sink.clone()));
+    let mio_sink = cx.sink.clone();
+    let context = cx
+        .extras
+        .io
+        .context::<MioContext>(move || Ok(MioOptions::default().sink(mio_sink)))
+        .expect("building an Arty client requires an active Arty worker with an available I/O driver");
     let connector = MioConnector::new(context, scheduler.clone(), cx.clock.clone(), MioConnectorOptions::default());
     let tls_backend = crate::tls::build_tls_backend(&cx.options, cx.tls);
 
