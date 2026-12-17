@@ -392,12 +392,15 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_defaults_are_the_documented_values() {
-        // Pinned as literals rather than by reference to the constants, so moving either one is a
-        // deliberate edit here and there. The documentation table that quotes these numbers
-        // cannot drift away from them unnoticed.
-        assert_eq!(DEFAULT_MAX_OUTPUT_LEN, 64 * 1024 * 1024, "the shared output cap is 64 MiB");
-        assert_eq!(DEFAULT_MAX_STREAMS, 1024, "the shared stream cap is 1024");
+    fn resolved_buffer_defaults_match_documented_boundaries() {
+        let limits = DecompressorLimits::new()
+            .for_buffered_output()
+            .resolve(FormatLimits::new(None, None, None));
+
+        // These values are the public buffering defaults documented on `DecompressorLimits`.
+        limits.check(0, 64 * 1024 * 1024, 1024).unwrap();
+        limits.check(0, 64 * 1024 * 1024 + 1, 0).unwrap_err();
+        limits.check(0, 0, 1025).unwrap_err();
     }
 
     #[test]

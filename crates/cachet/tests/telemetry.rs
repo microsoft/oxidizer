@@ -7,44 +7,64 @@
 
 testing::init_tracing!();
 
+#[cfg(feature = "logs")]
 mod telemetry_attributes {
     use cachet::telemetry::attributes::*;
+    use cachet::{Cache, CacheEntry};
+    use cachet_tier::MockCache;
+    use testing::tracing_logs::Capture;
+    use tick::Clock;
 
     #[test]
-    fn field_constants_match_tracing_field_names() {
-        // These constants must match the field names used in tracing macros in telemetry/cache.rs.
-        assert_eq!(FIELD_NAME, "cache.name");
-        assert_eq!(FIELD_EVENT, "cache.event");
-        assert_eq!(FIELD_DURATION_NS, "cache.duration_ns");
-        assert_eq!(FIELD_OPERATION, "cache.operation");
-        assert_eq!(FIELD_COALESCED, "cache.coalesced");
+    fn public_operations_emit_contractual_event_and_field_names() {
+        futures::executor::block_on(async {
+            let cache = Cache::builder::<String, i32>(Clock::new_frozen())
+                .name("behavioral-telemetry")
+                .storage(MockCache::new())
+                .enable_logs()
+                .build();
+
+            let miss = Capture::new();
+            let guard = tracing::subscriber::set_default(miss.subscriber());
+            assert!(cache.get("key").await.unwrap().is_none());
+            drop(guard);
+            assert_event_and_operation(&miss, EVENT_MISS, "cache.get");
+
+            let inserted = Capture::new();
+            let guard = tracing::subscriber::set_default(inserted.subscriber());
+            cache.insert("key".into(), CacheEntry::new(42)).await.unwrap();
+            drop(guard);
+            assert_event_and_operation(&inserted, EVENT_INSERTED, "cache.insert");
+
+            let hit = Capture::new();
+            let guard = tracing::subscriber::set_default(hit.subscriber());
+            assert!(cache.get("key").await.unwrap().is_some());
+            drop(guard);
+            assert_event_and_operation(&hit, EVENT_HIT, "cache.get");
+        });
     }
 
-    #[test]
-    fn event_constants_are_unique() {
-        let events = [
-            EVENT_HIT,
-            EVENT_MISS,
-            EVENT_EXPIRED,
-            EVENT_GET_ERROR,
-            EVENT_INSERTED,
-            EVENT_INSERT_REJECTED,
-            EVENT_INSERT_ERROR,
-            EVENT_INVALIDATED,
-            EVENT_INVALIDATE_ERROR,
-            EVENT_CLEARED,
-            EVENT_CLEAR_ERROR,
-            EVENT_REFRESH_HIT,
-            EVENT_REFRESH_MISS,
-            EVENT_REFRESH_ERROR,
-            EVENT_EVICTION,
-        ];
+    fn assert_event_and_operation(capture: &Capture, event: &str, operation: &str) {
+        let output = capture.output();
+        let lines = output.lines().collect::<Vec<_>>();
+        let tier = lines
+            .iter()
+            .copied()
+            .find(|line| line.contains(&format!("{FIELD_EVENT}=\"{event}\"")))
+            .unwrap_or_else(|| panic!("missing tier event {event} in:\n{output}"));
+        assert!(tier.contains(FIELD_NAME));
+        assert!(tier.contains(FIELD_DURATION_NS));
+        assert!(!tier.contains(FIELD_OPERATION));
 
-        for (i, a) in events.iter().enumerate() {
-            for b in &events[i + 1..] {
-                assert_ne!(a, b, "duplicate event constant: {a}");
-            }
-        }
+        let completion = lines
+            .iter()
+            .copied()
+            .find(|line| line.contains(&format!("{FIELD_OPERATION}=\"{operation}\"")))
+            .unwrap_or_else(|| panic!("missing operation {operation} in:\n{output}"));
+        assert!(completion.contains(FIELD_NAME));
+        assert!(completion.contains(FIELD_DURATION_NS));
+        assert!(completion.contains(FIELD_COALESCED));
+        assert!(!completion.contains(FIELD_EVENT));
     }
 }
 

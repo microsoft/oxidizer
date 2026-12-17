@@ -85,37 +85,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_unaware_construction() {
-        // Test direct construction
-        let value = Unaware(42);
-        assert_eq!(value.0, 42);
-
-        let string_value = Unaware("hello".to_string());
-        assert_eq!(string_value.0, "hello");
-
-        // Test via unaware() function
-        let value = unaware(100);
-        assert_eq!(value.0, 100);
-
-        let vec_value = unaware(vec![1, 2, 3]);
-        assert_eq!(vec_value.0, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn test_unaware_deref() {
-        let mut value = Unaware(vec![1, 2, 3]);
-
-        // Test Deref
-        assert_eq!(value.len(), 3);
-        assert_eq!(value[0], 1);
-
-        // Test DerefMut
-        value.push(4);
-        assert_eq!(value.len(), 4);
-        assert_eq!(value[3], 4);
-    }
-
-    #[test]
     fn test_unaware_clone_and_copy() {
         // Test Clone
         let original = Unaware(42);

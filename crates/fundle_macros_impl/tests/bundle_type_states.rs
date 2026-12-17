@@ -5,6 +5,7 @@
 
 use fundle_macros_impl::bundle;
 use quote::quote;
+use testing::render_expansion;
 
 #[test]
 fn as_ref_requires_only_the_selected_field_set() {
@@ -20,14 +21,9 @@ fn as_ref_requires_only_the_selected_field_set() {
     )
     .unwrap();
     syn::parse2::<syn::File>(output.clone()).unwrap();
-    let text = output.to_string();
-    for expected in [
-        quote!(AsRef<u32> for ExampleBuilder<RW, ::fundle::Set, B, C>),
-        quote!(AsRef<String> for ExampleBuilder<RW, A, ::fundle::Set, C>),
-        quote!(AsRef<bool> for ExampleBuilder<RW, A, B, ::fundle::Set>),
-    ] {
-        assert!(text.contains(&expected.to_string()), "{expected}");
-    }
+    // The snapshot intentionally covers generated generic state wiring. Generic parameter
+    // names and formatting are implementation details, not public API guarantees.
+    insta::assert_snapshot!(render_expansion(&output));
 }
 
 #[test]
@@ -43,15 +39,9 @@ fn builder_and_selection_preserve_other_type_states() {
     )
     .unwrap();
     syn::parse2::<syn::File>(output.clone()).unwrap();
-    let text = output.to_string();
-    for expected in [
-        quote!(ExampleBuilder<RW, ::fundle::Set, T2>),
-        quote!(ExampleBuilder<RW, T1, ::fundle::Set>),
-        quote!(Select<'a, RW, ::fundle::Set, T2>),
-        quote!(Select<'a, RW, T1, ::fundle::Set>),
-    ] {
-        assert!(text.contains(&expected.to_string()), "{expected}");
-    }
+    // The snapshot intentionally covers how unselected type states flow through the
+    // generated builder. Generic parameter names are implementation details.
+    insta::assert_snapshot!(render_expansion(&output));
 }
 
 #[test]

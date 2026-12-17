@@ -8,6 +8,10 @@ use insta::assert_snapshot;
 use quote::quote;
 use testing::render_expansion;
 
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
+
 macro_rules! test_derive {
     ($input:expr, $derive_fn:path) => {{
         let result = $derive_fn($input);

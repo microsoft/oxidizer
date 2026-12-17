@@ -5,6 +5,36 @@
 
 use observed_macros_impl::{derive_enrichment, event};
 use quote::quote;
+use syn::visit::Visit as _;
+
+#[derive(Default)]
+/// Records whether generated impl bounds include tuple redaction.
+struct RedactionBounds {
+    tuple_redacted: bool,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for RedactionBounds {
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        if let Some(clause) = &i.generics.where_clause {
+            for predicate in &clause.predicates {
+                let syn::WherePredicate::Type(bound) = predicate else {
+                    continue;
+                };
+                if matches!(&bound.bounded_ty, syn::Type::Tuple(_))
+                    && bound.bounds.iter().any(|bound| {
+                        let syn::TypeParamBound::Trait(bound) = bound else {
+                            return false;
+                        };
+                        bound.path.segments.last().is_some_and(|segment| segment.ident == "RedactedDisplay")
+                    })
+                {
+                    self.tuple_redacted = true;
+                }
+            }
+        }
+        syn::visit::visit_item_impl(self, i);
+    }
+}
 
 #[test]
 fn enrichment_copies_borrowed_strings_only() {
@@ -188,9 +218,11 @@ fn generic_bounds_follow_signal_routing() {
             }
         ),
     )
-    .unwrap()
-    .to_string();
-    assert!(output.contains(&quote!((T, u32): ::observed::__private::RedactedDisplay).to_string()));
+    .unwrap();
+    let parsed: syn::File = syn::parse2(output).unwrap();
+    let mut bounds = RedactionBounds::default();
+    bounds.visit_file(&parsed);
+    assert!(bounds.tuple_redacted);
     let output = event(
         quote!("example"),
         quote!(

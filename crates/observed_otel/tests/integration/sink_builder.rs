@@ -16,7 +16,9 @@ use std::fmt::{self, Display};
 
 use data_privacy::DataClass;
 use observed::enrichment::EnrichFnExt;
-use observed::{Enrichment, EventSampler, EventSamplingContext, EventSamplingDecision, Sink, SinkId, emit, event};
+use observed::metadata::EventDescription;
+use observed::processing::{EventProcessor, EventView};
+use observed::{Enrichment, EventSampler, EventSamplingContext, EventSamplingDecision, FlushError, Sink, SinkId, emit, event};
 use observed_destination_core::{DestinationResult, LogDestination};
 use observed_destination_memory::memory_logs;
 use observed_otel::{
@@ -42,6 +44,54 @@ struct TestRequest {
     status: i64,
     #[data_class(DC)]
     request_id: i64,
+}
+
+struct NoopProcessor;
+
+impl EventProcessor for NoopProcessor {
+    fn is_interested(&self, _description: &EventDescription) -> bool {
+        false
+    }
+
+    fn process(&self, _event: &EventView<'_>) {}
+
+    fn flush(&self) -> Result<(), FlushError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn build_without_id_uses_placeholder() {
+    let sink = observed_otel::builder()
+        .log(memory_logs(InMemoryLogExporter::default()))
+        .clock(tick::SimpleClock::new_frozen())
+        .build()
+        .expect("build");
+
+    assert_eq!(sink.id().label(), "empty.service.name");
+}
+
+#[test]
+fn string_id_propagates_to_emitter() {
+    let sink = observed_otel::builder()
+        .id("custom")
+        .log(memory_logs(InMemoryLogExporter::default()))
+        .clock(tick::SimpleClock::new_frozen())
+        .build()
+        .expect("build");
+
+    assert_eq!(sink.id().label(), "custom");
+}
+
+#[test]
+fn processor_limit_accepts_64_and_rejects_65() {
+    let with_processors = |count| (0..count).fold(observed_otel::builder(), |builder, _| builder.processor(NoopProcessor));
+
+    with_processors(64).build().unwrap();
+    assert!(
+        std::panic::catch_unwind(|| with_processors(65).build()).is_err(),
+        "a sink with more than 64 processors must be rejected"
+    );
 }
 
 #[test]

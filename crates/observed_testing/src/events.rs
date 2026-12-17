@@ -26,19 +26,3 @@ impl ProbeEvent {
         Self { value: PublicI64(value) }
     }
 }
-
-#[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn probe_event_exposes_type_id() {
-        // Compile-time derived events carry a `TypeId`; this guards
-        // `ProbeEvent::DESCRIPTION.type_id()` against regressing to `None`.
-        assert_eq!(
-            <ProbeEvent as observed::Event>::DESCRIPTION.type_id(),
-            Some(std::any::TypeId::of::<ProbeEvent>()),
-        );
-    }
-}

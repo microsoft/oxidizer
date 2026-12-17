@@ -1,0 +1,20 @@
+---
+source: crates/thread_aware_macros_impl/tests/derive_contracts.rs
+expression: render_expansion(&output)
+---
+impl<T, U: ::thread_aware::ThreadAware> ::thread_aware::ThreadAware for Example<T, U>
+where
+    Example<T, U>: ::core::marker::Send,
+{
+    fn relocate(
+        &mut self,
+        __thread_aware_source: ::core::option::Option<&::thread_aware::Thread>,
+        __thread_aware_destination: &::thread_aware::Thread,
+    ) {
+        ::thread_aware::ThreadAware::relocate(
+            &mut self.1,
+            __thread_aware_source,
+            __thread_aware_destination,
+        );
+    }
+}

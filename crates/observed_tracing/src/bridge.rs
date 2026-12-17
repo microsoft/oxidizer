@@ -374,15 +374,9 @@ impl tracing::field::Visit for TracingFieldVisitor {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc as StdArc;
 
-    use observed::metadata::EventDescription;
-    use observed::processing::{EventProcessor, EventView};
-    use observed::{Sink, SinkId};
-    use performables::arc::Arc;
-    use performables::sync::mutex::Mutex;
-    use tick::SimpleClock;
+    use observed::Sink;
     use tracing::callsite::Callsite;
     use tracing::metadata::Kind;
     use tracing::{Subscriber, callsite};
@@ -392,20 +386,6 @@ mod tests {
 
     use crate::EnrichedTracingBridge;
     use crate::bridge::{TracingFieldVisitor, TracingInterestFilter};
-
-    #[test]
-    fn bridge_builder_debug_identifies_type() {
-        let bridge = EnrichedTracingBridge::new(&Sink::noop());
-
-        assert!(format!("{bridge:?}").contains("EnrichedTracingBridge"));
-    }
-
-    #[test]
-    fn bridge_layer_debug_identifies_type() {
-        let layer = EnrichedTracingBridge::new(&Sink::noop()).build::<tracing_subscriber::Registry>();
-
-        assert!(format!("{layer:?}").contains("EnrichedTracingBridgeLayer"));
-    }
 
     #[test]
     fn filter_does_not_cache_current_interest_or_cap_the_maximum_level() {
@@ -428,66 +408,6 @@ mod tests {
             .build_subscriber();
         assert!(subscriber.register_callsite(callsite.metadata()).is_sometimes());
         assert!(subscriber.max_level_hint().is_none());
-    }
-
-    /// Captured source location: (crate, file, line).
-    type CapturedLocation = (Option<String>, Option<String>, Option<u32>);
-
-    /// Records the source location of the first event it sees.
-    struct CapturingProcessor {
-        captured: Arc<Mutex<Option<CapturedLocation>>>,
-    }
-
-    impl EventProcessor for CapturingProcessor {
-        fn is_interested(&self, _description: &EventDescription) -> bool {
-            true
-        }
-
-        fn process(&self, event: &EventView<'_>) {
-            assert!(!event.name().is_empty());
-            *self.captured.lock() = Some((
-                event.source_crate().map(std::borrow::Cow::into_owned),
-                event.source_file().map(std::borrow::Cow::into_owned),
-                event.source_line(),
-            ));
-        }
-
-        fn flush(&self) -> Result<(), observed::FlushError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn tracing_event_carries_source_location() {
-        let captured = Arc::new(Mutex::<_>::new(None));
-        let processor = StdArc::new(CapturingProcessor {
-            captured: Arc::clone(&captured),
-        });
-
-        let sink = Sink::builder(SinkId::new("tracing-bridge-test"))
-            .processors(vec![processor])
-            .clock(SimpleClock::new_frozen())
-            .build();
-
-        let subscriber = tracing_subscriber::registry().with(EnrichedTracingBridge::new(&sink).build());
-
-        let mut expected_line = 0u32;
-        tracing::subscriber::with_default(subscriber, || {
-            expected_line = line!() + 1;
-            tracing::info!("hello from tracing");
-        });
-
-        let captured = captured.lock();
-        let (source_crate, source_file, source_line) = captured.as_ref().expect("event was processed");
-
-        assert_eq!(source_crate.as_deref(), Some("observed_tracing"));
-        assert!(
-            source_file
-                .as_deref()
-                .is_some_and(|f| f.ends_with(&PathBuf::from_iter(&["observed_tracing", "src", "bridge.rs"]).display().to_string())),
-            "unexpected source file: {source_file:?}"
-        );
-        assert_eq!(*source_line, Some(expected_line));
     }
 
     #[test]

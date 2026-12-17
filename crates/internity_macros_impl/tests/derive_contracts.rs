@@ -8,7 +8,24 @@ use std::ops::Range;
 use internity_macros_impl::{derive_deserialize_in, derive_serialize_in};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
+use syn::visit::Visit as _;
 use syn::{ItemMacro, LitStr, parse_quote, parse2};
+
+/// Collects called paths without depending on the spelling of generated local variables.
+#[derive(Default)]
+struct CallPaths(Vec<Vec<String>>);
+
+impl<'ast> syn::visit::Visit<'ast> for CallPaths {
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*i.func
+            && path.qself.is_none()
+        {
+            self.0
+                .push(path.path.segments.iter().map(|segment| segment.ident.to_string()).collect());
+        }
+        syn::visit::visit_expr_call(self, i);
+    }
+}
 
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
@@ -351,7 +368,15 @@ fn tuple_skip_default_and_newtype_shape() {
     let input = quote!(
         struct Example(#[serde(skip)] u32, u32);
     );
-    let deserialize = derive_deserialize_in(input.clone(), &root).to_string();
+    let deserialize_output = derive_deserialize_in(input.clone(), &root);
+    let parsed: syn::File = parse2(deserialize_output.clone()).unwrap();
+    let mut calls = CallPaths::default();
+    calls.visit_file(&parsed);
+    assert!(
+        calls.0.iter().any(|path| path.ends_with(&["Default".into(), "default".into()])),
+        "the skipped tuple field must use its default constructor"
+    );
+    let deserialize = deserialize_output.to_string();
     let serialize = derive_serialize_in(input, &root).to_string();
     assert!(!deserialize.contains("visit_newtype_struct"));
     assert!(serialize.contains("serialize_tuple_struct"));
@@ -366,7 +391,6 @@ fn tuple_skip_default_and_newtype_shape() {
     assert!(skipped.contains("serialize_tuple_struct"));
     assert!(!skipped.contains("serialize_newtype_struct"));
     assert!(deserialize.contains(&quote!(invalid_length(0, &self)).to_string()));
-    assert!(deserialize.contains(&quote!(let __value0 = ::core::default::Default::default()).to_string()));
     let output = derive_deserialize_in(
         quote!(
             struct Example(#[serde(skip)] u32, #[serde(default)] u32, u32);
@@ -396,10 +420,19 @@ fn custom_seed_and_conflicting_modes() {
             }
         ),
         &root,
-    )
-    .to_string();
-    assert!(output.contains("custom (__d)"));
-    assert!(!output.contains("DeserializeInSeed :: < u32"));
+    );
+    let parsed: syn::File = parse2(output).unwrap();
+    let mut calls = CallPaths::default();
+    calls.visit_file(&parsed);
+    assert_eq!(
+        calls.0.iter().filter(|path| path.ends_with(&["custom".into()])).count(),
+        1,
+        "the custom deserializer must be invoked once"
+    );
+    assert!(
+        !calls.0.iter().any(|path| path.iter().any(|segment| segment == "DeserializeInSeed")),
+        "the custom deserializer must replace the default seed"
+    );
     for input in [
         quote!(
             struct Example {

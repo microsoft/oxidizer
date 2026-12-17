@@ -5,6 +5,7 @@
 
 use fakeable_impl::fakeable_impl;
 use quote::quote;
+use testing::render_expansion;
 
 #[test]
 fn invalid_arguments_return_diagnostics_not_panics() {
@@ -37,30 +38,9 @@ fn tuple_fields_are_visible_to_generated_constructor() {
             struct Service(u32, String);
         ),
     );
-    let parsed: syn::File = syn::parse2(output).unwrap();
-    let module = parsed
-        .items
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Mod(module) => Some(module),
-            _ => None,
-        })
-        .unwrap();
-    let real = module
-        .content
-        .as_ref()
-        .unwrap()
-        .1
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Struct(value) => Some(value),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(real.fields.len(), 2);
-    for field in &real.fields {
-        assert!(matches!(field.vis, syn::Visibility::Restricted(_)));
-    }
+    // The expansion snapshot intentionally covers the private wrapper shape. Generated
+    // identifiers, field visibility, and formatting are not public API guarantees.
+    insta::assert_snapshot!(render_expansion(&output));
 }
 
 #[test]

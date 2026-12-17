@@ -16,6 +16,7 @@ use std::ops::ControlFlow;
 use observed::metadata::{FieldDescriptor, InstrumentKind};
 use observed::processing::FieldVisitorFn;
 use observed::{Event, Severity, Value, VisitFields, event};
+use observed_testing::events::ProbeEvent;
 use observed_testing::types::{PiiString, PublicString};
 use observed_testing::{ExpectedEventDescription, MicrosoftEnterpriseDataTaxonomy, passthrough_redaction_engine};
 
@@ -52,6 +53,15 @@ struct ExpectedField {
     log_key: Option<&'static str>,
     metric_key: Option<&'static str>,
     value: Value,
+}
+
+#[test]
+fn probe_event_exposes_type_id() {
+    // Compile-time derived events carry their concrete type identity.
+    assert_eq!(
+        <ProbeEvent as Event>::DESCRIPTION.type_id(),
+        Some(std::any::TypeId::of::<ProbeEvent>()),
+    );
 }
 
 /// Helper: sort actual and expected entries by field name, then assert all four

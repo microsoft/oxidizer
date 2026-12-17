@@ -446,6 +446,38 @@ fn non_string_serde_inputs_fail() {
 }
 
 #[test]
+fn deserialize_static_path_and_query() {
+    let paq: PathAndQuery = serde_json::from_str(r#""/api/v1/users?active=true""#).unwrap();
+    assert_eq!(paq.to_string().declassify_ref(), "/api/v1/users?active=true");
+}
+
+#[test]
+fn deserialize_rejects_missing_leading_slash() {
+    serde_json::from_str::<PathAndQuery>(r#""api/v1/users""#).unwrap_err();
+}
+
+#[test]
+fn deserialize_error_does_not_leak_input() {
+    let err = serde_json::from_str::<PathAndQuery>(r#""SECRETPATH_no_slash""#).unwrap_err();
+    assert!(
+        !err.to_string().contains("SECRETPATH"),
+        "deserialize error must not leak the raw input"
+    );
+}
+
+#[test]
+fn path_and_query_does_not_implement_serialize() {
+    static_assertions::assert_not_impl_any!(PathAndQuery: serde::Serialize);
+}
+
+#[test]
+fn deserialize_braces_are_literal_static_content() {
+    let paq: PathAndQuery = serde_json::from_str(r#""/users/{id}""#).unwrap();
+    assert_eq!(paq.to_string().declassify_ref(), "/users/{id}");
+    assert!(paq.label().is_none(), "deserialized value must be a static path, not a template");
+}
+
+#[test]
 fn formatting_propagates_sink_failures() {
     struct LimitedSink(usize);
 
