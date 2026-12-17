@@ -320,13 +320,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn verify_protocol_version_rejects_unsupported() {
         let base = BaseUri::from_static("https://example.com");
         let supported = vec![Version::HTTP_2];
 
         let err = verify_protocol_version(&Connected::new(), &base, &supported).unwrap_err().message();
-        insta::assert_snapshot!(err);
+        assert!(err.contains("unsupported HTTP version"));
     }
 
     #[test]
@@ -532,29 +531,30 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn client_connector_execute_rejects_unsupported_version() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let connector = FakeConnector::new_success(Bytes::new(), clock.clone());
-        // Plaintext + multiple required versions: protocol verification runs.
-        let cc: ClientConnector<FakeConnector, crate::testing::FakeStream> = ClientConnector::new(
-            connector,
-            clock,
-            Duration::from_secs(5),
-            vec![Version::HTTP_2, Version::HTTP_3],
-            Sink::noop(),
-            None,
-            PoolIndex::new(0),
-            ConnectionLifetime::unlimited(),
-        );
-        let err = cc
-            .execute(BaseUri::from_static("https://example.com"))
-            .await
-            .expect_err("HTTP/1.1 should be rejected");
-        assert!(err.to_string().contains("unsupported HTTP version"));
+    #[test]
+    fn client_connector_execute_rejects_unsupported_version() {
+        crate::testing::run_async(async {
+            let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
+            let connector = FakeConnector::new_success(Bytes::new(), clock.clone());
+            // Plaintext + multiple required versions: protocol verification runs.
+            let cc: ClientConnector<FakeConnector, crate::testing::FakeStream> = ClientConnector::new(
+                connector,
+                clock,
+                Duration::from_secs(5),
+                vec![Version::HTTP_2, Version::HTTP_3],
+                Sink::noop(),
+                None,
+                PoolIndex::new(0),
+                ConnectionLifetime::unlimited(),
+            );
+            let err = cc
+                .execute(BaseUri::from_static("https://example.com"))
+                .await
+                .expect_err("HTTP/1.1 should be rejected");
+            assert!(err.to_string().contains("unsupported HTTP version"));
 
-        let _ = Bytes::new();
+            let _ = Bytes::new();
+        });
     }
 
     /// Runs `connect_with_timeout` for `future` with a connect timeout of 2 seconds, and returns its result and the

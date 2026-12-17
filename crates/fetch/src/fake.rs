@@ -152,31 +152,32 @@ mod tests {
     use crate::HttpClient;
     use crate::pipeline::Pipeline;
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn ctor_fake_ok() {
-        let client = HttpClient::new_fake(StatusCode::INTERNAL_SERVER_ERROR);
+    #[test]
+    fn ctor_fake_ok() {
+        futures::executor::block_on(async {
+            let client = HttpClient::new_fake(StatusCode::INTERNAL_SERVER_ERROR);
 
-        let response = client.get("http://example.com").fetch().await.unwrap();
+            let response = client.get("http://example.com").fetch().await.unwrap();
 
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn test_builder_fake_with_custom_options() {
-        let client = HttpClient::builder_fake(StatusCode::IM_A_TEAPOT, FakeDeps::default())
-            .connect_timeout(Duration::from_millis(100))
-            .insecure_allow_http()
-            .minimal_pipeline()
-            .build();
+    #[test]
+    fn test_builder_fake_with_custom_options() {
+        futures::executor::block_on(async {
+            let client = HttpClient::builder_fake(StatusCode::IM_A_TEAPOT, FakeDeps::default())
+                .connect_timeout(Duration::from_millis(100))
+                .insecure_allow_http()
+                .minimal_pipeline()
+                .build();
 
-        let response = client.get("http://test-url.local").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+            let response = client.get("http://test-url.local").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn fake_builder_no_clock() {
         let _client = HttpClient::builder_fake(FakeHandler::never_completes(), FakeDeps::default())
@@ -188,7 +189,6 @@ mod tests {
             .build();
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn fake_builder_custom_clock() {
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
