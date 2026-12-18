@@ -235,7 +235,8 @@ fn split_verb(template: &str) -> Result<(&str, Option<&str>, usize), ParseError>
     let mut segment_count = 1;
     for (idx, &b) in template.as_bytes().iter().enumerate() {
         match b {
-            b'/' if depth == 0 && verb_at.is_none() => segment_count += 1,
+            // A slash in the verb makes it invalid, so its count is never used.
+            b'/' if depth == 0 => segment_count += 1,
             b'{' => depth += 1,
             b'}' if depth > 0 => depth -= 1,
             // A `}` with no matching `{` before the verb separator is the first
@@ -305,6 +306,7 @@ fn split_and_parse_segments(body: &str, segment_count: usize, extended: bool) ->
     }
     push_parsed_segment(&mut out, &body[start..], extended)?;
 
+    debug_assert_eq!(out.len(), segment_count, "the verb and segment scans must agree on outer slashes");
     Ok(out.into_boxed_slice())
 }
 
@@ -341,9 +343,12 @@ fn parse_segment(seg: &str, extended: bool) -> Result<Segment<'_>, ParseError> {
         return Ok(Segment::Rest);
     }
     let bytes = seg.as_bytes();
-    // A pure `{...}` variable occupies the whole segment.
     if bytes.first() == Some(&b'{') && bytes.last() == Some(&b'}') {
-        return parse_variable(&seg[1..seg.len() - 1]);
+        let inner = &seg[1..seg.len() - 1];
+        if extended && binding_closes_early(inner) {
+            return parse_affix(seg);
+        }
+        return parse_variable(inner);
     }
     // Extended grammar: a single `{field}` variable wrapped in literal text
     // (`prefix{field}suffix`).
@@ -358,15 +363,28 @@ fn parse_segment(seg: &str, extended: bool) -> Result<Segment<'_>, ParseError> {
     Ok(Segment::Literal(seg))
 }
 
+/// With the outer bytes stripped, an unmatched `}` ends the first binding
+/// before the end of the segment, as in `{a}-{b}` but not `{a={b}}`.
+fn binding_closes_early(inner: &str) -> bool {
+    let mut depth = 0_usize;
+    for byte in inner.bytes() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' if depth == 0 => return true,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Parses an extended-grammar `prefix{field.path}suffix` segment into a
 /// [`Segment::Affix`]. Exactly one `{field}` variable is permitted, wrapped in
 /// literal (wildcard-free) text; at least one of prefix/suffix is non-empty
 /// (a bare `{field}` is handled as a plain variable before reaching here).
 fn parse_affix(seg: &str) -> Result<Segment<'_>, ParseError> {
     // `split_and_parse_segments` slices this segment between depth-0 `/`s, so its
-    // braces are balanced. Record the first `{`/`}` positions and the total brace
-    // count: exactly one of each (a total of 2) is required, so a different count
-    // means a nested `{...{...}...}` and is rejected.
+    // braces are balanced. Extra pairs indicate multiple or nested bindings.
     let mut open = None;
     let mut close = None;
     let mut braces = 0_usize;
@@ -390,7 +408,7 @@ fn parse_affix(seg: &str) -> Result<Segment<'_>, ParseError> {
         }
     }
     if braces != 2 {
-        return Err(ParseError::new(ParseErrorKind::UnbalancedBraces));
+        return Err(ParseError::new(ParseErrorKind::MultipleAffixBindings));
     }
     // With exactly one `{` and one `}`: `split_verb` already rejected any `}`
     // with no matching `{` (a closing brace at brace-depth 0) during the

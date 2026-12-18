@@ -236,7 +236,7 @@ fn extended_affix_variants() {
 fn extended_affix_rejections() {
     type Pred = fn(&ParseError) -> bool;
     let cases: &[(&str, Pred)] = &[
-        ("/a{x}b{y}c", ParseError::is_unbalanced_braces),
+        ("/a{x}b{y}c", ParseError::is_multiple_affix_bindings),
         ("/a{}b", ParseError::is_empty_field_path),
         ("/a{1bad}b", ParseError::is_invalid_field_name),
         ("/a*{x}", ParseError::is_invalid_literal),

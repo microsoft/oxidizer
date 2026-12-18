@@ -161,7 +161,7 @@ fn rejects_unbalanced_braces() {
 }
 
 #[test]
-fn parse_error_display_covers_every_kind() {
+fn parse_error_display_covers_every_strict_kind() {
     let cases: [(&str, ParseErrorPredicate, &str); 11] = [
         (
             "no-leading-slash",
@@ -210,7 +210,7 @@ fn parse_error_display_covers_every_kind() {
 fn each_kind_predicate_matches_only_its_own_kind() {
     // One representative template per error kind, paired with the predicate that
     // must recognise it.
-    let cases: [(&str, ParseErrorPredicate); 11] = [
+    let cases: [(&str, ParseErrorPredicate); 12] = [
         ("no-leading-slash", ParseError::is_missing_leading_slash),
         ("/a//b", ParseError::is_empty_segment),
         ("/a/{x", ParseError::is_unbalanced_braces),
@@ -222,11 +222,12 @@ fn each_kind_predicate_matches_only_its_own_kind() {
         ("/a/b:", ParseError::is_empty_verb),
         ("/v1/a:b/c", ParseError::is_invalid_verb),
         ("/a:b:c", ParseError::is_multiple_verbs),
+        ("/x-{a}{b}", ParseError::is_multiple_affix_bindings),
     ];
-    let all_predicates: [ParseErrorPredicate; 11] = cases.map(|(_, predicate)| predicate);
+    let all_predicates = cases.map(|(_, predicate)| predicate);
 
     for (template, predicate) in cases {
-        let err = PathTemplate::parse(template, Grammar::default()).unwrap_err();
+        let err = PathTemplate::parse(template, Grammar::default().with_segment_affixes()).unwrap_err();
         // The kind's own predicate holds, and no other predicate does — so each
         // predicate is exclusive to its kind (a predicate hard-wired to `true`
         // would make some other kind's error match two predicates).
