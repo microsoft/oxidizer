@@ -787,6 +787,16 @@ mod tests {
             increment_item_count(usize::MAX).expect_err("count overflow is rejected").kind(),
             DecodeErrorKind::InvalidNumber
         );
+        assert_eq!(
+            super::recognized_policy(Err(crate::DecodeError::new(
+                &crate::FieldName::ReferrerPolicy,
+                DecodeErrorKind::InvalidToken,
+            )))
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+            DecodeErrorKind::InvalidToken
+        );
 
         let policies = [
             (ReferrerPolicyValue::NoReferrer, "no-referrer"),

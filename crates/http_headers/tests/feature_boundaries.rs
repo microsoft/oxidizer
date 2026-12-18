@@ -116,6 +116,10 @@ fn core_types_work_without_any_header_family_features() {
     let lines = map.lines(&FieldName::ContentType).expect("lines present");
     let line = lines.repeated().next().expect("one line");
     assert_eq!(line.as_bytes(), b"core-value");
+    assert_eq!(
+        lines.comma_items().collect::<Result<Vec<_>, _>>().unwrap(),
+        [b"core-value".as_slice()]
+    );
     assert!(line.is_sensitive());
     assert_eq!(name.as_str(), "x-core-check");
     assert!(!FieldValue::from_str("\n").expect_err("newline is invalid").to_string().is_empty());

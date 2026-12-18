@@ -1335,6 +1335,12 @@ mod tests {
             DecodeErrorKind::InvalidSyntax
         );
         assert!(missing_separator.byte_ranges().is_none());
+        let stale_separator = RangeOwned {
+            value: FieldValue::from_static("bytes=0-1"),
+            separator: 0,
+            bytes: true,
+        };
+        assert_eq!(stale_separator.unit().unwrap(), "bytes");
 
         let invalid_utf8 = FieldValue::from_bytes(b"\xff=opaque").expect("obs-text field value");
         let invalid_utf8 = RangeOwned {

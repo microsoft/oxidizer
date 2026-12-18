@@ -223,7 +223,7 @@ fn validate_quoted_line(
             escaped = true;
         } else if byte == b'"' {
             quoted = !quoted;
-        } else if !quoted && byte == b',' {
+        } else {
             let item = trim_ows(&bytes[start..position]);
             *present |= validate_present_item(item, validate_item)?;
             start = position + 1;
@@ -258,6 +258,8 @@ fn validate_present_item(item: &[u8], validate_item: &mut dyn FnMut(&[u8]) -> Re
 #[cfg(test)]
 #[test]
 fn quoted_line_reports_presence_before_and_after_the_last_comma() {
+    let encoded_long = encode_fixed_base64(&[0x5a_u8; 25]);
+    assert_eq!(encoded_long.as_bytes().len(), 36);
     for bytes in [b"first,".as_slice(), b"first"] {
         let mut present = false;
         let mut observed = Vec::new();

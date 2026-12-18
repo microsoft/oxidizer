@@ -283,18 +283,18 @@ impl AuthorizationOwned<Basic> {
         reason = "the Basic prefix and standard base64 output are always valid field-value bytes"
     )]
     pub fn basic(username: impl AsRef<[u8]>, password: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
-        let username = username.as_ref();
-        let password = password.as_ref();
-        if username.contains(&b':') {
+        let user_bytes = username.as_ref();
+        let rhs_bytes = password.as_ref();
+        if user_bytes.contains(&b':') {
             return Err(super::invalid_syntax(&FieldName::Authorization));
         }
-        let total_len = basic_wire_len(username.len(), password.len())?;
+        let total_len = basic_wire_len(user_bytes.len(), rhs_bytes.len())?;
         let prefix = b"Basic ";
         let value = if total_len <= 64 {
             let mut stack = [0_u8; 64];
             stack[..prefix.len()].copy_from_slice(prefix);
             let mut cursor = &mut stack[prefix.len()..total_len];
-            encode_basic_credentials(&mut cursor, username, password);
+            encode_basic_credentials(&mut cursor, user_bytes, rhs_bytes);
             debug_assert!(
                 cursor.is_empty(),
                 "Basic authorization wire length must match the precomputed capacity"
@@ -306,7 +306,7 @@ impl AuthorizationOwned<Basic> {
             let mut wire = Vec::with_capacity(total_len);
             wire.extend_from_slice(prefix);
             // #[gamma::skip(call_result.default, tag = "equivalent", reason = "default_after executes the encoder and replaces only its unit return value with unit")]
-            encode_basic_credentials(&mut wire, username, password);
+            encode_basic_credentials(&mut wire, user_bytes, rhs_bytes);
             debug_assert_eq!(
                 wire.len(),
                 total_len,
@@ -644,12 +644,12 @@ impl SingleValueField for Authorization<Basic> {
     }
 }
 
-fn encode_basic_credentials<W: std::io::Write>(wire: &mut W, username: &[u8], password: &[u8]) {
+fn encode_basic_credentials<W: std::io::Write>(wire: &mut W, lhs: &[u8], rhs: &[u8]) {
     let mut encoder = EncoderWriter::new(wire, &STANDARD);
     encoder
-        .write_all(username)
+        .write_all(lhs)
         .and_then(|()| encoder.write_all(b":"))
-        .and_then(|()| encoder.write_all(password))
+        .and_then(|()| encoder.write_all(rhs))
         .and_then(|()| encoder.finish().map(|_wire| ()))
         .expect("base64 encoding into a pre-sized buffer cannot fail");
 }

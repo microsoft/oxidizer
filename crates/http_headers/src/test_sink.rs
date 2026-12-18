@@ -69,5 +69,9 @@ mod tests {
         sink.set_values(&FieldName::Accept, EncodedValues::new())
             .expect("the test sink always accepts an empty set");
         assert!(sink.lines(&FieldName::Accept).is_none());
+
+        sink.append_values(&FieldName::Accept, EncodedValues::new())
+            .expect("appending an empty set is a no-op");
+        assert!(sink.lines(&FieldName::Accept).is_none());
     }
 }

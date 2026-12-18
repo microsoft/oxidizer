@@ -529,6 +529,17 @@ mod tests {
     use super::*;
     use crate::test_support::lane_bytes;
 
+    #[test]
+    fn token_low_nibble_table_matches_scalar_tchar() {
+        let table = super::token_low_nibble_table();
+        for byte in 0..=u8::MAX {
+            let low = (byte & 0x0f) as usize;
+            let high = byte >> 4;
+            let lut_accepts = high < 8 && (table[low] & (1_u8 << high)) != 0;
+            assert_eq!(lut_accepts, crate::scalar::is_token(&[byte]), "byte {byte:#04x}");
+        }
+    }
+
     /// Deterministic Miri-compatible NEON coverage across all kernels and 33..=47 tails.
     #[test]
     fn neon_deterministic_kernels_and_tails_match_scalar() {
