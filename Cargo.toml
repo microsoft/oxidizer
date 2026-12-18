@@ -218,6 +218,7 @@ observed_otel = { path = "crates/observed_otel", default-features = false, versi
 observed_testing = { path = "crates/observed_testing", default-features = false }
 observed_tracing = { path = "crates/observed_tracing", default-features = false, version = "0.1.0" }
 observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.8.0" }
+offspring = { path = "crates/offspring", default-features = false, version = "0.1.0" }
 # Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
 ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
@@ -238,6 +239,7 @@ postcard = { version = "1.1.3", default-features = false, features = ["use-std"]
 prettyplease = { version = "0.3.0", default-features = false }
 proc-macro-crate = { version = "3.5.0", default-features = false }
 proc-macro2 = { version = "1.0.106", default-features = false }
+process-wrap = { version = "11.1.0", default-features = false }
 process_health = { path = "crates/process_health", default-features = false, version = "0.2.0" }
 prost = { version = "0.14.4", default-features = false }
 prost-build = { version = "0.14.4", default-features = false }
