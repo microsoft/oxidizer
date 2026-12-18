@@ -293,6 +293,18 @@ mod tests {
         extensions.insert(Tag("verified"));
 
         let transcoder = Arc::new(EchoTag);
+        let direct = futures::executor::block_on(transcoder.try_transcode_with_extensions(
+            "GET",
+            "/x",
+            http::HeaderMap::new(),
+            extensions.clone(),
+            b"",
+        ));
+        let Some(TranscodeResponse::Unary(direct)) = direct else {
+            panic!("expected Some(Unary) response");
+        };
+        assert_eq!(direct.body(), b"verified");
+
         let response =
             futures::executor::block_on(transcoder.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), extensions, b""));
         let TranscodeResponse::Unary(unary) = response else {
