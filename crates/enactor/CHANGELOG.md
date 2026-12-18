@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] - 2026-12-17
+
+- ⚠️ Breaking
+
+  - apply review follow-ups and add spawn_with, on_start and supervisor events ([#1097](https://github.com/microsoft/oxidizer/pull/1097))
+
+- 📚 Documentation
+
+  - show each crate's own logo at the top of its README ([#1098](https://github.com/microsoft/oxidizer/pull/1098))
+
 ## [0.2.0] - 2026-12-09
 
 - Breaking: Replace `oneshot` with `performables` in `Reply::channel()` (`OneshotReceiver`) and `Reply::send()` (`performables::Error`).

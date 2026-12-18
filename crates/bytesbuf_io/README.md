@@ -32,20 +32,20 @@ Asynchronous I/O traits and adapters for [`bytesbuf`][__link0] byte sequences.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf_io">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb0-3kLRP6bWMb0-Q1hLklpcQbbUgWhisDNU8bLXMIYp22YJ9hZIKCaGJ5dGVzYnVmZjAuMTYuMIJrYnl0ZXNidWZfaW9mMC4xNi4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb0-3kLRP6bWMb0-Q1hLklpcQbbUgWhisDNU8bLXMIYp22YJ9hZIKCaGJ5dGVzYnVmZjAuMTYuMYJrYnl0ZXNidWZfaW9mMC4xNi4x
  [__link0]: https://docs.rs/bytesbuf
- [__link1]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=Read
- [__link10]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=dynamic::DynWrite
- [__link11]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=dynamic::DynReadWrite
- [__link12]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=dynamic::DynReader
- [__link13]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=dynamic::DynWriter
- [__link14]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=dynamic::DynStream
- [__link15]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=Read
- [__link2]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
- [__link3]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=Write
- [__link4]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
- [__link5]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=Error
- [__link6]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/ext/index.html
- [__link7]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=ext::ReadExt
- [__link8]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/dynamic/index.html
- [__link9]: https://docs.rs/bytesbuf_io/0.16.0/bytesbuf_io/?search=dynamic::DynRead
+ [__link1]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=Read
+ [__link10]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=dynamic::DynWrite
+ [__link11]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=dynamic::DynReadWrite
+ [__link12]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=dynamic::DynReader
+ [__link13]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=dynamic::DynWriter
+ [__link14]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=dynamic::DynStream
+ [__link15]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=Read
+ [__link2]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
+ [__link3]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=Write
+ [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link5]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=Error
+ [__link6]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/ext/index.html
+ [__link7]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=ext::ReadExt
+ [__link8]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/dynamic/index.html
+ [__link9]: https://docs.rs/bytesbuf_io/0.16.1/bytesbuf_io/?search=dynamic::DynRead

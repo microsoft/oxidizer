@@ -52,19 +52,19 @@ assert_eq!(view, b"Hello, world!");
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb8494cT8KzSkbcTa6_Lta6W4bYPVqH__6K9kbKTle0vt5MdRhZIGCaGJ5dGVzYnVmZjAuMTYuMA
- [__link0]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb8494cT8KzSkbcTa6_Lta6W4bYPVqH__6K9kbKTle0vt5MdRhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
- [__link10]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=raw::MemoryGuard
- [__link11]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=raw::RawBlockHeader
+ [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
+ [__link11]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::RawBlockHeader
  [__link12]: https://doc.rust-lang.org/stable/std/?search=io::Read
  [__link13]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
  [__link14]: https://doc.rust-lang.org/stable/std/?search=io::Write
- [__link2]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
- [__link3]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/alloc/index.html
- [__link4]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=alloc::DynAllocator
- [__link5]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/buf/index.html
- [__link6]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/view/index.html
- [__link7]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesBuf
- [__link8]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/?search=BytesView
- [__link9]: https://docs.rs/bytesbuf/0.16.0/bytesbuf/raw/index.html
+ [__link2]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link3]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/alloc/index.html
+ [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::DynAllocator
+ [__link5]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/buf/index.html
+ [__link6]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/view/index.html
+ [__link7]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
+ [__link8]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link9]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/raw/index.html
