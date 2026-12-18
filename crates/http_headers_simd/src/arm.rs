@@ -537,32 +537,55 @@ mod tests {
         }
         for len in [0, 1, 15, 16, 17, 31, 32, 33, 39, 47, 48] {
             let mut input = std::vec![b'a'; len];
-            assert_eq!(unsafe { is_token(&input) }, crate::scalar::is_token(&input));
-            assert_eq!(unsafe { is_token68(&input) }, crate::scalar::is_token68(&input));
-            assert_eq!(unsafe { is_field_value(&input) }, crate::scalar::is_field_value(&input));
-            assert_eq!(unsafe { eq_ignore_ascii_case(&input, &input) }, true);
-            assert_eq!(unsafe { all_base64_alphabet(&input) }, crate::base64::all_base64_alphabet(&input));
-            assert_eq!(unsafe { is_simple_uri_tail(&input) }, crate::uri::simple_uri_tail(&input, 0));
-            assert_eq!(unsafe { find_interesting(&input) }, None);
-            assert_eq!(unsafe { find_either(&input, b':', b';') }, None);
+            // SAFETY: runtime detection above establishes NEON support.
+            let token = unsafe { is_token(&input) };
+            assert_eq!(token, crate::scalar::is_token(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let token68 = unsafe { is_token68(&input) };
+            assert_eq!(token68, crate::scalar::is_token68(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let field_value = unsafe { is_field_value(&input) };
+            assert_eq!(field_value, crate::scalar::is_field_value(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let equal = unsafe { eq_ignore_ascii_case(&input, &input) };
+            assert!(equal);
+            // SAFETY: runtime detection above establishes NEON support.
+            let base64 = unsafe { all_base64_alphabet(&input) };
+            assert_eq!(base64, crate::base64::all_base64_alphabet(&input));
+            // SAFETY: runtime detection above establishes NEON support.
+            let uri_tail = unsafe { is_simple_uri_tail(&input) };
+            assert_eq!(uri_tail, crate::uri::simple_uri_tail(&input, 0));
+            // SAFETY: runtime detection above establishes NEON support.
+            let interesting = unsafe { find_interesting(&input) };
+            assert_eq!(interesting, None);
+            // SAFETY: runtime detection above establishes NEON support.
+            let either = unsafe { find_either(&input, b':', b';') };
+            assert_eq!(either, None);
             if len >= WIDTH {
                 for empty in [EmptyMembers::Skip, EmptyMembers::Reject] {
-                    assert_eq!(
-                        unsafe { scan_token_list(&input, empty) },
-                        crate::list::scan_token_list(&input, empty)
-                    );
+                    // SAFETY: runtime detection above establishes NEON support and `input.len() >= WIDTH`.
+                    let list = unsafe { scan_token_list(&input, empty) };
+                    assert_eq!(list, crate::list::scan_token_list(&input, empty));
                 }
             }
             if len > 0 {
                 let last = len - 1;
                 input[last] = b';';
-                assert_eq!(unsafe { find_either(&input, b':', b';') }, Some(last));
-                assert_eq!(unsafe { find_interesting(&input) }, Some(last));
+                // SAFETY: runtime detection above establishes NEON support.
+                let either = unsafe { find_either(&input, b':', b';') };
+                assert_eq!(either, Some(last));
+                // SAFETY: runtime detection above establishes NEON support.
+                let interesting = unsafe { find_interesting(&input) };
+                assert_eq!(interesting, Some(last));
                 input[last] = b'#';
-                assert_eq!(unsafe { is_simple_uri_tail(&input) }, true);
+                // SAFETY: runtime detection above establishes NEON support.
+                let single_fragment = unsafe { is_simple_uri_tail(&input) };
+                assert!(single_fragment);
                 if len >= 2 {
                     input[0] = b'#';
-                    assert_eq!(unsafe { is_simple_uri_tail(&input) }, false);
+                    // SAFETY: runtime detection above establishes NEON support.
+                    let double_fragment = unsafe { is_simple_uri_tail(&input) };
+                    assert!(!double_fragment);
                 }
             }
         }
