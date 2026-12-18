@@ -7,22 +7,13 @@
 
 //! Types for creating and manipulating byte sequences.
 //!
-//! Built directly on Rust's native [`Allocator`](core::alloc::Allocator) API:
-//!
-//! * [`BytesBuf<A = Global>`] is an append-only, auto-growing byte sequence builder
-//!   parameterized by its backing [`Allocator`](core::alloc::Allocator) (defaulting
-//!   to `Global`, with zero size overhead for ZST allocators).
-//! * [`BytesView`] is a non-generic, `'static`, zero-copy immutable view over one or
-//!   more byte spans from any allocator or owner.
-//!
-//! Thematic submodules keep specialized items out of the crate root:
-//!
-//! * [`alloc`] — opt-in type-erased [`DynAllocator`](alloc::DynAllocator) for
-//!   non-generic library builder boundaries.
-//! * [`buf`] — method return-type helpers for [`BytesBuf`] (`Remaining`, `VectoredWrite`).
-//! * [`view`] — slice iterator returned by [`BytesView::slices()`].
-//! * [`raw`] — low-level I/O driver, DMA, FFI, and external-ring interop
-//!   ([`MemoryGuard`](raw::MemoryGuard), [`RawBlockHeader`](raw::RawBlockHeader)).
+//! * [`BytesBuf`] is an append-only, auto-growing byte sequence builder parameterized by its
+//!   [`Allocator`](core::alloc::Allocator) (defaulting to `Global`).
+//! * [`BytesView`] is an immutable, `'static`, zero-copy view over one or more byte spans.
+//! * [`alloc`] provides [`DynAllocator`](alloc::DynAllocator) for type-erased allocators.
+//! * [`buf`] and [`view`] contain iterator and guard types returned by [`BytesBuf`] and [`BytesView`].
+//! * [`raw`] provides [`MemoryGuard`](raw::MemoryGuard) and [`RawBlockHeader`](raw::RawBlockHeader)
+//!   for DMA, FFI, and external buffer-ring interop.
 //!
 //! # Crate features
 //!

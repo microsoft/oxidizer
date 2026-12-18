@@ -21,7 +21,7 @@ use arty::task::Context;
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
 use thread_aware::{Thread, ThreadAware};
 
-use crate::config_impl::{ActiveBackends, FileBackend, IoConfig, NetBackend};
+use crate::config_impl::{FileBackend, IoConfig, NetBackend};
 use crate::slab::{PinnedSlabPool, RecvPool};
 
 #[repr(C)]
@@ -57,7 +57,8 @@ pub(crate) fn probe_io_uring() -> io::Result<()> {
 #[derive(Clone)]
 pub(crate) struct LinuxIoContext {
     config: IoConfig,
-    active: ActiveBackends,
+    net: NetBackend,
+    file: FileBackend,
     slab: Option<PinnedSlabPool>,
     recv_pool: Option<RecvPool>,
 }
@@ -65,7 +66,8 @@ pub(crate) struct LinuxIoContext {
 impl std::fmt::Debug for LinuxIoContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LinuxIoContext")
-            .field("active", &self.active)
+            .field("net", &self.net)
+            .field("file", &self.file)
             .finish_non_exhaustive()
     }
 }
@@ -91,14 +93,15 @@ impl Driver for LinuxDriver {
 }
 
 impl IoContext for LinuxIoContext {
-    type ContextOptions = (IoConfig, ActiveBackends, Option<PinnedSlabPool>);
+    type ContextOptions = (IoConfig, NetBackend, FileBackend, Option<PinnedSlabPool>);
     type Driver = LinuxDriver;
 
-    fn new((config, active, slab): Self::ContextOptions) -> Self {
+    fn new((config, net, file, slab): Self::ContextOptions) -> Self {
         let recv_pool = slab.as_ref().map(|p| RecvPool::new(p.clone()));
         Self {
             config,
-            active,
+            net,
+            file,
             slab,
             recv_pool,
         }
@@ -109,7 +112,7 @@ impl IoContext for LinuxIoContext {
     }
 }
 
-fn resolve_linux_policy(config: IoConfig) -> io::Result<(ActiveBackends, Option<PinnedSlabPool>)> {
+fn resolve_linux_policy(config: IoConfig) -> io::Result<(NetBackend, FileBackend, Option<PinnedSlabPool>)> {
     let uring_ok = probe_io_uring();
     let net = match config.net {
         NetBackend::Auto => {
@@ -141,28 +144,21 @@ fn resolve_linux_policy(config: IoConfig) -> io::Result<(ActiveBackends, Option<
         }
         FileBackend::BlockingPool => FileBackend::BlockingPool,
     };
-    let slab = Some(PinnedSlabPool::new(config.slab.slot_size, config.slab.slot_count)?);
-    Ok((
-        ActiveBackends {
-            net,
-            file,
-            registered_slab_available: slab.is_some(),
-        },
-        slab,
-    ))
+    let slab = Some(PinnedSlabPool::new(config.slot_size, config.slot_count)?);
+    Ok((net, file, slab))
 }
 
-pub(crate) fn configure_linux(cx: &Context, config: IoConfig) -> io::Result<ActiveBackends> {
-    let (active, slab) = resolve_linux_policy(config)?;
+pub(crate) fn configure_linux(cx: &Context, config: IoConfig) -> io::Result<()> {
+    let (net, file, slab) = resolve_linux_policy(config)?;
     // Ensure `arty_mio::MioContext` claims `DriverRole::Primary` for readiness I/O.
     let _ = crate::arch::mio_readiness::mio_context(cx)?;
     let ran = Arc::new(AtomicBool::new(false));
     let ran_bg = Arc::clone(&ran);
-    let handle = cx
+    let _handle = cx
         .io()
         .context::<LinuxIoContext>(move || {
             ran_bg.store(true, Ordering::Release);
-            Ok((config, active, slab))
+            Ok((config, net, file, slab))
         })
         .map_err(io::Error::other)?;
     if !ran.load(Ordering::Acquire) {
@@ -171,7 +167,7 @@ pub(crate) fn configure_linux(cx: &Context, config: IoConfig) -> io::Result<Acti
             "arty_io was already initialized on this runtime before configure() was called",
         ));
     }
-    Ok(handle.active)
+    Ok(())
 }
 
 pub(crate) fn linux_context(cx: &Context) -> io::Result<ContextHandle<LinuxIoContext>> {
@@ -179,15 +175,19 @@ pub(crate) fn linux_context(cx: &Context) -> io::Result<ContextHandle<LinuxIoCon
     cx.io()
         .context::<LinuxIoContext>(|| {
             let config = IoConfig::default();
-            let (active, slab) = resolve_linux_policy(config)?;
-            Ok((config, active, slab))
+            let (net, file, slab) = resolve_linux_policy(config)?;
+            Ok((config, net, file, slab))
         })
         .map_err(io::Error::other)
 }
 
 impl LinuxIoContext {
-    pub(crate) fn active(&self) -> ActiveBackends {
-        self.active
+    pub(crate) fn resolved_net_backend(&self) -> NetBackend {
+        self.net
+    }
+
+    pub(crate) fn resolved_file_backend(&self) -> FileBackend {
+        self.file
     }
 
     pub(crate) fn slab_pool(&self) -> Option<PinnedSlabPool> {

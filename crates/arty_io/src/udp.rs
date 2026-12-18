@@ -34,23 +34,13 @@ pub struct UdpSocket {
 }
 
 /// Builder for configuring a [`UdpSocket`].
-///
-/// Allows explicit backend overrides and attaching a custom [`RecvPool`].
 #[derive(Debug)]
 pub struct UdpSocketBuilder<'a> {
     cx: &'a Context,
-    backend: NetBackend,
     recv_pool: Option<RecvPool>,
 }
 
 impl UdpSocketBuilder<'_> {
-    /// Selects a specific [`NetBackend`] for this UDP socket.
-    #[must_use]
-    pub const fn backend(mut self, backend: NetBackend) -> Self {
-        self.backend = backend;
-        self
-    }
-
     /// Attaches a custom [`RecvPool`] for [`UdpSocket::recv_from`].
     #[must_use]
     pub fn recv_pool(mut self, pool: RecvPool) -> Self {
@@ -60,11 +50,7 @@ impl UdpSocketBuilder<'_> {
 
     /// Binds the UDP socket on `addr`.
     pub fn bind(self, addr: SocketAddr) -> io::Result<UdpSocket> {
-        let backend = if self.backend == NetBackend::Auto {
-            crate::config::active_backends(self.cx)?.net
-        } else {
-            self.backend
-        };
+        let backend = crate::resolved_net_backend(self.cx)?;
         let inner = match backend {
             #[cfg(windows)]
             NetBackend::Iocp | NetBackend::Auto => {
@@ -95,23 +81,7 @@ impl UdpSocket {
     /// Starts building a [`UdpSocket`] with custom options.
     #[must_use]
     pub const fn builder(cx: &Context) -> UdpSocketBuilder<'_> {
-        UdpSocketBuilder {
-            cx,
-            backend: NetBackend::Auto,
-            recv_pool: None,
-        }
-    }
-
-    /// Returns the concrete [`NetBackend`] backing this UDP socket.
-    #[must_use]
-    pub const fn backend(&self) -> NetBackend {
-        match &self.inner {
-            #[cfg(windows)]
-            UdpInner::Iocp(_) => NetBackend::Iocp,
-            #[cfg(windows)]
-            UdpInner::Rio(_) => NetBackend::Rio,
-            UdpInner::Readiness(_) => NetBackend::Readiness,
-        }
+        UdpSocketBuilder { cx, recv_pool: None }
     }
 
     /// Returns the bound local socket address.

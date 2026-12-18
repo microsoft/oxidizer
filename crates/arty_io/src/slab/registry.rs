@@ -68,14 +68,8 @@ impl<M: Copy + Send + Sync + 'static> SlabEntry<M> {
     }
 }
 
-/// Lock-free read-path registry mapping arbitrary `(ptr, len)` slices to
-/// pre-registered [`PinnedSlabPool`] / [`PinnedRegion`] metadata and per-slot
-/// exclusive I/O locks.
-///
-/// Unlike metadata attached inside `bytesbuf` blocks, this registry requires
-/// zero knowledge inside `bytesbuf`: any `BytesView` or `BytesBuf` slice whose
-/// address falls inside a registered region is recognized in ~1–2 ns via two
-/// integer comparisons (`addr.wrapping_sub(base) < len`).
+/// Lock-free read-path registry mapping `(ptr, len)` slices to pre-registered
+/// [`PinnedSlabPool`] / [`PinnedRegion`] metadata and per-slot exclusive I/O locks.
 pub(crate) struct SlabRegistry<M: Copy + Send + Sync + 'static> {
     count: AtomicUsize,
     write_lock: Mutex<()>,
@@ -297,10 +291,6 @@ impl<M: Copy + Send + Sync + 'static> Drop for SlabRegistry<M> {
 }
 
 /// Lightweight 8-byte RAII exclusive lock guard on one slab slot.
-///
-/// Mirrors `ox-sdk`'s `ExclusiveLock` (1 atomic CAS on acquire, 1 atomic store
-/// on drop, zero refcount traffic), while keeping all lock state out of
-/// `bytesbuf`.
 #[derive(Debug)]
 pub(crate) struct BorrowedSlotLock {
     lock: *const AtomicBool,

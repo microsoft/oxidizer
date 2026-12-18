@@ -331,6 +331,29 @@ impl PinnedSlabPool {
         })
     }
 
+    /// Returns the runtime's shared registered [`PinnedSlabPool`].
+    ///
+    /// Available on platforms with registered I/O slabs (Windows RIO / `IoRing` and Linux `io_uring`).
+    /// Buffers allocated via `BytesBuf::with_capacity_in(n, pool)` reside in kernel-registered
+    /// memory for zero-copy sends.
+    pub fn for_runtime(cx: &arty::task::Context) -> io::Result<Option<Self>> {
+        #[cfg(windows)]
+        {
+            let win = crate::arch::windows::windows_context(cx)?;
+            Ok(Some(win.shared()?.slab_pool.clone()))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let lin = crate::arch::linux::linux_context(cx)?;
+            Ok(lin.slab_pool())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = cx;
+            Ok(None)
+        }
+    }
+
     /// Unique process-wide identifier for this slab pool.
     #[must_use]
     #[inline]

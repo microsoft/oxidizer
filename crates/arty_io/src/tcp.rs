@@ -65,13 +65,6 @@ enum ConcurrentReaderInner {
     Readiness(MioTcpReadHalf),
 }
 
-fn resolve_net_backend(cx: &Context, requested: NetBackend) -> io::Result<NetBackend> {
-    if requested != NetBackend::Auto {
-        return Ok(requested);
-    }
-    Ok(crate::config::active_backends(cx)?.net)
-}
-
 /// Unified async TCP listener.
 #[derive(Debug)]
 pub struct TcpListener {
@@ -79,25 +72,13 @@ pub struct TcpListener {
 }
 
 /// Builder for configuring a [`TcpListener`].
-///
-/// Allows explicit backend overrides and attaching a custom [`RecvPool`].
 #[derive(Debug)]
 pub struct TcpListenerBuilder<'a> {
     cx: &'a Context,
-    backend: NetBackend,
     recv_pool: Option<RecvPool>,
 }
 
 impl TcpListenerBuilder<'_> {
-    /// Selects a specific [`NetBackend`] for this listener.
-    ///
-    /// Accepted streams inherit the chosen backend.
-    #[must_use]
-    pub const fn backend(mut self, backend: NetBackend) -> Self {
-        self.backend = backend;
-        self
-    }
-
     /// Attaches a custom [`RecvPool`] for accepted streams.
     #[must_use]
     pub fn recv_pool(mut self, pool: RecvPool) -> Self {
@@ -107,7 +88,7 @@ impl TcpListenerBuilder<'_> {
 
     /// Binds and starts listening on `addr`.
     pub fn bind(self, addr: SocketAddr) -> io::Result<TcpListener> {
-        let backend = resolve_net_backend(self.cx, self.backend)?;
+        let backend = crate::resolved_net_backend(self.cx)?;
         let inner = match backend {
             #[cfg(windows)]
             NetBackend::Iocp | NetBackend::Auto => {
@@ -138,23 +119,7 @@ impl TcpListener {
     /// Starts building a [`TcpListener`] with custom options.
     #[must_use]
     pub const fn builder(cx: &Context) -> TcpListenerBuilder<'_> {
-        TcpListenerBuilder {
-            cx,
-            backend: NetBackend::Auto,
-            recv_pool: None,
-        }
-    }
-
-    /// Returns the concrete [`NetBackend`] backing this listener.
-    #[must_use]
-    pub const fn backend(&self) -> NetBackend {
-        match &self.inner {
-            #[cfg(windows)]
-            ListenerInner::Iocp(_) => NetBackend::Iocp,
-            #[cfg(windows)]
-            ListenerInner::Rio(_) => NetBackend::Rio,
-            ListenerInner::Readiness(_) => NetBackend::Readiness,
-        }
+        TcpListenerBuilder { cx, recv_pool: None }
     }
 
     /// Returns the bound local socket address.
@@ -216,20 +181,12 @@ pub struct TcpStream {
 #[derive(Debug)]
 pub struct TcpStreamBuilder<'a> {
     cx: &'a Context,
-    backend: NetBackend,
     nodelay: Option<bool>,
     linger_zero: bool,
     recv_pool: Option<RecvPool>,
 }
 
 impl TcpStreamBuilder<'_> {
-    /// Selects a specific [`NetBackend`] for this connection.
-    #[must_use]
-    pub const fn backend(mut self, backend: NetBackend) -> Self {
-        self.backend = backend;
-        self
-    }
-
     /// Configures `TCP_NODELAY` immediately after connecting.
     #[must_use]
     pub const fn nodelay(mut self, nodelay: bool) -> Self {
@@ -255,7 +212,7 @@ impl TcpStreamBuilder<'_> {
 
     /// Connects asynchronously to `addr`.
     pub async fn connect(self, addr: SocketAddr) -> io::Result<TcpStream> {
-        let backend = resolve_net_backend(self.cx, self.backend)?;
+        let backend = crate::resolved_net_backend(self.cx)?;
         let inner = match backend {
             #[cfg(windows)]
             NetBackend::Iocp | NetBackend::Auto => {
@@ -295,22 +252,9 @@ impl TcpStream {
     pub const fn builder(cx: &Context) -> TcpStreamBuilder<'_> {
         TcpStreamBuilder {
             cx,
-            backend: NetBackend::Auto,
             nodelay: None,
             linger_zero: false,
             recv_pool: None,
-        }
-    }
-
-    /// Returns the concrete [`NetBackend`] backing this stream.
-    #[must_use]
-    pub const fn backend(&self) -> NetBackend {
-        match &self.inner {
-            #[cfg(windows)]
-            StreamInner::Iocp(_) => NetBackend::Iocp,
-            #[cfg(windows)]
-            StreamInner::Rio(_) => NetBackend::Rio,
-            StreamInner::Readiness(_) => NetBackend::Readiness,
         }
     }
 

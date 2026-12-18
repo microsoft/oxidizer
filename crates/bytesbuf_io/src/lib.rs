@@ -7,24 +7,18 @@
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-//! Asynchronous I/O abstractions expressed via [`bytesbuf`] types.
+//! Asynchronous I/O traits and adapters for [`bytesbuf`] byte sequences.
 //!
-//! The crate root exposes only the core traits and error type:
-//!
-//! * [`Read`] — asynchronous byte sources reading into [`BytesBuf`](bytesbuf::BytesBuf).
-//! * [`Write`] — asynchronous byte sinks writing [`BytesView`](bytesbuf::BytesView).
-//! * [`Error`] — error type used by extension helpers and dynamic-dispatch wrappers.
-//!
-//! Specialized functionality lives in thematic submodules:
-//!
-//! * [`ext`] — universal convenience extension traits ([`ReadExt`](ext::ReadExt),
-//!   [`WriteExt`](ext::WriteExt), [`ReadInspectDecision`](ext::ReadInspectDecision)).
-//! * [`dynamic`] — dyn-compatible traits ([`DynRead`](dynamic::DynRead),
+//! * [`Read`] reads byte sequences asynchronously into [`BytesBuf`](bytesbuf::BytesBuf).
+//! * [`Write`] writes immutable [`BytesView`](bytesbuf::BytesView) byte sequences asynchronously.
+//! * [`Error`] reports errors from extension methods and dynamic-dispatch wrappers.
+//! * [`ext`] provides convenience methods ([`ReadExt`](ext::ReadExt), [`WriteExt`](ext::WriteExt)).
+//! * [`dynamic`] provides dyn-compatible traits ([`DynRead`](dynamic::DynRead),
 //!   [`DynWrite`](dynamic::DynWrite), [`DynReadWrite`](dynamic::DynReadWrite)) and
-//!   zero-allocation steady-state handles ([`DynReader`](dynamic::DynReader),
+//!   owned type-erased handles ([`DynReader`](dynamic::DynReader),
 //!   [`DynWriter`](dynamic::DynWriter), [`DynStream`](dynamic::DynStream)).
-//! * `futures` *(feature `futures-stream`)* — `futures::Stream` adapter.
-//! * `testing` *(feature `test-util`)* — deterministic in-memory test fakes.
+//! * `futures` *(feature `futures-stream`)* adapts [`Read`] into a `futures::Stream`.
+//! * `testing` *(feature `test-util`)* provides deterministic in-memory test fakes.
 //!
 //! [`bytesbuf`]: https://docs.rs/bytesbuf
 

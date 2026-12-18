@@ -3,28 +3,18 @@
 
 //! Dynamic dispatch (`dyn`) support for [`Read`] and [`Write`].
 //!
-//! Because [`Read`] and [`Write`] use `async fn` (RPITIT) and `Read` is generic
-//! over the buffer's [`Allocator`](std::alloc::Allocator), they are not directly
-//! dyn-compatible. This module provides two complementary dynamic-dispatch layers,
-//! both working seamlessly with every existing [`Read`]/[`Write`] implementation
-//! without modifying backend traits:
+//! Two dynamic-dispatch layers are available for every [`Read`] and [`Write`] implementation:
 //!
-//! 1. **Trait objects with boxed futures ([`DynRead`], [`DynWrite`], [`DynReadWrite`])**:
+//! 1. **Trait objects ([`DynRead`], [`DynWrite`], [`DynReadWrite`])**:
 //!    Blanket-implemented for all `T: Read + Send`, `T: Write + Send`, and
-//!    `T: Read + Write + Send`. Supports Rust trait upcasting (`&mut dyn DynReadWrite`
-//!    coerces to `&mut dyn DynRead` or `&mut dyn DynWrite`). Each async call allocates
-//!    one `Pin<Box<dyn Future>>` (~3–8 ns under `rallocator::Snmalloc`, ~30–60 ns under
-//!    `System`).
-//! 2. **Zero-allocation steady-state dynamic handles ([`DynReader`], [`DynWriter`],
-//!    [`DynStream`])**:
-//!    Stores a per-handle [`ReusableFutureSlot`] alongside the type-erased concrete
-//!    stream. Because `&mut self` guarantees at most one in-flight operation per handle,
-//!    all calls after the first reuse the same future storage slot with **zero heap
-//!    allocations per I/O operation**.
+//!    `T: Read + Write + Send`. Supports trait upcasting from `&mut dyn DynReadWrite`
+//!    to `&mut dyn DynRead` or `&mut dyn DynWrite`, allocating one `Pin<Box<dyn Future>>`
+//!    per call.
+//! 2. **Pooled-slot handles ([`DynReader`], [`DynWriter`], [`DynStream`])**:
+//!    Stores a reusable future slot alongside the erased stream so steady-state
+//!    operations perform zero per-call heap allocations.
 //!
-//! Both layers implement [`Read`] and [`Write`] directly (supporting any `BytesBuf<A>`
-//! via zero-copy, zero-allocation [`BytesBuf::swap_allocator`]), so a `DynStream` or
-//! `Box<dyn DynReadWrite>` can be passed to any generic `impl Read + Write` consumer.
+//! Both layers implement [`Read`] and [`Write`] directly.
 
 use std::alloc::{Allocator, Global, Layout, handle_alloc_error};
 use std::any::Any;

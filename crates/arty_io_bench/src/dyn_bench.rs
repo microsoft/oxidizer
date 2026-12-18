@@ -15,8 +15,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Instant;
 
 use arty::runtime::Runtime;
-use arty_io::config::{IoConfig, configure, slab_pool};
-use arty_io::net::{NetBackend, TcpListener, TcpStream};
+use arty_io::config::{IoConfig, NetBackend, configure};
+use arty_io::net::{TcpListener, TcpStream};
 use arty_io::pool::{PinnedSlabPool, RecvPool};
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::dynamic::{DynReadWrite, DynStream, DynWrite, DynWriter};
@@ -274,13 +274,9 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
     runtime
         .scheduler()
         .block_on(move |cx| async move {
-            configure(&cx, IoConfig::builder().net(backend).build()).unwrap();
+            configure(&cx, IoConfig::new().net(backend)).unwrap();
             let pool = RecvPool::new(PinnedSlabPool::new(16 * 1024, 64).unwrap());
-            let mut listener = TcpListener::builder(&cx)
-                .backend(backend)
-                .recv_pool(pool.clone())
-                .bind(localhost_any())
-                .unwrap();
+            let mut listener = TcpListener::builder(&cx).recv_pool(pool.clone()).bind(localhost_any()).unwrap();
             let addr = listener.local_addr().unwrap();
 
             let server = cx.scheduler().spawn(move |_| async move {
@@ -299,7 +295,7 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
             });
 
             let payload = if backend == NetBackend::Rio {
-                let slab = slab_pool(&cx).unwrap().unwrap();
+                let slab = PinnedSlabPool::for_runtime(&cx).unwrap().unwrap();
                 let mut pb = BytesBuf::with_capacity_in(size, slab);
                 pb.put_byte_repeated(0x7A, size);
                 pb.into_view()
@@ -308,7 +304,6 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
             };
 
             let mut s1 = TcpStream::builder(&cx)
-                .backend(backend)
                 .nodelay(true)
                 .recv_pool(pool.clone())
                 .connect(addr)
@@ -318,7 +313,6 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
             drop(s1);
 
             let s2 = TcpStream::builder(&cx)
-                .backend(backend)
                 .nodelay(true)
                 .recv_pool(pool.clone())
                 .connect(addr)
@@ -328,13 +322,7 @@ fn run_dyn_tcp(backend: NetBackend, size: usize, iters: usize) -> (f64, f64, f64
             let us_slot = bench_tcp_pingpong_generic(&mut d2, &payload, 100, iters).await;
             drop(d2);
 
-            let s3 = TcpStream::builder(&cx)
-                .backend(backend)
-                .nodelay(true)
-                .recv_pool(pool)
-                .connect(addr)
-                .await
-                .unwrap();
+            let s3 = TcpStream::builder(&cx).nodelay(true).recv_pool(pool).connect(addr).await.unwrap();
             let mut b3: Box<dyn DynReadWrite> = Box::new(s3);
             let us_boxed = bench_tcp_pingpong_generic(&mut b3, &payload, 100, iters).await;
             drop(b3);

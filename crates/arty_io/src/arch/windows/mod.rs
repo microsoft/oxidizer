@@ -50,7 +50,7 @@ use windows_sys::Win32::System::IO::{
 };
 use windows_sys::Win32::System::Threading::INFINITE;
 
-use crate::config_impl::{ActiveBackends, FileBackend, IoConfig, NetBackend, RegisteredIoStats};
+use crate::config_impl::{FileBackend, IoConfig, NetBackend};
 use crate::slab::{BorrowedSlotLock, PinnedRegion, PinnedSlabPool, RecvPool, SlabRegistry};
 
 const WAKE_KEY: usize = 1;
@@ -505,14 +505,15 @@ impl WinShared {
         }
     }
 
-    pub(crate) fn rio_stats(&self) -> RegisteredIoStats {
+    #[cfg(test)]
+    pub(crate) fn rio_stats(&self) -> (u64, u64, u64) {
         match self.rio.get() {
-            Some(Ok(engine)) => RegisteredIoStats {
-                zero_copy_sends: engine.stats.zero_copy_sends.load(Ordering::Relaxed),
-                shadow_copy_sends: engine.stats.shadow_copy_sends.load(Ordering::Relaxed),
-                lock_contention_shadow_copies: engine.stats.lock_contention_shadow_copies.load(Ordering::Relaxed),
-            },
-            _ => RegisteredIoStats::default(),
+            Some(Ok(engine)) => (
+                engine.stats.zero_copy_sends.load(Ordering::Relaxed),
+                engine.stats.shadow_copy_sends.load(Ordering::Relaxed),
+                engine.stats.lock_contention_shadow_copies.load(Ordering::Relaxed),
+            ),
+            _ => (0, 0, 0),
         }
     }
 
@@ -534,14 +535,6 @@ impl WinShared {
                 }
             }
             other => other,
-        }
-    }
-
-    pub(crate) fn active_backends(&self) -> ActiveBackends {
-        ActiveBackends {
-            net: self.resolved_net_backend(),
-            file: self.resolved_file_backend(),
-            registered_slab_available: true,
         }
     }
 }
@@ -606,7 +599,7 @@ impl IoContext for WindowsIoContext {
         if raw.is_null() {
             return Err(DriverError::from_source(io::Error::last_os_error()));
         }
-        let slab_pool = PinnedSlabPool::new(self.config.slab.slot_size, self.config.slab.slot_count).map_err(DriverError::from_source)?;
+        let slab_pool = PinnedSlabPool::new(self.config.slot_size, self.config.slot_count).map_err(DriverError::from_source)?;
         let recv_pool = RecvPool::new(slab_pool.clone());
         let shared = Arc::new(WinShared {
             config: self.config,
@@ -649,7 +642,7 @@ impl IoContext for WindowsIoContext {
     }
 }
 
-pub(crate) fn configure_windows(cx: &arty::task::Context, config: IoConfig) -> io::Result<ActiveBackends> {
+pub(crate) fn configure_windows(cx: &arty::task::Context, config: IoConfig) -> io::Result<()> {
     // If user explicitly configured `NetBackend::Readiness`, initialize `MioContext` first so
     // `arty_mio` claims `DriverRole::Primary` for zero-hop readiness polling!
     if config.net == NetBackend::Readiness {
@@ -657,7 +650,7 @@ pub(crate) fn configure_windows(cx: &arty::task::Context, config: IoConfig) -> i
     }
     let ran = Arc::new(AtomicBool::new(false));
     let ran_bg = Arc::clone(&ran);
-    let handle = cx
+    let _handle = cx
         .io()
         .context::<WindowsIoContext>(move || {
             ran_bg.store(true, Ordering::Release);
@@ -670,7 +663,7 @@ pub(crate) fn configure_windows(cx: &arty::task::Context, config: IoConfig) -> i
             "arty_io was already initialized on this runtime before configure() was called",
         ));
     }
-    Ok(handle.shared()?.active_backends())
+    Ok(())
 }
 
 pub(crate) fn windows_context(cx: &arty::task::Context) -> io::Result<ContextHandle<WindowsIoContext>> {
@@ -1436,4 +1429,65 @@ pub(crate) fn from_sockaddr_in(raw: &SOCKADDR_IN) -> SocketAddr {
     // SAFETY: Reading IPv4 4-byte address union field from valid `SOCKADDR_IN`.
     let octets = unsafe { raw.sin_addr.S_un.S_addr }.to_ne_bytes();
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(octets), u16::from_be(raw.sin_port)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use arty::runtime::Runtime;
+    use bytesbuf::BytesView;
+    use bytesbuf_io::{Read as _, Write as _};
+
+    use super::windows_context;
+    use crate::config::{IoConfig, NetBackend, configure};
+    use crate::fs::OpenOptions;
+    use crate::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn ioring_disk_to_rio_network_uses_zero_shadow_copies() {
+        let runtime = Runtime::builder().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whitebox_zc.bin");
+
+        runtime
+            .scheduler()
+            .block_on(|cx| async move {
+                configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
+                let mut file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&cx, &path)
+                    .unwrap();
+                let pattern: Vec<u8> = (0..16384_usize).map(|i| u8::try_from((i * 19) % 251).unwrap()).collect();
+                file.write(BytesView::copied_from_slice(&pattern)).await.unwrap();
+                file.set_position(0);
+                let disk_view = file.read_any().await.unwrap().into_view();
+
+                let mut listener = TcpListener::bind(&cx, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = cx.scheduler().spawn(move |_| async move {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut got = Vec::with_capacity(16384);
+                    while got.len() < 16384 {
+                        got.extend_from_slice(&stream.read_any().await.unwrap().into_view().to_vec());
+                    }
+                    got
+                });
+
+                let mut client = TcpStream::connect(&cx, addr).await.unwrap();
+                let win = windows_context(&cx).unwrap();
+                let (zc_before, sc_before, _) = win.shared().unwrap().rio_stats();
+                client.write(disk_view).await.unwrap();
+                client.shutdown().await.unwrap();
+                let (zc_after, sc_after, _) = win.shared().unwrap().rio_stats();
+
+                assert_eq!(zc_after, zc_before + 1);
+                assert_eq!(sc_after, sc_before);
+                assert_eq!(server.await.unwrap(), pattern);
+            })
+            .unwrap();
+    }
 }
