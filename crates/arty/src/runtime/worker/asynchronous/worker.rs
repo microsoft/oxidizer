@@ -39,7 +39,9 @@ thread_local! {
 const COMMANDS_PER_CYCLE: usize = if cfg!(miri) { 8 } else { 256 };
 
 /// The most tasks that a worker takes from its thread pool in one request phase.
-const JOBS_PER_CYCLE: usize = 256;
+// Keep job batches small under Miri, as with command batches, so each batch-boundary
+// test covers full and overflow cycles without interpreting hundreds of tasks.
+const JOBS_PER_CYCLE: usize = if cfg!(miri) { 8 } else { 256 };
 
 fn resolve_task_panic(panic: arty_executor::TaskPanicPayload) -> (arty_executor::PanicAction, arty_executor::TaskPanicPayload) {
     LocalWorker::on_panic(panic)
@@ -736,18 +738,11 @@ mod tests {
         let mut scheduler = context.scheduler().clone();
         let object = ObjectId::from_ptr(Arc::as_ptr(scheduler.blocking_worker()).cast::<()>());
         let count = || {
-            let owner = seismograph::recorder::thread_id();
-            seismograph::snapshot::decode(
-                seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default())
-                    .unwrap()
-                    .as_bytes(),
-            )
-            .unwrap()
-            .events
-            .events
-            .iter()
-            .filter(|event| event.thread_id == owner && event.kind == EventKind::ArcClone && event.object_id() == Some(object))
-            .count()
+            seismograph::recorder::current_thread_events()
+                .unwrap()
+                .iter()
+                .filter(|event| event.kind == EventKind::ArcClone && event.object_id() == Some(object))
+                .count()
         };
         let before = count();
         scheduler.relocate(None, context.thread());
@@ -1695,11 +1690,8 @@ mod tests {
             }
 
             fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
-                let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-                let events = seismograph::snapshot::decode(bytes.as_bytes())
+                let events = seismograph::recorder::current_thread_events()
                     .unwrap()
-                    .events
-                    .events
                     .into_iter()
                     .filter(|event| {
                         matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerUnparked)

@@ -144,8 +144,14 @@ mod tests {
 
     use super::*;
 
-    // An arbitrary inexpensive workload that exercises repeated polls.
+    // Native coverage retains enough repetitions to detect poll-context drift.
+    #[cfg(not(miri))]
     const MEASURED_POLLS: usize = 1_000;
+
+    // The first additional poll already checks restoration across a prior poll,
+    // so Miri does not need the native stress count.
+    #[cfg(miri)]
+    const MEASURED_POLLS: usize = 2;
 
     struct Layer(&'static str);
 

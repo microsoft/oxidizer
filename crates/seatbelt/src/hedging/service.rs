@@ -417,9 +417,7 @@ mod tests {
         assert!(hedging.shared.enable_if.call(&"str".to_string()));
     }
 
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
-    #[tokio::test]
+    #[arty::test]
     async fn hedging_emits_events() {
         let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
@@ -453,7 +451,7 @@ mod tests {
         assert!(!debug_output.is_empty());
     }
 
-    #[tokio::test]
+    #[arty::test]
     async fn poll_ready_propagates_inner_error() {
         let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).name("test");
         let layer = Hedging::layer("test_hedging", &context)
@@ -494,7 +492,7 @@ mod tests {
     /// - recoverable attempts emit telemetry with the actual recovery kind
     /// - abandoned (dropped) attempts emit telemetry with recovery kind "abandoned"
     /// - successful (non-recoverable) attempts do NOT emit telemetry
-    #[tokio::test]
+    #[arty::test]
     async fn telemetry_reports_recoverable_and_abandoned_not_successful() {
         use std::sync::atomic::AtomicU32;
 

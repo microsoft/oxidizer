@@ -464,18 +464,13 @@ fn spawn_at_rejects_a_worker_from_another_runtime() {
         .thread_pool(arty::runtime::ThreadPool::new().async_workers(1))
         .build()
         .unwrap();
-    let (scheduler, control) = runtime
-        .scheduler()
-        .block_on(async |cx| (cx.scheduler().clone(), cx.control().clone()))
-        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+    let control = runtime.control().clone();
     let other = Runtime::builder()
         .thread_pool(arty::runtime::ThreadPool::new().async_workers(1))
         .build()
         .unwrap();
-    let destination = other
-        .scheduler()
-        .block_on(async |cx| cx.control().workers().next().unwrap())
-        .unwrap();
+    let destination = other.control().workers().next().unwrap();
     let relocations = Arc::new(AtomicUsize::new(0));
     let invocations = Arc::new(AtomicUsize::new(0));
     let task = scheduler.spawn_at(

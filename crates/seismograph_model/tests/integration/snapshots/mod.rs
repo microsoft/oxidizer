@@ -17,7 +17,7 @@ pub(super) use assert_debug_snapshot;
 #[cfg(miri)]
 macro_rules! assert_debug_snapshot {
     ($module:literal, $name:literal, $value:expr $(,)?) => {{
-        let snapshot = include_str!(concat!($module, "__", $name, ".snap")).replace("\r\n", "\n");
+        let snapshot = include_str!(concat!("snapshots/", $module, "__", $name, ".snap")).replace("\r\n", "\n");
         let (_, expected) = snapshot.split_once("\n---\n").unwrap();
         assert_eq!(format!("{:#?}\n", $value), expected);
     }};

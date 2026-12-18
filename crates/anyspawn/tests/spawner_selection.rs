@@ -16,15 +16,20 @@ impl ThreadAware for RelocationSeen {
     }
 }
 
-#[tokio::test]
-async fn default_tokio_spawner_is_debuggable_and_executes_tasks() {
-    let spawner = Spawner::new_tokio(None);
-    assert!(!format!("{spawner:?}").is_empty());
-    assert_eq!(spawner.spawn(async { 42 }).await.unwrap(), 42);
+#[test]
+fn default_tokio_spawner_is_debuggable_and_executes_tasks() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let spawner = Spawner::new_tokio(None);
+        assert!(!format!("{spawner:?}").is_empty());
+        assert_eq!(spawner.spawn(async { 42 }).await.unwrap(), 42);
+    });
 }
 
 #[test]
 fn explicit_tokio_handle_spawns_outside_entered_runtime() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let builder = Spawner::builder_tokio(runtime.handle().clone());
     assert!(!format!("{builder:?}").is_empty());
@@ -35,6 +40,7 @@ fn explicit_tokio_handle_spawns_outside_entered_runtime() {
 
 #[test]
 fn tokio_spawn_anywhere_preserves_payload_without_relocation() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let spawner = Spawner::new_tokio(runtime.handle().clone());
     assert!(

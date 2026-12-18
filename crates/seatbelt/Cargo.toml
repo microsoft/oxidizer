@@ -63,6 +63,7 @@ tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
+arty = { path = "../arty", features = ["macros"] }
 benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
 data_privacy = { path = "../data_privacy" }

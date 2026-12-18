@@ -272,7 +272,9 @@ fn spawn_anywhere_relocates_results_to_the_worker_that_receives_the_join() {
             let result = task.await.unwrap();
             assert_eq!(&result.thread, cx.thread());
             assert_eq!(result.relocations.len(), 2);
+            let (_, executed, _) = &result.relocations[0];
             let (_, returned, callback) = &result.relocations[1];
+            assert_ne!(executed, cx.thread());
             assert_eq!(returned, cx.thread());
             assert_eq!(*callback, thread::current().id());
         })
@@ -371,18 +373,11 @@ fn relocate_and_observe(target: RelocationTarget) -> RelocationObservation {
     runtime
         .scheduler()
         .block_on(async move |cx: Context| {
-            let scheduler = cx.scheduler();
             let origin = thread::current().id();
             let here = cx.thread().clone();
-
-            // Find another worker by relocating a `Context` clone to each worker.
-            let threads =
-                join_all((0..2).map(|_| scheduler.spawn_anywhere(cx.clone(), |worker: Context| async move { worker.thread().clone() })))
-                    .await;
-
-            let there = threads
-                .into_iter()
-                .map(Result::unwrap)
+            let there = cx
+                .control()
+                .workers()
                 .find(|thread| thread != &here)
                 .expect("a two-processor runtime must expose a second worker");
 

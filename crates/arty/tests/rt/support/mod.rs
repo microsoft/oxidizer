@@ -76,10 +76,7 @@ const _: fn() -> (Runtime, Registry) = attachable_runtime;
 const _: fn(&Registry) -> (Context, std::thread::JoinHandle<()>) = spawn_worker;
 
 pub(crate) fn runtime_control(runtime: &Runtime) -> RuntimeControl {
-    runtime
-        .scheduler()
-        .block_on(async |cx| cx.control().clone())
-        .expect("runtime remains active while acquiring test control")
+    runtime.control().clone()
 }
 
 const _: fn(&Runtime) -> RuntimeControl = runtime_control;

@@ -24,32 +24,41 @@ impl Drop for AbortDrop {
     }
 }
 
-#[tokio::test]
-async fn runtime_spawn_runs_task_to_completion() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let ran = Arc::new(AtomicBool::new(false));
-    let ran_in_task = Arc::clone(&ran);
+#[test]
+fn runtime_spawn_runs_task_to_completion() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_task = Arc::clone(&ran);
 
-    let task = runtime.spawn(Box::pin(async move {
-        ran_in_task.store(true, Ordering::SeqCst);
-    }));
-    task.await.unwrap();
+        let task = runtime.spawn(Box::pin(async move {
+            ran_in_task.store(true, Ordering::SeqCst);
+        }));
+        task.await.unwrap();
 
-    assert!(ran.load(Ordering::SeqCst));
+        assert!(ran.load(Ordering::SeqCst));
+    });
 }
 
-#[tokio::test]
-async fn runtime_spawn_preserves_task_panics_as_join_errors() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let error = runtime.spawn(Box::pin(async { panic!("task failed") })).await.unwrap_err();
+#[test]
+fn runtime_spawn_preserves_task_panics_as_join_errors() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let error = runtime.spawn(Box::pin(async { panic!("task failed") })).await.unwrap_err();
 
-    let error = error.downcast_ref::<anyspawn::JoinError>().unwrap();
-    assert!(error.is_panic());
-    assert!(!error.is_cancelled());
+        let error = error.downcast_ref::<anyspawn::JoinError>().unwrap();
+        assert!(error.is_panic());
+        assert!(!error.is_cancelled());
+    });
 }
 
 #[test]
 fn runtime_shutdown_preserves_the_join_error() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -71,6 +80,7 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 
     use azure_identity::Executor;
 
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -90,31 +100,35 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
     );
 }
 
-#[tokio::test]
-async fn runtime_abort_resolves_without_waiting() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let (dropped, task_dropped) = mpsc::channel();
-    let guard = AbortDrop(dropped);
-    let mut task = runtime.spawn(Box::pin(async move {
-        let _guard = guard;
-        std::future::pending::<()>().await;
-    }));
-    let wake = Waker::noop();
+#[test]
+fn runtime_abort_resolves_without_waiting() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let (dropped, task_dropped) = mpsc::channel();
+        let guard = AbortDrop(dropped);
+        let mut task = runtime.spawn(Box::pin(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        }));
+        let wake = Waker::noop();
 
-    assert!(task.as_mut().poll(&mut Context::from_waker(wake)).is_pending());
-    task.abort();
-    let mut observed_drop = false;
-    // This covers the bounded executor turns needed to observe one task cancellation.
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-        if task_dropped.try_recv().is_ok() {
-            observed_drop = true;
-            break;
+        assert!(task.as_mut().poll(&mut Context::from_waker(wake)).is_pending());
+        task.abort();
+        let mut observed_drop = false;
+        // This covers the bounded executor turns needed to observe one task cancellation.
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+            if task_dropped.try_recv().is_ok() {
+                observed_drop = true;
+                break;
+            }
         }
-    }
 
-    assert!(observed_drop, "aborting must drop the pending task");
-    assert!(matches!(task.as_mut().poll(&mut Context::from_waker(wake)), Poll::Ready(Ok(()))));
+        assert!(observed_drop, "aborting must drop the pending task");
+        assert!(matches!(task.as_mut().poll(&mut Context::from_waker(wake)), Poll::Ready(Ok(()))));
+    });
 }
 
 #[test]
@@ -146,19 +160,27 @@ fn runtime_yield_now_yields_once_then_completes() {
     assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(()));
 }
 
-#[tokio::test]
-async fn runtime_converts_into_dyn_runtime() {
-    let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
+#[test]
+fn runtime_converts_into_dyn_runtime() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
 
-    runtime.spawn(Box::pin(async {})).await.unwrap();
+        runtime.spawn(Box::pin(async {})).await.unwrap();
+    });
 }
 
-#[tokio::test]
-async fn runtime_accessors_round_trip() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+#[test]
+fn runtime_accessors_round_trip() {
+    // Avoid enabling Tokio I/O, which would initialize Windows IOCP under Miri.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
 
-    // `spawner` and `clock` expose the wrapped components; rebuild from them.
-    let runtime = Runtime::new(runtime.spawner().clone(), runtime.clock().clone());
+        // `spawner` and `clock` expose the wrapped components; rebuild from them.
+        let runtime = Runtime::new(runtime.spawner().clone(), runtime.clock().clone());
 
-    runtime.yield_now().await;
+        runtime.yield_now().await;
+    });
 }

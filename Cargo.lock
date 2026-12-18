@@ -5076,6 +5076,7 @@ dependencies = [
 name = "rest_over_grpc_examples"
 version = "0.0.0"
 dependencies = [
+ "arty",
  "axum",
  "bytes",
  "futures",
@@ -5389,6 +5390,7 @@ name = "seatbelt"
 version = "0.14.0"
 dependencies = [
  "alloc_tracker",
+ "arty",
  "benchmarking",
  "criterion",
  "data_privacy",

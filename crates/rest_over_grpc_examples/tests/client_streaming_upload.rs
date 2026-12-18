@@ -13,7 +13,7 @@ use http_body_util::StreamBody;
 use rest_over_grpc_examples::client_streaming_upload::route;
 use rest_over_grpc_examples::custom::{InMemoryLibrary, Transcoder};
 
-#[tokio::test]
+#[arty::test]
 async fn unary_body_read_failure_returns_bad_request() {
     let library = Transcoder::new(InMemoryLibrary);
     let body = StreamBody::new(stream::iter([Err::<Frame<Bytes>, _>(io::Error::other("body read failed"))]));
