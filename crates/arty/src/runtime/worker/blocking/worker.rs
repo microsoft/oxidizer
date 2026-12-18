@@ -5,7 +5,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -352,12 +352,91 @@ impl TaskCompletion<()> for DiscardInternalCompletion {
     fn cancelled(self, _cause: ShutdownCause) {}
 }
 
+/// Packed state bits for `Pool::growth_state`: low two bits store the phase, upper bits store the generation.
+const GROWTH_STATE_MASK: usize = 0b11;
+const GROWTH_STATE_IDLE: usize = 0;
+const GROWTH_STATE_SCHEDULING: usize = 1;
+const GROWTH_STATE_SCHEDULED: usize = 2;
+const GROWTH_GENERATION_STEP: usize = 4;
+
+/// Owns a scheduled blocking-pool growth slot from creation through completion or cancellation.
+///
+/// If the target async worker detaches or cancels the internal growth task before it runs or
+/// finishes, dropping this guard resets the pool's growth state and reschedules growth if work
+/// is still queued.
+struct GrowthGuard {
+    pool: Pool,
+    scheduling: usize,
+    scheduled: usize,
+    next_idle: usize,
+    armed: bool,
+}
+
+impl GrowthGuard {
+    const fn new(pool: Pool, base: usize) -> Self {
+        Self {
+            pool,
+            scheduling: base.wrapping_add(GROWTH_STATE_SCHEDULING),
+            scheduled: base.wrapping_add(GROWTH_STATE_SCHEDULED),
+            next_idle: base.wrapping_add(GROWTH_GENERATION_STEP),
+            armed: true,
+        }
+    }
+
+    async fn drive(mut self, clock: &tick::Clock) {
+        let mut keep_running = true;
+        while keep_running {
+            clock.delay(Pool::GROWTH_DELAY).await;
+            self.pool.grow_if_overloaded();
+            if !self.pool.needs_growth() {
+                self.pool.growth_state.store(self.next_idle, Ordering::SeqCst);
+                let next_scheduled = self.next_idle.wrapping_add(GROWTH_STATE_SCHEDULED);
+                if self.pool.needs_growth()
+                    && self
+                        .pool
+                        .growth_state
+                        .compare_exchange(self.next_idle, next_scheduled, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    self.scheduling = self.next_idle.wrapping_add(GROWTH_STATE_SCHEDULING);
+                    self.scheduled = next_scheduled;
+                    self.next_idle = self.next_idle.wrapping_add(GROWTH_GENERATION_STEP);
+                } else {
+                    keep_running = false;
+                }
+            }
+        }
+        self.armed = false;
+    }
+}
+
+impl Drop for GrowthGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self
+            .pool
+            .growth_state
+            .compare_exchange(self.scheduled, self.next_idle, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.pool.schedule_growth();
+        } else {
+            _ = self
+                .pool
+                .growth_state
+                .compare_exchange(self.scheduling, self.next_idle, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    }
+}
+
 #[derive(derive_more::Debug, Clone)]
 pub(crate) struct Pool {
     inner: Arc<Mutex<Option<JoinableThreadPool>>>,
     identity: PoolIdentity,
-    in_flight_count: Arc<std::sync::atomic::AtomicUsize>,
-    growth_scheduled: Arc<AtomicBool>,
+    in_flight_count: Arc<AtomicUsize>,
+    growth_state: Arc<AtomicUsize>,
     #[debug(ignore)]
     dispatcher: Arc<OnceLock<Weak<DispatcherCore>>>,
     max_thread_count: NonZeroUsize,
@@ -401,7 +480,7 @@ impl Pool {
             inner: Arc::new(Mutex::new(Some(thread_pool))),
             identity,
             in_flight_count,
-            growth_scheduled: Arc::new(AtomicBool::new(false)),
+            growth_state: Arc::new(AtomicUsize::new(GROWTH_STATE_IDLE)),
             dispatcher: Arc::new(OnceLock::new()),
             max_thread_count: max_thread_count.unwrap_or(Self::MAX_THREAD_COUNT_DEFAULT),
         }
@@ -480,51 +559,57 @@ impl Pool {
     /// Schedules delayed growth on an attached async worker's [`Clock`](tick::Clock), or falls back
     /// to immediate growth when the runtime has no attached async workers or no dispatcher.
     fn schedule_growth(&self) {
-        if !self.needs_growth() {
-            return;
-        }
-        let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
-            self.grow_if_overloaded();
-            return;
-        };
-        if self.growth_scheduled.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let pool = self.clone();
-        let factory = RemoteFutureFactory::new(move |cx, tasks| {
-            let clock = cx.clock().clone();
-            tasks
-                .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
-                    pool.drive_delayed_growth(&clock).await;
-                })
-                .register(DiscardInternalCompletion);
-        });
-        match dispatcher.spawn_internal(factory) {
-            InternalSpawn::Scheduled => {}
-            InternalSpawn::NoWorkers => {
-                self.growth_scheduled.store(false, Ordering::SeqCst);
-                self.grow_if_overloaded();
-            }
-            InternalSpawn::ShuttingDown => {
-                self.growth_scheduled.store(false, Ordering::SeqCst);
-            }
-        }
-    }
-
-    async fn drive_delayed_growth(&self, clock: &tick::Clock) {
-        let reset = scopeguard::guard((), |()| {
-            self.growth_scheduled.store(false, Ordering::SeqCst);
-        });
-        let mut keep_running = true;
-        while keep_running {
-            clock.delay(Self::GROWTH_DELAY).await;
-            self.grow_if_overloaded();
+        loop {
             if !self.needs_growth() {
-                self.growth_scheduled.store(false, Ordering::SeqCst);
-                keep_running = self.needs_growth() && !self.growth_scheduled.swap(true, Ordering::SeqCst);
+                return;
+            }
+            let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
+                self.grow_if_overloaded();
+                return;
+            };
+            let current = self.growth_state.load(Ordering::SeqCst);
+            if current & GROWTH_STATE_MASK != GROWTH_STATE_IDLE {
+                return;
+            }
+            let scheduling = current.wrapping_add(GROWTH_STATE_SCHEDULING);
+            let scheduled = current.wrapping_add(GROWTH_STATE_SCHEDULED);
+            if self
+                .growth_state
+                .compare_exchange(current, scheduling, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let guard = GrowthGuard::new(self.clone(), current);
+            let factory = RemoteFutureFactory::new(move |cx, tasks| {
+                let clock = cx.clock().clone();
+                tasks
+                    .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
+                        guard.drive(&clock).await;
+                    })
+                    .register(DiscardInternalCompletion);
+            });
+            match dispatcher.spawn_internal(factory) {
+                InternalSpawn::Scheduled => {
+                    // Transition SCHEDULING -> SCHEDULED; if the worker already ran or dropped the
+                    // guard before `spawn_internal` returned, re-check `needs_growth()` in the loop.
+                    if self
+                        .growth_state
+                        .compare_exchange(scheduling, scheduled, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                InternalSpawn::NoWorkers => {
+                    self.grow_if_overloaded();
+                    return;
+                }
+                InternalSpawn::ShuttingDown => {
+                    return;
+                }
             }
         }
-        scopeguard::ScopeGuard::into_inner(reset);
     }
 
     fn grow_if_overloaded(&self) {
@@ -1248,8 +1333,92 @@ mod tests {
 
         blocking_pool.schedule_growth();
 
-        assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
+        assert_eq!(
+            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
+            super::GROWTH_STATE_IDLE
+        );
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
+        blocking_pool.join();
+    }
+
+    #[test]
+    fn detaching_worker_before_first_poll_resets_growth_and_reschedules() {
+        use nonempty::NonEmpty;
+
+        use crate::runtime::dispatch::{DispatcherCore, WorkerEndpoint};
+        use crate::runtime::worker::asynchronous::{SystemCommand, command_channel};
+
+        let builder = thread_aware::ThreadBuilder::default();
+        let thread1 = thread::spawn({
+            let builder = builder.clone();
+            move || builder.build(thread::current().id())
+        })
+        .join()
+        .unwrap();
+        let thread2 = thread::spawn(move || builder.build(thread::current().id())).join().unwrap();
+
+        let (commands1, rx1) = command_channel();
+        let (commands2, rx2) = command_channel();
+        let endpoint1 = WorkerEndpoint::new(
+            commands1,
+            std::task::Waker::noop().clone(),
+            thread1.clone(),
+            crate::runtime::testing::blocking_worker(Shutdown::default()),
+        );
+        let endpoint2 = Arc::new(WorkerEndpoint::new(
+            commands2,
+            std::task::Waker::noop().clone(),
+            thread2,
+            crate::runtime::testing::blocking_worker(Shutdown::default()),
+        ));
+
+        let dispatcher = DispatcherCore::new(NonEmpty::new(endpoint1), Shutdown::default(), Vec::new(), None);
+        let worker1 = dispatcher.worker(thread1.id()).unwrap();
+        dispatcher.register(&endpoint2).unwrap();
+
+        let blocking_pool = pool(Some(limit(2)));
+        blocking_pool.attach_dispatcher(&dispatcher);
+        blocking_pool.in_flight_count.store(2, Ordering::SeqCst);
+
+        // Schedule delayed growth onto one of the attached workers without polling it.
+        blocking_pool.schedule_growth();
+        assert_eq!(
+            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
+            super::GROWTH_STATE_SCHEDULED
+        );
+
+        let (first_worker, first_rx, second_worker, second_rx) =
+            if let Ok(cmd @ SystemCommand::SpawnInternal { .. }) = rx1.system_receiver().try_recv() {
+                drop(rx1);
+                (worker1, cmd, endpoint2, rx2)
+            } else {
+                let cmd = rx2.system_receiver().try_recv().unwrap();
+                assert!(matches!(cmd, SystemCommand::SpawnInternal { .. }));
+                drop(rx2);
+                (endpoint2, cmd, worker1, rx1)
+            };
+
+        // Detaching the first worker and dropping its unpolled growth task must reset
+        // `growth_state` and reschedule onto the remaining attached worker.
+        dispatcher.unregister(&first_worker);
+        drop(first_rx);
+        assert_eq!(
+            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
+            super::GROWTH_STATE_SCHEDULED
+        );
+        let rescheduled = second_rx.system_receiver().try_recv().unwrap();
+        assert!(matches!(rescheduled, SystemCommand::SpawnInternal { .. }));
+
+        // Detaching the last worker and dropping its unpolled growth task must reset
+        // `growth_state` to idle and fall back to immediate growth.
+        dispatcher.unregister(&second_worker);
+        drop(second_rx);
+        drop(rescheduled);
+        assert_eq!(
+            blocking_pool.growth_state.load(Ordering::SeqCst) & super::GROWTH_STATE_MASK,
+            super::GROWTH_STATE_IDLE
+        );
+        assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
         blocking_pool.join();
     }
 
