@@ -97,6 +97,7 @@ impl HttpClient {
         Self::builder_custom_internal(
             crate::constants::FAKE_RUNTIME_NAME,
             crate::constants::FAKE_TRANSPORT_NAME,
+            crate::constants::FAKE_IO_NAME,
             move |cx: CustomContext<FakeHandler>| TransportHandler::new(cx.extras),
             Isolation::Shared,
             CustomDeps {

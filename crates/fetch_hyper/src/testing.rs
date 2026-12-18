@@ -315,12 +315,13 @@ pub fn fake_body_builder() -> HttpBodyBuilder {
     HttpBodyBuilder::new_fake()
 }
 
-/// Returns the client attributes of a client named `books` with the Tokio runtime and the Hyper transport.
+/// Returns the client attributes of a client named `books` using Tokio and Hyper.
 #[must_use]
 pub(crate) fn client_attributes() -> ClientAttributes {
     ClientAttributes {
         runtime: Text::from("tokio"),
         transport: Text::from("hyper"),
+        io: Text::from("tokio"),
         client_name: Text::from("books"),
     }
 }

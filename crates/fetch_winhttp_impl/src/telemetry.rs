@@ -19,15 +19,23 @@ pub(crate) struct Telemetry {
     sink: Sink,
     runtime: Text,
     transport: Text,
+    io: Text,
     client_name: Text,
 }
 
 impl Telemetry {
-    pub(crate) fn new(sink: Sink, runtime: Cow<'static, str>, transport: Cow<'static, str>, client_name: Cow<'static, str>) -> Self {
+    pub(crate) fn new(
+        sink: Sink,
+        runtime: Cow<'static, str>,
+        transport: Cow<'static, str>,
+        io: Cow<'static, str>,
+        client_name: Cow<'static, str>,
+    ) -> Self {
         Self {
             sink,
             runtime: Text::from(runtime),
             transport: Text::from(transport),
+            io: Text::from(io),
             client_name: Text::from(client_name),
         }
     }
@@ -40,6 +48,7 @@ impl Telemetry {
                 code: failure.code(),
                 runtime: self.runtime.clone(),
                 transport: self.transport.clone(),
+                io: self.io.clone(),
                 client_name: self.client_name.clone(),
             }
         );
@@ -51,6 +60,7 @@ impl Telemetry {
             RequestAttempt {
                 runtime: self.runtime.clone(),
                 transport: self.transport.clone(),
+                io: self.io.clone(),
                 client_name: self.client_name.clone(),
             }
         );
@@ -64,6 +74,7 @@ impl Telemetry {
                 connect_duration: cold_connect_duration.map(|duration| duration.as_secs_f64()),
                 runtime: self.runtime.clone(),
                 transport: self.transport.clone(),
+                io: self.io.clone(),
                 client_name: self.client_name.clone(),
             }
         );
@@ -89,6 +100,9 @@ struct InitializationFailure {
     #[dimension(log = "fetch.transport")]
     #[unredacted]
     transport: Text,
+    #[dimension(log = "fetch.io")]
+    #[unredacted]
+    io: Text,
     #[dimension(log = "http.client.name")]
     #[unredacted]
     client_name: Text,
@@ -111,6 +125,9 @@ struct RequestAttempt {
     #[dimension(metric = "fetch.transport")]
     #[unredacted]
     transport: Text,
+    #[dimension(metric = "fetch.io")]
+    #[unredacted]
+    io: Text,
     #[dimension(metric = "http.client.name")]
     #[unredacted]
     client_name: Text,
@@ -145,6 +162,9 @@ struct RequestError {
     #[dimension(log = "fetch.transport", metric = "fetch.transport")]
     #[unredacted]
     transport: Text,
+    #[dimension(log = "fetch.io", metric = "fetch.io")]
+    #[unredacted]
+    io: Text,
     #[dimension(log = "http.client.name", metric = "http.client.name")]
     #[unredacted]
     client_name: Text,
@@ -278,6 +298,7 @@ mod tests {
             connect_duration: Some(0.25),
             runtime: Text::from("my-runtime"),
             transport: Text::from("my-transport"),
+            io: Text::from("my-io"),
             client_name: Text::from("books"),
         };
         let mut routing = Vec::new();
@@ -297,6 +318,7 @@ mod tests {
                 ("connect_duration", Some("winhttp.connect.duration"), None),
                 ("runtime", Some("fetch.runtime"), Some("fetch.runtime")),
                 ("transport", Some("fetch.transport"), Some("fetch.transport")),
+                ("io", Some("fetch.io"), Some("fetch.io")),
                 ("client_name", Some("http.client.name"), Some("http.client.name")),
             ]
         );
@@ -326,13 +348,14 @@ mod tests {
     }
 
     fn telemetry(sink: Sink) -> Telemetry {
-        Telemetry::new(sink, "my-runtime".into(), "my-transport".into(), "books".into())
+        Telemetry::new(sink, "my-runtime".into(), "my-transport".into(), "my-io".into(), "books".into())
     }
 
     fn with_client_attributes(event: ExpectedEvent) -> ExpectedEvent {
         event
             .dimension("fetch.runtime", "my-runtime")
             .dimension("fetch.transport", "my-transport")
+            .dimension("fetch.io", "my-io")
             .dimension("http.client.name", "books")
     }
 }

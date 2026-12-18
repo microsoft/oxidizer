@@ -91,6 +91,7 @@ async fn arty_transport_sends_request_and_emits_client_telemetry(context: Contex
         assert!(matching_events.next().is_none(), "duplicate telemetry event: {expected_event}");
         assert_eq!(event_field(event, "fetch.runtime").as_deref(), Some("arty"));
         assert_eq!(event_field(event, "fetch.transport").as_deref(), Some("hyper"));
+        assert_eq!(event_field(event, "fetch.io").as_deref(), Some("mio"));
         assert_eq!(event_field(event, "http.client.name").as_deref(), Some("books_client"));
     }
 }

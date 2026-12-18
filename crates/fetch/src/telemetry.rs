@@ -29,5 +29,8 @@ pub(crate) const FETCH_RUNTIME_ATTRIBUTE: &str = "fetch.runtime";
 /// Key of the transport of a client in each request event.
 pub(crate) const FETCH_TRANSPORT_ATTRIBUTE: &str = "fetch.transport";
 
+/// Key of the I/O subsystem of a client in each request event.
+pub(crate) const FETCH_IO_ATTRIBUTE: &str = "fetch.io";
+
 /// Key of the name of a client in each request event.
 pub(crate) const HTTP_CLIENT_NAME_ATTRIBUTE: &str = "http.client.name";

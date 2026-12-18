@@ -93,6 +93,7 @@ fn client(isolation: Isolation, reservations: &Arc<Mutex<Vec<Reservation>>>, opt
     let client = create_builder(
         "test",
         "in-memory",
+        "memory",
         |context: CustomContext| InMemoryTransport {
             body_builder: context.body_builder,
         },

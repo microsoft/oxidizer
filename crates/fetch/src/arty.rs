@@ -162,6 +162,7 @@ impl HttpClient {
         Self::builder_custom_internal(
             crate::constants::ARTY_RUNTIME_NAME,
             crate::constants::HYPER_TRANSPORT_NAME,
+            crate::constants::MIO_IO_NAME,
             |cx| TransportHandler(build_arty_handler(cx).into()),
             // Arty relocates I/O and scheduler services to each worker. Build in each isolated
             // partition so the transport factory consumes those worker-local services.
@@ -226,6 +227,6 @@ fn build_arty_handler(cx: CustomContext<ArtyExtras>) -> fetch_hyper::HyperTransp
         cx.sink,
     )
     .pool_index(cx.pool_index)
-    .client_attributes(cx.runtime, cx.transport, cx.client_name)
+    .client_attributes(cx.runtime, cx.transport, cx.io, cx.client_name)
     .build(tls_backend)
 }
