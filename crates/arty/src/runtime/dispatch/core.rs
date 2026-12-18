@@ -417,16 +417,10 @@ impl DispatcherCore {
                 InternalSpawn::ShuttingDown
             };
         };
-        if worker
-            .commands
-            .system_sender()
-            .send(SystemCommand::SpawnInternal {
-                future_factory: QueuedFactory::new(make_factory()),
-            })
-            .is_ok()
-        {
-            worker.waker.wake_by_ref();
-        }
+        _ = worker.commands.system_sender().send(SystemCommand::SpawnInternal {
+            future_factory: QueuedFactory::new(make_factory()),
+        });
+        worker.waker.wake_by_ref();
         InternalSpawn::Scheduled
     }
 
@@ -857,6 +851,29 @@ mod tests {
             core.spawn_internal(|| panic!("factory must not be built after shutdown")),
             InternalSpawn::ShuttingDown
         );
+    }
+
+    #[test]
+    fn spawn_internal_prefers_a_worker_other_than_the_calling_thread() {
+        let builder = thread_aware::ThreadBuilder::default();
+        let current_thread = builder.build(std::thread::current().id());
+        let other_thread = std::thread::spawn(move || builder.build(std::thread::current().id()))
+            .join()
+            .unwrap();
+        let (current_endpoint, current_rx) = endpoint(&current_thread);
+        let (other_endpoint, other_rx) = endpoint(&other_thread);
+        let core = DispatcherCore::new(NonEmpty::new(current_endpoint), Shutdown::default(), Vec::new(), None);
+        core.register(&Arc::new(other_endpoint)).unwrap();
+
+        assert_eq!(
+            core.spawn_internal(|| RemoteFutureFactory::new(|_, _| {})),
+            InternalSpawn::Scheduled
+        );
+        assert!(matches!(
+            other_rx.system_receiver().try_recv(),
+            Ok(SystemCommand::SpawnInternal { .. })
+        ));
+        _ = current_rx.system_receiver().try_recv().unwrap_err();
     }
 
     fn endpoint(thread: &Thread) -> (WorkerEndpoint, CommandReceiver) {

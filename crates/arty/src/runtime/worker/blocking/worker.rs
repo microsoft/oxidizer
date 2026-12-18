@@ -133,11 +133,12 @@ impl JoinableThreadPool {
         }
     }
 
-    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Spawning zero blocking worker threads stalls tests that wait for a blocking callback to start.")]
+    // #[gamma::skip(fn_value.unit, parameter.default_shadow, stmt.delete_call, tag = "timeout", reason = "Spawning zero blocking worker threads stalls tests that wait for a blocking callback to start.")]
     fn add_threads(&mut self, thread_count: usize, attachment_mode: AttachmentMode) {
         self.add_threads_with(thread_count, attachment_mode, |name, stack_size, body| {
             let mut builder = thread::Builder::new().name(name);
             if let Some(stack_size) = stack_size {
+                // #[gamma::skip(stmt.delete_assign, expr.decrement, expr.increment, reason = "Thread creation rounds stack sizes up to whole pages and Windows CI uses a large default stack; blocking_pool_propagates_configured_stack_size_to_thread_spawner verifies propagation to the spawner.")]
                 builder = builder.stack_size(stack_size);
             }
             builder.spawn(body).expect("blocking worker thread creation must succeed")
@@ -359,6 +360,7 @@ impl TaskCompletion<()> for DiscardInternalCompletion {
     fn completed(self, (): ()) {}
 
     #[cfg_attr(coverage_nightly, coverage(off))] // Internal pool growth futures do not panic.
+    // #[gamma::skip(fn_value.unit, parameter.default_shadow, stmt.delete_call, reason = "Internal pool growth futures do not panic, so this completion method is unreachable.")]
     fn panicked(self, panic: TaskPanicPayload, _cause: Option<ShutdownCause>) {
         discard_task_panic_payload(panic);
     }
@@ -368,39 +370,26 @@ impl TaskCompletion<()> for DiscardInternalCompletion {
 
 /// Owns a scheduled blocking-pool growth slot from creation through completion or cancellation.
 ///
-/// If the target async worker detaches or cancels the internal growth task before it runs or
-/// finishes, dropping this guard resets `growth_scheduled` and reschedules growth if work
-/// is still queued.
-struct GrowthGuard {
-    pool: Pool,
-    armed: bool,
-}
+/// Dropping this guard—whether after normal completion or after a worker detaches or cancels the
+/// task before its first poll—resets `growth_scheduled` and reschedules growth if work is still
+/// queued.
+struct GrowthGuard(Pool);
 
 impl GrowthGuard {
-    const fn new(pool: Pool) -> Self {
-        Self { pool, armed: true }
-    }
-
-    async fn drive(mut self, clock: &tick::Clock) {
-        loop {
+    async fn drive(self, clock: &tick::Clock) {
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "timeout", reason = "Negating or forcing the loop condition either spins forever on a frozen clock or stops multi-step growth and stalls tests waiting for additional workers.")]
+        while {
             clock.delay(Pool::GROWTH_DELAY).await;
-            self.pool.grow_if_overloaded();
-            if !self.pool.needs_growth() {
-                self.pool.growth_scheduled.store(false, Ordering::SeqCst);
-                self.armed = false;
-                self.pool.schedule_growth();
-                return;
-            }
-        }
+            self.0.grow_if_overloaded();
+            self.0.needs_growth()
+        } {}
     }
 }
 
 impl Drop for GrowthGuard {
     fn drop(&mut self) {
-        if self.armed {
-            self.pool.growth_scheduled.store(false, Ordering::SeqCst);
-            self.pool.schedule_growth();
-        }
+        self.0.growth_scheduled.store(false, Ordering::SeqCst);
+        self.0.schedule_growth();
     }
 }
 
@@ -543,7 +532,7 @@ impl Pool {
             return;
         }
         match dispatcher.spawn_internal(|| {
-            let guard = GrowthGuard::new(self.clone());
+            let guard = GrowthGuard(self.clone());
             RemoteFutureFactory::new(move |cx, tasks| {
                 let clock = cx.clock().clone();
                 tasks
@@ -1355,6 +1344,23 @@ mod tests {
         dispatcher.unregister(&second_worker);
         drop(second_rx);
         drop(rescheduled);
+        assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
+        assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
+        blocking_pool.join();
+    }
+
+    #[test]
+    fn schedule_growth_ignores_idle_pool_and_grows_immediately_without_dispatcher() {
+        let blocking_pool = pool(Some(limit(2)));
+
+        // Not overloaded: must neither grow nor mark growth as scheduled.
+        blocking_pool.schedule_growth();
+        assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
+        assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
+
+        // Overloaded without a dispatcher: must grow immediately.
+        blocking_pool.in_flight_count.store(2, Ordering::SeqCst);
+        blocking_pool.schedule_growth();
         assert!(!blocking_pool.growth_scheduled.load(Ordering::SeqCst));
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
         blocking_pool.join();
