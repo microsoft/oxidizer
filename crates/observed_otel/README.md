@@ -117,16 +117,16 @@ delivery uses that context rather than the caller’s. See
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbC2hG3haqI-0bCMikhCzotMEbis2XRaAKvbEb8nEk30a1LwNhZIOCaG9ic2VydmVkZjAuMzIuMIJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS40gm1vYnNlcnZlZF9vdGVsZTAuMS4w
- [__link0]: https://docs.rs/observed/0.32.0/observed/?search=Sink
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbC2hG3haqI-0bCMikhCzotMEbis2XRaAKvbEb8nEk30a1LwNhZIOCaG9ic2VydmVkZjAuMzIuMYJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS41gm1vYnNlcnZlZF9vdGVsZTAuMS4x
+ [__link0]: https://docs.rs/observed/0.32.1/observed/?search=Sink
  [__link1]: builder()
- [__link10]: https://docs.rs/observed/0.32.0/observed/?search=Sink::flush
- [__link11]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::LogSampler::flush
- [__link2]: https://docs.rs/observed/0.32.0/observed/?search=Sink
- [__link3]: https://docs.rs/observed/0.32.0/observed/?search=Sink::composite
- [__link4]: https://docs.rs/observed_destination_core/0.29.4/observed_destination_core/?search=FlushableMetricsProvider
- [__link5]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=MetricEventProcessor::new
- [__link6]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::LogSampler
- [__link7]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=LogDestinationExt::with_sampler
- [__link8]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::SamplingBatch
- [__link9]: https://docs.rs/observed_otel/0.1.0/observed_otel/?search=sampling::LogSamplingContext
+ [__link10]: https://docs.rs/observed/0.32.1/observed/?search=Sink::flush
+ [__link11]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSampler::flush
+ [__link2]: https://docs.rs/observed/0.32.1/observed/?search=Sink
+ [__link3]: https://docs.rs/observed/0.32.1/observed/?search=Sink::composite
+ [__link4]: https://docs.rs/observed_destination_core/0.29.5/observed_destination_core/?search=FlushableMetricsProvider
+ [__link5]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=MetricEventProcessor::new
+ [__link6]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSampler
+ [__link7]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=LogDestinationExt::with_sampler
+ [__link8]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::SamplingBatch
+ [__link9]: https://docs.rs/observed_otel/0.1.1/observed_otel/?search=sampling::LogSamplingContext

@@ -93,12 +93,12 @@ example.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/offspring">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbbV7NYTn63ZwbTD1EWfvaeScbMjOJo0xynAMbUWaMgUdnCrphZIGCaW9mZnNwcmluZ2UwLjEuMA
- [__link0]: https://docs.rs/offspring/0.1.0/offspring/?search=CaptureLimit
- [__link1]: https://docs.rs/offspring/0.1.0/offspring/?search=Command
- [__link2]: https://docs.rs/offspring/0.1.0/offspring/?search=CancelToken
- [__link3]: https://docs.rs/offspring/0.1.0/offspring/?search=Output::ensure_success
- [__link4]: https://docs.rs/offspring/0.1.0/offspring/?search=ErrorKind
- [__link5]: https://docs.rs/offspring/0.1.0/offspring/?search=Command
- [__link6]: https://docs.rs/offspring/0.1.0/offspring/?search=Launcher::run
- [__link7]: https://docs.rs/offspring/0.1.0/offspring/?search=Launcher
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbbV7NYTn63ZwbTD1EWfvaeScbMjOJo0xynAMbUWaMgUdnCrphZIGCaW9mZnNwcmluZ2UwLjEuMQ
+ [__link0]: https://docs.rs/offspring/0.1.1/offspring/?search=CaptureLimit
+ [__link1]: https://docs.rs/offspring/0.1.1/offspring/?search=Command
+ [__link2]: https://docs.rs/offspring/0.1.1/offspring/?search=CancelToken
+ [__link3]: https://docs.rs/offspring/0.1.1/offspring/?search=Output::ensure_success
+ [__link4]: https://docs.rs/offspring/0.1.1/offspring/?search=ErrorKind
+ [__link5]: https://docs.rs/offspring/0.1.1/offspring/?search=Command
+ [__link6]: https://docs.rs/offspring/0.1.1/offspring/?search=Launcher::run
+ [__link7]: https://docs.rs/offspring/0.1.1/offspring/?search=Launcher
