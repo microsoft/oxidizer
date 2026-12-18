@@ -12,7 +12,7 @@
 //! * [`Read`] reads byte sequences asynchronously into [`BytesBuf`](bytesbuf::BytesBuf).
 //! * [`Write`] writes immutable [`BytesView`](bytesbuf::BytesView) byte sequences asynchronously.
 //! * [`Error`] reports errors from extension methods and dynamic-dispatch wrappers.
-//! * [`ext`] provides convenience methods ([`ReadExt`](ext::ReadExt), [`WriteExt`](ext::WriteExt)).
+//! * [`ext`] provides convenience methods on [`Read`] ([`ReadExt`](ext::ReadExt)).
 //! * [`dynamic`] provides dyn-compatible traits ([`DynRead`](dynamic::DynRead),
 //!   [`DynWrite`](dynamic::DynWrite), [`DynReadWrite`](dynamic::DynReadWrite)) and
 //!   owned type-erased handles ([`DynReader`](dynamic::DynReader),
@@ -32,16 +32,14 @@ mod read_ext;
 #[cfg(any(test, feature = "futures-stream"))]
 mod read_futures;
 mod write;
-mod write_ext;
 
 pub use error::Error;
 pub use read::Read;
 pub use write::Write;
 
-/// Universal convenience extension traits for [`Read`] and [`Write`].
+/// Universal convenience extension traits for [`Read`].
 pub mod ext {
-    pub use crate::read_ext::{ReadExt, ReadInspectDecision};
-    pub use crate::write_ext::WriteExt;
+    pub use crate::read_ext::ReadExt;
 }
 
 /// Dynamic dispatch (`dyn`) traits and type-erased handles.

@@ -7,10 +7,7 @@
 
 #[cfg(feature = "test-util")]
 mod testing_fake_write {
-    use std::convert::Infallible;
-
     use bytesbuf::BytesView;
-    use bytesbuf_io::ext::WriteExt;
     use bytesbuf_io::testing::FakeWrite;
     use testing_aids::async_test;
 
@@ -19,15 +16,7 @@ mod testing_fake_write {
         async_test(async || {
             let mut write_stream = FakeWrite::new();
 
-            write_stream
-                .prepare_and_write(1234, |mut buf| {
-                    buf.put_byte(1);
-                    buf.put_byte(2);
-                    buf.put_byte(3);
-                    Ok::<BytesView, Infallible>(buf.consume_all())
-                })
-                .await
-                .unwrap();
+            write_stream.write(BytesView::copied_from_slice(&[1, 2, 3])).await.unwrap();
 
             assert_eq!(write_stream.contents().len(), 3);
 
@@ -46,13 +35,7 @@ mod testing_fake_write {
         async_test(async || {
             let mut write_stream = FakeWrite::default();
 
-            write_stream
-                .prepare_and_write(10, |mut buf| {
-                    buf.put_byte(42);
-                    Ok::<BytesView, Infallible>(buf.consume_all())
-                })
-                .await
-                .unwrap();
+            write_stream.write(BytesView::copied_from_slice(&[42])).await.unwrap();
 
             assert_eq!(write_stream.contents().len(), 1);
 

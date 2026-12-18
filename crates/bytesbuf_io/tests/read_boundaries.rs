@@ -16,7 +16,7 @@ use std::task::Poll;
 use std::task::{Context, Waker};
 
 use bytesbuf::{BytesBuf, BytesView};
-use bytesbuf_io::ext::{ReadExt, ReadInspectDecision};
+use bytesbuf_io::ext::ReadExt;
 use bytesbuf_io::testing::{FakeRead, Null, Pending};
 use bytesbuf_io::{Read, Write};
 use futures::executor::block_on;
@@ -53,78 +53,28 @@ impl Read for SingleRead {
 }
 
 #[test]
-fn exact_and_conditional_errors_preserve_cause() {
+fn exact_read_errors_preserve_cause() {
     block_on(async {
         let mut source = SingleRead(Some(Err(StdIoError::other("scripted read failure"))));
         let error = source.read_exactly(2).await.unwrap_err();
-        assert!(format!("{error:?}").contains("scripted read failure"));
-        let mut source = SingleRead(Some(Err(StdIoError::other("scripted read failure"))));
-        let error = source
-            .read_at_most_while(2, |_| ReadInspectDecision::Complete(1))
-            .await
-            .unwrap_err();
         assert!(format!("{error:?}").contains("scripted read failure"));
         // Reuse the source to check that the zero-length read leaves its only response intact.
         let mut source = SingleRead(Some(Ok(())));
         assert!(source.read_exactly(0).await.unwrap().is_empty());
         let error = source.read_exactly(1).await.unwrap_err();
         assert!(format!("{error:?}").contains("source was closed before exact number of bytes could be read"));
-        let mut source = SingleRead(Some(Ok(())));
-        let error = source
-            .read_at_most_while(1, |_| ReadInspectDecision::ContinueRead)
-            .await
-            .unwrap_err();
-        assert!(format!("{error:?}").contains("source was closed before conditional read was completed"));
     });
 }
 
 #[test]
-fn partial_reads_inspection_and_budget_boundaries() {
+fn partial_reads_combine_in_read_exactly() {
     block_on(async {
         let mut source = FakeRead::builder()
             .contents(BytesView::from(b"abcdefgh".to_vec()))
             .max_read_size(NonZero::new(1).unwrap())
             .build();
         assert_eq!(source.read_exactly(3).await.unwrap(), b"abc");
-        let mut seen = Vec::new();
-        let (prefix, mut remaining) = source
-            .read_at_most_while(4, |view| {
-                seen.push(view.to_vec());
-                if view.len() == 3 {
-                    ReadInspectDecision::Complete(2)
-                } else {
-                    ReadInspectDecision::ContinueRead
-                }
-            })
-            .await
-            .unwrap();
-        assert_eq!(seen, [b"d".to_vec(), b"de".to_vec(), b"def".to_vec()]);
-        assert_eq!(prefix, b"de");
-        assert_eq!(remaining.consume_all(), b"f");
-        assert_eq!(source.read_exactly(2).await.unwrap(), b"gh");
-
-        let mut source = FakeRead::new(BytesView::from(b"abcdef".to_vec()));
-        let mut inspected = 0;
-        let error = source
-            .read_at_most_while(3, |view| {
-                inspected += 1;
-                assert_eq!(view, b"abc");
-                ReadInspectDecision::ContinueRead
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(inspected, 1);
-        assert!(format!("{error:?}").contains("byte budget exceeded while performing conditional read"));
-    });
-}
-
-#[test]
-fn one_byte_conditional_read_is_not_eof() {
-    block_on(async {
-        let mut source = FakeRead::new(BytesView::from(b"x".to_vec()));
-        let (view, buffer) = source.read_at_most_while(1, |_| ReadInspectDecision::Complete(1)).await.unwrap();
-        assert_eq!(view, b"x");
-        assert!(buffer.is_empty());
+        assert_eq!(source.read_exactly(5).await.unwrap(), b"defgh");
     });
 }
 
