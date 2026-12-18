@@ -17,6 +17,10 @@ const CAPTURE_ALL: CaptureLimit = CaptureLimit::new(usize::MAX, 0);
 /// The child runs in its own process tree container, and the whole tree stops
 /// when the child exits. If the returned future is dropped before the child
 /// exits, for example because a credential timed out, the tree stops too.
+///
+/// If stdout or stderr was not read completely, for example because a process
+/// outside the container kept a pipe open, the partial output is discarded and
+/// an error is returned.
 pub(crate) async fn run(spawner: &Spawner, launcher: Launcher, program: &OsStr, args: &[&OsStr]) -> io::Result<process::Output> {
     let token = CancelToken::new();
     let command = Command::new(program)
@@ -26,12 +30,12 @@ pub(crate) async fn run(spawner: &Spawner, launcher: Launcher, program: &OsStr, 
         .cancel_token(&token);
     let _cancel_on_drop = CancelOnDrop(token);
 
-    spawner
+    let output = spawner
         .spawn_blocking(move || launcher.run(&command))
         .await
         .map_err(io::Error::other)?
-        .map(|output| into_std_output(&output))
-        .map_err(into_io_error)
+        .map_err(into_io_error)?;
+    into_std_output(&output)
 }
 
 /// Cancels the token when the future that runs the command is dropped.
@@ -45,12 +49,18 @@ impl Drop for CancelOnDrop {
     }
 }
 
-fn into_std_output(output: &offspring::Output) -> process::Output {
-    process::Output {
+/// Converts the output, rejecting a stream that was not read completely.
+fn into_std_output(output: &offspring::Output) -> io::Result<process::Output> {
+    for (name, captured) in [("stdout", output.stdout()), ("stderr", output.stderr())] {
+        if !captured.is_complete() {
+            return Err(io::Error::other(format!("the {name} of the command was not read completely")));
+        }
+    }
+    Ok(process::Output {
         status: into_std_status(output.status()),
         stdout: output.stdout().to_bytes(),
         stderr: output.stderr().to_bytes(),
-    }
+    })
 }
 
 #[cfg(unix)]
@@ -85,8 +95,23 @@ fn into_io_error(error: offspring::Error) -> io::Error {
 }
 
 #[cfg(test)]
-#[cfg(not(miri))] // Miri cannot run tokio's blocking pool.
 mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_guard_cancels_the_command() {
+        let token = CancelToken::new();
+        drop(CancelOnDrop(token.clone()));
+
+        assert!(token.is_cancelled());
+    }
+}
+
+// Miri cannot run tokio's blocking pool. `tests` keeps the drop guard, which
+// cancels the command, under Miri.
+#[cfg(test)]
+#[cfg(not(miri))]
+mod run_tests {
     use offspring::{FakeLauncher, FakeResponse, Stdin};
 
     use super::*;
@@ -162,11 +187,14 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
-    #[test]
-    fn dropping_the_guard_cancels_the_command() {
-        let token = CancelToken::new();
-        drop(CancelOnDrop(token.clone()));
+    #[tokio::test]
+    async fn rejects_output_that_was_not_read_completely() {
+        let fake = FakeLauncher::new();
+        fake.respond("tool", FakeResponse::new().stdout("partial").keeps_output_open());
 
-        assert!(token.is_cancelled());
+        let error = run_fake(&fake, &[]).await.unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "the stdout of the command was not read completely");
     }
 }
