@@ -940,9 +940,6 @@ const fn cpuid_features_from_leaf(max_leaf: u32, extended_flags: u32, baseline_f
 fn probe_cpuid_ssse3_sse42() -> (bool, bool) {
     #[cfg(target_arch = "x86")]
     {
-        if !core::arch::x86::has_cpuid() {
-            return (false, false);
-        }
         let max_leaf = core::arch::x86::__get_cpuid_max(0).0;
         if max_leaf < 1 {
             return (false, false);
