@@ -38,9 +38,13 @@
 //!
 //! # Recommended Patterns
 //!
-//! ## Service authors: zero-copy forwarding
+//! ## Forwarding data without copying
 //!
-//! Pass [`BytesView`] from reads to writes — slicing and advancing are zero-copy.
+//! Services that inspect, frame, or proxy payloads should pass [`BytesView`] values straight
+//! from reads to writes. Slicing with [`range`](BytesView::range), trimming with
+//! [`advance`](BytesView::advance), and cloning a view only adjust offsets and atomic
+//! reference counts — the underlying bytes are never copied, and kernel-registered slab
+//! memory remains eligible for zero-copy transmission downstream.
 //!
 //! ```
 //! # use bytesbuf::BytesView;
@@ -52,11 +56,16 @@
 //! # assert_eq!(incoming, b"payload");
 //! ```
 //!
-//! ## Service authors: allocate from the sink's [`BufferAllocator`](alloc::BufferAllocator)
+//! ## Allocating buffers for an I/O sink
 //!
-//! Allocate outgoing data from the sink's [`BufferAllocator`](alloc::BufferAllocator) so
-//! registered transports (RIO, `io_uring`) send without a shadow copy; large reservations
-//! split automatically along [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size).
+//! When your service constructs new bytes to send over a socket or write to a file, ask the
+//! destination for its [`BufferAllocator`](alloc::BufferAllocator) (for example via
+//! `stream.tx_allocator()` in `bytesbuf_io`) and build the payload with
+//! [`BytesBuf::with_capacity_in`]. On standard backends this resolves to `Global` with zero
+//! heap overhead; on kernel-registered backends such as Winsock RIO or Linux `io_uring`, it
+//! allocates directly from registered slab memory so the transport avoids a shadow copy. Any
+//! reservation larger than [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size)
+//! is split automatically across multiple slab-sized spans.
 //!
 //! ```
 //! # use bytesbuf::BytesBuf;
@@ -69,10 +78,13 @@
 //! # assert_eq!(view, b"response body");
 //! ```
 //!
-//! ## Library authors: [`BytesView`] in, `&mut BytesBuf<A>` out
+//! ## Writing library functions that transform bytes
 //!
-//! Take [`BytesView`] for input and `&mut BytesBuf<A>` for output so callers control the
-//! allocator with zero dynamic dispatch.
+//! Library functions that read and emit bytes should accept [`BytesView`] for read-only input
+//! (non-generic and `'static`) and `&mut BytesBuf<A>` when writing into a caller-supplied
+//! output buffer. Because `A` is generic over [`Allocator`](core::alloc::Allocator), callers
+//! using `Global`, custom arenas, or registered I/O slabs keep full control over where output
+//! lives with zero dynamic dispatch or extra copies.
 //!
 //! ```
 //! # use std::alloc::Allocator;
@@ -86,10 +98,15 @@
 //! # assert_eq!(out.into_view(), b"\x00\x00\x00\x02hi");
 //! ```
 //!
-//! ## Library authors: non-generic builders using [`BufferAllocator`](alloc::BufferAllocator)
+//! ## Storing an allocator in non-generic builders
 //!
-//! Accept `impl Allocator + Send + Sync + 'static`, store [`BufferAllocator`](alloc::BufferAllocator),
-//! and default chunk size to [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size).
+//! Public structs that should not expose a generic allocator parameter — such as compression
+//! resource pools, HTTP body builders, or serialization codecs — should accept any
+//! `impl Allocator + Send + Sync + 'static` in their constructor and store a
+//! [`BufferAllocator`](alloc::BufferAllocator). Reading
+//! [`preferred_block_size`](alloc::BufferAllocator::preferred_block_size) lets streaming
+//! libraries default their output chunk size to match the backing slab automatically, falling
+//! back to a sensible default (such as 64 KiB) when no hint is present.
 //!
 //! ```
 //! # use std::alloc::Allocator;

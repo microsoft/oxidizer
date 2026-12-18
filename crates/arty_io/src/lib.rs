@@ -28,11 +28,14 @@
 //!
 //! # Recommended Pipelines
 //!
-//! ## Direct zero-copy `File` → `TcpStream`
+//! ## Sending a file directly over TCP
 //!
-//! Both kernel RX and TX slab pools are registered in the worker's slab registry, so
-//! forwarding [`File::read`](bytesbuf_io::Read::read) straight into
-//! [`Write::write`](bytesbuf_io::Write::write) transfers without copying.
+//! Each worker registers both its kernel RX slab pool and its application TX slab pool in the
+//! same slab registry. Reading from [`File`](fs::File) with [`Read::read`](bytesbuf_io::Read::read)
+//! fills a pre-registered RX slot directly from disk, and passing the resulting
+//! [`BytesView`](bytesbuf::BytesView) straight to [`Write::write`](bytesbuf_io::Write::write)
+//! transmits it with zero copies and zero heap allocations on registered backends (`IoRing` + RIO
+//! or Linux `io_uring`).
 //!
 //! ```no_run
 //! # use std::net::SocketAddr;
@@ -54,11 +57,16 @@
 //! # Ok(()) }
 //! ```
 //!
-//! ## Transform / compress `File` → `TcpStream` via `tx_allocator()`
+//! ## Transforming or compressing a file before sending
 //!
-//! Read raw input into `Global` (`read_into`) so registered slab slots stay free for
-//! wire-bound output, and allocate output from `stream.tx_allocator()` (for example,
-//! `compressors::Resources::new_in(stream.tx_allocator())`).
+//! When raw file bytes are transformed or compressed before hitting the wire, they never need
+//! to occupy registered slab slots. Read the raw input into a standard `Global` buffer via
+//! [`Read::read_into`](bytesbuf_io::Read::read_into), and pass
+//! [`stream.tx_allocator()`](bytesbuf_io::Write::tx_allocator) to your encoder or compressor
+//! (such as `compressors::Resources::new_in(stream.tx_allocator())`). That allocates only the
+//! wire-bound output from the worker's registered TX pool on RIO/`io_uring` — while staying on
+//! `Global` with zero pinned memory on IOCP and Readiness — and keeps the RX pool isolated so
+//! heavy TX traffic can never starve receives.
 //!
 //! ```no_run
 //! # use std::net::SocketAddr;

@@ -44,9 +44,13 @@ let view = buf.into_view();
 
 ## Recommended Patterns
 
-### Service authors: zero-copy forwarding
+### Forwarding data without copying
 
-Pass [`BytesView`][__link15] from reads to writes — slicing and advancing are zero-copy.
+Services that inspect, frame, or proxy payloads should pass [`BytesView`][__link15] values straight
+from reads to writes. Slicing with [`range`][__link16], trimming with
+[`advance`][__link17], and cloning a view only adjust offsets and atomic
+reference counts — the underlying bytes are never copied, and kernel-registered slab
+memory remains eligible for zero-copy transmission downstream.
 
 ```rust
 let header = incoming.range(..4); // zero-copy slice
@@ -54,11 +58,16 @@ incoming.advance(4); // strip header zero-copy
     
 ```
 
-### Service authors: allocate from the sink’s [`BufferAllocator`][__link16]
+### Allocating buffers for an I/O sink
 
-Allocate outgoing data from the sink’s [`BufferAllocator`][__link17] so
-registered transports (RIO, `io_uring`) send without a shadow copy; large reservations
-split automatically along [`preferred_block_size`][__link18].
+When your service constructs new bytes to send over a socket or write to a file, ask the
+destination for its [`BufferAllocator`][__link18] (for example via
+`stream.tx_allocator()` in `bytesbuf_io`) and build the payload with
+[`BytesBuf::with_capacity_in`][__link19]. On standard backends this resolves to `Global` with zero
+heap overhead; on kernel-registered backends such as Winsock RIO or Linux `io_uring`, it
+allocates directly from registered slab memory so the transport avoids a shadow copy. Any
+reservation larger than [`preferred_block_size`][__link20]
+is split automatically across multiple slab-sized spans.
 
 ```rust
 let mut buf = BytesBuf::with_capacity_in(64, sink_alloc);
@@ -67,10 +76,13 @@ let view = buf.into_view(); // zero-copy write into sink
     
 ```
 
-### Library authors: [`BytesView`][__link19] in, `&mut BytesBuf<A>` out
+### Writing library functions that transform bytes
 
-Take [`BytesView`][__link20] for input and `&mut BytesBuf<A>` for output so callers control the
-allocator with zero dynamic dispatch.
+Library functions that read and emit bytes should accept [`BytesView`][__link21] for read-only input
+(non-generic and `'static`) and `&mut BytesBuf<A>` when writing into a caller-supplied
+output buffer. Because `A` is generic over [`Allocator`][__link22], callers
+using `Global`, custom arenas, or registered I/O slabs keep full control over where output
+lives with zero dynamic dispatch or extra copies.
 
 ```rust
 pub fn frame<A: Allocator + Clone + Send + 'static>(payload: BytesView, out: &mut BytesBuf<A>) {
@@ -79,10 +91,15 @@ pub fn frame<A: Allocator + Clone + Send + 'static>(payload: BytesView, out: &mu
 }
 ```
 
-### Library authors: non-generic builders using [`BufferAllocator`][__link21]
+### Storing an allocator in non-generic builders
 
-Accept `impl Allocator + Send + Sync + 'static`, store [`BufferAllocator`][__link22],
-and default chunk size to [`preferred_block_size`][__link23].
+Public structs that should not expose a generic allocator parameter — such as compression
+resource pools, HTTP body builders, or serialization codecs — should accept any
+`impl Allocator + Send + Sync + 'static` in their constructor and store a
+[`BufferAllocator`][__link23]. Reading
+[`preferred_block_size`][__link24] lets streaming
+libraries default their output chunk size to match the backing slab automatically, falling
+back to a sensible default (such as 64 KiB) when no hint is present.
 
 ```rust
 pub struct Codec {
@@ -104,7 +121,7 @@ impl Codec {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/bytesbuf">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb2_Ir-_VxrxsbHji5QqIWKFwbsqLwzh0dl0QbMVlXSL0OQ19hZIGCaGJ5dGVzYnVmZjAuMTYuMQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkQJgdk4bkr4bFUHaAGAMW2EbBHdN6SHcDCYbHx8dV73IUJNhZIGCaGJ5dGVzYnVmZjAuMTYuMQ
  [__link0]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf
  [__link1]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
  [__link10]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=raw::MemoryGuard
@@ -113,15 +130,16 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link13]: https://doc.rust-lang.org/stable/std/?search=io::BufRead
  [__link14]: https://doc.rust-lang.org/stable/std/?search=io::Write
  [__link15]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link18]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
- [__link19]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link16]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::range
+ [__link17]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView::advance
+ [__link18]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link19]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesBuf::with_capacity_in
  [__link2]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link20]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
- [__link21]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link22]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
- [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
+ [__link20]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
+ [__link21]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=BytesView
+ [__link22]: https://doc.rust-lang.org/stable/core/?search=alloc::Allocator
+ [__link23]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
+ [__link24]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator::preferred_block_size
  [__link3]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/alloc/index.html
  [__link4]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/?search=alloc::BufferAllocator
  [__link5]: https://docs.rs/bytesbuf/0.16.1/bytesbuf/buf/index.html
