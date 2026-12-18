@@ -12,6 +12,18 @@ use crate::{stream::StreamEncoding, transcode_response::StreamingResponse};
 /// buffered or streaming JSON responses.
 ///
 /// Generated transcoders and `Arc`-wrapped transcoders implement this trait.
+///
+/// # Implementing composing wrappers
+///
+/// A wrapper or middleware that implements `Transcode` by delegating to an
+/// inner `Transcode` **must** also forward
+/// [`try_transcode_with_extensions`](Self::try_transcode_with_extensions) (and
+/// [`transcode`](Self::transcode) /
+/// [`transcode_with_extensions`](Self::transcode_with_extensions) if the inner
+/// type customizes them). The default implementation of
+/// `try_transcode_with_extensions` discards incoming [`http::Extensions`] and
+/// calls [`try_transcode`](Self::try_transcode), so a wrapper that only
+/// forwards `try_transcode` will silently drop request extensions.
 pub trait Transcode: Sync {
     /// Resolves `method` + `target` to a generated route, transcodes the request
     /// into the RPC's message, invokes the handler, and transcodes the reply back
@@ -39,6 +51,8 @@ pub trait Transcode: Sync {
     /// [`try_transcode`](Self::try_transcode). Generated transcoders override
     /// this method to populate [`Context::request_extensions`](crate::handling::Context::request_extensions)
     /// (and, via the `tonic` bridge, `tonic::Request::extensions_mut()`).
+    /// Composing wrappers that delegate to an inner [`Transcode`] must forward
+    /// this method to avoid silently dropping request extensions.
     fn try_transcode_with_extensions(
         &self,
         method: &str,
@@ -55,6 +69,11 @@ pub trait Transcode: Sync {
     ///
     /// The runnable [`basic_transcode` example] demonstrates both unary and
     /// streaming responses.
+    ///
+    /// Types that override this method for custom fallback or response wrapping
+    /// are still invoked when incoming requests have empty [`http::Extensions`];
+    /// override [`transcode_with_extensions`](Self::transcode_with_extensions)
+    /// as well if the override should also apply when requests carry extensions.
     ///
     /// [`basic_transcode` example]: https://github.com/microsoft/oxidizer/blob/main/crates/rest_over_grpc_examples/examples/transcoding/basic_transcode.rs
     fn transcode(
@@ -73,6 +92,12 @@ pub trait Transcode: Sync {
 
     /// Like [`transcode`](Self::transcode), but also forwards incoming HTTP
     /// request [`Extensions`](http::Extensions) to the handler.
+    ///
+    /// When `extensions` is empty, the default implementation delegates to
+    /// [`transcode`](Self::transcode) so existing custom `transcode` overrides
+    /// are preserved. When `extensions` is non-empty, it delegates to
+    /// [`try_transcode_with_extensions`](Self::try_transcode_with_extensions)
+    /// and returns a JSON `404` for an unmatched route.
     fn transcode_with_extensions(
         &self,
         method: &str,
@@ -82,9 +107,13 @@ pub trait Transcode: Sync {
         body: &[u8],
     ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
         async move {
-            self.try_transcode_with_extensions(method, target, headers, extensions, body)
-                .await
-                .unwrap_or_else(|| TranscodeResponse::Unary(HttpResponse::not_found()))
+            if extensions.is_empty() {
+                self.transcode(method, target, headers, body).await
+            } else {
+                self.try_transcode_with_extensions(method, target, headers, extensions, body)
+                    .await
+                    .unwrap_or_else(|| TranscodeResponse::Unary(HttpResponse::not_found()))
+            }
         }
     }
 }
@@ -111,6 +140,27 @@ impl<D: Transcode + Send> Transcode for std::sync::Arc<D> {
         body: &[u8],
     ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
         (**self).try_transcode_with_extensions(method, target, headers, extensions, body)
+    }
+
+    fn transcode(
+        &self,
+        method: &str,
+        target: &str,
+        headers: http::HeaderMap,
+        body: &[u8],
+    ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
+        (**self).transcode(method, target, headers, body)
+    }
+
+    fn transcode_with_extensions(
+        &self,
+        method: &str,
+        target: &str,
+        headers: http::HeaderMap,
+        extensions: http::Extensions,
+        body: &[u8],
+    ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
+        (**self).transcode_with_extensions(method, target, headers, extensions, body)
     }
 }
 
@@ -250,13 +300,79 @@ mod tests {
         };
         assert_eq!(unary.body(), b"verified");
 
-        let missing = futures::executor::block_on(NoRoute.transcode_with_extensions(
+        let mut missing_ext = http::Extensions::new();
+        missing_ext.insert(Tag("unused"));
+        let missing = futures::executor::block_on(NoRoute.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), missing_ext, b""));
+        assert_eq!(classify(missing), ("unary", http::StatusCode::NOT_FOUND));
+    }
+
+    #[test]
+    fn transcode_with_extensions_preserves_custom_transcode_and_arc_forwards_both() {
+        #[derive(Clone)]
+        struct Tag;
+
+        struct CustomTranscode;
+
+        impl Transcode for CustomTranscode {
+            fn try_transcode(
+                &self,
+                _method: &str,
+                _target: &str,
+                _headers: http::HeaderMap,
+                _body: &[u8],
+            ) -> impl core::future::Future<Output = Option<TranscodeResponse>> + Send {
+                core::future::ready(None)
+            }
+
+            fn transcode(
+                &self,
+                _method: &str,
+                _target: &str,
+                _headers: http::HeaderMap,
+                _body: &[u8],
+            ) -> impl core::future::Future<Output = TranscodeResponse> + Send {
+                core::future::ready(TranscodeResponse::Unary(HttpResponse::json(
+                    http::StatusCode::IM_A_TEAPOT,
+                    b"custom-transcode".to_vec(),
+                )))
+            }
+        }
+
+        // Empty extensions preserve custom `transcode` directly and through `Arc`.
+        let direct = futures::executor::block_on(CustomTranscode.transcode_with_extensions(
             "GET",
             "/x",
             http::HeaderMap::new(),
             http::Extensions::new(),
             b"",
         ));
-        assert_eq!(classify(missing), ("unary", http::StatusCode::NOT_FOUND));
+        let TranscodeResponse::Unary(direct) = direct else {
+            panic!("expected unary response");
+        };
+        assert_eq!(direct.status(), http::StatusCode::IM_A_TEAPOT);
+        assert_eq!(direct.body(), b"custom-transcode");
+
+        let arc = Arc::new(CustomTranscode);
+        let arc_plain = futures::executor::block_on(arc.transcode("GET", "/x", http::HeaderMap::new(), b""));
+        let TranscodeResponse::Unary(arc_plain) = arc_plain else {
+            panic!("expected unary response");
+        };
+        assert_eq!(arc_plain.status(), http::StatusCode::IM_A_TEAPOT);
+        assert_eq!(arc_plain.body(), b"custom-transcode");
+
+        let arc_ext =
+            futures::executor::block_on(arc.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), http::Extensions::new(), b""));
+        let TranscodeResponse::Unary(arc_ext) = arc_ext else {
+            panic!("expected unary response");
+        };
+        assert_eq!(arc_ext.status(), http::StatusCode::IM_A_TEAPOT);
+        assert_eq!(arc_ext.body(), b"custom-transcode");
+
+        // Non-empty extensions take the `try_transcode_with_extensions` path.
+        let mut non_empty = http::Extensions::new();
+        non_empty.insert(Tag);
+        let with_ext =
+            futures::executor::block_on(CustomTranscode.transcode_with_extensions("GET", "/x", http::HeaderMap::new(), non_empty, b""));
+        assert_eq!(classify(with_ext), ("unary", http::StatusCode::NOT_FOUND));
     }
 }
