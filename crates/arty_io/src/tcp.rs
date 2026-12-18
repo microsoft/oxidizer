@@ -457,7 +457,13 @@ impl TcpStream {
 
     /// Splits into a [`TcpConcurrentReader`] and [`TcpWriteHalf`].
     ///
-    /// Keeps `in_flight` reads posted simultaneously in the kernel on completion backends.
+    /// Unlike an ordinary [`TcpStream`] or [`TcpReadHalf`] (which posts one receive buffer at
+    /// a time and pins no memory while idle), the returned [`TcpConcurrentReader`] keeps up to
+    /// `in_flight` receive buffers pre-posted simultaneously so incoming chunks are filled while
+    /// earlier chunks are processed.
+    ///
+    /// Use this only for high-bandwidth bulk downloads where pinning `in_flight` receive buffers
+    /// per connection (for example, `16 × 64 KiB = 1 MiB`) is justified by higher throughput.
     #[must_use]
     pub fn into_concurrent_reader(self, in_flight: usize) -> (TcpConcurrentReader, TcpWriteHalf) {
         let (r, w) = self.into_split();
@@ -533,6 +539,9 @@ pub struct TcpReadHalf {
 
 impl TcpReadHalf {
     /// Converts this read half into a pipelined [`TcpConcurrentReader`].
+    ///
+    /// Keeps up to `in_flight` receive buffers pre-posted simultaneously for high-throughput
+    /// bulk downloads; see [`TcpConcurrentReader`] for the memory-vs-bandwidth tradeoff.
     #[must_use]
     pub fn into_concurrent(self, in_flight: usize) -> TcpConcurrentReader {
         let inner = match self.inner {
@@ -544,7 +553,10 @@ impl TcpReadHalf {
             ReadHalfInner::IoUring(r) => ConcurrentReaderInner::IoUring(r.into_concurrent(in_flight)),
             ReadHalfInner::Readiness(r) => ConcurrentReaderInner::Readiness(r),
         };
-        TcpConcurrentReader { inner }
+        TcpConcurrentReader {
+            inner,
+            leftover: BytesView::new(),
+        }
     }
 }
 
@@ -653,9 +665,19 @@ impl Write for TcpWriteHalf {
 
 /// Pipelined concurrent TCP reader yielding chunks in order.
 ///
-/// Use for high-throughput streaming downloads where keeping multiple receive operations
-/// posted simultaneously improves bandwidth. Prefer calling [`Read::read`] (or
-/// [`read_next`](Self::read_next)) to consume each prefetched chunk without copying.
+/// Implements [`bytesbuf_io::Read`]; consume chunks with the normal [`Read::read`] method
+/// (or [`Read::read_into`] / [`Read::read_at_most_into`] / [`ReadExt::read_exactly`](bytesbuf_io::ext::ReadExt::read_exactly)).
+///
+/// # When to use
+///
+/// * **Ordinary traffic (default)** — stay on [`TcpStream`] or [`TcpReadHalf`]. It posts one
+///   receive at a time and pins zero receive memory while idle, which is right for RPC, HTTP,
+///   and services with many connections.
+/// * **High-bandwidth bulk downloads** — switch to `TcpConcurrentReader` via
+///   [`TcpStream::into_concurrent_reader`] or [`TcpReadHalf::into_concurrent`]. It keeps
+///   multiple receive buffers pre-posted so the OS fills upcoming chunks while your task
+///   processes the current one, trading per-connection buffer RAM (`in_flight × chunk_size`)
+///   for higher streaming throughput.
 ///
 /// # Platform notes
 ///
@@ -666,13 +688,11 @@ impl Write for TcpWriteHalf {
 #[derive(Debug)]
 pub struct TcpConcurrentReader {
     inner: ConcurrentReaderInner,
+    leftover: BytesView,
 }
 
 impl TcpConcurrentReader {
-    /// Reads the next prefetched chunk in stream order.
-    ///
-    /// Returns an empty [`BytesBuf`] on EOF.
-    pub async fn read_next(&mut self) -> io::Result<BytesBuf> {
+    async fn next_chunk(&mut self) -> io::Result<BytesBuf> {
         match &mut self.inner {
             #[cfg(windows)]
             ConcurrentReaderInner::Iocp(r) => r.read_next().await,
@@ -689,14 +709,25 @@ impl Read for TcpConcurrentReader {
     type Error = io::Error;
 
     async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
-        self.read_next().await
+        if !self.leftover.is_empty() {
+            let mut buf = BytesBuf::new();
+            buf.put_bytes(std::mem::take(&mut self.leftover));
+            return Ok(buf);
+        }
+        self.next_chunk().await
     }
 
     async fn read_into<A: Allocator + Clone + Send + 'static>(
         &mut self,
         mut into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        let next = self.read_next().await?;
+        if !self.leftover.is_empty() {
+            let view = std::mem::take(&mut self.leftover);
+            let n = view.len();
+            into.put_bytes(view);
+            return Ok((n, into));
+        }
+        let next = self.next_chunk().await?;
         let n = next.len();
         into.put_bytes(next.into_view());
         Ok((n, into))
@@ -707,13 +738,24 @@ impl Read for TcpConcurrentReader {
         len: usize,
         mut into: BytesBuf<A>,
     ) -> Result<(usize, BytesBuf<A>), Self::Error> {
-        let next = self.read_next().await?;
-        let view = next.into_view();
-        let take = view.len().min(len);
-        let chunk = view.range(0..take);
-        for s in chunk.slices() {
-            into.put_slice(s);
+        if len == 0 {
+            return Ok((0, into));
         }
+        let mut view = if self.leftover.is_empty() {
+            self.next_chunk().await?.into_view()
+        } else {
+            std::mem::take(&mut self.leftover)
+        };
+        let take = view.len().min(len);
+        if take == 0 {
+            return Ok((0, into));
+        }
+        let chunk = view.range(0..take);
+        view.advance(take);
+        if !view.is_empty() {
+            self.leftover = view;
+        }
+        into.put_bytes(chunk);
         Ok((take, into))
     }
 }

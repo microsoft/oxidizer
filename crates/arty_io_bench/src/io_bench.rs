@@ -337,7 +337,7 @@ fn bench_ox_concurrent_read_arty(backend: NetBackend, rounds: usize) -> f64 {
                 let t0 = Instant::now();
                 let mut rem = OX_CONCURRENT_PAYLOAD;
                 while rem > 0 {
-                    let b = reader.read_next().await.unwrap();
+                    let b = reader.read().await.unwrap();
                     assert!(!b.is_empty());
                     rem -= b.len();
                 }

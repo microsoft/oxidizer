@@ -279,7 +279,11 @@ fn rio_cloned_view_concurrent_writes_and_concurrent_reader() {
                 let (mut r, _) = s.into_concurrent_reader(8);
                 let mut got = 0;
                 while got < total {
-                    got += r.read_next().await.unwrap().len();
+                    let b = r.read().await.unwrap();
+                    if b.is_empty() {
+                        break;
+                    }
+                    got += b.len();
                 }
                 got
             });
@@ -519,6 +523,46 @@ fn ioring_concurrent_async_reads_and_cancellation() {
             let check = file.read_at(0, 16).await.unwrap();
             assert_eq!(check.len(), 16);
             assert!(check.to_vec().iter().all(|&b| b == 7));
+        })
+        .unwrap();
+}
+
+#[test]
+fn concurrent_reader_read_exactly_preserves_leftover_bytes() {
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            let mut listener = TcpListener::bind(&cx, localhost_any()).unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let payload: Vec<u8> = (0..10_000_usize).map(|i| u8::try_from((i * 31) % 251).unwrap()).collect();
+            let expected = payload.clone();
+
+            let sender = cx.scheduler().spawn(move |_| async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                s.write(BytesView::copied_from_slice(&payload)).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+
+            let client = TcpStream::connect(&cx, addr).await.unwrap();
+            let (mut reader, _writer) = client.into_concurrent_reader(4);
+
+            // Read in uneven small slices across prefetched chunks, then drain the remainder via `read()`.
+            let mut got = Vec::with_capacity(expected.len());
+            for chunk_len in [7, 13, 1, 257, 1024, 333] {
+                got.extend_from_slice(&reader.read_exactly(chunk_len).await.unwrap().to_vec());
+            }
+            loop {
+                let b = reader.read().await.unwrap();
+                if b.is_empty() {
+                    break;
+                }
+                got.extend_from_slice(&b.into_view().to_vec());
+            }
+
+            assert_eq!(got, expected);
+            sender.await.unwrap();
         })
         .unwrap();
 }
