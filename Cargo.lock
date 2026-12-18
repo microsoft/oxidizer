@@ -2038,6 +2038,7 @@ dependencies = [
  "testing_aids",
  "thread_aware",
  "tick",
+ "wiremock",
 ]
 
 [[package]]
