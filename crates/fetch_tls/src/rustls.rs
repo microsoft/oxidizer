@@ -46,7 +46,7 @@ impl RustlsOptions {
         let verifier = match self.verifier_factory {
             Some(factory) => factory.invoke(Arc::clone(&crypto_provider)),
             None => rustls_defaults.and_then(|d| d.verifier.as_ref()).map(Arc::clone).ok_or_else(|| {
-                BackendError::missing_rustls_server_cert_verifier(
+                BackendError::missing_rustls_server_verifier(
                     "No rustls server certificate verifier was provided. Call TlsOptionsBuilder::server_certificate_verifier or TlsBackendBuilder::configure_rustls(...)",
                 )
             })?,
