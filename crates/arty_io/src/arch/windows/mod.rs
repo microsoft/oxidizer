@@ -57,6 +57,7 @@ const WAKE_KEY: usize = 1;
 const SHUTDOWN_KEY: usize = 2;
 const OP_KEY: usize = 3;
 const RIO_CQ_KEY: usize = 0x5249_4F43;
+pub(crate) const IORING_CQ_KEY: usize = 0x494F_5243;
 
 const FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: u8 = 0x1;
 const FILE_SKIP_SET_EVENT_ON_HANDLE: u8 = 0x2;
@@ -495,7 +496,7 @@ impl WinShared {
 
     pub(crate) fn ioring(&self) -> io::Result<Arc<ioring::IoRingEngine>> {
         let res = self.ioring.get_or_init(|| {
-            ioring::IoRingEngine::new(self.slab_pool.clone())
+            ioring::IoRingEngine::new(self.port, self.slab_pool.clone())
                 .map(Arc::new)
                 .map_err(|e| e.to_string())
         });
@@ -785,6 +786,13 @@ fn drain_iocp(shared: &Arc<WinShared>, timeout_ms: u32, owner_waker: Option<&Wak
                     woke_any = true;
                 }
             }
+            IORING_CQ_KEY => {
+                if let Some(Ok(ioring)) = shared.ioring.get()
+                    && ioring.drain_cq()
+                {
+                    woke_any = true;
+                }
+            }
             OP_KEY if !entry.lpOverlapped.is_null() => {
                 // SAFETY: `OVERLAPPED` is at offset 0 of `#[repr(C)] OpState`; kernel holds one `refs` count.
                 let op = unsafe { NonNull::new_unchecked(entry.lpOverlapped.cast::<OpState>()) };
@@ -837,9 +845,9 @@ struct OpInner {
     guard: Option<MemoryGuard>,
 }
 
-const OP_POOL_MAX: usize = 64;
+pub(crate) const OP_POOL_MAX: usize = 64;
 
-struct PooledBoxes<T>(Vec<NonNull<T>>);
+pub(crate) struct PooledBoxes<T>(pub(crate) Vec<NonNull<T>>);
 
 impl<T> Drop for PooledBoxes<T> {
     fn drop(&mut self) {
@@ -1441,7 +1449,7 @@ mod tests {
 
     use super::windows_context;
     use crate::config::{IoConfig, NetBackend, configure};
-    use crate::fs::OpenOptions;
+    use crate::fs::{File, OpenOptions};
     use crate::net::{TcpListener, TcpStream};
 
     #[test]
@@ -1454,13 +1462,7 @@ mod tests {
             .scheduler()
             .block_on(|cx| async move {
                 configure(&cx, IoConfig::new().net(NetBackend::Rio)).unwrap();
-                let mut file = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&cx, &path)
-                    .unwrap();
+                let mut file = File::open(&cx, &path, OpenOptions::new().read(true).write(true).create(true).truncate(true)).unwrap();
                 let pattern: Vec<u8> = (0..16384_usize).map(|i| u8::try_from((i * 19) % 251).unwrap()).collect();
                 file.write(BytesView::copied_from_slice(&pattern)).await.unwrap();
                 file.set_position(0);

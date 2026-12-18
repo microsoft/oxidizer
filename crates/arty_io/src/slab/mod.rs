@@ -9,10 +9,11 @@ mod pinned;
 mod recv_pool;
 mod registry;
 
+#[cfg(windows)]
 pub(crate) use pinned::PinnedRegion;
 pub use pinned::PinnedSlabPool;
 pub use recv_pool::RecvPool;
 #[cfg(windows)]
 pub(crate) use registry::BorrowedSlotLock;
-#[cfg(any(test, windows))]
+#[cfg(any(test, windows, target_os = "linux"))]
 pub(crate) use registry::SlabRegistry;

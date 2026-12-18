@@ -143,6 +143,7 @@ impl PinnedRegion {
     /// virtual memory is released back to the OS.
     ///
     /// Hooks run in LIFO order on drop.
+    #[cfg(any(test, windows))]
     pub(crate) fn add_deregister_hook(&self, hook: impl FnOnce(NonNull<u8>, usize) + Send + Sync + 'static) {
         let mut guard = self.hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.push(Box::new(hook));
@@ -362,6 +363,7 @@ impl PinnedSlabPool {
     }
 
     /// Underlying contiguous OS-committed region.
+    #[cfg(windows)]
     #[must_use]
     #[inline]
     pub(crate) fn region(&self) -> &PinnedRegion {

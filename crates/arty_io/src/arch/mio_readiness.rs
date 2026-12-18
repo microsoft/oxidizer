@@ -36,6 +36,10 @@ fn default_readiness_pool() -> Option<RecvPool> {
 /// Non-blocking raw socket `recv` directly into `&mut [MaybeUninit<u8>]` without
 /// zero-initializing the buffer first. On Windows, if `WSAEWOULDBLOCK` occurs,
 /// performs a 1-byte `mio::net::TcpStream::read` so `mio` re-arms `AFD_POLL`.
+#[cfg_attr(
+    unix,
+    expect(clippy::needless_pass_by_ref_mut, reason = "Windows fallback calls mio Read::read(&mut self)")
+)]
 fn try_recv_uninit(stream: &mut MioRawStream, dst: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
     if dst.is_empty() {
         return Ok(0);

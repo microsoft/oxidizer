@@ -3,56 +3,32 @@
 
 //! Linux `io_uring` + `epoll` backend module (`#[cfg(target_os = "linux")]`).
 //!
-//! Probes `SYS_io_uring_setup` once at runtime inside Arty's `options_provider`:
-//! - In `Auto` mode: uses `io_uring` when permitted by kernel/seccomp, otherwise
-//!   falls back cleanly to `epoll` (`arty_mio`) without failing the runtime!
-//! - In explicit `NetBackend::IoUring` mode: fails fast with the OS error (`EPERM`/`ENOSYS`).
+//! Probes `io_uring` with tiered flags and `IORING_REGISTER_PROBE`:
+//! - In `Auto` mode: runs native `io_uring` directly as `DriverRole::Primary` when
+//!   permitted by kernel/seccomp, otherwise falls back cleanly to `epoll` (`arty_mio`)
+//!   + `BlockingPool`.
+//! - In explicit `NetBackend::IoUring` / `FileBackend::IoUring` mode: fails fast with
+//!   the OS error (`EPERM`/`ENOSYS`/`Unsupported`).
 
 #![cfg(target_os = "linux")]
-#![allow(dead_code, reason = "Linux-only syscall surface compiled on Linux targets")]
 
-use std::ffi::c_void;
+mod sys;
+pub(crate) mod uring;
+
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Wake, Waker};
+use std::thread::{self, JoinHandle};
 
 use arty::io::ContextHandle;
 use arty::task::Context;
-use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
+use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
 use thread_aware::{Thread, ThreadAware};
 
+use self::uring::{UringEngine, probe_io_uring_capabilities};
 use crate::config_impl::{FileBackend, IoConfig, NetBackend};
-use crate::slab::{PinnedSlabPool, RecvPool};
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct IoUringParams {
-    sq_entries: u32,
-    cq_entries: u32,
-    flags: u32,
-    sq_thread_cpu: u32,
-    sq_thread_idle: u32,
-    features: u32,
-    wq_fd: u32,
-    resv: [u32; 3],
-    sq_off: [u32; 10],
-    cq_off: [u32; 10],
-}
-
-/// Probes whether the Linux kernel + container seccomp policy allows `io_uring_setup`.
-pub(crate) fn probe_io_uring() -> io::Result<()> {
-    let mut params = IoUringParams::default();
-    // SAFETY: Standard `SYS_io_uring_setup` capability probe with 8 entries; closed immediately on success.
-    let fd = unsafe { libc::syscall(libc::SYS_io_uring_setup, 8u32, &raw mut params) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: Closing freshly created ring fd immediately after capability probe.
-    unsafe {
-        libc::close(fd as i32);
-    }
-    Ok(())
-}
+use crate::slab::PinnedSlabPool;
 
 #[derive(Clone)]
 pub(crate) struct LinuxIoContext {
@@ -60,7 +36,7 @@ pub(crate) struct LinuxIoContext {
     net: NetBackend,
     file: FileBackend,
     slab: Option<PinnedSlabPool>,
-    recv_pool: Option<RecvPool>,
+    engine: Option<Arc<UringEngine>>,
 }
 
 impl std::fmt::Debug for LinuxIoContext {
@@ -68,6 +44,7 @@ impl std::fmt::Debug for LinuxIoContext {
         f.debug_struct("LinuxIoContext")
             .field("net", &self.net)
             .field("file", &self.file)
+            .field("has_uring", &self.engine.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -76,89 +53,192 @@ impl ThreadAware for LinuxIoContext {
     fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
 }
 
-pub(crate) struct LinuxDriver;
+struct UringWaker {
+    engine: Arc<UringEngine>,
+}
 
-impl Driver for LinuxDriver {
-    fn waker(&self) -> std::task::Waker {
-        std::task::Waker::noop().clone()
+impl Wake for UringWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
     }
 
-    fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.engine.wake();
+    }
+}
+
+pub(crate) struct LinuxDriver {
+    engine: Option<Arc<UringEngine>>,
+    role: DriverRole,
+    secondary_thread: Option<JoinHandle<()>>,
+}
+
+impl Driver for LinuxDriver {
+    fn waker(&self) -> Waker {
+        match &self.engine {
+            Some(engine) => Waker::from(Arc::new(UringWaker {
+                engine: Arc::clone(engine),
+            })),
+            None => Waker::noop().clone(),
+        }
+    }
+
+    fn execute_cycle(&mut self, cycle: &mut Cycle) -> Result<(), DriverError> {
+        if self.role == DriverRole::Secondary {
+            return Ok(());
+        }
+        if let Some(engine) = &self.engine {
+            engine.poll_cycle(Some(cycle.max_wait())).map_err(DriverError::from_source)?;
+        }
         Ok(())
     }
 
-    fn shutdown(self) -> Result<(), DriverError> {
+    fn shutdown(mut self) -> Result<(), DriverError> {
+        if let Some(engine) = &self.engine {
+            engine.closed.store(true, Ordering::Release);
+            engine.wake();
+        }
+        if let Some(handle) = self.secondary_thread.take() {
+            let _ = handle.join();
+        }
         Ok(())
     }
 }
 
 impl IoContext for LinuxIoContext {
-    type ContextOptions = (IoConfig, NetBackend, FileBackend, Option<PinnedSlabPool>);
+    type ContextOptions = (IoConfig, NetBackend, FileBackend);
     type Driver = LinuxDriver;
 
-    fn new((config, net, file, slab): Self::ContextOptions) -> Self {
-        let recv_pool = slab.as_ref().map(|p| RecvPool::new(p.clone()));
+    fn new((config, net, file): Self::ContextOptions) -> Self {
         Self {
             config,
             net,
             file,
-            slab,
-            recv_pool,
+            slab: None,
+            engine: None,
         }
     }
 
-    fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        Ok(LinuxDriver)
+    fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
+        let slab = PinnedSlabPool::new(self.config.slot_size, self.config.slot_count).map_err(DriverError::from_source)?;
+        self.slab = Some(slab.clone());
+
+        let needs_uring = self.net == NetBackend::IoUring || self.file == FileBackend::IoUring;
+        if !needs_uring {
+            return Ok(LinuxDriver {
+                engine: None,
+                role: options.role(),
+                secondary_thread: None,
+            });
+        }
+
+        match options.role() {
+            DriverRole::Primary => {
+                let engine = UringEngine::new(slab, thread::current().id()).map_err(DriverError::from_source)?;
+                self.engine = Some(Arc::clone(&engine));
+                Ok(LinuxDriver {
+                    engine: Some(engine),
+                    role: DriverRole::Primary,
+                    secondary_thread: None,
+                })
+            }
+            DriverRole::Secondary => {
+                // Create the ring on the dedicated waiter thread so `IORING_SETUP_SINGLE_ISSUER`
+                // matches the thread calling `io_uring_enter`.
+                let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<Arc<UringEngine>>>(1);
+                let owner_waker = options.owner_waker().clone();
+                let handle = thread::Builder::new()
+                    .name("arty-io-uring-secondary".into())
+                    .spawn(move || match UringEngine::new(slab, thread::current().id()) {
+                        Ok(engine) => {
+                            let _ = tx.send(Ok(Arc::clone(&engine)));
+                            while !engine.closed.load(Ordering::Acquire) {
+                                match engine.poll_cycle(None) {
+                                    Ok(true) => owner_waker.wake_by_ref(),
+                                    Ok(false) => {}
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                        }
+                    })
+                    .map_err(DriverError::from_source)?;
+
+                let engine = rx
+                    .recv()
+                    .map_err(|e| DriverError::from_source(io::Error::other(e)))?
+                    .map_err(DriverError::from_source)?;
+                self.engine = Some(Arc::clone(&engine));
+                Ok(LinuxDriver {
+                    engine: Some(engine),
+                    role: DriverRole::Secondary,
+                    secondary_thread: Some(handle),
+                })
+            }
+        }
     }
 }
 
-fn resolve_linux_policy(config: IoConfig) -> io::Result<(NetBackend, FileBackend, Option<PinnedSlabPool>)> {
-    let uring_ok = probe_io_uring();
+fn resolve_linux_policy(config: IoConfig) -> io::Result<(NetBackend, FileBackend)> {
+    let needs_probe = config.net == NetBackend::Auto
+        || config.net == NetBackend::IoUring
+        || config.file == FileBackend::Auto
+        || config.file == FileBackend::IoUring;
+    let uring_probe = if needs_probe {
+        probe_io_uring_capabilities()
+    } else {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "not probed"))
+    };
+
     let net = match config.net {
         NetBackend::Auto => {
-            if uring_ok.is_ok() {
+            if uring_probe.is_ok() {
                 NetBackend::IoUring
             } else {
                 NetBackend::Readiness
             }
         }
         NetBackend::IoUring => {
-            uring_ok?;
+            uring_probe.as_ref().map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
             NetBackend::IoUring
         }
         NetBackend::Readiness => NetBackend::Readiness,
     };
+
     let file = match config.file {
         FileBackend::Auto => {
-            if net == NetBackend::IoUring {
+            if uring_probe.is_ok() {
                 FileBackend::IoUring
             } else {
                 FileBackend::BlockingPool
             }
         }
         FileBackend::IoUring => {
-            if net != NetBackend::IoUring {
-                probe_io_uring()?;
-            }
+            uring_probe.map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
             FileBackend::IoUring
         }
         FileBackend::BlockingPool => FileBackend::BlockingPool,
     };
-    let slab = Some(PinnedSlabPool::new(config.slot_size, config.slot_count)?);
-    Ok((net, file, slab))
+
+    Ok((net, file))
 }
 
 pub(crate) fn configure_linux(cx: &Context, config: IoConfig) -> io::Result<()> {
-    let (net, file, slab) = resolve_linux_policy(config)?;
-    // Ensure `arty_mio::MioContext` claims `DriverRole::Primary` for readiness I/O.
-    let _ = crate::arch::mio_readiness::mio_context(cx)?;
+    let (net, file) = resolve_linux_policy(config)?;
+    // If purely using `epoll` + `BlockingPool`, let `arty_mio` claim `DriverRole::Primary`.
+    // Otherwise let `LinuxIoContext` (`io_uring`) claim `DriverRole::Primary` directly on the worker!
+    if net == NetBackend::Readiness && file == FileBackend::BlockingPool {
+        let _ = crate::arch::mio_readiness::mio_context(cx)?;
+    }
     let ran = Arc::new(AtomicBool::new(false));
     let ran_bg = Arc::clone(&ran);
     let _handle = cx
         .io()
         .context::<LinuxIoContext>(move || {
             ran_bg.store(true, Ordering::Release);
-            Ok((config, net, file, slab))
+            Ok((config, net, file))
         })
         .map_err(io::Error::other)?;
     if !ran.load(Ordering::Acquire) {
@@ -171,12 +251,11 @@ pub(crate) fn configure_linux(cx: &Context, config: IoConfig) -> io::Result<()> 
 }
 
 pub(crate) fn linux_context(cx: &Context) -> io::Result<ContextHandle<LinuxIoContext>> {
-    let _ = crate::arch::mio_readiness::mio_context(cx)?;
     cx.io()
         .context::<LinuxIoContext>(|| {
             let config = IoConfig::default();
-            let (net, file, slab) = resolve_linux_policy(config)?;
-            Ok((config, net, file, slab))
+            let (net, file) = resolve_linux_policy(config)?;
+            Ok((config, net, file))
         })
         .map_err(io::Error::other)
 }
@@ -190,11 +269,14 @@ impl LinuxIoContext {
         self.file
     }
 
-    pub(crate) fn slab_pool(&self) -> Option<PinnedSlabPool> {
-        self.slab.clone()
+    pub(crate) fn uring(&self) -> io::Result<Arc<UringEngine>> {
+        self.engine
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "io_uring engine is not initialized on this worker"))
     }
 
-    pub(crate) fn recv_pool(&self) -> Option<RecvPool> {
-        self.recv_pool.clone()
+    pub(crate) fn slab_pool(&self) -> Option<PinnedSlabPool> {
+        self.slab.clone()
     }
 }

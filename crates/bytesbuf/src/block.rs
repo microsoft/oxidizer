@@ -452,13 +452,18 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
     let hdr_align = align_of::<AllocInlineHeader<A>>().max(INLINE_ALIGN);
     let hdr_size = size_of::<AllocInlineHeader<A>>().next_multiple_of(hdr_align);
 
+    // Clone BEFORE allocating so the exact `block_alloc` instance that allocates the block
+    // is moved into the header and later calls `deallocate` (sound without `AllocatorClone`,
+    // and leak-free if `A::clone()` unwinds).
+    let block_alloc = alloc.clone();
+
     if min_cap < OUT_OF_LINE_THRESHOLD
         && align <= hdr_align
         && hdr_align <= INLINE_ALIGN
         && let Some(total) = min_cap.checked_add(hdr_size).and_then(round_to_snmalloc_step)
     {
         let layout = Layout::from_size_align(total, hdr_align).expect("inline custom allocator layout is valid");
-        let block = alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+        let block = block_alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
         let base = block.cast::<u8>();
         let actual_len = block.len().max(total);
         // SAFETY: `base` owns at least `total >= hdr_size` writable bytes aligned to `hdr_align`.
@@ -467,7 +472,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
                 raw: RawBlockHeader::new(release_alloc_inline::<A>),
                 layout_size: layout.size(),
                 layout_align: layout.align(),
-                alloc: alloc.clone(),
+                alloc: block_alloc,
             });
         }
         // SAFETY: `hdr_size <= total <= actual_len` stays inside the allocation.
@@ -483,7 +488,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
 
     let eff_align = align.max(1);
     let layout = Layout::from_size_align(min_cap, eff_align).expect("block layout overflow");
-    let block = alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
+    let block = block_alloc.allocate(layout).unwrap_or_else(|_| handle_alloc_error(layout));
     let data = block.cast::<u8>();
     let usable_len = block.len().min(BlockSize::MAX as usize);
     let header = Box::new(AllocOutOfLineHeader {
@@ -491,7 +496,7 @@ fn allocate_custom_span_builder<A: Allocator + Clone + Send + 'static>(min_cap: 
         data,
         size: layout.size(),
         align: layout.align(),
-        alloc: alloc.clone(),
+        alloc: block_alloc,
     });
     let hdr_ptr = NonNull::from(Box::leak(header)).cast::<RawBlockHeader>();
     // SAFETY: `raw` is at offset 0 of `#[repr(C)]` `AllocOutOfLineHeader<A>`.

@@ -10,6 +10,8 @@ use std::net::SocketAddr;
 use arty::task::Context;
 use bytesbuf::{BytesBuf, BytesView};
 
+#[cfg(target_os = "linux")]
+use crate::arch::linux::uring::UringUdpSocket;
 use crate::arch::mio_readiness::MioUdpSocket;
 #[cfg(windows)]
 use crate::arch::windows::iocp::IocpUdpSocket;
@@ -24,6 +26,8 @@ enum UdpInner {
     Iocp(IocpUdpSocket),
     #[cfg(windows)]
     Rio(RioUdpSocket),
+    #[cfg(target_os = "linux")]
+    IoUring(UringUdpSocket),
     Readiness(MioUdpSocket),
 }
 
@@ -64,7 +68,10 @@ impl UdpSocketBuilder<'_> {
             }
             NetBackend::Readiness => UdpInner::Readiness(MioUdpSocket::bind(self.cx, addr, self.recv_pool)?),
             #[cfg(target_os = "linux")]
-            NetBackend::IoUring => UdpInner::Readiness(MioUdpSocket::bind(self.cx, addr, self.recv_pool)?),
+            NetBackend::IoUring => {
+                let lin = crate::arch::linux::linux_context(self.cx)?;
+                UdpInner::IoUring(UringUdpSocket::bind(lin.uring()?, addr, self.recv_pool)?)
+            }
             #[cfg(not(windows))]
             NetBackend::Auto => UdpInner::Readiness(MioUdpSocket::bind(self.cx, addr, self.recv_pool)?),
         };
@@ -91,6 +98,8 @@ impl UdpSocket {
             UdpInner::Iocp(u) => u.local_addr(),
             #[cfg(windows)]
             UdpInner::Rio(u) => u.local_addr(),
+            #[cfg(target_os = "linux")]
+            UdpInner::IoUring(u) => u.local_addr(),
             UdpInner::Readiness(u) => u.local_addr(),
         }
     }
@@ -102,6 +111,8 @@ impl UdpSocket {
             UdpInner::Iocp(u) => u.send_to(data, target).await,
             #[cfg(windows)]
             UdpInner::Rio(u) => u.send_to(data, target).await,
+            #[cfg(target_os = "linux")]
+            UdpInner::IoUring(u) => u.send_to(data, target).await,
             UdpInner::Readiness(u) => u.send_to(data, target).await,
         }
     }
@@ -115,6 +126,8 @@ impl UdpSocket {
             UdpInner::Iocp(u) => u.recv_from().await,
             #[cfg(windows)]
             UdpInner::Rio(u) => u.recv_from().await,
+            #[cfg(target_os = "linux")]
+            UdpInner::IoUring(u) => u.recv_from().await,
             UdpInner::Readiness(u) => u.recv_from().await,
         }
     }
@@ -130,6 +143,8 @@ impl UdpSocket {
             UdpInner::Iocp(u) => u.recv_from_into(into, max_len).await,
             #[cfg(windows)]
             UdpInner::Rio(u) => u.recv_from_into(into, max_len).await,
+            #[cfg(target_os = "linux")]
+            UdpInner::IoUring(u) => u.recv_from_into(into, max_len).await,
             UdpInner::Readiness(u) => u.recv_from_into(into, max_len).await,
         }
     }

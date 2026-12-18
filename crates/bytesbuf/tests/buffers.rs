@@ -277,3 +277,92 @@ fn vectored_write_and_split_off_remaining() {
     split.put_slice(b"tail");
     assert_eq!(split.into_view(), b"tail");
 }
+
+#[test]
+fn non_equivalent_clone_allocator_always_deallocates_on_same_instance() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// An allocator whose `Clone` creates a distinct, non-equivalent instance ID.
+    /// Deallocating a pointer with a different instance ID panics, verifying that
+    /// `bytesbuf` does not rely on unstable `AllocatorClone` equivalence.
+    #[derive(Debug)]
+    struct DistinctCloneAllocator {
+        id: usize,
+        next_id: Arc<AtomicUsize>,
+        owners: Arc<Mutex<HashMap<usize, usize>>>,
+    }
+
+    impl DistinctCloneAllocator {
+        fn new() -> Self {
+            Self {
+                id: 0,
+                next_id: Arc::new(AtomicUsize::new(1)),
+                owners: Arc::new(Mutex::new(HashMap::new())),
+            }
+        }
+    }
+
+    impl Clone for DistinctCloneAllocator {
+        fn clone(&self) -> Self {
+            Self {
+                id: self.next_id.fetch_add(1, Ordering::Relaxed),
+                next_id: Arc::clone(&self.next_id),
+                owners: Arc::clone(&self.owners),
+            }
+        }
+    }
+
+    // SAFETY: Delegates directly to `Global` and records the allocating instance ID so
+    // `deallocate` asserts it is invoked on the same logical allocator instance.
+    unsafe impl Allocator for DistinctCloneAllocator {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            let block = Global.allocate(layout)?;
+            self.owners.lock().unwrap().insert(block.as_ptr().cast::<u8>().addr(), self.id);
+            Ok(block)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            let owner = self
+                .owners
+                .lock()
+                .unwrap()
+                .remove(&ptr.as_ptr().addr())
+                .expect("deallocating unknown pointer");
+            assert_eq!(
+                owner, self.id,
+                "block allocated by instance {owner} was deallocated by distinct clone {}",
+                self.id
+            );
+            // SAFETY: Delegating to `Global` with matching layout.
+            unsafe { Global.deallocate(ptr, layout) };
+        }
+    }
+
+    let root = DistinctCloneAllocator::new();
+    let owners = Arc::clone(&root.owners);
+
+    // 1) Inline custom allocator block (<= 64 KiB, align <= 16)
+    let mut small = BytesBuf::with_capacity_in(128, root.clone());
+    small.put_slice(b"inline-custom");
+    let small_view = small.into_view();
+
+    // 2) Out-of-line custom allocator block (> 64 KiB)
+    let mut large = BytesBuf::with_capacity_in(70 * 1024, root.clone());
+    large.put_byte_repeated(0xAB, 70 * 1024);
+    let large_view = large.into_view();
+
+    // 3) Out-of-line aligned DMA custom allocator block (align = 4096)
+    let mut aligned = BytesBuf::with_capacity_aligned_in(4096, 4096, root);
+    aligned.put_slice(b"aligned-custom");
+    let aligned_view = aligned.into_view();
+
+    assert_eq!(small_view, b"inline-custom");
+    assert_eq!(large_view.len(), 70 * 1024);
+    assert_eq!(aligned_view, b"aligned-custom");
+
+    drop(small_view);
+    drop(large_view);
+    drop(aligned_view);
+    assert!(owners.lock().unwrap().is_empty());
+}

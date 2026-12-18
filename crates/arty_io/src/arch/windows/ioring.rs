@@ -1,28 +1,40 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Native Windows 11 `IoRing` v3 File engine sharing the worker's
-//! [`PinnedSlabPool`](crate::slab::PinnedSlabPool) with Winsock RIO for
-//! verified Disk (`IoRing`) -> Network (`RIO`) zero-copy transfers.
+//! Native Windows 11 `IoRing` v3 async File engine sharing the worker's
+//! [`PinnedSlabPool`](crate::slab::PinnedSlabPool) with Winsock RIO and
+//! delivering completions onto the worker's primary IOCP port via
+//! `SetIoRingCompletionEvent`.
 
 use std::alloc::Allocator;
+use std::cell::{RefCell, UnsafeCell};
 use std::ffi::c_void;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
-use std::ptr;
+use std::pin::Pin;
+use std::ptr::{self, NonNull};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::task::{Context, Poll, Waker};
 
+use bytesbuf::raw::MemoryGuard;
 use bytesbuf::{BytesBuf, BytesView};
 use parking_lot::Mutex;
+use smallvec::SmallVec;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING,
 };
+use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-use windows_sys::Win32::System::Threading::INFINITE;
+use windows_sys::Win32::System::Threading::{
+    CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, INFINITE, PTP_CALLBACK_INSTANCE, PTP_WAIT, SetThreadpoolWait,
+    WaitForThreadpoolWaitCallbacks,
+};
 
+use super::{IORING_CQ_KEY, OP_POOL_MAX, PooledBoxes, PortHandle};
 use crate::slab::{PinnedSlabPool, RecvPool, SlabRegistry};
 
 type HioRing = *mut c_void;
@@ -32,6 +44,12 @@ const IORING_VERSION_3: u32 = 300;
 const IORING_REF_RAW: u32 = 0;
 const IORING_REF_REGISTERED: u32 = 1;
 const S_OK: HResult = 0;
+const HRESULT_ERROR_HANDLE_EOF: u32 = 0x8007_0026;
+
+const IORING_EMPTY: u8 = 0;
+const IORING_REGISTERING: u8 = 1;
+const IORING_WAITING: u8 = 2;
+const IORING_COMPLETED: u8 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -102,7 +120,9 @@ struct IoRingCqe {
 type FnQueryCapabilities = unsafe extern "system" fn(*mut IoRingCapabilities) -> HResult;
 type FnCreateIoRing = unsafe extern "system" fn(u32, IoRingCreateFlags, u32, u32, *mut HioRing) -> HResult;
 type FnCloseIoRing = unsafe extern "system" fn(HioRing) -> HResult;
+type FnSetCompletionEvent = unsafe extern "system" fn(HioRing, HANDLE) -> HResult;
 type FnBuildRegisterBuffers = unsafe extern "system" fn(HioRing, u32, *const IoRingBufferInfo, usize) -> HResult;
+type FnBuildCancelRequest = unsafe extern "system" fn(HioRing, IoRingHandleRef, usize, usize) -> HResult;
 type FnBuildReadFile = unsafe extern "system" fn(HioRing, IoRingHandleRef, IoRingBufferRef, u32, u64, usize, u32) -> HResult;
 type FnBuildWriteFile = unsafe extern "system" fn(HioRing, IoRingHandleRef, IoRingBufferRef, u32, u64, u32, usize, u32) -> HResult;
 type FnSubmitIoRing = unsafe extern "system" fn(HioRing, u32, u32, *mut u32) -> HResult;
@@ -112,7 +132,9 @@ struct IoRingFns {
     query_capabilities: FnQueryCapabilities,
     create_io_ring: FnCreateIoRing,
     close_io_ring: FnCloseIoRing,
+    set_completion_event: FnSetCompletionEvent,
     build_register_buffers: FnBuildRegisterBuffers,
+    build_cancel_request: FnBuildCancelRequest,
     build_read_file: FnBuildReadFile,
     build_write_file: FnBuildWriteFile,
     submit_io_ring: FnSubmitIoRing,
@@ -141,7 +163,9 @@ fn load_ioring_fns() -> io::Result<IoRingFns> {
         query_capabilities: load_symbol(module, b"QueryIoRingCapabilities\0")?,
         create_io_ring: load_symbol(module, b"CreateIoRing\0")?,
         close_io_ring: load_symbol(module, b"CloseIoRing\0")?,
+        set_completion_event: load_symbol(module, b"SetIoRingCompletionEvent\0")?,
         build_register_buffers: load_symbol(module, b"BuildIoRingRegisterBuffers\0")?,
+        build_cancel_request: load_symbol(module, b"BuildIoRingCancelRequest\0")?,
         build_read_file: load_symbol(module, b"BuildIoRingReadFile\0")?,
         build_write_file: load_symbol(module, b"BuildIoRingWriteFile\0")?,
         submit_io_ring: load_symbol(module, b"SubmitIoRing\0")?,
@@ -172,11 +196,287 @@ impl Drop for RingGuard {
     }
 }
 
+struct IoRingWaitContext {
+    port: PortHandle,
+    event: usize,
+    closed: Mutex<bool>,
+}
+
+/// Threadpool wait callback bridging `SetIoRingCompletionEvent` onto the worker's IOCP port.
+unsafe extern "system" fn ioring_event_callback(_instance: PTP_CALLBACK_INSTANCE, context: *mut c_void, wait: PTP_WAIT, _wait_result: u32) {
+    // SAFETY: `context` stays alive until `WaitForThreadpoolWaitCallbacks` finishes in `IoRingWaitBridge::drop`.
+    let ctx = unsafe { &*context.cast::<IoRingWaitContext>() };
+    let closed = ctx.closed.lock();
+    if !*closed {
+        // SAFETY: `port` outlives `IoRingEngine` (dropped before `CloseHandle(port)` in `WinShared::drop`).
+        unsafe {
+            PostQueuedCompletionStatus(ctx.port.as_raw(), 0, IORING_CQ_KEY, ptr::null());
+        }
+        // SAFETY: Re-arming the wait on the live auto-reset event while `*closed` is locked false.
+        unsafe {
+            SetThreadpoolWait(wait, ptr::with_exposed_provenance_mut(ctx.event), ptr::null());
+        }
+    }
+}
+
+struct IoRingWaitBridge {
+    wait: PTP_WAIT,
+    event: HANDLE,
+    ctx: *mut IoRingWaitContext,
+}
+
+// SAFETY: Owned OS handles + heap context freed strictly after `WaitForThreadpoolWaitCallbacks`.
+unsafe impl Send for IoRingWaitBridge {}
+// SAFETY: `IoRingWaitBridge` fields are only touched during construction and `Drop`.
+unsafe impl Sync for IoRingWaitBridge {}
+
+impl Drop for IoRingWaitBridge {
+    fn drop(&mut self) {
+        if self.wait != 0 {
+            {
+                // SAFETY: `self.ctx` is valid until freed below.
+                let mut closed = unsafe { &*self.ctx }.closed.lock();
+                *closed = true;
+                // SAFETY: Disarming wait under `closed` lock so no callback can re-arm after this point.
+                unsafe {
+                    SetThreadpoolWait(self.wait, ptr::null_mut(), ptr::null());
+                }
+            }
+            // SAFETY: Cancels pending queued callbacks and waits for any active callback to return.
+            unsafe {
+                WaitForThreadpoolWaitCallbacks(self.wait, 1);
+            }
+            // SAFETY: All callbacks have finished; closing threadpool wait object once on drop.
+            unsafe {
+                CloseThreadpoolWait(self.wait);
+            }
+        }
+        if !self.ctx.is_null() {
+            // SAFETY: Zero threadpool callbacks remain; reclaiming `Box::into_raw` context.
+            drop(unsafe { Box::from_raw(self.ctx) });
+        }
+        if !self.event.is_null() {
+            // SAFETY: Closing owned auto-reset Win32 event handle once on drop.
+            unsafe {
+                CloseHandle(self.event);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static IORING_OP_POOL: RefCell<PooledBoxes<IoRingOpState>> = const { RefCell::new(PooledBoxes(Vec::new())) };
+}
+
+struct IoRingOpState {
+    state: AtomicU8,
+    refs: AtomicU8,
+    result: UnsafeCell<Option<io::Result<usize>>>,
+    waker: UnsafeCell<Option<Waker>>,
+    guard: UnsafeCell<Option<MemoryGuard>>,
+}
+
+// SAFETY: Synchronized via the 4-state `state` atomic protocol and 2-ref `refs` lifetime count.
+unsafe impl Send for IoRingOpState {}
+// SAFETY: See `Send` impl above.
+unsafe impl Sync for IoRingOpState {}
+
+impl IoRingOpState {
+    #[inline]
+    fn acquire(guard: MemoryGuard) -> NonNull<Self> {
+        let ptr = IORING_OP_POOL
+            .try_with(|pool| pool.borrow_mut().0.pop())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                let boxed = Box::new(Self {
+                    state: AtomicU8::new(IORING_EMPTY),
+                    refs: AtomicU8::new(2),
+                    result: UnsafeCell::new(None),
+                    waker: UnsafeCell::new(None),
+                    guard: UnsafeCell::new(None),
+                });
+                NonNull::from(Box::leak(boxed))
+            });
+
+        // SAFETY: Sole owner after popping from TLS freelist (or fresh allocation).
+        let state = unsafe { &mut *ptr.as_ptr() };
+        *state.guard.get_mut() = Some(guard);
+        *state.result.get_mut() = None;
+        *state.waker.get_mut() = None;
+        state.state.store(IORING_EMPTY, Ordering::Relaxed);
+        state.refs.store(2, Ordering::Release);
+        let _ = ptr.as_ptr().expose_provenance();
+        ptr
+    }
+
+    #[inline]
+    unsafe fn recycle_sole_owner(op: NonNull<Self>) {
+        // SAFETY: Sole owner of `op`.
+        let state = unsafe { &mut *op.as_ptr() };
+        *state.guard.get_mut() = None;
+        *state.result.get_mut() = None;
+        *state.waker.get_mut() = None;
+        let recycled = IORING_OP_POOL
+            .try_with(|pool| {
+                let mut guard = pool.borrow_mut();
+                if guard.0.len() < OP_POOL_MAX {
+                    guard.0.push(op);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !recycled {
+            // SAFETY: Sole owner of `Box::into_raw` allocation.
+            drop(unsafe { Box::from_raw(op.as_ptr()) });
+        }
+    }
+
+    #[inline]
+    unsafe fn release(op: NonNull<Self>) {
+        // SAFETY: Caller holds a live ref keeping `op` valid for `fetch_sub`.
+        if unsafe { (*op.as_ptr()).refs.fetch_sub(1, Ordering::AcqRel) } == 1 {
+            // SAFETY: Sole owner after final ref drop.
+            unsafe {
+                Self::recycle_sole_owner(op);
+            }
+        }
+    }
+
+    #[inline]
+    fn complete(&self, result: io::Result<usize>) {
+        // SAFETY: Completion path holds exclusive ownership of `guard` and `result` until `IORING_COMPLETED`.
+        unsafe { *self.guard.get() = None };
+        // SAFETY: See above.
+        unsafe { *self.result.get() = Some(result) };
+        let prev = self.state.swap(IORING_COMPLETED, Ordering::AcqRel);
+        if prev == IORING_WAITING {
+            // SAFETY: `AcqRel` swap synchronized with `poll()`'s `REGISTERING -> WAITING` CAS.
+            if let Some(w) = unsafe { (*self.waker.get()).take() } {
+                w.wake();
+            }
+        }
+    }
+}
+
+struct IoRingOpFuture {
+    op: Option<NonNull<IoRingOpState>>,
+    engine: Arc<IoRingEngine>,
+    file_handle: usize,
+}
+
+// SAFETY: `IoRingOpState` is synchronized via atomic `state` + `refs`; `IoRingEngine` is `Send + Sync`.
+unsafe impl Send for IoRingOpFuture {}
+
+impl Drop for IoRingOpFuture {
+    fn drop(&mut self) {
+        if let Some(op_ptr) = self.op.take() {
+            // SAFETY: `self.op` held one ref keeping `op_ptr` live until `release` below.
+            let already_done = unsafe { (*op_ptr.as_ptr()).state.load(Ordering::Acquire) == IORING_COMPLETED };
+            if !already_done {
+                self.engine.cancel_best_effort(
+                    ptr::with_exposed_provenance_mut(self.file_handle),
+                    op_ptr.as_ptr().expose_provenance(),
+                );
+            }
+            // SAFETY: Releasing caller's ref; kernel keeps its ref + `MemoryGuard` until the CQE arrives.
+            unsafe {
+                IoRingOpState::release(op_ptr);
+            }
+        }
+    }
+}
+
+impl Future for IoRingOpFuture {
+    type Output = io::Result<usize>;
+
+    #[inline]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let op_ptr = self.op.expect("IoRingOpFuture must not be polled after completion");
+        // SAFETY: `self.op` holds one ref keeping `op_ptr` valid.
+        let op = unsafe { &*op_ptr.as_ptr() };
+
+        // Fast path 1: already completed.
+        if op.state.load(Ordering::Acquire) == IORING_COMPLETED {
+            // SAFETY: `Acquire` observed `IORING_COMPLETED`, synchronizing with `complete()`.
+            let res = unsafe { (*op.result.get()).take().expect("completed IoRing op missing result") };
+            self.op = None;
+            // SAFETY: Transferring caller ref out of `self`.
+            unsafe {
+                IoRingOpState::release(op_ptr);
+            }
+            return Poll::Ready(res);
+        }
+
+        // Fast path 2: non-blocking CQ drain for warm-cache / NVMe completions without IOCP hop.
+        if self.engine.try_drain_cq() && op.state.load(Ordering::Acquire) == IORING_COMPLETED {
+            // SAFETY: `Acquire` observed `IORING_COMPLETED`.
+            let res = unsafe { (*op.result.get()).take().expect("completed IoRing op missing result") };
+            self.op = None;
+            // SAFETY: Transferring caller ref out of `self`.
+            unsafe {
+                IoRingOpState::release(op_ptr);
+            }
+            return Poll::Ready(res);
+        }
+
+        // Lock-free waker registration.
+        loop {
+            let cur = op.state.load(Ordering::Acquire);
+            if cur == IORING_COMPLETED {
+                // SAFETY: `Acquire` observed `IORING_COMPLETED`.
+                let res = unsafe { (*op.result.get()).take().expect("completed IoRing op missing result") };
+                self.op = None;
+                // SAFETY: Transferring caller ref out of `self`.
+                unsafe {
+                    IoRingOpState::release(op_ptr);
+                }
+                return Poll::Ready(res);
+            }
+            if cur == IORING_REGISTERING {
+                std::hint::spin_loop();
+                continue;
+            }
+            if op
+                .state
+                .compare_exchange(cur, IORING_REGISTERING, Ordering::Acquire, Ordering::Acquire)
+                .is_ok()
+            {
+                // SAFETY: Only this thread enters `IORING_REGISTERING`.
+                unsafe {
+                    *op.waker.get() = Some(cx.waker().clone());
+                }
+                if op
+                    .state
+                    .compare_exchange(IORING_REGISTERING, IORING_WAITING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Poll::Pending;
+                }
+                // `complete()` swapped `IORING_REGISTERING -> IORING_COMPLETED` while we wrote `waker`.
+                // SAFETY: Sole access to `waker` and `result`.
+                unsafe { *op.waker.get() = None };
+                // SAFETY: See above.
+                let res = unsafe { (*op.result.get()).take().expect("completed IoRing op missing result") };
+                self.op = None;
+                // SAFETY: Transferring caller ref out of `self`.
+                unsafe {
+                    IoRingOpState::release(op_ptr);
+                }
+                return Poll::Ready(res);
+            }
+        }
+    }
+}
+
 pub(crate) struct IoRingEngine {
+    // Field drop order matters: `_wait_bridge` stops callbacks first, then `ring` closes `HioRing`.
+    _wait_bridge: IoRingWaitBridge,
     ring: Mutex<RingGuard>,
     recv_pool: RecvPool,
     registry: SlabRegistry<u32>,
-    next_user_data: AtomicUsize,
 }
 
 impl std::fmt::Debug for IoRingEngine {
@@ -189,7 +489,7 @@ impl std::fmt::Debug for IoRingEngine {
 }
 
 impl IoRingEngine {
-    pub(crate) fn new(slab_pool: PinnedSlabPool) -> io::Result<Self> {
+    pub(crate) fn new(port: PortHandle, slab_pool: PinnedSlabPool) -> io::Result<Self> {
         let fns = load_ioring_fns()?;
         let mut caps = IoRingCapabilities {
             max_version: 0,
@@ -211,8 +511,8 @@ impl IoRingEngine {
 
         let mut ring: HioRing = ptr::null_mut();
         let flags = IoRingCreateFlags { required: 0, advisory: 0 };
-        // SAFETY: Creating Windows 11 `IoRing` v3 with 64 SQ / 128 CQ entries.
-        hr_to_io(unsafe { (fns.create_io_ring)(IORING_VERSION_3, flags, 64, 128, &raw mut ring) })?;
+        // SAFETY: Creating Windows 11 `IoRing` v3 with 256 SQ / 512 CQ entries.
+        hr_to_io(unsafe { (fns.create_io_ring)(IORING_VERSION_3, flags, 256, 512, &raw mut ring) })?;
         let guard = RingGuard { ring, fns };
 
         let slot_count = slab_pool.slot_count();
@@ -227,7 +527,7 @@ impl IoRingEngine {
             })
             .collect();
         let reg_user_data = 1usize;
-        // SAFETY: Registering live pinned slots inside `slab_pool`.
+        // SAFETY: Registering live pinned slots inside `slab_pool` before attaching completion event.
         hr_to_io(unsafe {
             (guard.fns.build_register_buffers)(
                 guard.ring,
@@ -237,11 +537,45 @@ impl IoRingEngine {
             )
         })?;
         let mut submitted: u32 = 0;
-        // SAFETY: Submitting buffer registration SQE and waiting for its completion.
+        // SAFETY: Submitting buffer registration SQE and waiting synchronously for its one-time setup completion.
         hr_to_io(unsafe { (guard.fns.submit_io_ring)(guard.ring, 1, INFINITE, &raw mut submitted) })?;
         let cqe = pop_one_cqe(&guard)?;
         debug_assert_eq!(cqe.user_data, reg_user_data);
         hr_to_io(cqe.result_code)?;
+
+        // Wire `SetIoRingCompletionEvent` -> Win32 threadpool wait -> worker IOCP port (`IORING_CQ_KEY`).
+        // SAFETY: Creating unnamed auto-reset Win32 event.
+        let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Attaching live auto-reset event to live `HioRing`.
+        if let Err(e) = hr_to_io(unsafe { (guard.fns.set_completion_event)(guard.ring, event) }) {
+            // SAFETY: Cleanup event handle on failure.
+            unsafe { CloseHandle(event) };
+            return Err(e);
+        }
+
+        let ctx = Box::into_raw(Box::new(IoRingWaitContext {
+            port,
+            event: event.expose_provenance(),
+            closed: Mutex::new(false),
+        }));
+        // SAFETY: `ctx` remains valid until freed in `IoRingWaitBridge::drop` after `WaitForThreadpoolWaitCallbacks`.
+        let wait = unsafe { CreateThreadpoolWait(Some(ioring_event_callback), ctx.cast(), ptr::null()) };
+        if wait == 0 {
+            let err = io::Error::last_os_error();
+            // SAFETY: Wait creation failed; no callback can run.
+            drop(unsafe { Box::from_raw(ctx) });
+            // SAFETY: Closing owned event handle on failure.
+            unsafe { CloseHandle(event) };
+            return Err(err);
+        }
+        let wait_bridge = IoRingWaitBridge { wait, event, ctx };
+        // SAFETY: Arming threadpool wait on `event`.
+        unsafe {
+            SetThreadpoolWait(wait_bridge.wait, wait_bridge.event, ptr::null());
+        }
 
         let registry = SlabRegistry::new();
         let _ = registry
@@ -250,12 +584,231 @@ impl IoRingEngine {
         let recv_pool = RecvPool::new(slab_pool);
 
         Ok(Self {
+            _wait_bridge: wait_bridge,
             ring: Mutex::new(guard),
             recv_pool,
             registry,
-            next_user_data: AtomicUsize::new(2),
         })
     }
+
+    /// Non-blocking opportunistic CQ drain used on `IoRingOpFuture::poll()` fast path.
+    pub(crate) fn try_drain_cq(&self) -> bool {
+        let mut batch: [MaybeUninit<IoRingCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
+        let count = {
+            let Some(guard) = self.ring.try_lock() else {
+                return false;
+            };
+            pop_batch(&guard, &mut batch)
+        };
+        if count > 0 {
+            // SAFETY: `pop_batch` initialized the first `count` entries.
+            let slice = unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<IoRingCqe>(), count) };
+            Self::dispatch_cqes(slice);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Drains all available CQEs after IOCP receives `IORING_CQ_KEY`.
+    pub(crate) fn drain_cq(&self) -> bool {
+        let mut batch: [MaybeUninit<IoRingCqe>; 64] = [const { MaybeUninit::uninit() }; 64];
+        let mut woke_any = false;
+        loop {
+            let count = {
+                let guard = self.ring.lock();
+                pop_batch(&guard, &mut batch)
+            };
+            if count > 0 {
+                // SAFETY: `pop_batch` initialized the first `count` entries.
+                let slice = unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<IoRingCqe>(), count) };
+                if Self::dispatch_cqes(slice) {
+                    woke_any = true;
+                }
+            }
+            if count < batch.len() {
+                break;
+            }
+        }
+        woke_any
+    }
+
+    fn dispatch_cqes(cqes: &[IoRingCqe]) -> bool {
+        let mut woke_any = false;
+        for cqe in cqes {
+            if cqe.user_data == 0 {
+                continue;
+            }
+            let op_ptr: *mut IoRingOpState = ptr::with_exposed_provenance_mut(cqe.user_data);
+            // SAFETY: Every submitted read/write SQE passed a live `NonNull<IoRingOpState>` holding one kernel ref.
+            let op = unsafe { NonNull::new_unchecked(op_ptr) };
+            let res = if cqe.result_code.cast_unsigned() == HRESULT_ERROR_HANDLE_EOF {
+                Ok(0)
+            } else if cqe.result_code >= 0 {
+                Ok(cqe.information)
+            } else {
+                Err(io::Error::from_raw_os_error(cqe.result_code))
+            };
+            // SAFETY: Kernel ref keeps `op` valid through `complete`.
+            let op_ref = unsafe { &*op.as_ptr() };
+            op_ref.complete(res);
+            // SAFETY: Releasing kernel ref immediately after completion.
+            unsafe {
+                IoRingOpState::release(op);
+            }
+            woke_any = true;
+        }
+        woke_any
+    }
+
+    fn cancel_best_effort(&self, handle: HANDLE, op_user_data: usize) {
+        let handle_ref = IoRingHandleRef {
+            kind: IORING_REF_RAW,
+            handle: IoRingHandleRefUnion { handle },
+        };
+        let guard = self.ring.lock();
+        // SAFETY: Best-effort cancellation of in-flight `op_user_data` with `user_data = 0` so its CQE is ignored.
+        let hr = unsafe { (guard.fns.build_cancel_request)(guard.ring, handle_ref, op_user_data, 0) };
+        if hr >= 0 {
+            let mut submitted: u32 = 0;
+            // SAFETY: Non-blocking submit of cancellation request.
+            let _ = unsafe { (guard.fns.submit_io_ring)(guard.ring, 0, 0, &raw mut submitted) };
+        }
+    }
+
+    fn submit_read(
+        self: &Arc<Self>,
+        handle: HANDLE,
+        buf_ref: IoRingBufferRef,
+        len: u32,
+        offset: u64,
+        guard: MemoryGuard,
+    ) -> io::Result<IoRingOpFuture> {
+        let op = IoRingOpState::acquire(guard);
+        let user_data = op.as_ptr().expose_provenance();
+        let handle_ref = IoRingHandleRef {
+            kind: IORING_REF_RAW,
+            handle: IoRingHandleRefUnion { handle },
+        };
+        let submit_res = {
+            let ring_guard = self.ring.lock();
+            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
+            let build_hr = unsafe { (ring_guard.fns.build_read_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, user_data, 0) };
+            if build_hr < 0 {
+                Err(io::Error::from_raw_os_error(build_hr))
+            } else {
+                let mut submitted: u32 = 0;
+                // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
+                let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
+                if sub_hr < 0 && submitted == 0 {
+                    Err(io::Error::from_raw_os_error(sub_hr))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = submit_res {
+            // SAFETY: Submission never entered the kernel; we are sole owner of `op`.
+            unsafe {
+                IoRingOpState::recycle_sole_owner(op);
+            }
+            return Err(e);
+        }
+        Ok(IoRingOpFuture {
+            op: Some(op),
+            engine: Arc::clone(self),
+            file_handle: handle.expose_provenance(),
+        })
+    }
+
+    fn submit_write(
+        self: &Arc<Self>,
+        handle: HANDLE,
+        buf_ref: IoRingBufferRef,
+        len: u32,
+        offset: u64,
+        guard: MemoryGuard,
+    ) -> io::Result<IoRingOpFuture> {
+        let op = IoRingOpState::acquire(guard);
+        let user_data = op.as_ptr().expose_provenance();
+        let handle_ref = IoRingHandleRef {
+            kind: IORING_REF_RAW,
+            handle: IoRingHandleRefUnion { handle },
+        };
+        let submit_res = {
+            let ring_guard = self.ring.lock();
+            // SAFETY: Buffer stays pinned by `MemoryGuard` inside `op` until kernel delivers the CQE.
+            let build_hr = unsafe { (ring_guard.fns.build_write_file)(ring_guard.ring, handle_ref, buf_ref, len, offset, 0, user_data, 0) };
+            if build_hr < 0 {
+                Err(io::Error::from_raw_os_error(build_hr))
+            } else {
+                let mut submitted: u32 = 0;
+                // SAFETY: Non-blocking `SubmitIoRing(0, 0)` submits SQE without blocking the worker thread.
+                let sub_hr = unsafe { (ring_guard.fns.submit_io_ring)(ring_guard.ring, 0, 0, &raw mut submitted) };
+                if sub_hr < 0 && submitted == 0 {
+                    Err(io::Error::from_raw_os_error(sub_hr))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = submit_res {
+            // SAFETY: Submission never entered the kernel; we are sole owner of `op`.
+            unsafe {
+                IoRingOpState::recycle_sole_owner(op);
+            }
+            return Err(e);
+        }
+        Ok(IoRingOpFuture {
+            op: Some(op),
+            engine: Arc::clone(self),
+            file_handle: handle.expose_provenance(),
+        })
+    }
+
+    fn buffer_ref(&self, ptr: *const u8, len: usize) -> IoRingBufferRef {
+        if let Some(m) = self.registry.lookup(ptr, len)
+            && m.first_slot == m.last_slot
+        {
+            let slot_index = u32::try_from(m.first_slot).expect("slot index fits u32");
+            let slot_offset = u32::try_from(m.offset - m.first_slot * self.recv_pool.slot_size()).expect("in-slot offset fits u32");
+            IoRingBufferRef {
+                kind: IORING_REF_REGISTERED,
+                buffer: IoRingBufferRefUnion {
+                    index_and_offset: IoRingRegisteredBuffer {
+                        buffer_index: slot_index,
+                        offset: slot_offset,
+                    },
+                },
+            }
+        } else {
+            IoRingBufferRef {
+                kind: IORING_REF_RAW,
+                buffer: IoRingBufferRefUnion {
+                    address: ptr.cast_mut().cast(),
+                },
+            }
+        }
+    }
+}
+
+fn pop_batch(guard: &RingGuard, out: &mut [MaybeUninit<IoRingCqe>]) -> usize {
+    let mut n = 0;
+    while n < out.len() {
+        let mut cqe = IoRingCqe {
+            user_data: 0,
+            result_code: 0,
+            information: 0,
+        };
+        // SAFETY: Live `HioRing`; `S_OK` (0) means a CQE was popped, `S_FALSE` (1) means empty.
+        let hr = unsafe { (guard.fns.pop_completion)(guard.ring, &raw mut cqe) };
+        if hr != S_OK {
+            break;
+        }
+        out[n].write(cqe);
+        n += 1;
+    }
+    n
 }
 
 fn pop_one_cqe(guard: &RingGuard) -> io::Result<IoRingCqe> {
@@ -332,62 +885,39 @@ impl IoRingFile {
         Ok(Self { engine, handle })
     }
 
-    pub(crate) fn read_into_slab(&self, offset: u64, len: usize) -> io::Result<BytesBuf> {
+    pub(crate) async fn read_into_slab(&self, offset: u64, len: usize) -> io::Result<BytesBuf> {
         let mut buf = self
             .engine
             .recv_pool
             .try_acquire_buf()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "shared PinnedSlabPool exhausted"))?;
         let want = len.min(buf.remaining_capacity());
-        let ptr = buf.first_unfilled_slice().as_ptr().cast::<u8>();
-        let m = self
-            .engine
-            .registry
-            .lookup(ptr, want)
-            .ok_or_else(|| io::Error::other("RecvPool slot not found in IoRing SlabRegistry"))?;
-        let slot_index = u32::try_from(m.first_slot).expect("slot index fits u32");
-        let slot_offset = u32::try_from(m.offset - m.first_slot * self.engine.recv_pool.slot_size()).expect("in-slot offset fits u32");
-
-        let handle_ref = IoRingHandleRef {
-            kind: IORING_REF_RAW,
-            handle: IoRingHandleRefUnion { handle: self.handle },
-        };
-        let buf_ref = IoRingBufferRef {
-            kind: IORING_REF_REGISTERED,
-            buffer: IoRingBufferRefUnion {
-                index_and_offset: IoRingRegisteredBuffer {
-                    buffer_index: slot_index,
-                    offset: slot_offset,
+        if want == 0 {
+            return Ok(buf);
+        }
+        let fut = {
+            let ptr = buf.first_unfilled_slice().as_ptr().cast::<u8>();
+            let m = self
+                .engine
+                .registry
+                .lookup(ptr, want)
+                .ok_or_else(|| io::Error::other("RecvPool slot not found in IoRing SlabRegistry"))?;
+            let slot_index = u32::try_from(m.first_slot).expect("slot index fits u32");
+            let slot_offset = u32::try_from(m.offset - m.first_slot * self.engine.recv_pool.slot_size()).expect("in-slot offset fits u32");
+            let buf_ref = IoRingBufferRef {
+                kind: IORING_REF_REGISTERED,
+                buffer: IoRingBufferRefUnion {
+                    index_and_offset: IoRingRegisteredBuffer {
+                        buffer_index: slot_index,
+                        offset: slot_offset,
+                    },
                 },
-            },
+            };
+            let guard = buf.extend_lifetime();
+            self.engine
+                .submit_read(self.handle, buf_ref, u32::try_from(want).expect("want fits u32"), offset, guard)?
         };
-        let user_data = self.engine.next_user_data.fetch_add(1, Ordering::Relaxed);
-        let bytes_read = {
-            let guard = self.engine.ring.lock();
-            // SAFETY: Registered buffer slot is exclusively owned by `buf` until completion returns.
-            hr_to_io(unsafe {
-                (guard.fns.build_read_file)(
-                    guard.ring,
-                    handle_ref,
-                    buf_ref,
-                    u32::try_from(want).expect("want fits u32"),
-                    offset,
-                    user_data,
-                    0,
-                )
-            })?;
-            let mut submitted: u32 = 0;
-            // SAFETY: Submitting SQE and waiting for 1 completion.
-            hr_to_io(unsafe { (guard.fns.submit_io_ring)(guard.ring, 1, INFINITE, &raw mut submitted) })?;
-            let cqe = pop_one_cqe(&guard)?;
-            debug_assert_eq!(cqe.user_data, user_data);
-            if cqe.result_code.cast_unsigned() == 0x8007_0026 {
-                0
-            } else {
-                hr_to_io(cqe.result_code)?;
-                cqe.information
-            }
-        };
+        let bytes_read = fut.await?;
         // SAFETY: `IoRing` wrote `bytes_read` bytes into `buf`'s registered slab slot.
         unsafe {
             buf.advance(bytes_read);
@@ -395,7 +925,7 @@ impl IoRingFile {
         Ok(buf)
     }
 
-    pub(crate) fn read_at<A: Allocator + Clone + Send + 'static>(
+    pub(crate) async fn read_at<A: Allocator + Clone + Send + 'static>(
         &self,
         offset: u64,
         len: usize,
@@ -407,61 +937,17 @@ impl IoRingFile {
         if into.remaining_capacity() == 0 {
             into.reserve_in(len.min(self.engine.recv_pool.slot_size()), self.engine.recv_pool.pool());
         }
-        let (ptr, cap) = {
-            let unfilled = into.first_unfilled_slice();
-            (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(len))
+        let fut = {
+            let (ptr, cap) = {
+                let unfilled = into.first_unfilled_slice();
+                (unfilled.as_mut_ptr().cast::<u8>(), unfilled.len().min(len))
+            };
+            let buf_ref = self.engine.buffer_ref(ptr, cap);
+            let guard = into.extend_lifetime();
+            self.engine
+                .submit_read(self.handle, buf_ref, u32::try_from(cap).expect("cap fits u32"), offset, guard)?
         };
-        let buf_ref = if let Some(m) = self.engine.registry.lookup(ptr, cap)
-            && m.first_slot == m.last_slot
-        {
-            let slot_index = u32::try_from(m.first_slot).expect("slot index fits u32");
-            let slot_offset = u32::try_from(m.offset - m.first_slot * self.engine.recv_pool.slot_size()).expect("in-slot offset fits u32");
-            IoRingBufferRef {
-                kind: IORING_REF_REGISTERED,
-                buffer: IoRingBufferRefUnion {
-                    index_and_offset: IoRingRegisteredBuffer {
-                        buffer_index: slot_index,
-                        offset: slot_offset,
-                    },
-                },
-            }
-        } else {
-            IoRingBufferRef {
-                kind: IORING_REF_RAW,
-                buffer: IoRingBufferRefUnion { address: ptr.cast() },
-            }
-        };
-        let handle_ref = IoRingHandleRef {
-            kind: IORING_REF_RAW,
-            handle: IoRingHandleRefUnion { handle: self.handle },
-        };
-        let user_data = self.engine.next_user_data.fetch_add(1, Ordering::Relaxed);
-        let bytes_read = {
-            let guard = self.engine.ring.lock();
-            // SAFETY: `ptr` is valid for `cap` writable bytes until completion returns.
-            hr_to_io(unsafe {
-                (guard.fns.build_read_file)(
-                    guard.ring,
-                    handle_ref,
-                    buf_ref,
-                    u32::try_from(cap).expect("cap fits u32"),
-                    offset,
-                    user_data,
-                    0,
-                )
-            })?;
-            let mut submitted: u32 = 0;
-            // SAFETY: Submitting SQE and waiting for 1 completion.
-            hr_to_io(unsafe { (guard.fns.submit_io_ring)(guard.ring, 1, INFINITE, &raw mut submitted) })?;
-            let cqe = pop_one_cqe(&guard)?;
-            debug_assert_eq!(cqe.user_data, user_data);
-            if cqe.result_code.cast_unsigned() == 0x8007_0026 {
-                0
-            } else {
-                hr_to_io(cqe.result_code)?;
-                cqe.information
-            }
-        };
+        let bytes_read = fut.await?;
         // SAFETY: `IoRing` initialized `bytes_read` bytes in `into`.
         unsafe {
             into.advance(bytes_read);
@@ -469,63 +955,22 @@ impl IoRingFile {
         Ok((bytes_read, into))
     }
 
-    pub(crate) fn write_at(&self, mut offset: u64, data: &BytesView) -> io::Result<usize> {
+    pub(crate) async fn write_at(&self, mut offset: u64, data: BytesView) -> io::Result<usize> {
+        let segments: SmallVec<[(usize, usize); 4]> = data
+            .slices()
+            .filter(|s| !s.is_empty())
+            .map(|s| (s.as_ptr().expose_provenance(), s.len()))
+            .collect();
         let mut total = 0usize;
-        for slice in data.slices() {
-            if slice.is_empty() {
-                continue;
-            }
-            let handle_ref = IoRingHandleRef {
-                kind: IORING_REF_RAW,
-                handle: IoRingHandleRefUnion { handle: self.handle },
+        for (addr, len) in segments {
+            let fut = {
+                let ptr: *const u8 = ptr::with_exposed_provenance(addr);
+                let buf_ref = self.engine.buffer_ref(ptr, len);
+                let guard = data.extend_lifetime();
+                self.engine
+                    .submit_write(self.handle, buf_ref, u32::try_from(len).expect("slice fits u32"), offset, guard)?
             };
-            let buf_ref = if let Some(m) = self.engine.registry.lookup(slice.as_ptr(), slice.len())
-                && m.first_slot == m.last_slot
-            {
-                let slot_index = u32::try_from(m.first_slot).expect("slot index fits u32");
-                let slot_offset =
-                    u32::try_from(m.offset - m.first_slot * self.engine.recv_pool.slot_size()).expect("in-slot offset fits u32");
-                IoRingBufferRef {
-                    kind: IORING_REF_REGISTERED,
-                    buffer: IoRingBufferRefUnion {
-                        index_and_offset: IoRingRegisteredBuffer {
-                            buffer_index: slot_index,
-                            offset: slot_offset,
-                        },
-                    },
-                }
-            } else {
-                IoRingBufferRef {
-                    kind: IORING_REF_RAW,
-                    buffer: IoRingBufferRefUnion {
-                        address: slice.as_ptr().cast_mut().cast(),
-                    },
-                }
-            };
-            let user_data = self.engine.next_user_data.fetch_add(1, Ordering::Relaxed);
-            let written = {
-                let guard = self.engine.ring.lock();
-                // SAFETY: `slice` stays borrowed and immutable until completion returns.
-                hr_to_io(unsafe {
-                    (guard.fns.build_write_file)(
-                        guard.ring,
-                        handle_ref,
-                        buf_ref,
-                        u32::try_from(slice.len()).expect("slice fits u32"),
-                        offset,
-                        0,
-                        user_data,
-                        0,
-                    )
-                })?;
-                let mut submitted: u32 = 0;
-                // SAFETY: Submitting write SQE and waiting for 1 completion.
-                hr_to_io(unsafe { (guard.fns.submit_io_ring)(guard.ring, 1, INFINITE, &raw mut submitted) })?;
-                let cqe = pop_one_cqe(&guard)?;
-                debug_assert_eq!(cqe.user_data, user_data);
-                hr_to_io(cqe.result_code)?;
-                cqe.information
-            };
+            let written = fut.await?;
             offset += written as u64;
             total += written;
         }

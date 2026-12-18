@@ -12,6 +12,8 @@ use arty::task::Context;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read, Write};
 
+#[cfg(target_os = "linux")]
+use crate::arch::linux::uring::UringFile;
 use crate::arch::mio_readiness::BlockingFile;
 #[cfg(windows)]
 use crate::arch::windows::iocp::IocpFile;
@@ -25,6 +27,8 @@ enum FileInner {
     IoRing(IoRingFile),
     #[cfg(windows)]
     Iocp(IocpFile),
+    #[cfg(target_os = "linux")]
+    IoUring(UringFile),
     BlockingPool(BlockingFile),
 }
 
@@ -96,11 +100,6 @@ impl OpenOptions {
         self.direct_io = policy;
         self
     }
-
-    /// Opens the file at `path` using these options.
-    pub fn open(self, cx: &Context, path: impl AsRef<Path>) -> io::Result<File> {
-        File::open(cx, path, self)
-    }
 }
 
 /// Async file supporting positioned and sequential I/O.
@@ -128,7 +127,11 @@ impl File {
             {
                 FileBackend::Iocp
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            {
+                crate::resolved_file_backend(cx)?
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 FileBackend::BlockingPool
             }
@@ -159,13 +162,8 @@ impl File {
             }
             #[cfg(target_os = "linux")]
             FileBackend::IoUring => {
-                let mut std_opts = StdOpenOptions::new();
-                std_opts
-                    .read(opts.read)
-                    .write(opts.write)
-                    .create(opts.create)
-                    .truncate(opts.truncate);
-                FileInner::BlockingPool(BlockingFile::open(cx, path, &std_opts)?)
+                let lin = crate::arch::linux::linux_context(cx)?;
+                FileInner::IoUring(UringFile::open(lin.uring()?, path, opts)?)
             }
             #[cfg(not(windows))]
             FileBackend::Auto => {
@@ -202,27 +200,30 @@ impl File {
     ) -> io::Result<(usize, BytesBuf<A>)> {
         match &self.inner {
             #[cfg(windows)]
-            FileInner::IoRing(f) => f.read_at(offset, len, into),
+            FileInner::IoRing(f) => f.read_at(offset, len, into).await,
             #[cfg(windows)]
             FileInner::Iocp(f) => f.read_at(offset, len, into).await,
+            #[cfg(target_os = "linux")]
+            FileInner::IoUring(f) => f.read_at(offset, len, into).await,
             FileInner::BlockingPool(f) => f.read_at(offset, len, into).await,
         }
     }
 
     /// Reads up to `len` bytes at `offset` into a [`BytesView`].
     ///
-    /// Uses a driver-selected buffer. On Windows 11 `IoRing` v3, allocates directly from the
-    /// shared registered [`PinnedSlabPool`](crate::pool::PinnedSlabPool) so the returned
-    /// [`BytesView`] can be written zero-copy straight to a RIO [`TcpStream`](crate::net::TcpStream)!
+    /// Uses a driver-selected buffer. On Windows 11 `IoRing` v3 and Linux `io_uring`,
+    /// allocates directly from the shared registered [`PinnedSlabPool`](crate::pool::PinnedSlabPool).
     pub async fn read_at_any(&self, offset: u64, len: usize) -> io::Result<BytesView> {
         match &self.inner {
             #[cfg(windows)]
-            FileInner::IoRing(f) => Ok(f.read_into_slab(offset, len)?.into_view()),
+            FileInner::IoRing(f) => Ok(f.read_into_slab(offset, len).await?.into_view()),
             #[cfg(windows)]
             FileInner::Iocp(f) => {
                 let (_, buf) = f.read_at(offset, len, BytesBuf::with_capacity(len)).await?;
                 Ok(buf.into_view())
             }
+            #[cfg(target_os = "linux")]
+            FileInner::IoUring(f) => Ok(f.read_into_slab(offset, len).await?.into_view()),
             FileInner::BlockingPool(f) => {
                 let (_, buf) = f.read_at(offset, len, BytesBuf::with_capacity(len)).await?;
                 Ok(buf.into_view())
@@ -234,9 +235,11 @@ impl File {
     pub async fn write_at(&self, offset: u64, data: BytesView) -> io::Result<usize> {
         match &self.inner {
             #[cfg(windows)]
-            FileInner::IoRing(f) => f.write_at(offset, &data),
+            FileInner::IoRing(f) => f.write_at(offset, data).await,
             #[cfg(windows)]
             FileInner::Iocp(f) => f.write_at(offset, data).await,
+            #[cfg(target_os = "linux")]
+            FileInner::IoUring(f) => f.write_at(offset, data).await,
             FileInner::BlockingPool(f) => f.write_at(offset, data).await,
         }
     }
@@ -265,13 +268,15 @@ impl Read for File {
     async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
         let buf = match &self.inner {
             #[cfg(windows)]
-            FileInner::IoRing(f) => f.read_into_slab(self.pos, DEFAULT_READ_CHUNK_SIZE)?,
+            FileInner::IoRing(f) => f.read_into_slab(self.pos, DEFAULT_READ_CHUNK_SIZE).await?,
             #[cfg(windows)]
             FileInner::Iocp(f) => {
                 f.read_at(self.pos, DEFAULT_READ_CHUNK_SIZE, BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE))
                     .await?
                     .1
             }
+            #[cfg(target_os = "linux")]
+            FileInner::IoUring(f) => f.read_into_slab(self.pos, DEFAULT_READ_CHUNK_SIZE).await?,
             FileInner::BlockingPool(f) => {
                 f.read_at(self.pos, DEFAULT_READ_CHUNK_SIZE, BytesBuf::with_capacity(DEFAULT_READ_CHUNK_SIZE))
                     .await?

@@ -12,12 +12,16 @@ use arty::task::Context;
 use bytesbuf::{BytesBuf, BytesView};
 use bytesbuf_io::{Read, Write};
 
+#[cfg(target_os = "linux")]
+use crate::arch::linux::uring::{UringConcurrentReader, UringTcpListener, UringTcpReadHalf, UringTcpStream, UringTcpWriteHalf};
 use crate::arch::mio_readiness::{MioTcpListener, MioTcpReadHalf, MioTcpStream, MioTcpWriteHalf};
 #[cfg(windows)]
 use crate::arch::windows::iocp::{IocpConcurrentReader, IocpTcpListener, IocpTcpReadHalf, IocpTcpStream, IocpTcpWriteHalf};
 #[cfg(windows)]
 use crate::arch::windows::rio::{RioConcurrentReader, RioTcpListener, RioTcpReadHalf, RioTcpStream, RioTcpWriteHalf};
-use crate::config_impl::{DEFAULT_READ_CHUNK_SIZE, NetBackend};
+#[cfg(windows)]
+use crate::config_impl::DEFAULT_READ_CHUNK_SIZE;
+use crate::config_impl::NetBackend;
 use crate::slab::RecvPool;
 
 #[derive(Debug)]
@@ -26,6 +30,8 @@ enum ListenerInner {
     Iocp(IocpTcpListener),
     #[cfg(windows)]
     Rio(RioTcpListener),
+    #[cfg(target_os = "linux")]
+    IoUring(UringTcpListener),
     Readiness(MioTcpListener),
 }
 
@@ -35,6 +41,8 @@ enum StreamInner {
     Iocp(IocpTcpStream),
     #[cfg(windows)]
     Rio(RioTcpStream),
+    #[cfg(target_os = "linux")]
+    IoUring(UringTcpStream),
     Readiness(MioTcpStream),
 }
 
@@ -44,6 +52,8 @@ enum ReadHalfInner {
     Iocp(IocpTcpReadHalf),
     #[cfg(windows)]
     Rio(RioTcpReadHalf),
+    #[cfg(target_os = "linux")]
+    IoUring(UringTcpReadHalf),
     Readiness(MioTcpReadHalf),
 }
 
@@ -53,6 +63,8 @@ enum WriteHalfInner {
     Iocp(IocpTcpWriteHalf),
     #[cfg(windows)]
     Rio(RioTcpWriteHalf),
+    #[cfg(target_os = "linux")]
+    IoUring(UringTcpWriteHalf),
     Readiness(MioTcpWriteHalf),
 }
 
@@ -62,6 +74,8 @@ enum ConcurrentReaderInner {
     Iocp(IocpConcurrentReader),
     #[cfg(windows)]
     Rio(RioConcurrentReader),
+    #[cfg(target_os = "linux")]
+    IoUring(UringConcurrentReader),
     Readiness(MioTcpReadHalf),
 }
 
@@ -102,7 +116,10 @@ impl TcpListenerBuilder<'_> {
             }
             NetBackend::Readiness => ListenerInner::Readiness(MioTcpListener::bind(self.cx, addr, self.recv_pool)?),
             #[cfg(target_os = "linux")]
-            NetBackend::IoUring => ListenerInner::Readiness(MioTcpListener::bind(self.cx, addr, self.recv_pool)?),
+            NetBackend::IoUring => {
+                let lin = crate::arch::linux::linux_context(self.cx)?;
+                ListenerInner::IoUring(UringTcpListener::bind(lin.uring()?, addr, self.recv_pool)?)
+            }
             #[cfg(not(windows))]
             NetBackend::Auto => ListenerInner::Readiness(MioTcpListener::bind(self.cx, addr, self.recv_pool)?),
         };
@@ -129,6 +146,8 @@ impl TcpListener {
             ListenerInner::Iocp(l) => l.local_addr(),
             #[cfg(windows)]
             ListenerInner::Rio(l) => l.local_addr(),
+            #[cfg(target_os = "linux")]
+            ListenerInner::IoUring(l) => l.local_addr(),
             ListenerInner::Readiness(l) => l.local_addr(),
         }
     }
@@ -152,6 +171,16 @@ impl TcpListener {
                 Ok((
                     TcpStream {
                         inner: StreamInner::Rio(s),
+                    },
+                    peer,
+                ))
+            }
+            #[cfg(target_os = "linux")]
+            ListenerInner::IoUring(l) => {
+                let (s, peer) = l.accept().await?;
+                Ok((
+                    TcpStream {
+                        inner: StreamInner::IoUring(s),
                     },
                     peer,
                 ))
@@ -226,7 +255,10 @@ impl TcpStreamBuilder<'_> {
             }
             NetBackend::Readiness => StreamInner::Readiness(MioTcpStream::connect(self.cx, addr, self.recv_pool).await?),
             #[cfg(target_os = "linux")]
-            NetBackend::IoUring => StreamInner::Readiness(MioTcpStream::connect(self.cx, addr, self.recv_pool).await?),
+            NetBackend::IoUring => {
+                let lin = crate::arch::linux::linux_context(self.cx)?;
+                StreamInner::IoUring(UringTcpStream::connect(lin.uring()?, addr, self.recv_pool).await?)
+            }
             #[cfg(not(windows))]
             NetBackend::Auto => StreamInner::Readiness(MioTcpStream::connect(self.cx, addr, self.recv_pool).await?),
         };
@@ -265,6 +297,8 @@ impl TcpStream {
             StreamInner::Iocp(s) => s.set_nodelay(nodelay),
             #[cfg(windows)]
             StreamInner::Rio(s) => s.set_nodelay(nodelay),
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.set_nodelay(nodelay),
             StreamInner::Readiness(s) => s.set_nodelay(nodelay),
         }
     }
@@ -276,6 +310,8 @@ impl TcpStream {
             StreamInner::Iocp(s) => s.set_linger_zero(),
             #[cfg(windows)]
             StreamInner::Rio(s) => s.set_linger_zero(),
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.set_linger_zero(),
             StreamInner::Readiness(_) => Ok(()),
         }
     }
@@ -287,6 +323,8 @@ impl TcpStream {
             StreamInner::Iocp(s) => s.peer_addr(),
             #[cfg(windows)]
             StreamInner::Rio(s) => s.peer_addr(),
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.peer_addr(),
             StreamInner::Readiness(s) => s.peer_addr(),
         }
     }
@@ -298,6 +336,8 @@ impl TcpStream {
             StreamInner::Iocp(s) => s.local_addr(),
             #[cfg(windows)]
             StreamInner::Rio(s) => s.local_addr(),
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.local_addr(),
             StreamInner::Readiness(s) => s.local_addr(),
         }
     }
@@ -305,14 +345,16 @@ impl TcpStream {
     /// Gracefully shuts down the connection asynchronously.
     ///
     /// On Windows IOCP and Winsock RIO sockets this issues overlapped `DisconnectEx`,
-    /// flushing all queued send bytes before closing; on readiness sockets it calls
-    /// `shutdown(Shutdown::Write)`.
+    /// flushing all queued send bytes before closing; on Linux `io_uring` it submits
+    /// `IORING_OP_SHUTDOWN`; on readiness sockets it calls `shutdown(Shutdown::Write)`.
     pub async fn shutdown(&mut self) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(windows)]
             StreamInner::Iocp(s) => s.shutdown().await,
             #[cfg(windows)]
             StreamInner::Rio(s) => s.shutdown().await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.shutdown().await,
             StreamInner::Readiness(s) => s.shutdown_write(),
         }
     }
@@ -327,6 +369,8 @@ impl TcpStream {
             StreamInner::Iocp(s) => s.shutdown_write(),
             #[cfg(windows)]
             StreamInner::Rio(s) => s.shutdown_write(),
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.shutdown_write(),
             StreamInner::Readiness(s) => s.shutdown_write(),
         }
     }
@@ -356,6 +400,18 @@ impl TcpStream {
                     },
                     TcpWriteHalf {
                         inner: WriteHalfInner::Rio(w),
+                    },
+                )
+            }
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => {
+                let (r, w) = s.into_split();
+                (
+                    TcpReadHalf {
+                        inner: ReadHalfInner::IoUring(r),
+                    },
+                    TcpWriteHalf {
+                        inner: WriteHalfInner::IoUring(w),
                     },
                 )
             }
@@ -396,6 +452,8 @@ impl Read for TcpStream {
             StreamInner::Iocp(s) => s.read_at_most_into(len, into).await,
             #[cfg(windows)]
             StreamInner::Rio(s) => s.read_at_most_into(len, into).await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.read_at_most_into(len, into).await,
             StreamInner::Readiness(s) => s.read_at_most_into(len, into).await,
         }
     }
@@ -409,6 +467,8 @@ impl Read for TcpStream {
             StreamInner::Iocp(s) => s.read_more_into(into).await,
             #[cfg(windows)]
             StreamInner::Rio(s) => s.read_more_into(into).await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.read_more_into(into).await,
             StreamInner::Readiness(s) => s.read_more_into(into).await,
         }
     }
@@ -419,6 +479,8 @@ impl Read for TcpStream {
             StreamInner::Iocp(s) => s.read_any().await,
             #[cfg(windows)]
             StreamInner::Rio(s) => s.read_any().await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.read_any().await,
             StreamInner::Readiness(s) => s.read_any().await,
         }
     }
@@ -433,6 +495,8 @@ impl Write for TcpStream {
             StreamInner::Iocp(s) => s.write(data).await,
             #[cfg(windows)]
             StreamInner::Rio(s) => s.write(data).await,
+            #[cfg(target_os = "linux")]
+            StreamInner::IoUring(s) => s.write(data).await,
             StreamInner::Readiness(s) => s.write(data).await,
         }
     }
@@ -453,6 +517,8 @@ impl TcpReadHalf {
             ReadHalfInner::Iocp(r) => ConcurrentReaderInner::Iocp(r.into_concurrent(in_flight, DEFAULT_READ_CHUNK_SIZE)),
             #[cfg(windows)]
             ReadHalfInner::Rio(r) => ConcurrentReaderInner::Rio(r.into_concurrent(in_flight)),
+            #[cfg(target_os = "linux")]
+            ReadHalfInner::IoUring(r) => ConcurrentReaderInner::IoUring(r.into_concurrent(in_flight)),
             ReadHalfInner::Readiness(r) => ConcurrentReaderInner::Readiness(r),
         };
         TcpConcurrentReader { inner }
@@ -472,6 +538,8 @@ impl Read for TcpReadHalf {
             ReadHalfInner::Iocp(r) => r.read_at_most_into(len, into).await,
             #[cfg(windows)]
             ReadHalfInner::Rio(r) => r.read_at_most_into(len, into).await,
+            #[cfg(target_os = "linux")]
+            ReadHalfInner::IoUring(r) => r.read_at_most_into(len, into).await,
             ReadHalfInner::Readiness(r) => r.read_at_most_into(len, into).await,
         }
     }
@@ -485,6 +553,8 @@ impl Read for TcpReadHalf {
             ReadHalfInner::Iocp(r) => r.read_more_into(into).await,
             #[cfg(windows)]
             ReadHalfInner::Rio(r) => r.read_more_into(into).await,
+            #[cfg(target_os = "linux")]
+            ReadHalfInner::IoUring(r) => r.read_more_into(into).await,
             ReadHalfInner::Readiness(r) => r.read_more_into(into).await,
         }
     }
@@ -495,6 +565,8 @@ impl Read for TcpReadHalf {
             ReadHalfInner::Iocp(r) => r.read_any().await,
             #[cfg(windows)]
             ReadHalfInner::Rio(r) => r.read_any().await,
+            #[cfg(target_os = "linux")]
+            ReadHalfInner::IoUring(r) => r.read_any().await,
             ReadHalfInner::Readiness(r) => r.read_any().await,
         }
     }
@@ -509,13 +581,16 @@ pub struct TcpWriteHalf {
 impl TcpWriteHalf {
     /// Gracefully shuts down the connection asynchronously.
     ///
-    /// Issues overlapped `DisconnectEx` on Windows IOCP/RIO and `Shutdown::Write` on readiness sockets.
+    /// Issues overlapped `DisconnectEx` on Windows IOCP/RIO, `IORING_OP_SHUTDOWN` on Linux `io_uring`,
+    /// and `Shutdown::Write` on readiness sockets.
     pub async fn shutdown(&mut self) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(windows)]
             WriteHalfInner::Iocp(w) => w.shutdown().await,
             #[cfg(windows)]
             WriteHalfInner::Rio(w) => w.shutdown().await,
+            #[cfg(target_os = "linux")]
+            WriteHalfInner::IoUring(w) => w.shutdown().await,
             WriteHalfInner::Readiness(w) => w.shutdown_write(),
         }
     }
@@ -527,6 +602,8 @@ impl TcpWriteHalf {
             WriteHalfInner::Iocp(w) => w.shutdown_write(),
             #[cfg(windows)]
             WriteHalfInner::Rio(w) => w.shutdown_write(),
+            #[cfg(target_os = "linux")]
+            WriteHalfInner::IoUring(w) => w.shutdown_write(),
             WriteHalfInner::Readiness(w) => w.shutdown_write(),
         }
     }
@@ -541,6 +618,8 @@ impl Write for TcpWriteHalf {
             WriteHalfInner::Iocp(w) => w.write(data).await,
             #[cfg(windows)]
             WriteHalfInner::Rio(w) => w.write(data).await,
+            #[cfg(target_os = "linux")]
+            WriteHalfInner::IoUring(w) => w.write(data).await,
             WriteHalfInner::Readiness(w) => w.write(data).await,
         }
     }
@@ -549,7 +628,7 @@ impl Write for TcpWriteHalf {
 /// Pipelined concurrent TCP reader yielding chunks in order.
 ///
 /// Keeps multiple receive operations posted in the kernel simultaneously on completion
-/// backends (IOCP / RIO) and yields chunks strictly in TCP stream order.
+/// backends (IOCP / RIO / `io_uring`) and yields chunks strictly in TCP stream order.
 ///
 /// Implements [`bytesbuf_io::Read`] directly so it composes with `ReadExt`, `DynReader`, etc.
 #[derive(Debug)]
@@ -567,6 +646,8 @@ impl TcpConcurrentReader {
             ConcurrentReaderInner::Iocp(r) => r.read_next().await,
             #[cfg(windows)]
             ConcurrentReaderInner::Rio(r) => r.read_next().await,
+            #[cfg(target_os = "linux")]
+            ConcurrentReaderInner::IoUring(r) => r.read_next().await,
             ConcurrentReaderInner::Readiness(r) => r.read_any().await,
         }
     }

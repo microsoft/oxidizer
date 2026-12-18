@@ -335,8 +335,16 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if additional <= self.available {
             return;
         }
-        let alloc = self.alloc.clone();
-        self.reserve_deficit_in(additional - self.available, DEFAULT_ALIGN, &alloc, false);
+        let deficit = additional - self.available;
+        Self::reserve_deficit_fields(
+            &mut self.span_builders_reversed,
+            &mut self.available,
+            self.len,
+            deficit,
+            DEFAULT_ALIGN,
+            &self.alloc,
+            false,
+        );
     }
 
     /// Reserves at least `min_contiguous` contiguous bytes.
@@ -349,11 +357,13 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     /// Panics if `min_contiguous > u32::MAX` or total buffer capacity would exceed `usize::MAX`.
     #[inline]
     pub fn reserve_contiguous(&mut self, min_contiguous: usize) {
-        if self.first_unfilled_len() >= min_contiguous {
+        if min_contiguous == 0 || self.first_unfilled_len() >= min_contiguous {
             return;
         }
-        let alloc = self.alloc.clone();
-        self.reserve_contiguous_in(min_contiguous, &alloc);
+        let cap_u32 = BlockSize::try_from(min_contiguous).expect("reserve_contiguous requires min_contiguous <= u32::MAX");
+        let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
+        let builder = allocate_span_builder(cap_nz, DEFAULT_ALIGN, &self.alloc);
+        self.push_front_builder(builder);
     }
 
     /// Reserves contiguous writable bytes aligned to `align`.
@@ -372,8 +382,16 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if min_bytes == 0 {
             return;
         }
-        let alloc = self.alloc.clone();
-        self.reserve_aligned_in(min_bytes, align, &alloc);
+        if let Some(last) = self.span_builders_reversed.last_mut() {
+            let slice = last.unfilled_slice_mut();
+            if slice.len() >= min_bytes && (slice.as_ptr().addr() & (align - 1)) == 0 {
+                return;
+            }
+        }
+        let cap_u32 = BlockSize::try_from(min_bytes).expect("reserve_aligned requires min_bytes <= u32::MAX");
+        let cap_nz = NonZero::new(cap_u32).expect("checked nonzero above");
+        let builder = allocate_span_builder(cap_nz, align, &self.alloc);
+        self.push_front_builder(builder);
     }
 
     /// Reserves at least `additional` writable bytes using `alloc`.
@@ -391,7 +409,16 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if additional <= self.available {
             return;
         }
-        self.reserve_deficit_in(additional - self.available, DEFAULT_ALIGN, alloc, false);
+        let deficit = additional - self.available;
+        Self::reserve_deficit_fields(
+            &mut self.span_builders_reversed,
+            &mut self.available,
+            self.len,
+            deficit,
+            DEFAULT_ALIGN,
+            alloc,
+            false,
+        );
     }
 
     /// Reserves `min_contiguous` contiguous bytes using `alloc`.
@@ -456,9 +483,18 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
     }
 
     #[cold]
-    fn reserve_deficit_in<B: Allocator + Clone + Send + 'static>(&mut self, deficit: usize, align: usize, alloc: &B, geometric: bool) {
-        let mut target = if geometric && self.capacity() > 0 {
-            deficit.max(self.capacity().min(MAX_GROWTH_STEP))
+    fn reserve_deficit_fields<B: Allocator + Clone + Send + 'static>(
+        span_builders_reversed: &mut SmallVec<[SpanBuilder; MAX_INLINE_SPANS]>,
+        available: &mut usize,
+        len: usize,
+        deficit: usize,
+        align: usize,
+        alloc: &B,
+        geometric: bool,
+    ) {
+        let cap = len.wrapping_add(*available);
+        let mut target = if geometric && cap > 0 {
+            deficit.max(cap.min(MAX_GROWTH_STEP))
         } else {
             deficit
         };
@@ -477,12 +513,12 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
             target = target.saturating_sub(got);
         }
 
-        let new_available = self.available.checked_add(added).expect("buffer capacity cannot exceed usize::MAX");
-        assert_capacity_within_bounds(self.len, new_available);
-        self.available = new_available;
+        let new_available = available.checked_add(added).expect("buffer capacity cannot exceed usize::MAX");
+        assert_capacity_within_bounds(len, new_available);
+        *available = new_available;
 
         // Place new spare builders at index 0 (logically after existing builders).
-        self.span_builders_reversed.insert_many(0, new_builders);
+        span_builders_reversed.insert_many(0, new_builders);
     }
 
     /// Auto-grows for streaming `put_*` / `io::Write` with bounded geometric growth.
@@ -491,8 +527,16 @@ impl<A: Allocator + Clone + Send + 'static> BytesBuf<A> {
         if needed <= self.available {
             return;
         }
-        let alloc = self.alloc.clone();
-        self.reserve_deficit_in(needed - self.available, DEFAULT_ALIGN, &alloc, true);
+        let deficit = needed - self.available;
+        Self::reserve_deficit_fields(
+            &mut self.span_builders_reversed,
+            &mut self.available,
+            self.len,
+            deficit,
+            DEFAULT_ALIGN,
+            &self.alloc,
+            true,
+        );
     }
 
     /// Appends the contents of an existing [`BytesView`] zero-copy.

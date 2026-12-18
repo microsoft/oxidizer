@@ -10,10 +10,15 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use arty::runtime::Runtime;
 use arty_io::config::{FileBackend, IoConfig, NetBackend, configure};
-use arty_io::fs::{DirectIo, File, OpenOptions};
+#[cfg(windows)]
+use arty_io::fs::DirectIo;
+use arty_io::fs::{File, OpenOptions};
 use arty_io::net::{TcpListener, TcpStream, UdpSocket};
+#[cfg(windows)]
 use arty_io::pool::PinnedSlabPool;
-use bytesbuf::{BytesBuf, BytesView};
+#[cfg(windows)]
+use bytesbuf::BytesBuf;
+use bytesbuf::BytesView;
 use bytesbuf_io::dynamic::{DynReadWrite, DynStream};
 use bytesbuf_io::ext::ReadExt as _;
 use bytesbuf_io::{Read as _, Write as _};
@@ -62,13 +67,12 @@ fn zero_ceremony_auto_defaults_tcp_udp_file() {
             assert_eq!(v.to_vec(), b"udp-auto");
 
             // 3) File with zero configuration (positioned + sequential Read/Write traits)
-            let mut f = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&cx, &file_path)
-                .unwrap();
+            let mut f = File::open(
+                &cx,
+                &file_path,
+                OpenOptions::new().read(true).write(true).create(true).truncate(true),
+            )
+            .unwrap();
             f.write(BytesView::from_static(b"auto-file-")).await.unwrap();
             f.write(BytesView::from_static(b"data")).await.unwrap();
             assert_eq!(f.position(), 14);
@@ -158,13 +162,12 @@ fn file_and_tcp_share_dyn_read_write_trait_objects() {
             });
 
             let tcp = TcpStream::connect(&cx, addr).await.unwrap();
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&cx, &file_path)
-                .unwrap();
+            let file = File::open(
+                &cx,
+                &file_path,
+                OpenOptions::new().read(true).write(true).create(true).truncate(true),
+            )
+            .unwrap();
 
             // Both `TcpStream` and `File` fit into one heterogeneous `Vec<Box<dyn DynReadWrite>>`.
             let mut endpoints: Vec<Box<dyn DynReadWrite>> = vec![Box::new(tcp), Box::new(file)];
@@ -176,7 +179,7 @@ fn file_and_tcp_share_dyn_read_write_trait_objects() {
             server.await.unwrap();
 
             // Re-open and read through `DynStream`.
-            let ro = OpenOptions::new().read(true).open(&cx, &file_path).unwrap();
+            let ro = File::open(&cx, &file_path, OpenOptions::new().read(true)).unwrap();
             let mut dyn_file = DynStream::new(ro);
             assert_eq!(dyn_file.read_exactly(12).await.unwrap().to_vec(), b"file-via-dyn");
         })
@@ -431,6 +434,8 @@ fn file_eof_and_offset_consistency_across_all_backends() {
         FileBackend::Iocp,
         #[cfg(windows)]
         FileBackend::IoRing,
+        #[cfg(target_os = "linux")]
+        FileBackend::Auto,
     ];
 
     for (idx, &backend) in backends.iter().enumerate() {
@@ -440,13 +445,7 @@ fn file_eof_and_offset_consistency_across_all_backends() {
             .scheduler()
             .block_on(move |cx| async move {
                 configure(&cx, IoConfig::new().file(backend)).unwrap();
-                let mut f = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&cx, &p)
-                    .unwrap();
+                let mut f = File::open(&cx, &p, OpenOptions::new().read(true).write(true).create(true).truncate(true)).unwrap();
 
                 f.write_at(10, BytesView::from_static(b"0123456789")).await.unwrap();
                 let mid = f.read_at_any(12, 100).await.unwrap();
@@ -462,4 +461,64 @@ fn file_eof_and_offset_consistency_across_all_backends() {
             })
             .unwrap();
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn ioring_concurrent_async_reads_and_cancellation() {
+    use std::sync::Arc;
+
+    let runtime = Runtime::builder().build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("ioring_async_concurrent.bin");
+
+    runtime
+        .scheduler()
+        .block_on(|cx| async move {
+            configure(&cx, IoConfig::new().file(FileBackend::IoRing)).unwrap();
+            let file = Arc::new(File::open(&cx, &p, OpenOptions::new().read(true).write(true).create(true).truncate(true)).unwrap());
+
+            // Write 32 x 4 KiB blocks concurrently via async IoRing.
+            let mut writers = Vec::new();
+            for i in 0..32_u64 {
+                let f = Arc::clone(&file);
+                writers.push(cx.scheduler().spawn(move |_| async move {
+                    let byte = u8::try_from((i + 1) * 7 % 251).unwrap();
+                    let mut buf = BytesBuf::with_capacity(4096);
+                    buf.put_byte_repeated(byte, 4096);
+                    let written = f.write_at(i * 4096, buf.into_view()).await.unwrap();
+                    assert_eq!(written, 4096);
+                }));
+            }
+            for w in writers {
+                w.await.unwrap();
+            }
+
+            // Read all 32 blocks concurrently via async IoRing and verify contents.
+            let mut readers = Vec::new();
+            for i in 0..32_u64 {
+                let f = Arc::clone(&file);
+                readers.push(cx.scheduler().spawn(move |_| async move {
+                    let expected = u8::try_from((i + 1) * 7 % 251).unwrap();
+                    let view = f.read_at_any(i * 4096, 4096).await.unwrap();
+                    assert_eq!(view.len(), 4096);
+                    assert!(view.to_vec().iter().all(|&b| b == expected));
+                }));
+            }
+            for r in readers {
+                r.await.unwrap();
+            }
+
+            // Drop a freshly submitted IoRing read future before awaiting it, then run
+            // another read to prove the ring, MemoryGuard, and CQ stay completely healthy.
+            {
+                let mut fut = std::pin::pin!(file.read_at(0, 4096, BytesBuf::with_capacity(4096)));
+                let mut tcx = std::task::Context::from_waker(std::task::Waker::noop());
+                let _ = fut.as_mut().poll(&mut tcx);
+            }
+            let check = file.read_at_any(0, 16).await.unwrap();
+            assert_eq!(check.len(), 16);
+            assert!(check.to_vec().iter().all(|&b| b == 7));
+        })
+        .unwrap();
 }
